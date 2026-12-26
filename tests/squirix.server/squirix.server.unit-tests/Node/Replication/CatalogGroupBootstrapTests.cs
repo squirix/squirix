@@ -324,9 +324,7 @@ public sealed partial class CatalogGroupBootstrapTests
         _ = await Assert.That((await log.AppendAsync(append, cancellationToken)).Success).IsTrue();
         _ = await Assert.That(await store.ObserveReadyGroupAsync(Group.GroupId, log, 2, cancellationToken)).IsNull();
         _ = await Assert.That((await log.AdvanceCommitAsync(2, cancellationToken)).Success).IsTrue();
-        var proof = await store.ObserveReadyGroupAsync(Group.GroupId, log, 2, cancellationToken);
-        _ = await Assert.That(proof).IsNotNull();
-        return proof!;
+        return await Assert.That(await store.ObserveReadyGroupAsync(Group.GroupId, log, 2, cancellationToken)).IsNotNull();
     }
 
     private static Task<CatalogGenesisFile> CreateGenesisAsync(string directory, CancellationToken cancellationToken) =>

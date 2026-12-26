@@ -127,9 +127,8 @@ public sealed class RangeTransferReplayTests
         var storage = new GroupSnapshotStore(directory, snapshot.GroupId, rangeCluster: Cluster);
         await storage.PublishAsync(snapshot, token);
         var reopened = new GroupSnapshotStore(directory, snapshot.GroupId, rangeCluster: Cluster);
-        var restored = await reopened.ReadPublishedAsync(token);
-        _ = await Assert.That(restored).IsNotNull();
-        var image = RangeGroupImage.Unpack(restored!.Value.RangeImage.Span);
+        var restored = await Assert.That(await reopened.ReadPublishedAsync(token)).IsNotNull();
+        var image = RangeGroupImage.Unpack(restored.RangeImage.Span);
         var (seal, activation, publish) = await ReplayToPublicationAsync(image);
         var complete = image with
         {
@@ -167,9 +166,8 @@ public sealed class RangeTransferReplayTests
         IFollowerLogSnapshotStore compact = reopened;
         var replacement = snapshot with { LastIncludedIndex = 9, CommitIndex = 9, LastIncludedTerm = 3, RangeImage = complete.Pack() };
         _ = await compact.PublishVerifiedAsync(replacement, token, 5);
-        var installed = await storage.ReadPublishedAsync(token);
-        _ = await Assert.That(installed).IsNotNull();
-        var afterCompaction = RangeGroupImage.Unpack(installed!.Value.RangeImage.Span).Restore();
+        var installed = await Assert.That(await storage.ReadPublishedAsync(token)).IsNotNull();
+        var afterCompaction = RangeGroupImage.Unpack(installed.RangeImage.Span).Restore();
         _ = await Assert.That(afterCompaction.Last).IsEqualTo(publish.Position);
         _ = await Assert.That(afterCompaction.Pins(9)).IsFalse();
         _ = await Assert.That(terminal.Latest(Intent.Attempt)?.Step).IsEqualTo(RangeTransferStep.Publish);

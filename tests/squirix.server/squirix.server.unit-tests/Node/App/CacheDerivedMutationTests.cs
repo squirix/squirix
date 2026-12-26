@@ -33,9 +33,8 @@ public sealed class CacheDerivedMutationTests : ServerUnitTestBase
         await clientCache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey("orders", "k"), new NodeCacheEntry<string> { Value = "new" }, cancellationToken);
         timeProvider.Advance(TimeSpan.FromMinutes(11));
 
-        var entry = await clientCache.GetEntryAsync(new CacheKey("orders", "k"), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.Value).IsEqualTo("new");
+        var entry = await Assert.That(await clientCache.GetEntryAsync(new CacheKey("orders", "k"), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.Value).IsEqualTo("new");
         _ = await Assert.That(entry.ExpiresUtc).IsNull();
         _ = await Assert.That(entry.Tags).IsNull();
     }
@@ -54,8 +53,7 @@ public sealed class CacheDerivedMutationTests : ServerUnitTestBase
         var updated = await clientCache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey("orders", "k"), "new", cancellationToken);
 
         _ = await Assert.That(updated).IsTrue();
-        var entry = await clientCache.GetEntryAsync(new CacheKey("orders", "k"), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
+        var entry = await Assert.That(await clientCache.GetEntryAsync(new CacheKey("orders", "k"), cancellationToken)).IsNotNull();
         _ = await Assert.That(entry.Value).IsEqualTo("new");
         _ = await Assert.That(entry.ExpiresUtc).IsEqualTo(expires);
     }
@@ -83,8 +81,7 @@ public sealed class CacheDerivedMutationTests : ServerUnitTestBase
         var updated = cache.Update(CacheKey.Default("k"), "new", cancellationToken);
 
         _ = await Assert.That(updated).IsTrue();
-        var entry = cache.GetEntry(CacheKey.Default("k"), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
+        var entry = await Assert.That(cache.GetEntry(CacheKey.Default("k"), cancellationToken)).IsNotNull();
         _ = await Assert.That(entry.Value).IsEqualTo("new");
         _ = await Assert.That(entry.ExpiresUtc).IsEqualTo(expires);
     }

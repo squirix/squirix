@@ -27,8 +27,8 @@ public sealed class JournalEntryPayloadTests : ServerUnitTestBase
         var prepared = JournalEntryPayload.PrepareEncode(entry);
         using var buffer = JournalEntryPayload.Encode(in prepared);
         _ = await Assert.That(JournalEntryPayload.TryDecode<object?>(buffer.Memory.Span, out var roundTrip, out _)).IsTrue();
-        _ = await Assert.That(roundTrip).IsNotNull();
-        var json = (await Assert.That(roundTrip.Value).IsTypeOf<JsonUtf8Value>())!;
+        var decodedEntry = await Assert.That(roundTrip).IsNotNull();
+        var json = (await Assert.That(decodedEntry.Value).IsTypeOf<JsonUtf8Value>())!;
         using var document = JsonDocument.Parse(json.Bytes);
         var element = document.RootElement;
         _ = await Assert.That(element.TryGetProperty("DerivedField", out var field) || element.TryGetProperty("derivedField", out field)).IsTrue();
@@ -77,11 +77,11 @@ public sealed class JournalEntryPayloadTests : ServerUnitTestBase
         _ = await Assert.That(prepared.EncodedLength).IsEqualTo(54);
         using var buffer = JournalEntryPayload.Encode(in prepared);
         _ = await Assert.That(JournalEntryPayload.TryDecode<string>(buffer.Memory.Span, out var roundTrip, out _)).IsTrue();
-        _ = await Assert.That(roundTrip).IsNotNull();
-        _ = await Assert.That(roundTrip.Value).IsEqualTo(entry.Value);
-        _ = await Assert.That(roundTrip.Version).IsEqualTo(entry.Version);
-        _ = await Assert.That(roundTrip.ExpiresUtc).IsEqualTo(entry.ExpiresUtc);
-        _ = await Assert.That(roundTrip.Tags?["region"]).IsEqualTo("west");
+        var decodedEntry = await Assert.That(roundTrip).IsNotNull();
+        _ = await Assert.That(decodedEntry.Value).IsEqualTo(entry.Value);
+        _ = await Assert.That(decodedEntry.Version).IsEqualTo(entry.Version);
+        _ = await Assert.That(decodedEntry.ExpiresUtc).IsEqualTo(entry.ExpiresUtc);
+        _ = await Assert.That(decodedEntry.Tags?["region"]).IsEqualTo("west");
     }
 
     /// <summary>Put payloads round-trip through the binary cache-entry codec.</summary>
@@ -95,8 +95,8 @@ public sealed class JournalEntryPayloadTests : ServerUnitTestBase
         _ = await Assert.That(prepared.EncodedLength).IsEqualTo(30);
         using var buffer = JournalEntryPayload.Encode(in prepared);
         _ = await Assert.That(JournalEntryPayload.TryDecode<string>(buffer.Memory.Span, out var roundTrip, out _)).IsTrue();
-        _ = await Assert.That(roundTrip).IsNotNull();
-        _ = await Assert.That(roundTrip.Value).IsEqualTo("journal-value");
-        _ = await Assert.That(roundTrip.Version).IsEqualTo(4);
+        var decodedEntry = await Assert.That(roundTrip).IsNotNull();
+        _ = await Assert.That(decodedEntry.Value).IsEqualTo("journal-value");
+        _ = await Assert.That(decodedEntry.Version).IsEqualTo(4);
     }
 }

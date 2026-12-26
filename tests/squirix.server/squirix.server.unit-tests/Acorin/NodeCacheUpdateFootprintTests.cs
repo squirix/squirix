@@ -50,8 +50,8 @@ public sealed class NodeCacheUpdateFootprintTests : ServerUnitTestBase
 
         var stored = cache.GetEntryRaw(Key, cancellationToken);
         _ = await Assert.That(updatedHere).IsTrue();
-        _ = await Assert.That(stored).IsNotNull();
-        _ = await Assert.That(BytesOf(cache)).IsEqualTo(Estimator.EstimateBytes(Key, new SlotEntry<SlotValue>(updated, stored!.Version, expiresUtc, tags: tags), false));
+        var storedEntry = await Assert.That(stored).IsNotNull();
+        _ = await Assert.That(BytesOf(cache)).IsEqualTo(Estimator.EstimateBytes(Key, new SlotEntry<SlotValue>(updated, storedEntry.Version, expiresUtc, tags: tags), false));
     }
 
     private static long BytesOf(NodeCache<SlotValue> stats) => stats.EstimatedBytes;

@@ -201,8 +201,7 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
     private static async Task<ReplicaLogRecord> DecodeRecordAsync(PreparedReplicaMutation mutation)
     {
         var decoded = ReplicaLogCodec.DecodeBorrowed(mutation.CanonicalPayload);
-        _ = await Assert.That(decoded).IsNotNull();
-        return decoded.Value;
+        return await Assert.That(decoded).IsNotNull();
     }
 
     /// <summary>In-memory logical cache for prepare/apply round-trips.</summary>

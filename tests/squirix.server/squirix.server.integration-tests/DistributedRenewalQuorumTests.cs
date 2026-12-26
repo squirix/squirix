@@ -304,11 +304,10 @@ public sealed class DistributedRenewalQuorumTests : NodeIntegrationTestBase
     {
         var entries = await log.GetCommittedEntriesAsync(before, 2, cancellationToken);
         _ = await Assert.That(entries.Count).IsEqualTo(2);
-        var renewal = ReplicaLogCodec.DecodeBorrowed(entries[0].Payload);
-        _ = await Assert.That(renewal).IsNotNull();
-        _ = await Assert.That(renewal.Value.OperationId).IsEqualTo(readId);
-        _ = await Assert.That(renewal.Value.MutationKind).IsEqualTo(ReplicaMutationKinds.DistributedGet);
-        _ = await Assert.That(renewal.Value.OutcomePayload.Length).IsEqualTo(5);
+        var renewal = await Assert.That(ReplicaLogCodec.DecodeBorrowed(entries[0].Payload)).IsNotNull();
+        _ = await Assert.That(renewal.OperationId).IsEqualTo(readId);
+        _ = await Assert.That(renewal.MutationKind).IsEqualTo(ReplicaMutationKinds.DistributedGet);
+        _ = await Assert.That(renewal.OutcomePayload.Length).IsEqualTo(5);
         _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(entries[1].Payload)?.OperationId).IsEqualTo(mutationId);
     }
 

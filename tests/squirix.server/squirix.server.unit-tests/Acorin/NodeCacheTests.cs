@@ -92,8 +92,7 @@ public sealed class NodeCacheTests : ServerUnitTestBase
         var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
         _ = cache.TryAdd(new SlotKey("ns", "added"), new SlotEntry<string>("v", tags: TestTags), cancellationToken);
 
-        var entry = cache.GetEntry(new SlotKey("ns", "added"), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
+        var entry = await Assert.That(cache.GetEntry(new SlotKey("ns", "added"), cancellationToken)).IsNotNull();
         await AssertTagsEqualAsync(TestTags, entry.Tags);
     }
 
@@ -105,8 +104,7 @@ public sealed class NodeCacheTests : ServerUnitTestBase
         var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
         await cache.InsertRecoveryAsync(new SlotKey("ns", "recovered"), new SlotEntry<string>("v", tags: TestTags), cancellationToken);
 
-        var entry = cache.GetEntry(new SlotKey("ns", "recovered"), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
+        var entry = await Assert.That(cache.GetEntry(new SlotKey("ns", "recovered"), cancellationToken)).IsNotNull();
         await AssertTagsEqualAsync(TestTags, entry.Tags);
     }
 
@@ -184,8 +182,7 @@ public sealed class NodeCacheTests : ServerUnitTestBase
 
         _ = await Assert.That(cache.RemoveExpiration(key, cancellationToken)).IsTrue();
 
-        var entry = cache.GetEntry(key, cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
+        var entry = await Assert.That(cache.GetEntry(key, cancellationToken)).IsNotNull();
         _ = await Assert.That(entry.ExpiresUtc).IsNull();
     }
 
@@ -219,8 +216,7 @@ public sealed class NodeCacheTests : ServerUnitTestBase
         var key = new SlotKey("ns", "tagged");
         cache.Set(key, new SlotEntry<string>("v", tags: TestTags), cancellationToken);
 
-        var entry = cache.GetEntry(key, cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
+        var entry = await Assert.That(cache.GetEntry(key, cancellationToken)).IsNotNull();
         await AssertTagsEqualAsync(TestTags, entry.Tags);
     }
 
@@ -235,8 +231,7 @@ public sealed class NodeCacheTests : ServerUnitTestBase
 
         _ = await Assert.That(cache.Touch(key, TimeSpan.FromMinutes(5), cancellationToken)).IsTrue();
 
-        var entry = cache.GetEntry(key, cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
+        var entry = await Assert.That(cache.GetEntry(key, cancellationToken)).IsNotNull();
         _ = await Assert.That(entry.ExpiresUtc).IsNotNull();
     }
 
@@ -303,8 +298,7 @@ public sealed class NodeCacheTests : ServerUnitTestBase
         cache.Set(key, new SlotEntry<string>("old", tags: TestTags), cancellationToken);
 
         _ = await Assert.That(cache.Update(key, "new", cancellationToken)).IsTrue();
-        var entry = cache.GetEntry(key, cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
+        var entry = await Assert.That(cache.GetEntry(key, cancellationToken)).IsNotNull();
         _ = await Assert.That(entry.Value).IsEqualTo("new");
         await AssertTagsEqualAsync(TestTags, entry.Tags);
     }
@@ -360,10 +354,10 @@ public sealed class NodeCacheTests : ServerUnitTestBase
 
     private static async Task AssertTagsEqualAsync(FrozenDictionary<string, string> expected, FrozenDictionary<string, string>? actual)
     {
-        _ = await Assert.That(actual).IsNotNull();
-        _ = await Assert.That(actual.Count).IsEqualTo(expected.Count);
+        var actualTags = await Assert.That<FrozenDictionary<string, string>>(actual).IsNotNull();
+        _ = await Assert.That(actualTags.Count).IsEqualTo(expected.Count);
         foreach (var pair in expected)
-            _ = await Assert.That(actual.TryGetValue(pair.Key, out var value) && string.Equals(value, pair.Value, StringComparison.Ordinal)).IsTrue().Because($"tag '{pair.Key}' missing or mismatched");
+            _ = await Assert.That(actualTags.TryGetValue(pair.Key, out var value) && string.Equals(value, pair.Value, StringComparison.Ordinal)).IsTrue().Because($"tag '{pair.Key}' missing or mismatched");
     }
 
     /// <summary>Races remove-expiration against remove on the same key.</summary>

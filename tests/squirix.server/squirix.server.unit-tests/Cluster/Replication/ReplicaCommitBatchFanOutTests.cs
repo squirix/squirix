@@ -130,9 +130,8 @@ public sealed class ReplicaCommitBatchFanOutTests : ServerUnitTestBase
             var error = await ExpireAsync(commit, clock, cancellationToken);
 
             _ = await Assert.That(error.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
-            var cause = error.InnerException as AggregateException;
-            _ = await Assert.That(cause).IsNotNull();
-            _ = await Assert.That(cause!.InnerExceptions.Count).IsEqualTo(2);
+            var cause = await Assert.That(error.InnerException as AggregateException).IsNotNull();
+            _ = await Assert.That(cause.InnerExceptions.Count).IsEqualTo(2);
             _ = await Assert.That(cause.InnerExceptions[0]).IsAssignableTo<OperationCanceledException>();
             _ = await Assert.That(cause.InnerExceptions[1]).IsAssignableTo<IOException>();
             _ = await Assert.That(pipeline.Applied.Count).IsEqualTo(0);

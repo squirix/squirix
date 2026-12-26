@@ -45,10 +45,9 @@ internal static class NativeOperationProbe
         _ = await Assert.That((await cache.GetValueAsync(key, token)).Value).IsEqualTo("two");
         if (dynamicCluster)
         {
-            var version = (await cache.GetEntryAsync(key, token)).VersionToken;
-            _ = await Assert.That(version).IsNotNull();
-            _ = await Assert.That(await cache.TryUpdateAsync(key, "three", version!, token)).IsTrue();
-            _ = await Assert.That(await cache.TryUpdateAsync(key, "stale", version!, token)).IsFalse();
+            var version = await Assert.That((await cache.GetEntryAsync(key, token)).VersionToken).IsNotNull();
+            _ = await Assert.That(await cache.TryUpdateAsync(key, "three", version, token)).IsTrue();
+            _ = await Assert.That(await cache.TryUpdateAsync(key, "stale", version, token)).IsFalse();
             _ = await Assert.That((await cache.GetValueAsync(key, token)).Value).IsEqualTo("three");
         }
 

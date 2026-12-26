@@ -36,9 +36,8 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
         var client = new PeerSocketProbe(interNodeUri, tlsOptions);
 
         // Certificate identity is node-b; claim sender_node_id node-b for matching identity.
-        var response = await client.GetReplicaStatusAsync(CreateStatusRequest("node-b"), cancellationToken: cancellationToken);
-
-        _ = await Assert.That(response).IsNotNull();
+        var response = await Assert.That(
+            await client.GetReplicaStatusAsync(CreateStatusRequest("node-b"), cancellationToken: cancellationToken)).IsNotNull();
         _ = await Assert.That(response.RefusalCode).IsEqualTo("not-ready");
     }
 
@@ -191,9 +190,9 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
         _ = await Assert.That(span.ParentSpanId).IsEqualTo(parentSpanId);
         _ = await Assert.That(span.TraceStateString).IsEqualTo(traceState);
 
-        _ = await Assert.That(response).IsNotNull();
-        _ = await Assert.That(response.Success).IsFalse();
-        _ = await Assert.That(response.RefusalCode).IsEqualTo("not-ready");
+        var verifiedResponse = await Assert.That(response).IsNotNull();
+        _ = await Assert.That(verifiedResponse.Success).IsFalse();
+        _ = await Assert.That(verifiedResponse.RefusalCode).IsEqualTo("not-ready");
     }
 
     /// <summary>Vote RPCs require the claimed sender_node_id to match the peer certificate NodeId.</summary>

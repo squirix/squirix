@@ -209,16 +209,14 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
 
     private static async Task AssertMemoryDeadlineAsync(ICacheOwner<string> physical, CancellationToken cancellationToken)
     {
-        var entry = physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.ExpiresUtc).IsEqualTo(Start.UtcDateTime.Add(Ttl));
+        var entry = await Assert.That(physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.ExpiresUtc).IsEqualTo(Start.UtcDateTime.Add(Ttl));
     }
 
     private static async Task AssertMemoryTaggedAsync(ICacheOwner<string> physical, CancellationToken cancellationToken)
     {
-        var memory = physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(memory).IsNotNull();
-        _ = await Assert.That(memory!.Version).IsEqualTo(3);
+        var memory = await Assert.That(physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(memory.Version).IsEqualTo(3);
         _ = await Assert.That(memory.Tags).IsNotNull();
         _ = await Assert.That(memory.Tags!["team"]).IsEqualTo("a");
     }

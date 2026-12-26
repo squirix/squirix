@@ -129,7 +129,7 @@ public sealed class GroupLogCompactThroughTests : ServerUnitTestBase
             {
                 var plan = await CaptureSecondCompactionAsync(log, cancellationToken);
                 prepared = await log.PrepareCompactionAsync(plan, cancellationToken);
-                _ = await Assert.That(prepared).IsNotNull();
+                var snapshotToCompact = await Assert.That(prepared).IsNotNull();
                 await AssertUnsealedWalAsync(dir, originalPath, plan, cancellationToken);
                 if (appendTail)
                     await AppendAcknowledgedTailAsync(log, cancellationToken);
@@ -139,7 +139,7 @@ public sealed class GroupLogCompactThroughTests : ServerUnitTestBase
                     // With no tail the first flush during finalization seals the WAL.
                     flushToFail = appendTail ? cut : 1;
                     _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(
-                        log.CompactPreparedAsync(plan, prepared!, cancellationToken),
+                        log.CompactPreparedAsync(plan, snapshotToCompact, cancellationToken),
                         TimeSpan.FromSeconds(30),
                         TimeProvider.System,
                         cancellationToken);
@@ -147,7 +147,7 @@ public sealed class GroupLogCompactThroughTests : ServerUnitTestBase
                 }
 
                 if (cut >= 3)
-                    _ = await Assert.That(await log.CompactPreparedAsync(plan, prepared!, cancellationToken)).IsEqualTo(GroupCompactionOutcome.Compacted);
+                    _ = await Assert.That(await log.CompactPreparedAsync(plan, snapshotToCompact, cancellationToken)).IsEqualTo(GroupCompactionOutcome.Compacted);
 
                 _ = await Assert.That(string.Equals(GroupLogFile.ActivePath(dir, GroupId), originalPath, StringComparison.Ordinal)).IsEqualTo(cut < 2);
             }
@@ -175,9 +175,9 @@ public sealed class GroupLogCompactThroughTests : ServerUnitTestBase
         await using var log = await SeedAsync(dir, null, cancellationToken);
         var plan = await CaptureSecondCompactionAsync(log, cancellationToken);
         using var prepared = await log.PrepareCompactionAsync(plan, cancellationToken);
-        _ = await Assert.That(prepared).IsNotNull();
+        var snapshotToCompact = await Assert.That(prepared).IsNotNull();
         _ = await Assert.That(await log.ObserveTermAsync(2UL, cancellationToken)).IsEqualTo(2UL);
-        _ = await Assert.That(await log.CompactPreparedAsync(plan, prepared!, cancellationToken)).IsEqualTo(GroupCompactionOutcome.NotReady);
+        _ = await Assert.That(await log.CompactPreparedAsync(plan, snapshotToCompact, cancellationToken)).IsEqualTo(GroupCompactionOutcome.NotReady);
         _ = await Assert.That((await RetentionAsync(log, cancellationToken)).SnapshotIndex).IsEqualTo(Committed);
     }
 

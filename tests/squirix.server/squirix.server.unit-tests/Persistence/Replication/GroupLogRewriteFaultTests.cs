@@ -48,9 +48,9 @@ public sealed class GroupLogRewriteFaultTests : ServerUnitTestBase
         _ = await Assert.That(reopened.Readiness).IsEqualTo(FollowerLogReadiness.Ready);
         _ = await Assert.That((status.LastLogIndex, status.CommitIndex, tail.Count)).IsEqualTo((5UL, 3UL, 2));
         _ = await Assert.That(GroupLogFile.ActivePath(dir, GroupId)).IsEqualTo(GroupStoragePaths.GetLogSlotPath(dir, GroupId, activeSlot));
-        var other = await GroupLogFile.ReadSlotBytesAsync(dir, GroupId, 1 - activeSlot, cancellationToken);
-        _ = await Assert.That(other).IsNotNull();
-        _ = await Assert.That(other!.Length).IsEqualTo(0);
+        var other = await Assert.That<byte[]>(
+            await GroupLogFile.ReadSlotBytesAsync(dir, GroupId, 1 - activeSlot, cancellationToken)).IsNotNull();
+        _ = await Assert.That(other.Length).IsEqualTo(0);
     }
 
     /// <summary>A compaction whose flush fails, before or after its header is sealed, leaves the running log failed, so no append is accepted until a restart.</summary>
@@ -130,8 +130,8 @@ public sealed class GroupLogRewriteFaultTests : ServerUnitTestBase
 
         var bytes = await GroupLogFile.ReadSlotBytesAsync(dir, GroupId, 0, cancellationToken);
         _ = await Assert.That(reopened.Readiness).IsEqualTo(FollowerLogReadiness.Ready);
-        _ = await Assert.That(bytes).IsNotNull();
-        _ = await Assert.That(GroupLogSlots.Select(bytes!, bytes!.Length, [], -1L, "dir")).IsEqualTo((0, 1UL));
+        var slotBytes = await Assert.That<byte[]>(bytes).IsNotNull();
+        _ = await Assert.That(GroupLogSlots.Select(slotBytes, slotBytes.Length, [], -1L, "dir")).IsEqualTo((0, 1UL));
     }
 
     /// <summary>A damaged header of the only file with committed frames behind it is refused, not reset.</summary>
@@ -244,9 +244,9 @@ public sealed class GroupLogRewriteFaultTests : ServerUnitTestBase
     private static async Task AssertActiveAsync(TempDirectory dir, int slot, CancellationToken cancellationToken)
     {
         _ = await Assert.That(GroupLogFile.ActivePath(dir, GroupId)).IsEqualTo(GroupStoragePaths.GetLogSlotPath(dir, GroupId, slot));
-        var superseded = await GroupLogFile.ReadSlotBytesAsync(dir, GroupId, 1 - slot, cancellationToken);
-        _ = await Assert.That(superseded).IsNotNull();
-        _ = await Assert.That(superseded!.Length).IsEqualTo(0);
+        var superseded = await Assert.That<byte[]>(
+            await GroupLogFile.ReadSlotBytesAsync(dir, GroupId, 1 - slot, cancellationToken)).IsNotNull();
+        _ = await Assert.That(superseded.Length).IsEqualTo(0);
     }
 
     private static async Task CutAsync(string path, int length, CancellationToken cancellationToken)

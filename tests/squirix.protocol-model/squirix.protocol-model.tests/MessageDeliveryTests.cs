@@ -169,8 +169,7 @@ public sealed class MessageDeliveryTests
             promoted = successors[i];
         }
 
-        _ = await Assert.That(promoted).IsNotNull();
-        var next = promoted!;
+        var next = await Assert.That(promoted).IsNotNull();
         var sends = maxLog > 0 && replicas + 1 <= maxInFlight ? replicas - 1 : 0;
         _ = await Assert.That(next.Messages.Count).IsEqualTo(2 + sends);
         _ = await Assert.That(next.Messages[0]).IsEqualTo(state.Messages[0]);

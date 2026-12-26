@@ -192,10 +192,9 @@ public sealed class ReplicaInconsistentRecordTests : ServerUnitTestBase
     {
         var factory = new ReplicaMutationFactory(new StubCache(), "n1", 1UL, TimeProvider.System, NullLogger.Instance);
         var prepared = await factory.PrepareTryAddAsync(NewOperationId(), "cache", "k1", Entry("k1"), 1UL, cancellationToken);
-        var record = ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload);
-        _ = await Assert.That(record).IsNotNull();
+        var record = await Assert.That(ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload)).IsNotNull();
 
         // The record writes an entry but its outcome says the add was rejected.
-        return record!.Value with { OutcomePayload = ReplicaOutcomeTestBytes.Encode(false, ReadOnlyMemory<byte>.Empty) };
+        return record with { OutcomePayload = ReplicaOutcomeTestBytes.Encode(false, ReadOnlyMemory<byte>.Empty) };
     }
 }

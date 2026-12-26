@@ -28,13 +28,13 @@ public sealed class DevelopmentCertificateTests
         var firstCertificate = ResolveNodeCertificate(first);
         var secondCertificate = ResolveNodeCertificate(second);
 
-        _ = await Assert.That(firstCertificate).IsNotNull();
-        _ = await Assert.That(secondCertificate).IsNotNull();
-        _ = await Assert.That(firstCertificate).IsNotSameReferenceAs(secondCertificate);
-        _ = await Assert.That(firstCertificate.Extensions).IsNotSameReferenceAs(secondCertificate.Extensions);
-        _ = await Assert.That(firstCertificate.Thumbprint).IsEqualTo(secondCertificate.Thumbprint);
-        _ = await Assert.That(firstCertificate.HasPrivateKey).IsTrue();
-        _ = await Assert.That(secondCertificate.HasPrivateKey).IsTrue();
+        var firstCert = await Assert.That(firstCertificate).IsNotNull();
+        var secondCert = await Assert.That(secondCertificate).IsNotNull();
+        _ = await Assert.That(firstCert).IsNotSameReferenceAs(secondCert);
+        _ = await Assert.That(firstCert.Extensions).IsNotSameReferenceAs(secondCert.Extensions);
+        _ = await Assert.That(firstCert.Thumbprint).IsEqualTo(secondCert.Thumbprint);
+        _ = await Assert.That(firstCert.HasPrivateKey).IsTrue();
+        _ = await Assert.That(secondCert.HasPrivateKey).IsTrue();
     }
 
     /// <summary>Ensures nodes on macOS take no certificate from the login keychain during test setup.</summary>

@@ -108,11 +108,9 @@ public sealed class LeaderTermRecordTests : ServerUnitTestBase
             2UL);
 
         await store.PublishAsync(new GroupSnapshot(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 2UL, 1UL, 1UL, [record], DateTime.UnixEpoch), cancellationToken);
-        var published = await store.ReadPublishedAsync(cancellationToken);
-
-        _ = await Assert.That(published).IsNotNull();
-        _ = await Assert.That(published!.Value.CommittedOutcomes.Count).IsEqualTo(1);
-        _ = await Assert.That(published.Value.CommittedOutcomes[0].Kind).IsEqualTo(GroupRecordKind.LeaderTerm);
+        var published = await Assert.That(await store.ReadPublishedAsync(cancellationToken)).IsNotNull();
+        _ = await Assert.That(published.CommittedOutcomes.Count).IsEqualTo(1);
+        _ = await Assert.That(published.CommittedOutcomes[0].Kind).IsEqualTo(GroupRecordKind.LeaderTerm);
     }
 
     /// <summary>A pinned no-op bypasses the capacity while in flight and leaves no outcome once it resolves.</summary>

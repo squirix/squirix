@@ -47,9 +47,8 @@ public sealed partial class RangeHandoffElectionTests
         var wrongTerm = new RangePrecopy(id, anchor with { Term = group.Term });
         _ = await Assert.That(wrongTerm.TryAdd(unchanged, entry)).IsTrue();
         _ = await Assert.That(await wrongTerm.VerifyAsync(log, fence, group.Index, token)).IsNull();
-        var verified = await copy.VerifyAsync(log, fence, group.Index, token);
-        _ = await Assert.That(verified).IsNotNull();
-        _ = await Assert.That(verified!.Find(unchanged, entry)!.AsSpan().SequenceEqual(RangeTransferPayload.EncodeItem(unchanged, entry))).IsTrue();
+        var verified = await Assert.That(await copy.VerifyAsync(log, fence, group.Index, token)).IsNotNull();
+        _ = await Assert.That(verified.Find(unchanged, entry)!.AsSpan().SequenceEqual(RangeTransferPayload.EncodeItem(unchanged, entry))).IsTrue();
     }
 
     /// <summary>Every affected member loses its speculative frame, including non-anchor keys in an atomic removal.</summary>
@@ -181,12 +180,11 @@ public sealed partial class RangeHandoffElectionTests
             await group.ReplaceAfterReopenAsync(root, token);
             await group.CommitEffectsAsync(names, evict, token);
             var fence = await group.FreezePrecopyAsync(id, token);
-            var verified = await copy.VerifyAsync(group.LeaderLog, fence, group.Index, token);
-            _ = await Assert.That(verified).IsNotNull();
+            var verified = await Assert.That(await copy.VerifyAsync(group.LeaderLog, fence, group.Index, token)).IsNotNull();
             foreach (var key in names)
             {
                 var prior = cache.Values[new CacheKey("cache", key)];
-                var reusable = verified!.Find(new CacheKey("cache", key), prior);
+                var reusable = verified.Find(new CacheKey("cache", key), prior);
                 _ = await Assert.That(reusable != null).IsEqualTo(string.Equals(key, names[4], StringComparison.Ordinal));
             }
 

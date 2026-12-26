@@ -169,21 +169,20 @@ public sealed class KeyedCacheTests
     public async Task IndependentSetsPublish(bool withTtl, bool overwrite, WritePolicy policy, CancellationToken cancellationToken)
     {
         using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
-        var store = payloads.BackingStore;
-        _ = await Assert.That(store).IsNotNull();
+        var store = await Assert.That(payloads.BackingStore).IsNotNull();
         var evict = policy == WritePolicy.Capacity;
         var cache = new NodeCache<SlotValue>(TimeProvider.System, null, EvictionFor(policy), payloads: payloads);
         var first = new SlotKey("parallel", "first");
-        var firstGroup = Group(store!, first);
-        var second = evict ? FindOtherEvictionGroup(cache, store!, first) : FindOtherGroup(store!, firstGroup);
-        var (firstVictim, secondVictim) = SelectVictims(store!, first, second, firstGroup, evict);
+        var firstGroup = Group(store, first);
+        var second = evict ? FindOtherEvictionGroup(cache, store, first) : FindOtherGroup(store, firstGroup);
+        var (firstVictim, secondVictim) = SelectVictims(store, first, second, firstGroup, evict);
         if (evict || overwrite)
             SeedWrites(cache, evict ? firstVictim : first, evict ? secondVictim : second, cancellationToken);
 
         DateTime? deadline = withTtl ? TimeProvider.System.GetUtcNow().UtcDateTime.AddMinutes(5) : null;
         using var barrier = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        store!.ResidentWriteLocked = group =>
+        store.ResidentWriteLocked = group =>
         {
             if (group != firstGroup)
                 return;

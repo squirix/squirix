@@ -54,9 +54,8 @@ public sealed class DistributedCacheProcessTests
         var write = cache.SetAsync("empty", [1], options, new CancellationToken(true));
         await write.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         _ = await Assert.That(write.IsCanceled).IsTrue();
-        var stored = await cache.GetAsync("empty", cancellationToken);
-        _ = await Assert.That(stored).IsNotNull();
-        _ = await Assert.That(stored!.Length).IsEqualTo(0);
+        var stored = await Assert.That<byte[]>(await cache.GetAsync("empty", cancellationToken)).IsNotNull();
+        _ = await Assert.That(stored.Length).IsEqualTo(0);
         await cache.RemoveAsync("empty", cancellationToken);
         _ = await Assert.That(await cache.GetAsync("empty", cancellationToken)).IsNull();
     }

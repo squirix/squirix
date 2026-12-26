@@ -133,9 +133,9 @@ public sealed partial class RangeParticipantReplayTests
 
     private static async Task CheckChargeAsync(RangeGroupImage image, CacheKey key)
     {
-        var grant = Array.Find(image.Grants, item => string.Equals(item.Cache, key.Namespace, StringComparison.Ordinal));
-        _ = await Assert.That(grant).IsNotNull();
-        _ = await Assert.That(grant!.Effective).IsEqualTo(1);
+        var grant = await Assert.That(
+            Array.Find(image.Grants, item => string.Equals(item.Cache, key.Namespace, StringComparison.Ordinal))).IsNotNull();
+        _ = await Assert.That(grant.Effective).IsEqualTo(1);
         _ = await Assert.That(grant.Charged).IsEqualTo(1);
         _ = await Assert.That(grant.Keys.Count).IsEqualTo(1);
         _ = await Assert.That(grant.Keys.Contains(key.Key)).IsTrue();

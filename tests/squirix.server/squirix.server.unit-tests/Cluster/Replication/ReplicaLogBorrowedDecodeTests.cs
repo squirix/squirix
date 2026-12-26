@@ -20,9 +20,7 @@ public sealed class ReplicaLogBorrowedDecodeTests : ServerUnitTestBase
         var encoded = ReplicaLogCodec.Encode(Record());
         byte[] padded = [0xFF, .. encoded, 0xFF];
         var source = padded.AsMemory(1, encoded.Length);
-        var result = ReplicaLogCodec.DecodeBorrowed(source);
-        _ = await Assert.That(result).IsNotNull();
-        var decoded = result.GetValueOrDefault();
+        var decoded = await Assert.That(ReplicaLogCodec.DecodeBorrowed(source)).IsNotNull();
         var offset = 2 + (2 * sizeof(ulong));
         ReadOnlyMemory<byte>[] binary = [decoded.OperationFingerprint, decoded.KeyPayload, decoded.MutationPayload, decoded.OutcomePayload];
         var next = 0;
@@ -45,9 +43,7 @@ public sealed class ReplicaLogBorrowedDecodeTests : ServerUnitTestBase
     {
         var record = Record() with { OperationFingerprint = default, KeyPayload = default, MutationPayload = default, OutcomePayload = default };
         var encoded = ReplicaLogCodec.Encode(in record);
-        var result = ReplicaLogCodec.DecodeBorrowed(encoded);
-        _ = await Assert.That(result).IsNotNull();
-        var decoded = result.GetValueOrDefault();
+        var decoded = await Assert.That(ReplicaLogCodec.DecodeBorrowed(encoded)).IsNotNull();
 
         await SequenceAssert.EqualAsync(encoded, ReplicaLogCodec.Encode(in decoded));
     }

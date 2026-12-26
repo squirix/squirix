@@ -45,10 +45,10 @@ public sealed class ModelCommitHistoryTests
                 wiped = successors[i];
         }
 
-        _ = await Assert.That(wiped).IsNotNull();
-        _ = await Assert.That(wiped!.CommittedEntries.Count).IsEqualTo(1);
-        _ = await Assert.That(wiped.CommittedEntries[0]).IsEqualTo(before.CommittedEntries[0]);
-        foreach (var node in wiped.Nodes)
+        var wipedState = await Assert.That(wiped).IsNotNull();
+        _ = await Assert.That(wipedState.CommittedEntries.Count).IsEqualTo(1);
+        _ = await Assert.That(wipedState.CommittedEntries[0]).IsEqualTo(before.CommittedEntries[0]);
+        foreach (var node in wipedState.Nodes)
             _ = await Assert.That(node.CommitIndex).IsEqualTo(0);
     }
 

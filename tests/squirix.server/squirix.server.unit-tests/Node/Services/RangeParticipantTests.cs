@@ -298,9 +298,8 @@ public sealed partial class RangeParticipantTests
             };
             _ = await Assert.That(candidate.TryAdd(key, entry)).IsTrue();
             _ = await Assert.That(await candidate.VerifyAsync(log, Freeze, 1, token)).IsNull();
-            var verified = await candidate.VerifyAsync(log, Freeze, 2, token);
-            _ = await Assert.That(verified).IsNotNull();
-            _ = await Assert.That(verified!.Find(key, entry)).IsNotNull();
+            var verified = await Assert.That(await candidate.VerifyAsync(log, Freeze, 2, token)).IsNotNull();
+            _ = await Assert.That(verified.Find(key, entry)).IsNotNull();
             _ = await Assert.That(verified.Find(key, entry.WithReplicaOrigin(new ReplicaEntryOrigin(Identity.Parent.Owner, 2)))).IsNull();
         }
 

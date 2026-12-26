@@ -32,18 +32,16 @@ public sealed class ReplicaVotingChangeTests
             VotingConfiguration = previous,
         };
 
-        var next = ReplicaVotingChange.Next(learner, in status, "a");
-        _ = await Assert.That(next).IsNotNull();
-        _ = await Assert.That(next!.Voting.SlotCount).IsEqualTo(6);
+        var next = await Assert.That(ReplicaVotingChange.Next(learner, in status, "a")).IsNotNull();
+        _ = await Assert.That(next.Voting.SlotCount).IsEqualTo(6);
         _ = await Assert.That(next.Voting.OldVoters).IsEqualTo(oldVoters);
         _ = await Assert.That(next.Voting.NewVoters).IsEqualTo(newVoters);
         _ = await Assert.That(next.Members[2]).IsEqualTo(candidate);
         _ = await Assert.That(next.Follows(previous, status.CommitIndex)).IsTrue();
 
         var committed = status with { LastLogIndex = next.Index, CommitIndex = next.Index, VotingConfiguration = next };
-        var final = ReplicaVotingChange.Next(learner, in committed, "a");
-        _ = await Assert.That(final).IsNotNull();
-        _ = await Assert.That(final!.Follows(next, committed.CommitIndex)).IsTrue();
+        var final = await Assert.That(ReplicaVotingChange.Next(learner, in committed, "a")).IsNotNull();
+        _ = await Assert.That(final.Follows(next, committed.CommitIndex)).IsTrue();
         _ = await Assert.That(final.IsJoint).IsFalse();
         _ = await Assert.That(final.CanVote(candidate)).IsTrue();
         _ = await Assert.That(final.CanVote("e")).IsFalse();

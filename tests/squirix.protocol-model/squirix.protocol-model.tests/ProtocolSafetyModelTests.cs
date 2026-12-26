@@ -126,9 +126,7 @@ public sealed class ProtocolSafetyModelTests
             new NodeState(2, NodeRole.Follower, NewerTerm, 1, [], in NodeRuntime.Initial, false),
         ]);
 
-        var violation = SafetyChecker.Check(state);
-
-        _ = await Assert.That(violation).IsNotNull();
+        var violation = await Assert.That(SafetyChecker.Check(state)).IsNotNull();
         _ = await Assert.That(violation.Invariant).IsEqualTo("LeaderCompleteness");
     }
 
@@ -145,9 +143,7 @@ public sealed class ProtocolSafetyModelTests
             new NodeState(2, NodeRole.Leader, NewerTerm, 2, other, NodeRuntime.Create(0, 0, 0b011, 0, 0, false), false),
         ]);
 
-        var violation = SafetyChecker.Check(state);
-
-        _ = await Assert.That(violation).IsNotNull();
+        var violation = await Assert.That(SafetyChecker.Check(state)).IsNotNull();
         _ = await Assert.That(violation.Invariant).IsEqualTo("LeaderCompleteness");
         _ = await Assert.That(violation.Detail).IsEqualTo("Leader 2 missing committed entry 1@1");
     }

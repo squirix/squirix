@@ -50,8 +50,7 @@ public sealed class RangeSuccessorPayloadTests
         var deadline = harness.Clock.GetUtcNow().UtcDateTime.AddHours(1);
         await PutAsync(removed, new ReplicaEntryOrigin(source, 1), deadline);
         await PutAsync(kept, new ReplicaEntryOrigin(source, 2), deadline.AddHours(1));
-        var speculative = await payload.PrepareAsync(id, new HandoffLogPosition(3, 1), token);
-        _ = await Assert.That(speculative).IsNotNull();
+        var speculative = await Assert.That(await payload.PrepareAsync(id, new HandoffLogPosition(3, 1), token)).IsNotNull();
 
         // The source no longer enumerates the expired key. The physical cache still holds the old target copy.
         _ = await Assert.That(inventory.Remove(new SlotKey(removed.Namespace, removed.Key), token)).IsTrue();

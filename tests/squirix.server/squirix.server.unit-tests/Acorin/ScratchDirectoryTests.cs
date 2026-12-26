@@ -122,8 +122,8 @@ public sealed class ScratchDirectoryTests
         using var root = new TempDirectory("scratch");
         string? unlinked = null;
         using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root, AllocateLease);
-        _ = await Assert.That(unlinked).IsNotNull();
-        _ = await Assert.That(Directory.Exists(unlinked![..^".lease".Length])).IsFalse();
+        var leasePath = await Assert.That(unlinked).IsNotNull();
+        _ = await Assert.That(Directory.Exists(leasePath[..^".lease".Length])).IsFalse();
         _ = await Assert.That(Directory.Exists(next.Path)).IsTrue();
         _ = await Assert.That(File.Exists(next.Path + ".lease")).IsTrue();
         return;

@@ -59,13 +59,13 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
 
         var expected = direct.RawReader.GetEntryRaw(new CacheKey(CacheName, Key), cancellationToken);
         var actual = recovered.RawReader.GetEntryRaw(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(expected).IsNotNull();
-        _ = await Assert.That(actual).IsNotNull();
-        _ = await Assert.That(StoredValueProbe.Text(actual!.Value)).IsEqualTo(StoredValueProbe.Text(expected!.Value));
-        _ = await Assert.That(actual.ExpiresUtc).IsEqualTo(expected.ExpiresUtc);
-        _ = await Assert.That(actual.Version).IsEqualTo(expected.Version);
-        _ = await Assert.That(actual.Tags?["t"]).IsEqualTo(expected.Tags?["t"]);
-        _ = await Assert.That(expected.ExpiresUtc!.Value.Ticks % TimeSpan.TicksPerMillisecond).IsEqualTo(0L);
+        var expectedEntry = await Assert.That(expected).IsNotNull();
+        var actualEntry = await Assert.That(actual).IsNotNull();
+        _ = await Assert.That(StoredValueProbe.Text(actualEntry.Value)).IsEqualTo(StoredValueProbe.Text(expectedEntry.Value));
+        _ = await Assert.That(actualEntry.ExpiresUtc).IsEqualTo(expectedEntry.ExpiresUtc);
+        _ = await Assert.That(actualEntry.Version).IsEqualTo(expectedEntry.Version);
+        _ = await Assert.That(actualEntry.Tags?["t"]).IsEqualTo(expectedEntry.Tags?["t"]);
+        _ = await Assert.That(expectedEntry.ExpiresUtc!.Value.Ticks % TimeSpan.TicksPerMillisecond).IsEqualTo(0L);
     }
 
     /// <inheritdoc />

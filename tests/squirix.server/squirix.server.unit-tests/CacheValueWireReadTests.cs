@@ -121,10 +121,8 @@ public sealed class CacheValueWireReadTests : ServerUnitTestBase
     [Test]
     public async Task TypedReadsObjectFromJson()
     {
-        var payload = ServerWireMapping.MapCacheValue<SamplePayload>(JsonValueKit.Wire(ObjectText));
-
-        _ = await Assert.That(payload).IsNotNull();
-        _ = await Assert.That(payload!.Id).IsEqualTo(5);
+        var payload = await Assert.That(ServerWireMapping.MapCacheValue<SamplePayload>(JsonValueKit.Wire(ObjectText))).IsNotNull();
+        _ = await Assert.That(payload.Id).IsEqualTo(5);
         _ = await Assert.That(payload.Name).IsEqualTo("multi");
         await SequenceAssert.EqualAsync(["t"], payload.Tags, StringComparer.Ordinal);
     }

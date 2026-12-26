@@ -68,9 +68,9 @@ public sealed class SnapshotCaptureBridgeTests : ServerUnitTestBase
 
     private static async Task AssertTagsEqualAsync(FrozenDictionary<string, string> expected, FrozenDictionary<string, string>? actual)
     {
-        _ = await Assert.That(actual).IsNotNull();
-        _ = await Assert.That(actual.Count).IsEqualTo(expected.Count);
+        var actualTags = await Assert.That<FrozenDictionary<string, string>>(actual).IsNotNull();
+        _ = await Assert.That(actualTags.Count).IsEqualTo(expected.Count);
         foreach (var pair in expected)
-            _ = await Assert.That(actual.TryGetValue(pair.Key, out var value) && string.Equals(value, pair.Value, StringComparison.Ordinal)).IsTrue().Because($"tag '{pair.Key}' missing or mismatched");
+            _ = await Assert.That(actualTags.TryGetValue(pair.Key, out var value) && string.Equals(value, pair.Value, StringComparison.Ordinal)).IsTrue().Because($"tag '{pair.Key}' missing or mismatched");
     }
 }

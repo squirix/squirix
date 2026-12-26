@@ -97,9 +97,8 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
 
     internal async Task<LargeReplicaImage> ForRestartAsync(string directory, string group, CancellationToken token, Guid? cluster = null)
     {
-        var snapshot = await new GroupSnapshotStore(directory, group, rangeCluster: cluster).ReadPublishedAsync(token);
-        _ = await Assert.That(snapshot).IsNotNull();
-        var published = snapshot.GetValueOrDefault();
+        var published = await Assert.That(
+            await new GroupSnapshotStore(directory, group, rangeCluster: cluster).ReadPublishedAsync(token)).IsNotNull();
         if (Range != null)
         {
             var baseline = RangeGroupImage.ReadBaseline(published.RangeImage);

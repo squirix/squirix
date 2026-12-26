@@ -380,8 +380,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         _ = await client.SetDistributedAsync(request, cancellationToken: cancellationToken);
         var cacheKey = new CacheKey(CacheName, key);
         var leader = cluster["node-a"].GetRequiredService<ICacheReadOperations<StoredValue>>();
-        var deadline = leader.GetValueWithDeadline(cacheKey, cancellationToken).ExpiresUtc;
-        _ = await Assert.That(deadline).IsNotNull();
+        var deadline = await Assert.That(leader.GetValueWithDeadline(cacheKey, cancellationToken).ExpiresUtc).IsNotNull();
         foreach (var id in WipedCluster.Nodes)
         {
             var local = cluster[id].GetRequiredService<ICacheReadOperations<StoredValue>>();
@@ -389,11 +388,11 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
                 static (state, token) => ValueTask.FromResult(state.Cache.GetValueWithDeadline(state.Key, token).Found),
                 WipedCluster.Bound,
                 cancellationToken);
-            await AssertDistributedEntryAsync(local, cacheKey, request, deadline.Value, cancellationToken);
+            await AssertDistributedEntryAsync(local, cacheKey, request, deadline, cancellationToken);
         }
 
         _ = await client.SetDistributedAsync(request, cancellationToken: cancellationToken);
-        await AssertDistributedEntryAsync(leader, cacheKey, request, deadline.Value, cancellationToken);
+        await AssertDistributedEntryAsync(leader, cacheKey, request, deadline, cancellationToken);
         var changed = SetDistributedAsyncRequest.Parser.ParseFrom(request.ToByteArray());
         changed.ExpiresAtUnixMs++;
         var conflict = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
@@ -537,8 +536,8 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         var before = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
         var read = await AccessRpcAsync(client, Guid.NewGuid().ToString("N"), key, false, cancellationToken);
         var refresh = await AccessRpcAsync(client, Guid.NewGuid().ToString("N"), key, true, cancellationToken);
-        _ = await Assert.That(read).IsNotNull();
-        _ = await Assert.That(read.GetValueOrDefault().Length).IsEqualTo(0);
+        var readPayload = await Assert.That(read).IsNotNull();
+        _ = await Assert.That(readPayload.Length).IsEqualTo(0);
         _ = await Assert.That(refresh).IsNull();
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(before);
     }

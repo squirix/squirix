@@ -137,7 +137,7 @@ public sealed class RegisterLinearizabilityTests
             failure = exception;
         }
 
-        _ = await Assert.That(failure).IsNotNull();
-        _ = await Assert.That(failure!.CancellationToken).IsEqualTo(cancellation.Token);
+        var caughtException = await Assert.That(failure).IsNotNull();
+        _ = await Assert.That(caughtException.CancellationToken).IsEqualTo(cancellation.Token);
     }
 }

@@ -167,10 +167,9 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
             index => cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, key), index == 0 ? small : large, cancellationToken).AsTask(),
             cancellationToken);
 
-        var stored = physical.GetEntry(new CacheKey(CacheName, key), cancellationToken);
-        _ = await Assert.That(stored).IsNotNull();
+        var stored = await Assert.That(physical.GetEntry(new CacheKey(CacheName, key), cancellationToken)).IsNotNull();
         _ = await Assert.That(accounting.ReadEntryCount()).IsEqualTo(1);
-        _ = await Assert.That(accounting.ReadEstimatedBytes()).IsEqualTo(EstimateEntryBytes(estimator, CacheName, key, stored!));
+        _ = await Assert.That(accounting.ReadEstimatedBytes()).IsEqualTo(EstimateEntryBytes(estimator, CacheName, key, stored));
     }
 
     /// <summary>Ensures SetAsync replace accounts for value-size growth on a local-owner entry.</summary>

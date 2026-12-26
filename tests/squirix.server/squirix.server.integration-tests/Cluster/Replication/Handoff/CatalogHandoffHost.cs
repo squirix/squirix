@@ -206,7 +206,7 @@ internal static partial class CatalogHandoffHost
             _ = await Assert.That((await log!.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(boundary);
             RangeTransferRecord? chunk = null;
             var seal = await CompetingDecision.SealAsync(metadata, pair, id, token, record => chunk = record);
-            _ = await Assert.That(chunk).IsNotNull();
+            var sealedChunk = await Assert.That(chunk).IsNotNull();
             if (decided)
                 await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Decided, token);
 
@@ -216,7 +216,7 @@ internal static partial class CatalogHandoffHost
             var proof = RangeHandoffProof.Find(paused, id)!;
             _ = await Assert.That(proof.Decision != 0).IsEqualTo(decided);
             _ = await Assert.That(proof.Aborted).IsFalse();
-            return new Paused(id, proof, seal, chunk!, paused.Revision, metadata.Term);
+            return new Paused(id, proof, seal, sealedChunk, paused.Revision, metadata.Term);
         }
 
         private static async Task ReportVotersAsync((ServerApplication App, Uri Address)[] hosts, string group, CancellationToken token)

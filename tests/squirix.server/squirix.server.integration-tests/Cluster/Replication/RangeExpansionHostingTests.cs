@@ -72,9 +72,8 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
         var (coordinator, _, _) = await LeaderAsync(hosts, manifest, CatalogLogCommand.GroupId, token);
         var worker = PlacementWorker(coordinator);
         var operation = Guid.NewGuid();
-        var declared = await worker.DeclareGroupAsync(manifest.ClusterId, operation, "n2", ["n1", "n2", "n3"], token);
-        _ = await Assert.That(declared).IsNotNull();
-        var target = declared!.Value;
+        var target = await Assert.That(
+            await worker.DeclareGroupAsync(manifest.ClusterId, operation, "n2", ["n1", "n2", "n3"], token)).IsNotNull();
         _ = await Assert.That(target).IsNotEqualTo(parent.Owner);
         await catalogs.WaitUntilAsync(states => Array.TrueForAll(states, c => c.Current?.Groups?.FindPlacement(target)?.Proof != null), token);
         _ = await LeaderAsync(hosts, manifest, target.ToString("N"), token);

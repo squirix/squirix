@@ -141,12 +141,11 @@ public sealed class ReplicaLogCodecTests : ServerUnitTestBase
 
             _ = await Assert.That(Convert.ToHexString(SHA256.HashData(encoded))).IsEqualTo(GoldenHashes[i]);
 
-            var decoded = ReplicaLogCodec.DecodeBorrowed(encoded);
-            _ = await Assert.That(decoded).IsNotNull();
-            _ = await Assert.That(ReplicaLogCodec.Encode(decoded!.Value).AsSpan().SequenceEqual(encoded)).IsTrue();
-            _ = await Assert.That(decoded.Value.OperationId).IsEqualTo(records[i].OperationId);
-            _ = await Assert.That(decoded.Value.CacheName).IsEqualTo(records[i].CacheName);
-            _ = await Assert.That(decoded.Value.MutationPayload.Span.SequenceEqual(records[i].MutationPayload.Span)).IsTrue();
+            var decoded = await Assert.That(ReplicaLogCodec.DecodeBorrowed(encoded)).IsNotNull();
+            _ = await Assert.That(ReplicaLogCodec.Encode(in decoded).AsSpan().SequenceEqual(encoded)).IsTrue();
+            _ = await Assert.That(decoded.OperationId).IsEqualTo(records[i].OperationId);
+            _ = await Assert.That(decoded.CacheName).IsEqualTo(records[i].CacheName);
+            _ = await Assert.That(decoded.MutationPayload.Span.SequenceEqual(records[i].MutationPayload.Span)).IsTrue();
         }
 
         var record = records[0];

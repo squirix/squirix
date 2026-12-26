@@ -222,9 +222,8 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
             var index = 0;
             while (index < topology.Nodes.Count && !string.Equals(topology.Nodes[index].NodeId, voter.NodeId, StringComparison.Ordinal))
                 index++;
-            var node = index < topology.Nodes.Count ? topology.Nodes[index] : null;
-            _ = await Assert.That(node).IsNotNull();
-            _ = await Assert.That(node!.NativeAddress).IsEqualTo(voter.NativeAddress.AbsoluteUri);
+            var node = await Assert.That(index < topology.Nodes.Count ? topology.Nodes[index] : null).IsNotNull();
+            _ = await Assert.That(node.NativeAddress).IsEqualTo(voter.NativeAddress.AbsoluteUri);
             _ = await Assert.That(node.RespAddress).IsEqualTo(voter.RespAddress.AbsoluteUri);
         }
 
@@ -233,9 +232,8 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
             var index = 0;
             while (index < topology.Groups.Count && !string.Equals(topology.Groups[index].GroupId, range.Group, StringComparison.Ordinal))
                 index++;
-            var group = index < topology.Groups.Count ? topology.Groups[index] : null;
-            _ = await Assert.That(group).IsNotNull();
-            _ = await Assert.That(group!.LeaderTerm).IsGreaterThanOrEqualTo(2UL);
+            var group = await Assert.That(index < topology.Groups.Count ? topology.Groups[index] : null).IsNotNull();
+            _ = await Assert.That(group.LeaderTerm).IsGreaterThanOrEqualTo(2UL);
             _ = await Assert.That(
                 string.Equals(group.LeaderNodeId, manifest.Voters[0].NodeId, StringComparison.Ordinal) || string.Equals(
                     group.LeaderNodeId,

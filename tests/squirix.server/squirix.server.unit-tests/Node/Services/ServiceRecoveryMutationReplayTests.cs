@@ -52,9 +52,8 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
 
         await RunRecoveryAsync(scenario, cancellationToken);
 
-        var entry = scenario.Cache.GetEntry(CacheKey.Default("a"), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.Value).IsEqualTo("new");
+        var entry = await Assert.That(scenario.Cache.GetEntry(CacheKey.Default("a"), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.Value).IsEqualTo("new");
         _ = await Assert.That(entry.ExpiresUtc!.Value.Ticks / TimeSpan.TicksPerMillisecond).IsEqualTo(deadline.Ticks / TimeSpan.TicksPerMillisecond);
     }
 

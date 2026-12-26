@@ -95,8 +95,8 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
         gateway.Release();
         _ = await run;
 
-        _ = await Assert.That(before).IsNotNull();
-        _ = await Assert.That(Convert.ToHexString(during)).IsEqualTo(Convert.ToHexString(before!));
+        var originalBytes = await Assert.That<byte[]>(before).IsNotNull();
+        _ = await Assert.That(Convert.ToHexString(during)).IsEqualTo(Convert.ToHexString(originalBytes));
         _ = await Assert.That(held[0].ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
     }
 

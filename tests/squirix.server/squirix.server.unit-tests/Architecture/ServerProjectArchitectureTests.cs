@@ -45,8 +45,7 @@ public sealed class ServerProjectArchitectureTests : ServerUnitTestBase
         _ = await Assert.That(await index.RequirePropertyAsync("ToolCommandName")).IsEqualTo("squirix-server");
         _ = await Assert.That(await index.RequirePropertyAsync("Version")).IsEqualTo("$(SquirixPackageVersion)");
         _ = await Assert.That(await index.RequirePropertyAsync("PackageVersion")).IsEqualTo("$(SquirixPackageVersion)");
-        var projectReferences = index.GetIncludes("ProjectReference");
-        _ = await Assert.That(projectReferences).IsNotNull();
+        var projectReferences = await Assert.That<List<string>>(index.GetIncludes("ProjectReference")).IsNotNull();
         _ = await Assert.That(projectReferences[0]).IsEqualTo(@"..\squirix.server\Squirix.Server.csproj");
     }
 

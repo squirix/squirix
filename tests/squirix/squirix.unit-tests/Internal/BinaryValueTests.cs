@@ -77,8 +77,8 @@ public sealed class BinaryValueTests
         var wire = new CacheValue { BinaryValue = ReadOnlyMemory<byte>.Empty };
         var result = WireMapping.Read<byte[]>(wire, serializer);
         _ = await Assert.That(wire.KindCase).IsEqualTo(CacheValue.KindOneofCase.BinaryValue);
-        _ = await Assert.That(result).IsNotNull();
-        _ = await Assert.That(result!.Length).IsEqualTo(0);
+        var payloadBytes = await Assert.That<byte[]>(result).IsNotNull();
+        _ = await Assert.That(payloadBytes.Length).IsEqualTo(0);
     }
 
     /// <summary>Reading an opaque binary value as another CLR type fails explicitly.</summary>

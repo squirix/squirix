@@ -54,9 +54,8 @@ internal static class DynamicDiskProcessScenario
         await cache.SetAsync(key, "confirmed-with-disk-away", cancellationToken: token);
 
         await using var rebuilt = await candidate.StartAsync(directory, clusterId, null, nodes.Length, token);
-        var leader = Array.Find(originals, node => node.Uri == replacement.Endpoint);
-        _ = await Assert.That(leader).IsNotNull();
-        await DynamicJoinedFollower.WaitForCurrentCopyAsync((leader!, target, candidate.NodeId), token);
+        var leader = await Assert.That(Array.Find(originals, node => node.Uri == replacement.Endpoint)).IsNotNull();
+        await DynamicJoinedFollower.WaitForCurrentCopyAsync((leader, target, candidate.NodeId), token);
         _ = await Assert.That(await DynamicProcessScenario.HasLocalGroupAsync(rebuilt, target, token)).IsTrue();
         _ = await Assert.That(File.Exists(GroupLogFile.ActivePath(activePath, target))).IsTrue();
         _ = await Assert.That((await cache.GetValueAsync(key, token)).Value).IsEqualTo("confirmed-with-disk-away");

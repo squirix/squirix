@@ -64,10 +64,9 @@ public sealed class DynamicWholeBalanceTests
             {
                 var start = space * uint.CreateChecked(i) / uint.CreateChecked(groups);
                 var end = space * uint.CreateChecked(i + 1) / uint.CreateChecked(groups);
-                var key = DynamicTopologyProbe.FindRangeKey(prefix, start, end);
-                _ = await Assert.That(key).IsNotNull();
-                _ = await Assert.That(key!).StartsWith(prefix, StringComparison.Ordinal);
-                var hash = RangePartitioner.Hash(key!);
+                var key = await Assert.That(DynamicTopologyProbe.FindRangeKey(prefix, start, end)).IsNotNull();
+                _ = await Assert.That(key).StartsWith(prefix, StringComparison.Ordinal);
+                var hash = RangePartitioner.Hash(key);
                 _ = await Assert.That(hash >= start && hash < end).IsTrue();
             }
     }

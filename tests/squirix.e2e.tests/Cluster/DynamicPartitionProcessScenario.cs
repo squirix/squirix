@@ -112,9 +112,8 @@ internal static class DynamicPartitionProcessScenario
             cache, static (current, stopping) => current.GetValueAsync(Key, stopping), TimeSpan.FromSeconds(20), [], token);
         _ = await Assert.That((retained.Found, retained.Value)).IsEqualTo((true, MajorityNative));
         await cache.SetAsync(Key, RotationNative, cancellationToken: token);
-        var current = Array.Find(members.Nodes, member => member.Uri == replacement.Endpoint);
-        _ = await Assert.That(current).IsNotNull();
-        await VerifyRespWritableAsync(current!.RespUri, RotationResp, token);
+        var current = await Assert.That(Array.Find(members.Nodes, member => member.Uri == replacement.Endpoint)).IsNotNull();
+        await VerifyRespWritableAsync(current.RespUri, RotationResp, token);
         await VerifyMinorityAsync((node.Uri, node.RespUri), route, token);
         _ = await Assert.That((await cache.GetValueAsync(Key, token)).Value).IsEqualTo(RotationNative);
         return new Rotation(previous, replacement);
@@ -158,9 +157,8 @@ internal static class DynamicPartitionProcessScenario
         var (group, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(expected.Inspection, Key, expected.Epoch, token);
         _ = await Assert.That((group, epoch)).IsEqualTo((expected.Group, expected.Epoch));
         var leader = await DynamicTopologyProbe.FindLeaderAsync(expected.Inspection, Key, epoch, null, token);
-        var serving = Array.Find(nodes, node => node.Uri == leader.Endpoint);
-        _ = await Assert.That(serving).IsNotNull();
-        await using var redis = await RespSocketProbe.ConnectAsync(serving!.RespUri, token, DynamicProcessTls.CreateClientOptions());
+        var serving = await Assert.That(Array.Find(nodes, node => node.Uri == leader.Endpoint)).IsNotNull();
+        await using var redis = await RespSocketProbe.ConnectAsync(serving.RespUri, token, DynamicProcessTls.CreateClientOptions());
         _ = await Assert.That(await redis.SendAsync(token, "GET", Key)).IsEqualTo(values.Resp);
         _ = await Assert.That(await redis.SendAsync(token, "GET", Absent)).IsEqualTo("$-1");
         return leader;

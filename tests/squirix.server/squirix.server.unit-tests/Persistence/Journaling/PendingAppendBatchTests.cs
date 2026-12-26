@@ -26,9 +26,9 @@ public sealed class PendingAppendBatchTests
         var second = Track(registry, counter, 32);
         var third = Track(registry, counter, 48);
         _ = await Assert.That(registry.Untrack(first, out var removed)).IsTrue();
-        _ = await Assert.That(removed).IsNotNull();
-        var completed = new List<PendingAppendEntry> { removed };
-        ReturnOwned(removed, counter);
+        var pendingEntry = await Assert.That(removed).IsNotNull();
+        var completed = new List<PendingAppendEntry> { pendingEntry };
+        ReturnOwned(pendingEntry, counter);
 
         registry.UntrackBatch([first, second, second, third], completed);
         _ = await Assert.That(completed.Count).IsEqualTo(2);

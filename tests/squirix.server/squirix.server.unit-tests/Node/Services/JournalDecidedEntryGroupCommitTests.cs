@@ -85,9 +85,8 @@ public sealed class JournalDecidedEntryGroupCommitTests : IsolatedStorageTestBas
 
         var recovered = await Kit.RecoverAsync(JournalReplayKit.CreateRestartClock(), cancellationToken);
 
-        var entry = recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.ExpiresUtc).IsEqualTo(persist ? null : start.Add(ExtendedTtl));
+        var entry = await Assert.That(recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.ExpiresUtc).IsEqualTo(persist ? null : start.Add(ExtendedTtl));
     }
 
     /// <summary>The touch applies the journaled entry.</summary>
@@ -161,7 +160,6 @@ public sealed class JournalDecidedEntryGroupCommitTests : IsolatedStorageTestBas
             memory = session.Physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
         }
 
-        _ = await Assert.That(memory).IsNotNull();
-        return memory!;
+        return await Assert.That(memory).IsNotNull();
     }
 }

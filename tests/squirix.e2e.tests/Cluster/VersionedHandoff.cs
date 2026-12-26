@@ -129,14 +129,14 @@ internal sealed class VersionedHandoff
 
     private static async Task VerifyDeadlineAsync(DateTime? deadline, TimeSpan elapsed, NamespaceEntry expected)
     {
-        _ = await Assert.That(deadline).IsNotNull();
+        var confirmedDeadline = await Assert.That(deadline).IsNotNull();
 
         // The SDK projects the remaining TTL onto its local clock. The read can overestimate
         // the real deadline by at most its own round trip, plus wire rounding.
         var rounding = TimeSpan.FromMilliseconds(20);
         var earliest = expected.Deadline - expected.ReadDuration - rounding;
         var latest = expected.Deadline + elapsed + rounding;
-        _ = await Assert.That(deadline.GetValueOrDefault()).IsGreaterThanOrEqualTo(earliest).And.IsLessThanOrEqualTo(latest);
+        _ = await Assert.That(confirmedDeadline).IsGreaterThanOrEqualTo(earliest).And.IsLessThanOrEqualTo(latest);
     }
 
     private async Task VerifyOneAsync(NamespaceEntry expected, CancellationToken token)

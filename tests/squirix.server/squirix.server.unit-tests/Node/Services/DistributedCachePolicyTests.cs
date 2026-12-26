@@ -110,8 +110,8 @@ public sealed class DistributedCachePolicyTests : ServerUnitTestBase
         var missing = ReplicaMutationDecisions.DecideDistributedAccess(null, DateTime.UnixEpoch, out var missingPayload);
         _ = await Assert.That(present.Entry).IsNull();
         _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(missing.Outcome)).IsFalse();
-        _ = await Assert.That(payload).IsNotNull();
-        _ = await Assert.That(payload.GetValueOrDefault().Length).IsEqualTo(0);
+        var decodedPayload = await Assert.That(payload).IsNotNull();
+        _ = await Assert.That(decodedPayload.Length).IsEqualTo(0);
         _ = await Assert.That(missingPayload).IsNull();
     }
 

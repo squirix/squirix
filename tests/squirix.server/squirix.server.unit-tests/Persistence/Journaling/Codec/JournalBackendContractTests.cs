@@ -71,8 +71,7 @@ public sealed class JournalBackendContractTests
         while (records.MoveNext())
             last = records.Current;
 
-        _ = await Assert.That(last).IsNotNull();
-        return last!;
+        return await Assert.That(last).IsNotNull();
     }
 
     [Immutable]

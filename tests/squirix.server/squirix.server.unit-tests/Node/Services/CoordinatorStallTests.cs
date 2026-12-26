@@ -118,8 +118,8 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
 
         var manifest = await journal.Ledger.ReadCurrentOrDefaultAsync(cancellationToken);
         _ = await Assert.That(manifest.LastSnapshot).IsNotNull();
-        _ = await Assert.That(items).IsNotNull();
-        _ = await Assert.That(items!.Count).IsEqualTo(0);
+        var snapshotItems = await Assert.That<List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>>(items).IsNotNull();
+        _ = await Assert.That(snapshotItems.Count).IsEqualTo(0);
     }
 
     /// <summary>A manifest rewritten while the snapshot waits for its checkpoint ack, as a compaction does, aborts the publish.</summary>

@@ -115,15 +115,13 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
         var cache = new NodeCache<string>(clock, new EntrySizeEstimator<string>());
         cache.Set(SlotKey.Default("k1"), new SlotEntry<string> { Value = "v", ExpiresUtc = clock.GetUtcNow().UtcDateTime.AddMilliseconds(150), Version = 1 }, cancellationToken);
 
-        var entryBefore = cache.GetEntry(SlotKey.Default("k1"), cancellationToken);
-        _ = await Assert.That(entryBefore).IsNotNull();
+        var entryBefore = await Assert.That(cache.GetEntry(SlotKey.Default("k1"), cancellationToken)).IsNotNull();
         _ = await Assert.That(entryBefore.ExpiresUtc).IsNotNull();
 
         var ok = cache.RemoveExpiration(SlotKey.Default("k1"), cancellationToken);
         _ = await Assert.That(ok).IsTrue();
 
-        var entryAfter = cache.GetEntry(SlotKey.Default("k1"), cancellationToken);
-        _ = await Assert.That(entryAfter).IsNotNull();
+        var entryAfter = await Assert.That(cache.GetEntry(SlotKey.Default("k1"), cancellationToken)).IsNotNull();
         _ = await Assert.That(entryAfter.ExpiresUtc).IsNull();
         clock.Advance(TimeSpan.FromMilliseconds(200));
         var found = cache.GetValue(SlotKey.Default("k1"), cancellationToken);
@@ -140,8 +138,7 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
         cache.Set(SlotKey.Default("k"), new SlotEntry<string> { Value = "v", Version = 1 }, cancellationToken);
 
         _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsFalse();
-        var entry = cache.GetEntry(SlotKey.Default("k"), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
+        var entry = await Assert.That(cache.GetEntry(SlotKey.Default("k"), cancellationToken)).IsNotNull();
         _ = await Assert.That(entry.Value).IsEqualTo("v");
         _ = await Assert.That(entry.ExpiresUtc).IsNull();
     }
@@ -172,8 +169,7 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
 
         _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsTrue();
         _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsFalse();
-        var entry = cache.GetEntry(SlotKey.Default("k"), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
+        var entry = await Assert.That(cache.GetEntry(SlotKey.Default("k"), cancellationToken)).IsNotNull();
         _ = await Assert.That(entry.Value).IsEqualTo("v");
         _ = await Assert.That(entry.ExpiresUtc).IsNull();
     }

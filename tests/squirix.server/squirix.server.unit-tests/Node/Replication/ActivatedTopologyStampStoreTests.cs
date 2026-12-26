@@ -128,8 +128,8 @@ public sealed class ActivatedTopologyStampStoreTests : ServerUnitTestBase
         await store.PublishAsync(stamp, cancellationToken);
         var decoded = await store.ReadAsync(cancellationToken);
 
-        _ = await Assert.That(decoded).IsNotNull();
-        _ = await Assert.That(decoded.Matches(stamp)).IsTrue();
+        var entry = await Assert.That(decoded).IsNotNull();
+        _ = await Assert.That(entry.Matches(stamp)).IsTrue();
     }
 
     /// <summary>Publishing over an existing stamp fails and keeps the first stamp.</summary>
@@ -149,8 +149,8 @@ public sealed class ActivatedTopologyStampStoreTests : ServerUnitTestBase
             cancellationToken);
 
         var decoded = await store.ReadAsync(cancellationToken);
-        _ = await Assert.That(decoded).IsNotNull();
-        _ = await Assert.That(decoded.Matches(first)).IsTrue();
+        var entry = await Assert.That(decoded).IsNotNull();
+        _ = await Assert.That(entry.Matches(first)).IsTrue();
     }
 
     /// <summary>Publication rejects fingerprints that are not exactly 32 bytes.</summary>

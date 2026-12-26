@@ -20,9 +20,8 @@ public sealed class ServerJsonSerializerTests : ServerUnitTestBase
     [Test]
     public async Task ReflectionFallbackForUnknownTypes()
     {
-        var roundTrip = ServerJsonSerializer.Deserialize<Dictionary<string, int>>("""{"value":42}"""u8);
-
-        _ = await Assert.That(roundTrip).IsNotNull();
+        var roundTrip = await Assert.That<Dictionary<string, int>>(
+            ServerJsonSerializer.Deserialize<Dictionary<string, int>>("""{"value":42}"""u8)).IsNotNull();
         _ = await Assert.That(roundTrip["value"]).IsEqualTo(42);
     }
 
@@ -100,9 +99,8 @@ public sealed class ServerJsonSerializerTests : ServerUnitTestBase
         var payload = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["value"] = 42 };
 
         var element = ServerJsonSerializer.SerializeToElement(payload);
-        var roundTrip = ServerJsonSerializer.Deserialize<Dictionary<string, int>>(element.GetRawText());
-
-        _ = await Assert.That(roundTrip).IsNotNull();
+        var roundTrip = await Assert.That<Dictionary<string, int>>(
+            ServerJsonSerializer.Deserialize<Dictionary<string, int>>(element.GetRawText())).IsNotNull();
         _ = await Assert.That(roundTrip["value"]).IsEqualTo(42);
     }
 }

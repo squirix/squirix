@@ -163,9 +163,8 @@ public sealed partial class RangeParticipantTransferTests
         _ = await Assert.That(physical.GetEntry(new CacheKey(ns, reclaimed), token)).IsNull();
         foreach (var (key, origin) in retained)
         {
-            var entry = physical.GetEntry(new CacheKey(ns, key), token);
-            _ = await Assert.That(entry).IsNotNull();
-            _ = await Assert.That(entry!.ReplicaOrigin == origin).IsTrue();
+            var entry = await Assert.That(physical.GetEntry(new CacheKey(ns, key), token)).IsNotNull();
+            _ = await Assert.That(entry.ReplicaOrigin == origin).IsTrue();
             _ = await Assert.That(Encoding.UTF8.GetString(entry.Value.Memory.Span)).IsEqualTo("identical-value");
         }
     }

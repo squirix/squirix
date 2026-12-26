@@ -100,10 +100,10 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
 
         var (operation, journaled) = ReadLastRecord(harness.Dir, cancellationToken);
         _ = await Assert.That(operation).IsEqualTo(JournalOperationKind.Put);
-        _ = await Assert.That(journaled).IsNotNull();
-        _ = await Assert.That(journaled!.Value).IsEqualTo("v");
-        _ = await Assert.That(journaled.Version).IsEqualTo(1);
-        _ = await Assert.That(journaled.ExpiresUtc > DateTime.UtcNow).IsTrue();
+        var journaledEntry = await Assert.That(journaled).IsNotNull();
+        _ = await Assert.That(journaledEntry.Value).IsEqualTo("v");
+        _ = await Assert.That(journaledEntry.Version).IsEqualTo(1);
+        _ = await Assert.That(journaledEntry.ExpiresUtc > DateTime.UtcNow).IsTrue();
     }
 
     /// <summary>With a raw reader the decision read never goes through the inner cache read path, so only the memory apply counts as an access.</summary>

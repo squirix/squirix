@@ -67,15 +67,14 @@ public sealed class RangePrecopyAdapterTests
         var original = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11, deadline)
             .WithReplicaOrigin(in prior).MoveToReplica(in origin);
         await harness.Cache.SetEntryAsync(NewOperationId(), key, original, null, (true, null), token);
-        var copy = await payload.PrepareAsync(id, new HandoffLogPosition(5, 1), token);
-        _ = await Assert.That(copy).IsNotNull();
-        var first = harness.Physical.RawReader.GetEntryRaw(key, token)!;
-        var second = harness.Physical.RawReader.GetEntryRaw(key, token)!;
+        var copy = await Assert.That(await payload.PrepareAsync(id, new HandoffLogPosition(5, 1), token)).IsNotNull();
+        var first = await Assert.That(harness.Physical.RawReader.GetEntryRaw(key, token)).IsNotNull();
+        var second = await Assert.That(harness.Physical.RawReader.GetEntryRaw(key, token)).IsNotNull();
         _ = await Assert.That(ReferenceEquals(first, second)).IsFalse();
-        var frame = copy!.Find(key, second);
-        _ = await Assert.That(frame).IsNotNull();
-        _ = await Assert.That(BinaryPrimitives.ReadInt32LittleEndian(frame!)).IsEqualTo(frame.Length - sizeof(int));
-        var stored = ReplicaHandoffImageCodec.Decode(frame.AsMemory(sizeof(int))).Entry!.Value;
+        var frame = await Assert.That(copy.Find(key, second)).IsNotNull();
+        var payloadBytes = frame.AsMemory(sizeof(int));
+        _ = await Assert.That(BinaryPrimitives.ReadInt32LittleEndian(frame)).IsEqualTo(payloadBytes.Length);
+        var stored = await Assert.That(ReplicaHandoffImageCodec.Decode(payloadBytes).Entry).IsNotNull();
         _ = await Assert.That(stored.Payload.Span.SequenceEqual(ReplicaCacheApplier.EncodeEntry(second))).IsTrue();
         _ = await Assert.That(stored.ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
         _ = await Assert.That(copy.Find(key with { Namespace = "other" }, second)).IsNull();

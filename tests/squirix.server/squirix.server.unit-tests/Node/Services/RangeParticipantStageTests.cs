@@ -77,9 +77,8 @@ public sealed class RangeParticipantStageTests
         string file;
         await using (var stage = await RangeParticipantStage.RecoverAsync(snapshot, activation, ReadAsync, token))
         {
-            var spill = stage as RangeSpillStream;
-            _ = await Assert.That(spill).IsNotNull();
-            file = spill!.Name;
+            var spill = await Assert.That(stage as RangeSpillStream).IsNotNull();
+            file = spill.Name;
             _ = await Assert.That(stage.Position).IsEqualTo(0L);
             _ = await Assert.That(stage.Length).IsEqualTo(long.CreateChecked(data.Length) + 3);
             stage.Position = data.Length - 1;

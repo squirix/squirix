@@ -106,9 +106,8 @@ public sealed class PrincipalCloneTests
     public async Task LaterMalformedCloneIsRejected()
     {
         var source = new ChangingPrincipal(true);
-        var connection = CreateConnection(source);
-        _ = await Assert.That(connection).IsNotNull();
-        _ = await Assert.That(connection!.ClonePrincipal()).IsNull();
+        var connection = await Assert.That(CreateConnection(source)).IsNotNull();
+        _ = await Assert.That(connection.ClonePrincipal()).IsNull();
     }
 
     private static AuthenticatedConnection? CreateConnection(ClaimsPrincipal principal) =>

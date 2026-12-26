@@ -48,10 +48,8 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
 
         await applier.ApplyAsync(1UL, payload, cancellationToken);
         Array.Clear(payload);
-        var entry = await cache.GetEntryAsync(new CacheKey("cache", "k1"), cancellationToken);
-
-        _ = await Assert.That(entry).IsNotNull();
-        var stored = entry!.Value;
+        var entry = await Assert.That(await cache.GetEntryAsync(new CacheKey("cache", "k1"), cancellationToken)).IsNotNull();
+        var stored = entry.Value;
         _ = await Assert.That(stored.Kind).IsEqualTo(StoredValueKind.Json);
         await SequenceAssert.EqualAsync(value.Bytes.ToArray(), stored.Bytes);
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(1UL);

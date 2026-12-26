@@ -180,13 +180,12 @@ public sealed partial class RangeHandoffElectionTests
             _ = await Assert.That(await _source.LeaderLog.CompactThroughAsync(_source.Index, _token)).IsEqualTo(GroupCompactionOutcome.NotReady);
             var capture = await _source.LeaderLog.CaptureSnapshotAsync(_token);
             _ = await Assert.That(capture.Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.Captured);
-            var install = Owner().ValidateInstall(capture.Snapshot);
-            _ = await Assert.That(install).IsNotNull();
+            var install = await Assert.That(Owner().ValidateInstall(capture.Snapshot)).IsNotNull();
             var restored = new RangeServingPrefix(RangeGroupImage.ReadBaseline(capture.Snapshot.RangeImage));
             foreach (var name in new[] { FirstKey, SecondKey })
             {
                 var key = new CacheKey("cache", name);
-                _ = await Assert.That(install!.Covers(key, _cache.Values[key].ReplicaOrigin)).IsTrue();
+                _ = await Assert.That(install.Covers(key, _cache.Values[key].ReplicaOrigin)).IsTrue();
                 _ = await Assert.That(restored.Covers(Cluster, _source.Index, 1, _source.Term, "cache", name)).IsFalse();
             }
 

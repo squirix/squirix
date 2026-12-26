@@ -197,14 +197,13 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
         {
             var (operation, _, _, id) = await NativePeerFixture.ReadFrameAsync(stream, token);
             _ = await Assert.That(operation).IsEqualTo(PeerOperation.RespForward);
-            var reply = await RespPeerRequest.ExecuteAsync(
+            var reply = await Assert.That(await RespPeerRequest.ExecuteAsync(
                 stream,
                 "node-a",
                 command,
                 static (_, _, _) => Task.FromResult(new RespForwardReply { Payload = [.. ":1\r\n"u8] }),
-                token);
-            _ = await Assert.That(reply).IsNotNull();
-            await NativePeerFixture.ReplyAsync(stream, reply!.ToByteArray(), token, id);
+                token)).IsNotNull();
+            await NativePeerFixture.ReplyAsync(stream, reply.ToByteArray(), token, id);
             var result = await pending.WaitAsync(token);
             _ = await Assert.That(result.Payload.AsSpan().SequenceEqual(reply.Payload)).IsTrue();
         }

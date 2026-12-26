@@ -112,9 +112,8 @@ public sealed class RangeAdaptivePlannerTests
         }
 
         // Removing only the catalog load leaves 60% fanout plus 10% client demand on the new leader.
-        var choice = trace.Observe(trace.NetworkWindow(false));
-        _ = await Assert.That(choice).IsNotNull();
-        _ = await Assert.That(choice!.Kind).IsEqualTo(RangePlacementKind.Leader);
+        var choice = await Assert.That(trace.Observe(trace.NetworkWindow(false))).IsNotNull();
+        _ = await Assert.That(choice.Kind).IsEqualTo(RangePlacementKind.Leader);
         _ = await Assert.That(choice.Target).IsEqualTo("b");
         _ = await Assert.That(choice.Before).IsEqualTo(9000);
 
@@ -156,17 +155,17 @@ public sealed class RangeAdaptivePlannerTests
                 continue;
             }
 
-            _ = await Assert.That(choice).IsNotNull();
-            _ = await Assert.That(choice!.Kind).IsEqualTo(RangePlacementKind.Leader);
-            _ = await Assert.That(choice.Group).IsEqualTo(Group);
-            _ = await Assert.That(choice.LeaderTerm).IsEqualTo(7UL);
-            _ = await Assert.That(choice.SourceNode).IsEqualTo("a");
-            _ = await Assert.That(choice.Target).IsEqualTo("b");
-            _ = await Assert.That(choice.Before).IsEqualTo(9000);
-            _ = await Assert.That(choice.Settled).IsEqualTo(5500);
-            _ = await Assert.That(choice.ReplicatedBytes).IsEqualTo(0L);
-            _ = await Assert.That(choice.Id).IsEqualTo(Guid.Empty);
-            _ = await Assert.That((choice with { Id = Id(5) }).HasShape()).IsTrue();
+            var placement = await Assert.That(choice).IsNotNull();
+            _ = await Assert.That(placement.Kind).IsEqualTo(RangePlacementKind.Leader);
+            _ = await Assert.That(placement.Group).IsEqualTo(Group);
+            _ = await Assert.That(placement.LeaderTerm).IsEqualTo(7UL);
+            _ = await Assert.That(placement.SourceNode).IsEqualTo("a");
+            _ = await Assert.That(placement.Target).IsEqualTo("b");
+            _ = await Assert.That(placement.Before).IsEqualTo(9000);
+            _ = await Assert.That(placement.Settled).IsEqualTo(5500);
+            _ = await Assert.That(placement.ReplicatedBytes).IsEqualTo(0L);
+            _ = await Assert.That(placement.Id).IsEqualTo(Guid.Empty);
+            _ = await Assert.That((placement with { Id = Id(5) }).HasShape()).IsTrue();
         }
 
         _ = await Assert.That(trace.State.Ranges!.Metadata.Placement.Pending).IsNull();
@@ -215,9 +214,8 @@ public sealed class RangeAdaptivePlannerTests
         var trace = new Trace(true);
         for (var i = 0; i < 11; i++)
             _ = await Assert.That(trace.Observe(trace.Next())).IsNull();
-        var choice = trace.Observe(trace.Next());
-        _ = await Assert.That(choice).IsNotNull();
-        _ = await Assert.That(choice!.Kind).IsEqualTo(RangePlacementKind.Merge);
+        var choice = await Assert.That(trace.Observe(trace.Next())).IsNotNull();
+        _ = await Assert.That(choice.Kind).IsEqualTo(RangePlacementKind.Merge);
         _ = await Assert.That(choice.Range).IsEqualTo(RangePlannerTrace.Range);
         _ = await Assert.That(choice.Neighbor).IsEqualTo(Neighbor);
         _ = await Assert.That(choice.ReplicatedBytes).IsEqualTo(0L);
@@ -230,9 +228,8 @@ public sealed class RangeAdaptivePlannerTests
         var trace = new Trace(spare: true);
         _ = await Assert.That(trace.Observe(trace.MemoryWindow())).IsNull();
         _ = await Assert.That(trace.Observe(trace.MemoryWindow())).IsNull();
-        var choice = trace.Observe(trace.MemoryWindow());
-        _ = await Assert.That(choice).IsNotNull();
-        _ = await Assert.That(choice!.Kind).IsEqualTo(RangePlacementKind.Replica);
+        var choice = await Assert.That(trace.Observe(trace.MemoryWindow())).IsNotNull();
+        _ = await Assert.That(choice.Kind).IsEqualTo(RangePlacementKind.Replica);
         _ = await Assert.That(choice.SourceNode).IsEqualTo("b");
         _ = await Assert.That(choice.Target).IsEqualTo("d");
         _ = await Assert.That(choice.ReplicatedBytes).IsEqualTo(24L << 20);

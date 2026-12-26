@@ -160,9 +160,8 @@ public sealed class OperationDeadlineTests
 
         var captured = harness.AllCalls();
         _ = await Assert.That(captured.Count).IsGreaterThan(1);
-        var first = captured[0].Deadline;
-        _ = await Assert.That(first).IsNotNull();
-        _ = await Assert.That(first!.Value.Kind).IsEqualTo(DateTimeKind.Utc);
+        var first = await Assert.That(captured[0].Deadline).IsNotNull();
+        _ = await Assert.That(first.Kind).IsEqualTo(DateTimeKind.Utc);
 
         // Each attempt rebuilds the gRPC deadline from the shared budget; on a frozen clock every attempt sends exactly the operation deadline.
         foreach (var call in captured)

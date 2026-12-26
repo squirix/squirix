@@ -88,9 +88,8 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             var registry = resumed.Services.Require<ReplicaGroupRegistry>();
             _ = await Assert.That(registry.TryGetLog(CatalogLogCommand.GroupId, out var metadata)).IsTrue();
             var status = await metadata!.GetStatusAsync(cancellationToken);
-            var voting = status.VotingConfiguration;
-            _ = await Assert.That(voting).IsNotNull();
-            _ = await Assert.That((voting!.Index, voting.Term, voting.IsJoint)).IsEqualTo((1UL, 1UL, false));
+            var voting = await Assert.That(status.VotingConfiguration).IsNotNull();
+            _ = await Assert.That((voting.Index, voting.Term, voting.IsJoint)).IsEqualTo((1UL, 1UL, false));
             _ = await Assert.That(voting.Members.AsSpan().SequenceEqual([nodes[0].NodeId, nodes[1].NodeId, nodes[2].NodeId])).IsTrue();
             _ = await Assert.That(status.CommitIndex).IsGreaterThanOrEqualTo(voting.Index);
         }
@@ -677,9 +676,9 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                     found = admission.Node;
             }
 
-            _ = await Assert.That(found).IsNotNull();
+            var leaderIdentity = await Assert.That(found).IsNotNull();
             _ = await Assert.That((leader.NativeAddress, leader.RespAddress, leader.PeerAddress))
-                .IsEqualTo((found!.NativeAddress.AbsoluteUri, found.RespAddress.AbsoluteUri, found.PeerAddress.AbsoluteUri));
+                .IsEqualTo((leaderIdentity.NativeAddress.AbsoluteUri, leaderIdentity.RespAddress.AbsoluteUri, leaderIdentity.PeerAddress.AbsoluteUri));
             var unsupported = client.ReadTopologyAsync(1, token);
             var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(unsupported, TimeSpan.FromSeconds(5), TimeProvider.System, token);
             _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);

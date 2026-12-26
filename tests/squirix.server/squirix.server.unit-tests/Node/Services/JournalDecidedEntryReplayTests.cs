@@ -51,9 +51,8 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
 
         var recovered = await Kit.RecoverAsync(JournalReplayKit.CreateRestartClock(), cancellationToken);
 
-        var entry = recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.Value).IsEqualTo("v");
+        var entry = await Assert.That(recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.Value).IsEqualTo("v");
         _ = await Assert.That(entry.ExpiresUtc).IsNull();
     }
 
@@ -70,9 +69,8 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
 
         var recovered = await Kit.RecoverAsync(JournalReplayKit.CreateRestartClock(), cancellationToken);
 
-        var entry = recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.ExpiresUtc).IsNull();
+        var entry = await Assert.That(recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.ExpiresUtc).IsNull();
     }
 
     /// <summary>Extending the expiration after a snapshot cut keeps the key until the extended deadline although the snapshot entry has since expired.</summary>
@@ -88,9 +86,8 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
 
         var recovered = await Kit.RecoverAsync(JournalReplayKit.CreateRestartClock(), cancellationToken);
 
-        var entry = recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.ExpiresUtc).IsEqualTo(start.Add(ExtendedTtl));
+        var entry = await Assert.That(recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.ExpiresUtc).IsEqualTo(start.Add(ExtendedTtl));
     }
 
     /// <summary>A touch of an entry whose deadline passed changes nothing and writes no frame, so the key stays absent after a restart.</summary>
@@ -131,9 +128,8 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
 
         var recovered = await Kit.RecoverAsync(JournalReplayKit.CreateRestartClock(), cancellationToken);
 
-        var entry = recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.ExpiresUtc).IsEqualTo(written.Add(ExtendedTtl));
+        var entry = await Assert.That(recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.ExpiresUtc).IsEqualTo(written.Add(ExtendedTtl));
     }
 
     /// <summary>An update after a touch journals the touched deadline, not the original one.</summary>
@@ -152,9 +148,8 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
 
         var recovered = await Kit.RecoverAsync(JournalReplayKit.CreateRestartClock(), cancellationToken);
 
-        var entry = recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.Value).IsEqualTo("v2");
+        var entry = await Assert.That(recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.Value).IsEqualTo("v2");
         _ = await Assert.That(entry.ExpiresUtc).IsEqualTo(written.Add(ExtendedTtl));
     }
 
@@ -174,9 +169,8 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
 
         var recovered = await Kit.RecoverAsync(JournalReplayKit.CreateRestartClock(), cancellationToken);
 
-        var entry = recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.Value).IsEqualTo("v2");
+        var entry = await Assert.That(recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.Value).IsEqualTo("v2");
         _ = await Assert.That(entry.Version).IsEqualTo(2);
         _ = await Assert.That(entry.Tags).IsNotNull();
         _ = await Assert.That(entry.Tags!["team"]).IsEqualTo("a");
