@@ -20,7 +20,7 @@ internal static class HandoffVolume
 {
     internal static async Task DamageParkedJournalAsync(string root, Guid cluster, string group, CancellationToken token)
     {
-        using var lease = LockStoppedVolume(root);
+        using var lease = await LockStoppedVolumeAsync(root, token);
         var volume = RangeVolume.Preflight(root, cluster);
 
         // Acquire both slots before changing either. Only the open may be retried, never the header flip.
@@ -33,19 +33,21 @@ internal static class HandoffVolume
             throw new InvalidDataException("No sealed journal was found on the stopped test voter.");
     }
 
-    internal static async Task LoseVolumeAsync(TempDirectory directory, ClusterNode[] nodes, Uri stopped)
+    internal static async Task LoseVolumeAsync(TempDirectory directory, ClusterNode[] nodes, Uri stopped, CancellationToken token)
     {
         // This scenario loses the entire disk. Unlike journal recovery, it needs no parked copy.
         var volume = StoppedVolume(directory, nodes, stopped);
-        using var lease = LockStoppedVolume(volume);
+        using var lease = await LockStoppedVolumeAsync(volume, token);
+        token.ThrowIfCancellationRequested();
         Directory.Delete(volume, true);
         _ = await Assert.That(Directory.Exists(volume)).IsFalse();
     }
 
-    internal static string ParkVolume(TempDirectory directory, ClusterNode[] nodes, Uri stopped)
+    internal static async Task<string> ParkVolumeAsync(TempDirectory directory, ClusterNode[] nodes, Uri stopped, CancellationToken token)
     {
         var source = StoppedVolume(directory, nodes, stopped);
-        using var lease = LockStoppedVolume(source);
+        using var lease = await LockStoppedVolumeAsync(source, token);
+        token.ThrowIfCancellationRequested();
         var destination = Path.Join(directory, "unavailable-target");
         if (Directory.Exists(destination))
             throw new IOException("The parked test volume already exists.");
@@ -65,11 +67,8 @@ internal static class HandoffVolume
         return true;
     }
 
-    private static SafeFileHandle LockStoppedVolume(string source) => File.OpenHandle(
-        Path.Join(source, DataDirectoryLock.LockFileName),
-        FileMode.Open,
-        FileAccess.ReadWrite,
-        FileShare.Delete);
+    private static Task<SafeFileHandle> LockStoppedVolumeAsync(string source, CancellationToken token) =>
+        OpenStoppedFileAsync(Path.Join(source, DataDirectoryLock.LockFileName), FileShare.Delete, token);
 
     private static void MoveContents(string source, string destination)
     {
@@ -109,27 +108,39 @@ internal static class HandoffVolume
 
     private static async Task<SafeFileHandle?> OpenSlotAsync(string path, CancellationToken token)
     {
-        const int sharingViolation = -2147024864; // ERROR_SHARING_VIOLATION (0x80070020)
-        token.ThrowIfCancellationRequested();
         try
         {
-            return File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            return await OpenStoppedFileAsync(path, FileShare.None, token);
         }
         catch (FileNotFoundException)
         {
             return null;
         }
+    }
+
+    private static async Task<SafeFileHandle> OpenStoppedFileAsync(string path, FileShare share, CancellationToken token)
+    {
+        const int sharingViolation = -2147024864; // ERROR_SHARING_VIOLATION (0x80070020)
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            return File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, share);
+        }
         catch (IOException error) when (OperatingSystem.IsWindows() && error.HResult == sharingViolation)
         {
             var first = FileHolderDiagnostics.DescribeHolders(path) ?? FileEx.UnknownHolders;
-            TestContext.GetRequiredCurrent().Output.WriteLine($"Stopped journal '{path}' busy. Holders: {first}. Test PID: {Environment.ProcessId}.");
+            TestContext.GetRequiredCurrent().Output.WriteLine($"Stopped volume file '{path}' busy. Holders: {first}. Test PID: {Environment.ProcessId}.");
             var failure = error;
             for (var attempt = 1; attempt < FileEx.PublishAttempts; attempt++)
             {
                 await Task.Delay(FileEx.PublishRetryDelay, TimeProvider.System, token);
                 try
                 {
-                    return File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                    return File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, share);
+                }
+                catch (FileNotFoundException missing)
+                {
+                    throw new IOException($"Previously locked file '{path}' disappeared. First holders: {first}.", missing);
                 }
                 catch (IOException busy) when (busy.HResult == sharingViolation)
                 {
@@ -138,7 +149,7 @@ internal static class HandoffVolume
             }
 
             var last = FileHolderDiagnostics.DescribeHolders(path) ?? FileEx.UnknownHolders;
-            throw new IOException($"Cannot open stopped journal '{path}' exclusively. First holders: {first}. Last holders: {last}. Test PID: {Environment.ProcessId}.", failure);
+            throw new IOException($"Cannot open '{path}' after {FileEx.PublishAttempts} attempts. First holders: {first}. Last holders: {last}. Test PID: {Environment.ProcessId}.", failure);
         }
     }
 

@@ -127,6 +127,22 @@ public sealed class ProcessPortTests
         _ = await Assert.That(CanBind(unusedPort)).IsTrue();
     }
 
+    /// <summary>A live sibling must not retain either socket of the next node's reservation.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    public async Task SiblingDoesNotRetainReservedPort(CancellationToken cancellationToken)
+    {
+        using var next = ProcessPortReservation.Reserve();
+        await using var sibling = await ServerProcess.StartAsync(false, cancellationToken);
+        _ = await Assert.That(CanBind(next.Uri.Port)).IsFalse();
+        next.ReleaseForStart();
+        _ = await Assert.That(CanBind(next.Uri.Port)).IsTrue();
+        if (Socket.OSSupportsIPv6)
+            _ = await Assert.That(CanBind(next.Uri.Port, IPAddress.IPv6Loopback)).IsTrue();
+
+        _ = await Assert.That(sibling.Uri.Port).IsNotEqualTo(next.Uri.Port);
+    }
+
     private static bool CanBind(int port, IPAddress? address = null)
     {
         address ??= IPAddress.Loopback;

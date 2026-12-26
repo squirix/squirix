@@ -144,7 +144,7 @@ internal static partial class CatalogHandoffHost
                     _ = await Assert.That(Decision(observed.View).Change.Successors[0].Owner).IsEqualTo(target);
                     if (!applying)
                     {
-                        var parked = HandoffVolume.ParkVolume(directory, nodes, victim.Uri);
+                        var parked = await HandoffVolume.ParkVolumeAsync(directory, nodes, victim.Uri, token);
                         await HandoffVolume.DamageParkedJournalAsync(parked, manifest.ClusterId, target.ToString("N"), token);
                         resume.SetResult();
                     }

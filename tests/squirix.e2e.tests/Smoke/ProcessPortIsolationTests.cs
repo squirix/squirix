@@ -285,7 +285,7 @@ public sealed class ProcessPortIsolationTests
             info.Environment["TMPDIR"] = tempRoot;
         }
 
-        return Process.Start(info) ?? ThrowStartFailed();
+        return ProcessPortReservation.StartChild(info) ?? ThrowStartFailed();
     }
 
     private static Task StopChildAsync(Process child)

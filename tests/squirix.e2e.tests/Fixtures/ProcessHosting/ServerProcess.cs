@@ -159,7 +159,7 @@ internal sealed class ServerProcess : IAsyncDisposable
             var bearerToken = authenticated ? ConfigureAuthentication(start) : null;
             port.ReleaseForStart();
             management.ReleaseForStart();
-            process = Process.Start(start) ?? ThrowStartFailed();
+            process = ProcessPortReservation.StartChild(start) ?? ThrowStartFailed();
             server = new ServerProcess(process, directory, port, clientPort == null, management, bearerToken, tls);
             await server.WaitForHealthAsync(waitForReady, clustered, cancellationToken).ConfigureAwait(false);
             return server;

@@ -20,15 +20,18 @@ public sealed class HandoffVolumeTests
     private static readonly TimeSpan FailureBudget = TimeSpan.FromSeconds(5);
 
     /// <summary>A temporary Windows reader delays exclusive access without skipping or double-flipping either slot.</summary>
+    /// <param name="holdVolume">Hold the volume lock instead of the second journal slot.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [RunOn(OS.Windows)]
-    public async Task JournalOpensBothSlotsBeforeDamage(CancellationToken token)
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task JournalOpensBothSlotsBeforeDamage(bool holdVolume, CancellationToken token)
     {
         using var root = TempDirectory.CreateShortPath();
         var cluster = Guid.NewGuid();
         var (first, second) = await SeedSlotsAsync(root, cluster, token);
-        using var holder = File.OpenHandle(second);
+        using var holder = File.OpenHandle(holdVolume ? Path.Join(root, DataDirectoryLock.LockFileName) : second);
         var damage = HandoffVolume.DamageParkedJournalAsync(root, cluster, "group", token);
         var waited = !damage.IsCompleted;
         holder.Dispose();
@@ -39,18 +42,23 @@ public sealed class HandoffVolumeTests
     }
 
     /// <summary>A persistent holder is identified and neither slot is modified.</summary>
+    /// <param name="holdVolume">Hold the volume lock instead of the second journal slot.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [RunOn(OS.Windows)]
-    public async Task JournalReportsPersistentHolder(CancellationToken token)
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task JournalReportsPersistentHolder(bool holdVolume, CancellationToken token)
     {
         using var root = TempDirectory.CreateShortPath();
         var cluster = Guid.NewGuid();
         var (first, second) = await SeedSlotsAsync(root, cluster, token);
-        using var holder = File.OpenHandle(second);
+        var path = holdVolume ? Path.Join(root, DataDirectoryLock.LockFileName) : second;
+        using var holder = File.OpenHandle(path);
         var damage = HandoffVolume.DamageParkedJournalAsync(root, cluster, "group", token);
         var error = await NodeAsyncAssert.ThrowsAsync<IOException>(damage, FailureBudget, TimeProvider.System, token);
-        _ = await Assert.That(error.Message).Contains(second).And.Contains($"pid {Environment.ProcessId}");
+        _ = await Assert.That(error.Message).Contains(path).And.Contains($"pid {Environment.ProcessId}");
+        _ = await Assert.That(error.InnerException).IsTypeOf<IOException>();
         holder.Dispose();
         _ = await Assert.That((await File.ReadAllBytesAsync(first, token)).AsSpan().SequenceEqual(ReadOnlyMemory<byte>.Of(1, 3).Span)).IsTrue();
         _ = await Assert.That((await File.ReadAllBytesAsync(second, token)).AsSpan().SequenceEqual(ReadOnlyMemory<byte>.Of(2, 4).Span)).IsTrue();
@@ -69,12 +77,12 @@ public sealed class HandoffVolumeTests
         using (var owner = DataDirectoryLock.Acquire(source))
         {
             if (owner.IsEnforced)
-                _ = NodeExceptionAssert.For<IOException>().ThrowsAny((root, nodes), static state => _ = HandoffVolume.ParkVolume(state.root, state.nodes, state.nodes[0].Uri));
+                _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(HandoffVolume.ParkVolumeAsync(root, nodes, nodes[0].Uri, token), FailureBudget, TimeProvider.System, token);
         }
 
         await File.WriteAllTextAsync(journal, "journal-content", token);
         using var reader = File.OpenHandle(journal, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        var parked = HandoffVolume.ParkVolume(root, nodes, nodes[0].Uri);
+        var parked = await HandoffVolume.ParkVolumeAsync(root, nodes, nodes[0].Uri, token);
         _ = await Assert.That(Directory.Exists(source)).IsFalse();
         _ = await Assert.That(File.Exists(Path.Join(parked, DataDirectoryLock.LockFileName))).IsTrue();
         var contents = await File.ReadAllTextAsync(Path.Join(parked, "data", "journal"), token);
@@ -97,7 +105,7 @@ public sealed class HandoffVolumeTests
         var path = Path.Join(source, "range-data", "journal");
         await File.WriteAllTextAsync(path, "held", token);
         using var holder = File.OpenHandle(path);
-        var failure = NodeExceptionAssert.For<IOException>().ThrowsAny((root, nodes), static state => _ = HandoffVolume.ParkVolume(state.root, state.nodes, state.nodes[0].Uri));
+        var failure = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(HandoffVolume.ParkVolumeAsync(root, nodes, nodes[0].Uri, token), FailureBudget, TimeProvider.System, token);
         _ = await Assert.That(failure.Message).Contains(path);
         _ = await Assert.That(failure.Message).Contains($"pid {Environment.ProcessId}");
         _ = await Assert.That(failure.InnerException).IsTypeOf<IOException>();

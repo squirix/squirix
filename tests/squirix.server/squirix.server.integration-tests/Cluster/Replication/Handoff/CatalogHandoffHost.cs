@@ -927,7 +927,7 @@ internal static partial class CatalogHandoffHost
 
                 var rebuild = await ExerciseAsync(
                     hosts,
-                    (scenario.LoseSource, scenario.LoseBoth, scenario.LargeAfter, scenario.LoseVolume ? address => HandoffVolume.LoseVolumeAsync(directory, nodes, address) : null),
+                    (scenario.LoseSource, scenario.LoseBoth, scenario.LargeAfter, scenario.LoseVolume ? address => HandoffVolume.LoseVolumeAsync(directory, nodes, address, token) : null),
                     (LateReplies: network, Setup: setup),
                     token);
                 if (rebuild is { } target)
