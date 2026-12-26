@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.TestKit.Diagnostics;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
 
@@ -576,7 +577,7 @@ internal static class DynamicTopologyProbe
 
                     if (clock.GetElapsedTime(lastReport) >= TimeSpan.FromSeconds(20))
                     {
-                        await Console.Out.WriteLineAsync(Describe(target, attempts, last, lastFailure).AsMemory(), token).ConfigureAwait(false);
+                        await TestLog.Output.WriteLineAsync(Describe(target, attempts, last, lastFailure).AsMemory(), token).ConfigureAwait(false);
                         lastReport = clock.GetTimestamp();
                     }
 

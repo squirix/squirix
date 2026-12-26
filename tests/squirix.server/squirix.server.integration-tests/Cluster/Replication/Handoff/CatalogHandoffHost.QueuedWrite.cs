@@ -22,6 +22,7 @@ using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
@@ -91,7 +92,7 @@ internal static partial class CatalogHandoffHost
             if (pendingAtRelease)
                 await VerifyRejectedAsync(request, token);
 
-            await Console.Out.WriteLineAsync(
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
                 $"Replacement term={success.CurrentTerm} index={success.LastLogIndex} pendingAtRelease={pendingAtRelease} pendingAtDelivery={pendingAtDelivery} refused=true"
                    .AsMemory(),
                 token);
@@ -492,7 +493,7 @@ internal static partial class CatalogHandoffHost
             var canonical = RangeMutationCodec.ReadData(in recovered);
             _ = await Assert.That(canonical?.OperationId).IsNotEqualTo(operation);
             _ = await Assert.That(canonical?.MutationKind).IsEqualTo(ReplicaMutationKinds.LeaderNoop);
-            await Console.Out.WriteLineAsync(
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
                 $"Source {elected.Committer.GroupId} replaced index {abandoned.LogIndex} from term {abandoned.Term} with term {recovered.Term}.".AsMemory(),
                 token);
         }

@@ -147,7 +147,7 @@ public sealed class ScratchPressureTests
         catch (PressureException error)
         {
             var elapsed = Environment.TickCount64 - started;
-            Console.WriteLine(
+            TestContext.GetRequiredCurrent().Output.WriteLine(
                 $"Quota race refused after {elapsed} ms: attempts={attempts}, limit={error.BackingWriteLimit}, filled={filled}, allocated={store.AllocatedBackingBytes}, published={store.BackingBytes}, retiring={segment.RetirementBusy}");
             throw;
         }
@@ -232,7 +232,7 @@ public sealed class ScratchPressureTests
             }
             catch (PressureException error)
             {
-                Console.WriteLine(
+                TestContext.GetRequiredCurrent().Output.WriteLine(
                     $"Overwrite refused after {Environment.TickCount64 - started} ms: limit={error.BackingWriteLimit}, allocated={store.AllocatedBackingBytes}, published={store.BackingBytes}, released={release.IsSet}, retiring={segment.RetirementBusy}");
                 throw;
             }

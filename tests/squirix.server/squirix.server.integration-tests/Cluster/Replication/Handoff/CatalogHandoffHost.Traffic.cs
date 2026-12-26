@@ -22,6 +22,7 @@ using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
@@ -410,7 +411,7 @@ internal static partial class CatalogHandoffHost
             catch (ServerCallException)
             {
                 var details = await CatalogElectionDiagnostics.DescribeAsync([(leader.App, leader.Address)], leader.Committer.GroupId, null, token);
-                Console.WriteLine($"Scan failed: expected revision={expectedRevision}, local before scan={localRevision}, selected term={leader.Term}. {details}");
+                TestContext.GetRequiredCurrent().Output.WriteLine($"Scan failed: expected revision={expectedRevision}, local before scan={localRevision}, selected term={leader.Term}. {details}");
                 throw;
             }
 

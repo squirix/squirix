@@ -8,6 +8,7 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
@@ -69,7 +70,7 @@ internal static partial class CatalogHandoffHost
                 KeyInRange(id.Parent, "stopped-while-sealed"),
                 null,
                 token);
-            await Console.Out.WriteLineAsync(
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
                 $"sealed {fault} group={group} victim={victim.Address} oldTerm={victim.Term} successor={next.Term} attempt={id.Attempt}".AsMemory(),
                 token);
             return metadata;

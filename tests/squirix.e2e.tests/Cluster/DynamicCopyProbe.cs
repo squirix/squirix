@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
 using Squirix.Server.TestKit;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
@@ -52,7 +53,7 @@ internal sealed class DynamicCopyProbe
         }
         catch (TimeoutException)
         {
-            Console.WriteLine(
+            TestContext.GetRequiredCurrent().Output.WriteLine(
                 $"Copy timeout: leader={follower.Leader.Uri} group={follower.Group} peer={follower.Peer} attempts={probe._attempts} changes={probe._changes} last={probe._last}{probe._history}");
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
             budget.CancelAfter(TimeSpan.FromSeconds(2));
@@ -67,7 +68,7 @@ internal sealed class DynamicCopyProbe
             {
                 var snapshot = snapshots[i];
                 var details = snapshot.IsCompletedSuccessfully ? await snapshot : snapshot.Exception?.GetBaseException().Message ?? "metrics timed out";
-                Console.WriteLine($"Copy timeout at {nodes[i].Uri}: {details}");
+                TestContext.GetRequiredCurrent().Output.WriteLine($"Copy timeout at {nodes[i].Uri}: {details}");
             }
 
             throw;

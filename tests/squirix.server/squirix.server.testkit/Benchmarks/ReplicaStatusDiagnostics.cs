@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Services;
+using Squirix.Server.TestKit.Diagnostics;
 using Squirix.Server.TestKit.Hosting;
 
 namespace Squirix.Server.TestKit.Benchmarks;
@@ -34,15 +35,15 @@ internal static class ReplicaStatusDiagnostics
             var snapshot = await source.GetSnapshotsAsync(token).ConfigureAwait(false);
             foreach (var group in snapshot)
             {
-                Console.WriteLine(
-                    $"// Replica {nodeId}/{group.GroupId}: role={group.Role} term={group.CurrentTerm} observed={group.ObservedTerm} last={group.LastLogIndex} commit={group.CommitIndex} applied={group.LastAppliedIndex} member={group.MemberState} authority={group.HasAuthority} quorum={group.WriteQuorumAvailable}");
+                await TestLog.Output.WriteLineAsync(
+                    $"// Replica {nodeId}/{group.GroupId}: role={group.Role} term={group.CurrentTerm} observed={group.ObservedTerm} last={group.LastLogIndex} commit={group.CommitIndex} applied={group.LastAppliedIndex} member={group.MemberState} authority={group.HasAuthority} quorum={group.WriteQuorumAvailable}".AsMemory(), token).ConfigureAwait(false);
                 foreach (var copy in group.Peers)
-                    Console.WriteLine($"// Replica peer {nodeId}/{group.GroupId}/{copy.PeerId}: state={copy.State} lag={copy.LagEntries}");
+                    await TestLog.Output.WriteLineAsync($"// Replica peer {nodeId}/{group.GroupId}/{copy.PeerId}: state={copy.State} lag={copy.LagEntries}".AsMemory(), token).ConfigureAwait(false);
             }
         }
         catch (Exception exception) when (exception is InvalidOperationException or IOException or OperationCanceledException)
         {
-            Console.WriteLine($"// Replica {nodeId}: diagnostic unavailable ({exception.GetType().Name}).");
+            await TestLog.Output.WriteLineAsync($"// Replica {nodeId}: diagnostic unavailable ({exception.GetType().Name}).".AsMemory(), CancellationToken.None).ConfigureAwait(false);
         }
     }
 }

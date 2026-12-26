@@ -8,6 +8,7 @@ using Squirix.E2ETests.Fixtures;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
@@ -70,7 +71,7 @@ internal sealed class VersionedHandoff
             if (written[index].Error is { } failure)
             {
                 var (key, value) = entries[index];
-                Console.WriteLine(
+                TestContext.GetRequiredCurrent().Output.WriteLine(
                     $"SetMany failed after restart index={index} key={key} value={value} started={started} finished={Stopwatch.GetTimestamp()} {DescribeError(failure)}");
             }
         }
@@ -119,7 +120,7 @@ internal sealed class VersionedHandoff
 
     private static async Task TraceStationaryReadFailureAsync(ICache<long> cache, string key, Exception batchError, CancellationToken token)
     {
-        await Console.Out.WriteLineAsync($"GetMany failed for the stationary key '{key}' {DescribeError(batchError)}".AsMemory(), token);
+        await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"GetMany failed for the stationary key '{key}' {DescribeError(batchError)}".AsMemory(), token);
 
         string outcome;
         try
@@ -132,7 +133,7 @@ internal sealed class VersionedHandoff
             outcome = DescribeError(error);
         }
 
-        await Console.Out.WriteLineAsync($"GetValue after the GetMany failure for '{key}': {outcome}".AsMemory(), token);
+        await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"GetValue after the GetMany failure for '{key}': {outcome}".AsMemory(), token);
     }
 
     private static async Task VerifyDeadlineAsync(DateTime? deadline, TimeSpan elapsed, NamespaceEntry expected)

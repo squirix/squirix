@@ -302,7 +302,7 @@ public sealed class TcpPartitionProxyTests
 
         Task StageAsync(string stage)
         {
-            return Console.Out.WriteLineAsync(
+            return TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
             ($"selective-partition stage={stage} elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} " +
              $"proxy={proxy.ListenEndPoint} upstream={proxy.Upstream} active={proxy.ActiveConnections} " +
              $"accepted={proxy.AcceptedConnections} refused={proxy.RefusedConnections} failures={proxy.UpstreamConnectFailures}").AsMemory(),

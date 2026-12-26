@@ -82,7 +82,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
 
         void Stage(string name)
         {
-            Console.WriteLine(
+            TestContext.GetRequiredCurrent().Output.WriteLine(
                 $"former-voter RF{replicas} stage={name} elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} queued={ThreadPool.PendingWorkItemCount} threads={ThreadPool.ThreadCount}");
         }
 

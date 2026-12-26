@@ -26,6 +26,7 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
@@ -333,14 +334,14 @@ internal static partial class CatalogHandoffHost
             {
                 try
                 {
-                    Console.WriteLine(
+                    TestContext.GetRequiredCurrent().Output.WriteLine(
                         app.Services.Require<ReplicaGroupRegistry>().TryGetLog(group, out var log)
                             ? $"Voter {address} {await log.GetStatusAsync(diagnostic.Token)}"
                             : $"Voter {address} has no log for {group}.");
                 }
                 catch (Exception error) when (error is OperationCanceledException or InvalidOperationException or IOException)
                 {
-                    Console.WriteLine($"Voter {address} status unavailable for {group}: {error}");
+                    TestContext.GetRequiredCurrent().Output.WriteLine($"Voter {address} status unavailable for {group}: {error}");
                 }
             }
         }
@@ -409,7 +410,7 @@ internal static partial class CatalogHandoffHost
             _ = await Assert.That((outcomes[0], outcomes[1])).IsEqualTo(expected).Because(route.Phase);
             var result =
                 $"Create race {route.Phase}: source {pair.Source.Term}/{route.SourceEpoch}={outcomes[0]?.ToString() ?? "refused"}, target {pair.Target.Term}/{route.TargetEpoch}={outcomes[1]?.ToString() ?? "refused"}";
-            await Console.Out.WriteLineAsync(result.AsMemory(), token);
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(result.AsMemory(), token);
         }
 
         internal static async Task VerifyDuringExitAsync(
@@ -810,7 +811,7 @@ internal static partial class CatalogHandoffHost
                 var current = await CreateRace.FindAsync(hosts, groups, null, token);
                 _ = await Assert.That(current.Source.Address).IsEqualTo(current.Target.Address);
                 _ = await Assert.That(current.Target.Term).IsGreaterThan(pair.Target.Term);
-                await Console.Out.WriteLineAsync($"Prepared common authority at {current.Target.Address} in target term {current.Target.Term}.".AsMemory(), token);
+                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"Prepared common authority at {current.Target.Address} in target term {current.Target.Term}.".AsMemory(), token);
                 return current;
             }
             finally
@@ -977,7 +978,7 @@ internal static partial class CatalogHandoffHost
                     CatalogPrefixBarrier.WaitForSharedPrefixAsync(stopped.App.Services, app.Services, groups.Target, token));
             }
 
-            await Console.Out.WriteLineAsync($"Stopping the verified common hosted authority at {stopped.Address}.".AsMemory(), token);
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"Stopping the verified common hosted authority at {stopped.Address}.".AsMemory(), token);
         }
 
         private static GenesisManifest CreateManifest(CatalogNodeIdentity[] voters, int replicas) => RangeHostingManifest.Create(
@@ -1218,7 +1219,7 @@ internal static partial class CatalogHandoffHost
         {
             var elapsed = Stopwatch.GetElapsedTime(_start);
             if (!string.Equals(_stage, "leader-wait", StringComparison.Ordinal) || elapsed.TotalMilliseconds >= 50)
-                Console.WriteLine($"handoff stage={_stage} ms={elapsed.Ticks / TimeSpan.TicksPerMillisecond}");
+                TestContext.GetRequiredCurrent().Output.WriteLine($"handoff stage={_stage} ms={elapsed.Ticks / TimeSpan.TicksPerMillisecond}");
         }
     }
 }

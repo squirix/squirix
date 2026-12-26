@@ -10,6 +10,7 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
@@ -58,7 +59,7 @@ internal static partial class CatalogHandoffHost
                 await CreateRace.WaitForViewsAsync(pair, decided.Revision, token);
                 await ReadPrefixAsync(pair.Target, state.Keys.Prefix, state.Prefix.Attempt, token);
                 await VerifyFencedAsync(pair, state, token);
-                await Console.Out.WriteLineAsync(
+                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
                     $"cursor range={state.Tail.Parent.Id:N} attempt={state.Tail.Attempt:N} targetExit={loseTarget} victim={victim.Address} oldTerm={victim.Term} successor={elected.Address} newTerm={elected.Term}"
                        .AsMemory(),
                     token);

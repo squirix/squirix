@@ -15,6 +15,7 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
@@ -104,7 +105,7 @@ internal static class DynamicLargeTransferScenario
             }
             catch (OperationCanceledException) when (!attempt.IsCancellationRequested)
             {
-                await Console.Out.WriteLineAsync((await DynamicTopologyProbe.DescribeAsync(endpoint, Key(0), attempt.Token)).AsMemory(), attempt.Token);
+                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync((await DynamicTopologyProbe.DescribeAsync(endpoint, Key(0), attempt.Token)).AsMemory(), attempt.Token);
             }
         }
     }
@@ -123,12 +124,12 @@ internal static class DynamicLargeTransferScenario
                 if (offset >= 0)
                 {
                     var length = output.AsSpan(offset).IndexOf('\n');
-                    Console.WriteLine($"{member.Uri} {output[offset..(length < 0 ? output.Length : offset + length)]}");
+                    TestContext.GetRequiredCurrent().Output.WriteLine($"{member.Uri} {output[offset..(length < 0 ? output.Length : offset + length)]}");
                 }
             }
             catch (Exception failure) when (failure is OperationCanceledException or InvalidOperationException or IOException)
             {
-                Console.WriteLine($"{member.Uri} {failure.Message}");
+                TestContext.GetRequiredCurrent().Output.WriteLine($"{member.Uri} {failure.Message}");
             }
         }
     }

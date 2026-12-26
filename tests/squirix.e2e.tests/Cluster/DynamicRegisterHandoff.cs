@@ -15,6 +15,7 @@ using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
@@ -92,7 +93,7 @@ internal static class DynamicRegisterHandoff
     {
         // Capture the roles and handoff phases before the normal fixture cleanup discards the child output.
         var failedAt = Stopwatch.GetTimestamp();
-        Console.WriteLine($"Register handoff failed phase={phase} timestamp={failedAt} frequency={Stopwatch.Frequency}");
+        TestContext.GetRequiredCurrent().Output.WriteLine($"Register handoff failed phase={phase} timestamp={failedAt} frequency={Stopwatch.Frequency}");
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         ServerProcess[] processes = [.. cluster.Originals, cluster.Joined];
         Array.ForEach(processes, static process => _ = process.CaptureFailure());
@@ -227,7 +228,7 @@ internal static class DynamicRegisterHandoff
             {
                 _ = process.CaptureFailure();
                 var view = await DynamicTopologyProbe.Diagnostics.ReadObservationAsync(process.Uri, Stationary, token);
-                await Console.Out.WriteLineAsync($"{process.Uri} {view}".AsMemory(), token);
+                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"{process.Uri} {view}".AsMemory(), token);
                 return null;
             }
 

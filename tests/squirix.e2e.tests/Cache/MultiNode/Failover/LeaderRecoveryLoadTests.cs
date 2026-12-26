@@ -77,7 +77,7 @@ public sealed class LeaderRecoveryLoadTests
         var (leader, term) = await probe.WaitForStableLeaderAsync(Group, survivors, FailoverSteps.Bound, cancellationToken);
         var audit = await GroupLogAudit.RunAsync(cluster.Cluster, Group, survivors, FailoverSteps.Bound, cancellationToken);
         Array.Sort(durations);
-        Console.WriteLine(
+        TestContext.GetRequiredCurrent().Output.WriteLine(
             $"requests={calls.Count}, failures={failures.Count}, offered_rps={calls.Count / generated.TotalSeconds:F1}, elapsed_s={elapsed.TotalSeconds:F2}, p99_ms={durations[(durations.Length * 99 / 100) - 1]:F2}, max_ms={durations[^1]:F2}");
 
         _ = await Assert.That(failures.Count).IsEqualTo(0).Because(string.Join(Environment.NewLine, failures));
@@ -131,7 +131,7 @@ public sealed class LeaderRecoveryLoadTests
                 pending++;
         }
 
-        Console.WriteLine(
+        TestContext.GetRequiredCurrent().Output.WriteLine(
             $"elapsed_s={Stopwatch.GetElapsedTime(started).TotalSeconds:F2}, sent={calls.Count}, pending={pending}, failures={failures}, leader={observedLeader}, term={observedTerm}, queued={ThreadPool.PendingWorkItemCount}, threads={ThreadPool.ThreadCount}, gc_pause_ms={(GC.GetTotalPauseDuration() - gcPause).TotalMilliseconds:F2}");
     }
 
@@ -193,6 +193,6 @@ public sealed class LeaderRecoveryLoadTests
             }
 
         _ = await Assert.That(verified).IsEqualTo(Batches * BatchSize / 2);
-        await Console.Out.WriteLineAsync($"mixed-load readback groups={keys.Length} verified={verified}".AsMemory(), token);
+        await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"mixed-load readback groups={keys.Length} verified={verified}".AsMemory(), token);
     }
 }

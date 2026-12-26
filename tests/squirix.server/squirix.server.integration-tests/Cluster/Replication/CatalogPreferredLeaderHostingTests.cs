@@ -24,6 +24,7 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Core.Interfaces;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -188,7 +189,7 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
             foreach (var line in trace)
             {
                 if (line.Contains(expected.Group, StringComparison.Ordinal))
-                    await Console.Out.WriteLineAsync(line.AsMemory(), token);
+                    await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(line.AsMemory(), token);
             }
 
             var details = await CatalogElectionDiagnostics.DescribeAsync(hosts, expected.Group, null, token);
@@ -199,6 +200,7 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
     private sealed class StartupTransferLog : IServerLoggerFactory, IServerLogger
     {
         private readonly string _group;
+        private readonly ITestOutput _output = TestContext.GetRequiredCurrent().Output;
         private readonly TaskCompletionSource<ulong> _processed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal StartupTransferLog(string group)
@@ -225,7 +227,7 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
                 info[0].Value is string group && string.Equals(group, _group, StringComparison.Ordinal) && info[1].Value is ulong term)
             {
                 _ = _processed.TrySetResult(term);
-                Console.WriteLine(formatter(state, exception));
+                _output.WriteLine(formatter(state, exception));
             }
         }
 

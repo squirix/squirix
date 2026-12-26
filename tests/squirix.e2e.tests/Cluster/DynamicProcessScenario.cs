@@ -18,6 +18,7 @@ using Squirix.Server.TestKit.Replication;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
@@ -428,7 +429,7 @@ internal static class DynamicProcessScenario
             var schedule = string.Create(
                 CultureInfo.InvariantCulture,
                 $"Metadata loss seed={configuredSeed ?? "fixed"} survivingVoter={survivingVoter + 1} victims={firstVictim + 1},{secondVictim + 1}");
-            await Console.Out.WriteLineAsync(schedule.AsMemory(), token);
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(schedule.AsMemory(), token);
             timing.Begin("stop catalog majority");
             await Task.WhenAll(processes[firstVictim].StopAsync(token), processes[secondVictim].StopAsync(token));
             timing.Begin("verify surviving data quorum");
@@ -605,7 +606,7 @@ internal static class DynamicProcessScenario
             {
                 var summary = await GenesisPublicationProbe.DescribeAssignmentAsync(Path.Join(directory, nodeId, "range-data"), Guid.ParseExact(sourceGroup, "N"), token);
                 var ownership = await DynamicTopologyProbe.Diagnostics.ReadObservationAsync(joined.Uri, DynamicJoinedFollower.Key, token);
-                await Console.Out.WriteLineAsync($"Replica retirement stalled. {summary}. {ownership}".AsMemory(), token);
+                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"Replica retirement stalled. {summary}. {ownership}".AsMemory(), token);
                 await writes.DisposeAsync();
                 ServerProcess[] participants = [joined, .. processes];
                 var detailsSummary = new StringBuilder(summary);
@@ -623,7 +624,7 @@ internal static class DynamicProcessScenario
                 foreach (var process in participants)
                     await process.StopAsync(token);
                 foreach (var process in participants)
-                    await Console.Out.WriteLineAsync((await process.ReadOutputTailAsync()).AsMemory(), token);
+                    await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync((await process.ReadOutputTailAsync()).AsMemory(), token);
                 throw new TimeoutException($"Replica retirement stalled. {detailsSummary}. {ownership}", error);
             }
         }

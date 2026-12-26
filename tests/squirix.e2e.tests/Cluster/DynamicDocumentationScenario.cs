@@ -16,6 +16,7 @@ using Squirix.Transport;
 using StackExchange.Redis;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
@@ -111,7 +112,7 @@ internal static class DynamicDocumentationScenario
         foreach (var process in processes)
             await process.StopAsync(diagnostics.Token);
         foreach (var process in processes)
-            await Console.Out.WriteLineAsync((await process.ReadOutputTailAsync()).AsMemory(), diagnostics.Token);
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync((await process.ReadOutputTailAsync()).AsMemory(), diagnostics.Token);
         return $"{view}";
     }
 

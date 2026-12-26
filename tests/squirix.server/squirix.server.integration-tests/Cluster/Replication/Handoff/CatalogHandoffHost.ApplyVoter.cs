@@ -20,6 +20,7 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
@@ -107,7 +108,7 @@ internal static partial class CatalogHandoffHost
             catch (Exception)
             {
                 foreach (var ballot in ballots)
-                    Console.WriteLine(ballot);
+                    TestContext.GetRequiredCurrent().Output.WriteLine(ballot);
 
                 throw;
             }
@@ -150,7 +151,7 @@ internal static partial class CatalogHandoffHost
                 catch (SquirixException error) when (error.Code == SquirixErrorCode.CommitOutcomeUnknown)
                 {
                     var details = await CatalogElectionDiagnostics.DescribeAsync(hosts, source.Committer.GroupId, null, token);
-                    Console.WriteLine($"Declined receipt before voter interruption: {declined.OperationId} leader={source.Address} term={source.Term} {details}");
+                    TestContext.GetRequiredCurrent().Output.WriteLine($"Declined receipt before voter interruption: {declined.OperationId} leader={source.Address} term={source.Term} {details}");
                     throw;
                 }
             }

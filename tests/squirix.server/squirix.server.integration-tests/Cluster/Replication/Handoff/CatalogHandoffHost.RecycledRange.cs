@@ -16,6 +16,7 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
@@ -174,7 +175,7 @@ internal static partial class CatalogHandoffHost
             {
                 var current = catalog.Current!;
                 var proof = RangeHandoffProof.Find(current, identity);
-                Console.WriteLine(
+                TestContext.GetRequiredCurrent().Output.WriteLine(
                     $"Cancelled attempt={identity.Attempt:N} catalog={current.Revision} decision={proof?.Decision} published={proof?.Published} released={proof?.Released} advances={advances} idle={idle} lastFailure={lastFailure?.GetType().Name}");
                 throw;
             }

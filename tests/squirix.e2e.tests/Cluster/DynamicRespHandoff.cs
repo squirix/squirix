@@ -15,6 +15,7 @@ using Squirix.Server.TestKit.Networking;
 using StackExchange.Redis;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
@@ -346,7 +347,7 @@ internal static class DynamicRespHandoff
         {
             var routesAfter = await DescribeMeasuredRoutesAsync(observer, token);
             var phase = offline == null ? "after cutover" : $"after stopping {offline.Uri}";
-            await Console.Out.WriteLineAsync(
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
                 $"RESP traffic {phase}. Observer {observer}. Expected {expected}, observed {traffic}.{Environment.NewLine}Before:{Environment.NewLine}{routesBefore}{Environment.NewLine}After:{Environment.NewLine}{routesAfter}"
                    .AsMemory(),
                 token);
@@ -607,7 +608,7 @@ internal static class DynamicRespHandoff
             CancellationToken token)
         {
             var pace = ReadJoinPace();
-            var placement = DynamicTopologyProbe.ReadOwnershipAsync(inspection.Uri, Moving, epoch + 2, token, Console.WriteLine);
+            var placement = DynamicTopologyProbe.ReadOwnershipAsync(inspection.Uri, Moving, epoch + 2, token, TestContext.GetRequiredCurrent().Output.WriteLine);
             var reads = new List<double>();
             var writes = new List<double>();
             var stationaryPairs = 0;
@@ -668,8 +669,8 @@ internal static class DynamicRespHandoff
         {
             var layout = await DynamicTopologyProbe.DescribeAsync(inspection.Uri, Moving, token);
             var workSummary = string.Create(CultureInfo.InvariantCulture, $"Moving GET={work.MovingReads}, SET={work.MovingWrites}, stationary pairs={work.StationaryPairs}.");
-            await Console.Out.WriteLineAsync(workSummary.AsMemory(), token);
-            await Console.Out.WriteLineAsync(layout.AsMemory(), token);
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(workSummary.AsMemory(), token);
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(layout.AsMemory(), token);
         }
 
         internal static async Task WarmAsync(IDatabase cache, string value, CancellationToken token)

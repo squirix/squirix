@@ -12,6 +12,7 @@ using Squirix.E2ETests.Fixtures.ProcessHosting;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
@@ -126,7 +127,7 @@ internal static class DynamicJoinedFollower
             {
                 var view = views[i].IsCompletedSuccessfully ? await views[i] : views[i].Exception?.GetBaseException().Message ?? "No topology response.";
                 var role = nodes[i] == joined ? "joining node" : "original node";
-                await Console.Out.WriteLineAsync($"Cutover timeout at {role} {nodes[i].Uri} {processes[i]} minimumEpoch={minimumEpoch}: {view}".AsMemory(), token);
+                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"Cutover timeout at {role} {nodes[i].Uri} {processes[i]} minimumEpoch={minimumEpoch}: {view}".AsMemory(), token);
             }
 
             throw;

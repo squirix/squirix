@@ -12,6 +12,7 @@ using Microsoft.IdentityModel.Tokens;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Testing;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Fixtures.ProcessHosting;
 
@@ -85,7 +86,7 @@ internal sealed class ServerProcess : IAsyncDisposable
             _ = await _errors.ConfigureAwait(false);
             if (_reportOutputOnDispose)
             {
-                await Console.Out.WriteLineAsync($"Child {Uri} pid={Id} {await ReadOutputTailAsync().ConfigureAwait(false)}".AsMemory(), CancellationToken.None)
+                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"Child {Uri} pid={Id} {await ReadOutputTailAsync().ConfigureAwait(false)}".AsMemory(), CancellationToken.None)
                              .ConfigureAwait(false);
             }
         }

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Fixtures.ProcessHosting;
 
@@ -43,7 +44,7 @@ internal sealed class DynamicJoinWriteProbe : IAsyncDisposable
         var read = await _cache.GetValueAsync(_key, token).ConfigureAwait(false);
         _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, through.ToString(CultureInfo.InvariantCulture)));
         var progress = $"Stationary writes before join {before}, after join {through}, definite preflight refusals {_preflightRefusals}";
-        await Console.Out.WriteLineAsync(progress.AsMemory(), token);
+        await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(progress.AsMemory(), token);
     }
 
     internal async Task WaitForFirstWriteAsync(CancellationToken token)

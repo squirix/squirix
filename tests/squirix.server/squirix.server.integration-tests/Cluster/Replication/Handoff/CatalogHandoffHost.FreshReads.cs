@@ -9,6 +9,7 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
@@ -54,7 +55,7 @@ internal static partial class CatalogHandoffHost
             _ = await Assert.That(staleStart >= acknowledged && currentStart >= acknowledged).IsTrue();
             var trace =
                 $"fresh-reads ack={acknowledged} staleStart={staleStart} currentStart={currentStart} formerNative=refused formerResp=forwarded current={Updated} deleted=miss";
-            await Console.Out.WriteLineAsync(trace.AsMemory(), token);
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(trace.AsMemory(), token);
         }
 
         internal static async Task ChangeAsync(Authority target, ulong epoch, RangeRoute range, CancellationToken token)

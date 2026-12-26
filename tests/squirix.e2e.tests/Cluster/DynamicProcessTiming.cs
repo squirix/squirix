@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json.Nodes;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
@@ -24,7 +25,7 @@ internal sealed class DynamicProcessTiming : IDisposable
     public void Dispose()
     {
         Finish();
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{_label} total {Stopwatch.GetElapsedTime(_start).TotalMilliseconds:F0} ms"));
+        TestContext.GetRequiredCurrent().Output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{_label} total {Stopwatch.GetElapsedTime(_start).TotalMilliseconds:F0} ms"));
     }
 
     internal void Begin(string phase)
@@ -32,7 +33,7 @@ internal sealed class DynamicProcessTiming : IDisposable
         Finish();
         _phase = phase;
         _since = Stopwatch.GetTimestamp();
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{_label} +{Stopwatch.GetElapsedTime(_start, _since).TotalMilliseconds:F0} ms starting {phase}"));
+        TestContext.GetRequiredCurrent().Output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{_label} +{Stopwatch.GetElapsedTime(_start, _since).TotalMilliseconds:F0} ms starting {phase}"));
     }
 
     internal JsonArray Snapshot()
@@ -49,7 +50,7 @@ internal sealed class DynamicProcessTiming : IDisposable
         var duration = Stopwatch.GetElapsedTime(_since).TotalMilliseconds;
         JsonNode sample = new JsonObject { ["phase"] = _phase, ["durationMs"] = duration };
         _phases.Add(sample);
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{_label} {_phase} elapsed {duration:F0} ms"));
+        TestContext.GetRequiredCurrent().Output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{_label} {_phase} elapsed {duration:F0} ms"));
         _phase = null;
     }
 }

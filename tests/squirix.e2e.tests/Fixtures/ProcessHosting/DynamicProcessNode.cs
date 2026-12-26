@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.TestKit.Networking;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Fixtures.ProcessHosting;
 
@@ -68,11 +69,11 @@ internal sealed class DynamicProcessNode : IDisposable
             for (var i = 0; i < starting.Length; i++)
             {
                 var task = starting[i];
-                Console.WriteLine($"Genesis {clusterId:D} node {nodes[i].NodeId} native {nodes[i].Uri} peer {nodes[i].PeerUri} RESP {nodes[i].RespUri} startup {task.Status}");
+                TestContext.GetRequiredCurrent().Output.WriteLine($"Genesis {clusterId:D} node {nodes[i].NodeId} native {nodes[i].Uri} peer {nodes[i].PeerUri} RESP {nodes[i].RespUri} startup {task.Status}");
                 if (task.Exception is { } failure)
                 {
                     foreach (var error in failure.InnerExceptions)
-                        Console.WriteLine(error.Message);
+                        TestContext.GetRequiredCurrent().Output.WriteLine(error.Message);
                 }
             }
 

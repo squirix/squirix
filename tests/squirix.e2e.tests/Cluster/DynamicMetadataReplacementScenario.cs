@@ -10,6 +10,7 @@ using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
@@ -122,7 +123,7 @@ internal static class DynamicMetadataReplacementScenario
             ["liveVotersAtAdmission"] = new JsonArray("n1", Candidate),
         };
         var serialized = document.ToJsonString();
-        await Console.Out.WriteLineAsync(serialized.AsMemory(), token);
+        await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(serialized.AsMemory(), token);
         if (Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") is { Length: > 0 } results)
         {
             _ = Directory.CreateDirectory(results);

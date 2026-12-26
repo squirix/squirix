@@ -24,6 +24,7 @@ using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
@@ -65,7 +66,7 @@ internal static partial class CatalogHandoffHost
                     var authorized = before?.Authorized;
                     incumbent.Committer.Election!.Voting.YieldLeadership(incumbent.Term);
                     var elected = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, incumbent.App, token);
-                    await Console.Out.WriteLineAsync(
+                    await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
                         $"catalog yield incumbent={incumbent.Address} expectedTerm={incumbent.Term} observedTerm={before?.Term} authorizedBeforeYield={authorized} candidate={candidate} expected={address} elected={elected.Address} term={elected.Term}"
                            .AsMemory(),
                         token);

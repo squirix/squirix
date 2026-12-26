@@ -740,7 +740,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         internal void Mark(string stage)
         {
             var elapsed = Stopwatch.GetElapsedTime(_start);
-            Console.WriteLine($"candidate stage={stage} ms={elapsed.Ticks / TimeSpan.TicksPerMillisecond}");
+            TestContext.GetRequiredCurrent().Output.WriteLine($"candidate stage={stage} ms={elapsed.Ticks / TimeSpan.TicksPerMillisecond}");
             _start = Stopwatch.GetTimestamp();
         }
     }

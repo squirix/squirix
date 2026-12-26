@@ -9,6 +9,7 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
@@ -83,7 +84,7 @@ internal static partial class CatalogHandoffHost
                     var node = app.Services.Require<CatalogHostState>().LocalNodeId;
                     var entry = app.Services.Require<ICacheRawReader<StoredValue>>().GetEntryRaw(new CacheKey(Cache, Primary), token);
                     var value = entry?.ReplicaOrigin is { } origin ? $"{origin.Group:N}/{origin.Index}" : "missing";
-                    await Console.Out.WriteLineAsync($"HandoffRestartProbe {phase} node={node} entry={value}".AsMemory(), token);
+                    await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"HandoffRestartProbe {phase} node={node} entry={value}".AsMemory(), token);
                 }
             }
         }

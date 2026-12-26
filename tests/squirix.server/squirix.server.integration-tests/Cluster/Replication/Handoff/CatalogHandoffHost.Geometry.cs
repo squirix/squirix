@@ -16,6 +16,7 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
@@ -262,7 +263,7 @@ internal static partial class CatalogHandoffHost
                 Array.ConvertAll(Keys, key => value + key));
             var json = JsonSerializer.Serialize(witness, EvidenceJsonContext.Default.GeometryEvidence);
             await File.WriteAllTextAsync(Prefix + "." + witness.Operation + ".json", json, token);
-            await Console.Out.WriteLineAsync(("geometry-history " + json).AsMemory(), token);
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(("geometry-history " + json).AsMemory(), token);
         }
     }
 }

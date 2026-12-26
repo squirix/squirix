@@ -15,6 +15,7 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
@@ -60,10 +61,10 @@ internal static partial class CatalogHandoffHost
             var events = history.Snapshot();
             var order = AtomicRemoveHistory.Witness(events);
             var evidence = new AtomicEvidence(first, second, request.OperationId, invoked, lostAt, retryAt, source.Term, next.Term, events, order);
-            await Console.Out.WriteLineAsync(("atomic-history " + JsonSerializer.Serialize(evidence, EvidenceJsonContext.Default.AtomicEvidence)).AsMemory(), token);
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(("atomic-history " + JsonSerializer.Serialize(evidence, EvidenceJsonContext.Default.AtomicEvidence)).AsMemory(), token);
             _ = await Assert.That(order).IsNotNull();
 
-            await Console.Out.WriteLineAsync($"atomic-retry id={request.OperationId} term={source.Term}->{next.Term} removed={replay.Removed} replacements=2".AsMemory(), token);
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"atomic-retry id={request.OperationId} term={source.Term}->{next.Term} removed={replay.Removed} replacements=2".AsMemory(), token);
             return;
 
             async Task CheckAsync(Authority leader, string key, string? expected)

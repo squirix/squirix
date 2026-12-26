@@ -11,6 +11,7 @@ using Squirix.Server.TestKit.IO;
 using Squirix.Server.Utils;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -121,7 +122,7 @@ internal static class HandoffVolume
         catch (IOException error) when (OperatingSystem.IsWindows() && error.HResult == sharingViolation)
         {
             var first = FileHolderDiagnostics.DescribeHolders(path) ?? FileEx.UnknownHolders;
-            Console.WriteLine($"Stopped journal '{path}' busy. Holders: {first}. Test PID: {Environment.ProcessId}.");
+            TestContext.GetRequiredCurrent().Output.WriteLine($"Stopped journal '{path}' busy. Holders: {first}. Test PID: {Environment.ProcessId}.");
             var failure = error;
             for (var attempt = 1; attempt < FileEx.PublishAttempts; attempt++)
             {

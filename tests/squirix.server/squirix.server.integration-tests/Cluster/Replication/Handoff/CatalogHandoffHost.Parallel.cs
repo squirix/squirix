@@ -20,6 +20,7 @@ using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
@@ -311,7 +312,7 @@ internal static partial class CatalogHandoffHost
             }
 
             var encoded = bytes.ToArray();
-            await Console.Out.WriteLineAsync(Encoding.UTF8.GetString(encoded).AsMemory(), token);
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(Encoding.UTF8.GetString(encoded).AsMemory(), token);
             await AppendAsync(encoded, token);
             var logs = metadata.App.Services.Require<ReplicaGroupRegistry>();
             foreach (var placement in view.Groups!.Placements)
@@ -319,7 +320,7 @@ internal static partial class CatalogHandoffHost
                 var group = placement.Plan.GroupId.ToString("N");
                 _ = await Assert.That(logs.TryGetLog(group, out var log)).IsTrue();
                 var status = await log!.GetStatusAsync(token);
-                await Console.Out.WriteLineAsync(
+                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
                     $"parallel-prefix phase={phase} revision={view.Revision} catalogTerm={metadata.Term} group={group} term={status.CurrentTerm} configuration={status.ConfigurationGeneration} commit={status.CommitIndex} applied={status.LastAppliedIndex}"
                        .AsMemory(),
                     token);
@@ -366,7 +367,7 @@ internal static partial class CatalogHandoffHost
             var next = await FindLeaderAsync(hosts, victim.Committer.GroupId, victim.App, token, TimeSpan.FromSeconds(35));
             _ = await Assert.That(next.Term).IsGreaterThan(victim.Term);
             await WaitForCatalogAsync(next, revision, token);
-            await Console.Out.WriteLineAsync(
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
                 $"parallel-election group={victim.Committer.GroupId} victim={victim.Address} oldTerm={victim.Term} successor={next.Address} newTerm={next.Term}".AsMemory(),
                 token);
             await PersistElectionAsync(victim, next, token);
@@ -690,7 +691,7 @@ internal static partial class CatalogHandoffHost
                 _ = await Assert.That(freezes[0].Position).IsNotEqualTo(freezes[1].Position);
                 _ = await Assert.That(model.Freeze(held.Slot, held.AttemptIndex)).IsTrue();
                 _ = await Assert.That(model.Freeze(moving.Slot, moving.AttemptIndex)).IsTrue();
-                await Console.Out.WriteLineAsync(
+                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
                     $"parallel-freezes heldAttempt={held.Intent.Attempt} heldFreeze={freezes[0].Position} movingAttempt={moving.Intent.Attempt} movingFreeze={freezes[1].Position}"
                        .AsMemory(),
                     token);

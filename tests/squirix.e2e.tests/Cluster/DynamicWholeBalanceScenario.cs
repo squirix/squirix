@@ -14,6 +14,7 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
@@ -313,7 +314,7 @@ internal static class DynamicWholeBalanceScenario
                 if (!restoredAuthority && !token.IsCancellationRequested)
                 {
                     var message = $"Cold restart diagnostics for {process.Uri}: {await process.ReadOutputTailAsync()}";
-                    await Console.Out.WriteLineAsync(message.AsMemory(), token);
+                    await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(message.AsMemory(), token);
                 }
             }
         }
@@ -388,7 +389,7 @@ internal static class DynamicWholeBalanceScenario
                 {
                     var tail = await process.ReadOutputTailAsync().WaitAsync(diagnostics.Token);
                     var message = $"Live balance diagnostics for {process.Uri}: {tail}";
-                    await Console.Out.WriteLineAsync(message.AsMemory(), diagnostics.Token);
+                    await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(message.AsMemory(), diagnostics.Token);
                 }
             }
             catch (Exception error) when (error is IOException or InvalidOperationException or Win32Exception or OperationCanceledException)

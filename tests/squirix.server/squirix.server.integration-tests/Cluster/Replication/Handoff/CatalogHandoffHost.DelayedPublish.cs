@@ -14,6 +14,7 @@ using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
@@ -63,7 +64,7 @@ internal static partial class CatalogHandoffHost
                 _ = await Assert.That(published).IsGreaterThan(before);
                 var successor = await scenario.ReplaceAsync(cluster.Hosts, cluster.Control, pair.Target, token);
                 var trace = $"delayed slot={held.Slot} sibling={sibling.Slot} target={groups.Target} prior={prepared} ready={decision.Ready} writes={before} published={published}";
-                await Console.Out.WriteLineAsync(trace.AsMemory(), token);
+                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(trace.AsMemory(), token);
                 await VerifyRecoveredAsync(cluster.Hosts, successor, (held, late.Intent.Parent.Epoch + 1, revision), writes, (scenario, keys, model), "after-election", token);
                 var restored = await RestartAndElectAsync(cluster, groups.Target, token);
                 await VerifyRecoveredAsync(cluster.Hosts, restored, (held, late.Intent.Parent.Epoch + 1, revision), writes, (scenario, keys, model), "after-restart", token);
@@ -109,7 +110,7 @@ internal static partial class CatalogHandoffHost
                     var index = write.Outcome.LogIndex;
                     _ = await Assert.That(index).IsGreaterThan(ready.Index);
                     _ = await Assert.That(index).IsLessThanOrEqualTo(applied);
-                    await Console.Out.WriteLineAsync($"neighbor slot={write.Key.Slot} operation={write.Operation} index={index} term={write.Outcome.Term}".AsMemory(), token);
+                    await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"neighbor slot={write.Key.Slot} operation={write.Operation} index={index} term={write.Outcome.Term}".AsMemory(), token);
                 }
 
                 return applied;
