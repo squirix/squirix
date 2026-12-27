@@ -341,9 +341,10 @@ internal static class CatalogTestHost
             (ClusterJoinOptions? Settings, Guid Cluster)? joining = null,
             (Uri? Resp, MetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
                 configuration = default,
-            MtlsOptions? childTls = null)
+            (MtlsOptions? ChildTls, ClusterReadAuthorizer? AuthorizeReads) security = default)
         {
             var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = members.Replicas };
+            var childTls = security.ChildTls;
             var mtls = childTls;
             MtlsCertificate? certificate;
             if (childTls == null)
@@ -359,6 +360,7 @@ internal static class CatalogTestHost
                     options.Uri = members.Node.Uri;
                     options.GenesisManifestPath = paths.Path;
                     options.Join = joining?.Settings;
+                    options.AuthorizeClusterRead = security.AuthorizeReads;
                     options.MetadataReplacement = configuration.Replacement;
                     options.ClusterId = joining?.Cluster.ToString("D") ?? "cluster";
                     options.ReplicaCount = members.Replicas;

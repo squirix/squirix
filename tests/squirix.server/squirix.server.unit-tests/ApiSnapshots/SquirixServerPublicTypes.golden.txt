@@ -1,4 +1,8 @@
 
+F:Squirix.Server.ClusterReadAccess::Forbidden
+F:Squirix.Server.ClusterReadAccess::Read
+F:Squirix.Server.ClusterReadAccess::ReadWithAddresses
+F:Squirix.Server.ClusterReadAccess::Unauthenticated
 F:Squirix.Server.ClusterReadStatus::CatalogNotReady
 F:Squirix.Server.ClusterReadStatus::ClusterIdMismatch
 F:Squirix.Server.ClusterReadStatus::DynamicClusterDisabled
@@ -39,6 +43,10 @@ M:Squirix.Server.ClusterManagement::GetRangesAsync(Squirix.Server.ClusterPageQue
 M:Squirix.Server.ClusterManagement::GetSnapshotAsync(Squirix.Server.ClusterSnapshotQuery,System.Threading.CancellationToken)
 M:Squirix.Server.ClusterManagement::GetTopologyAsync(Squirix.Server.ClusterTopologyQuery,System.Threading.CancellationToken)
 M:Squirix.Server.ClusterPageQuery::.ctor()
+M:Squirix.Server.ClusterReadAuthorizer::.ctor(System.Object,System.IntPtr)
+M:Squirix.Server.ClusterReadAuthorizer::BeginInvoke(System.Guid,System.String,System.Threading.CancellationToken,System.AsyncCallback,System.Object)
+M:Squirix.Server.ClusterReadAuthorizer::EndInvoke(System.IAsyncResult)
+M:Squirix.Server.ClusterReadAuthorizer::Invoke(System.Guid,System.String,System.Threading.CancellationToken)
 M:Squirix.Server.ClusterSnapshotQuery::.ctor()
 M:Squirix.Server.ClusterTopologyQuery::.ctor()
 M:Squirix.Server.Configurator::ApplyCacheEvictionOverrides(Squirix.Server.SquirixServerOptions,System.String,System.Nullable<System.Int32>)
@@ -460,6 +468,8 @@ P:Squirix.Server.SquirixServerJournalOptions::GroupCommitMaxBatch:System.Int32.g
 P:Squirix.Server.SquirixServerJournalOptions::GroupCommitMaxBatch:System.Int32.set
 P:Squirix.Server.SquirixServerJournalOptions::GroupCommitMaxWait:System.TimeSpan.get
 P:Squirix.Server.SquirixServerJournalOptions::GroupCommitMaxWait:System.TimeSpan.set
+P:Squirix.Server.SquirixServerOptions::AuthorizeClusterRead:Squirix.Server.ClusterReadAuthorizer.get
+P:Squirix.Server.SquirixServerOptions::AuthorizeClusterRead:Squirix.Server.ClusterReadAuthorizer.set
 P:Squirix.Server.SquirixServerOptions::AutomaticFailoverEnabled:System.Boolean.get
 P:Squirix.Server.SquirixServerOptions::AutomaticFailoverEnabled:System.Boolean.set
 P:Squirix.Server.SquirixServerOptions::Backpressure:Squirix.Server.SquirixServerBackpressureOptions.get
@@ -523,6 +533,8 @@ T:Squirix.Server.ClusterPageQuery
 T:Squirix.Server.ClusterPageResult
 T:Squirix.Server.ClusterRange
 T:Squirix.Server.ClusterRangesResult
+T:Squirix.Server.ClusterReadAccess
+T:Squirix.Server.ClusterReadAuthorizer
 T:Squirix.Server.ClusterReadStatus
 T:Squirix.Server.ClusterSnapshot
 T:Squirix.Server.ClusterSnapshotQuery

@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Serialization;
 
 namespace Squirix.Server.Node.Services;
@@ -16,5 +15,7 @@ namespace Squirix.Server.Node.Services;
 [JsonSerializable(typeof(ClusterRange))]
 [JsonSerializable(typeof(ClusterMember))]
 [JsonSerializable(typeof(ReplicaGroup))]
-[SuppressMessage("Design", "MA0182", Justification = "ClusterJsonTests exercises this contract before HTTP reads are enabled.")]
+[JsonSerializable(typeof(ClusterCapabilities))]
+[JsonSerializable(typeof(PlacementSnapshot))]
+[JsonSerializable(typeof(PlacementHostBudget))]
 internal sealed partial class ClusterJsonContext : JsonSerializerContext;

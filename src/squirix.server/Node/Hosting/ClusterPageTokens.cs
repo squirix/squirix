@@ -1,0 +1,55 @@
+using System;
+using System.Buffers.Binary;
+using System.Buffers.Text;
+using System.Security.Cryptography;
+using Squirix.Server.Node.Services;
+
+namespace Squirix.Server.Node.Hosting;
+
+/// <summary>Authenticates fixed-size positions with an ephemeral key unique to the serving listener.</summary>
+internal sealed class ClusterPageTokens
+{
+    private const int PayloadSize = 46;
+    private const int TokenSize = PayloadSize + HMACSHA256.HashSizeInBytes;
+    private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
+
+    internal string Encode(ClusterContinuation cursor)
+    {
+        Span<byte> bytes = stackalloc byte[TokenSize];
+        _ = cursor.ClusterId.TryWriteBytes(bytes);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[16..], cursor.Revision);
+        bytes[24] = cursor.Collection switch
+        {
+            ClusterCollection.Nodes => 1,
+            ClusterCollection.Groups => 2,
+            ClusterCollection.Ranges => 3,
+            _ => throw new ArgumentOutOfRangeException(nameof(cursor)),
+        };
+        bytes[25] = Convert.ToByte(cursor.Confirmed);
+        _ = cursor.OwnerGroupId.GetValueOrDefault().TryWriteBytes(bytes[26..]);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes[42..], cursor.Position);
+        _ = HMACSHA256.HashData(_key, bytes[..PayloadSize], bytes[PayloadSize..]);
+        return Base64Url.EncodeToString(bytes);
+    }
+
+    internal ClusterContinuation? Decode(string token)
+    {
+        Span<byte> bytes = stackalloc byte[TokenSize];
+        if (token.Length != Base64Url.GetEncodedLength(TokenSize) || !Base64Url.TryDecodeFromChars(token, bytes, out var length) || length != TokenSize)
+            return null;
+
+        Span<byte> tag = stackalloc byte[HMACSHA256.HashSizeInBytes];
+        _ = HMACSHA256.HashData(_key, bytes[..PayloadSize], tag);
+        if (!CryptographicOperations.FixedTimeEquals(tag, bytes[PayloadSize..]))
+            return null;
+
+        var owner = new Guid(bytes.Slice(26, 16));
+        var query = new ClusterPageQuery { RequireCatalogQuorum = bytes[25] != 0, OwnerGroupId = owner == Guid.Empty ? null : owner };
+        return new ClusterContinuation(
+            new Guid(bytes[..16]),
+            BinaryPrimitives.ReadUInt64LittleEndian(bytes[16..]),
+            bytes[24] switch { 1 => ClusterCollection.Nodes, 2 => ClusterCollection.Groups, _ => ClusterCollection.Ranges },
+            query,
+            BinaryPrimitives.ReadInt32LittleEndian(bytes[42..]));
+    }
+}

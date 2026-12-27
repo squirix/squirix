@@ -19,7 +19,7 @@ using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Reads the public management view against real catalog and data elections.</summary>
-public sealed class ClusterManagementTests : NodeIntegrationTestBase
+public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
 {
     /// <summary>One unavailable voter remains assigned. Only the active catalog leader can confirm the map.</summary>
     /// <param name="token">Test cancellation.</param>
@@ -37,7 +37,12 @@ public sealed class ClusterManagementTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            var first = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token);
+            var first = await VoterHost.StartBoundVoterAsync(
+                owned,
+                (nodes[0], peers, 3, null),
+                (path, Path.Join(root, "a")),
+                token,
+                security: (null, AuthorizeAsync));
             await using var firstHandle = new SquirixServer.ApplicationHandle(first);
             await using var a = new SquirixServer(firstHandle);
             var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token);
@@ -53,6 +58,7 @@ public sealed class ClusterManagementTests : NodeIntegrationTestBase
                 TimeProvider.System,
                 token);
             await VerifyLocalAsync(left, manifest.Voters[0].Incarnation, token);
+            await VerifyHttpAsync(a, b, token);
             var query = new ClusterTopologyQuery { ExpectedClusterId = manifest.ClusterId, RequireCatalogQuorum = true };
             var one = await left.GetTopologyAsync(query, token);
             var two = await right.GetTopologyAsync(query, token);

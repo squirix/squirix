@@ -61,8 +61,13 @@ internal static partial class ClusterTopologyReader
         if (collection == ClusterCollection.Ranges)
             return Task.FromResult(ReadIntervals(state, query, token));
 
+        if (collection == ClusterCollection.Details)
+            return Task.FromResult(new ClusterReadView(ClusterReadStatus.Success, state));
+
         var samples = new Samples(registry, clock, catalog.LocalNodeId, state);
-        return ReadGroupsAsync(state, query, samples, catalog.Manifest, token);
+        return collection == ClusterCollection.Group
+            ? ReadSingleGroupAsync(state, query.GroupId, samples, catalog.Manifest, token)
+            : ReadGroupsAsync(state, query, samples, catalog.Manifest, token);
     }
 
     internal static bool MatchesRevision(CatalogCheckpoint? state, ClusterPageQuery query)
@@ -121,6 +126,21 @@ internal static partial class ClusterTopologyReader
             Members = result.ToImmutable(),
             Continuation = index < members.Admissions.Length ? new ClusterContinuation(state.ClusterId, state.Revision, ClusterCollection.Nodes, query, index) : null,
         };
+    }
+
+    private static async Task<ClusterReadView> ReadSingleGroupAsync(
+        CatalogCheckpoint state,
+        Guid? groupId,
+        Samples samples,
+        GenesisManifest manifest,
+        CancellationToken token)
+    {
+        var placement = groupId is { } id ? state.Groups?.FindPlacement(id) : null;
+        if (groupId is { } requested && (placement == null || RangeGroupLifecycle.IsRetired(state, requested)))
+            return new ClusterReadView(ClusterReadStatus.Success, state) { Groups = [] };
+
+        var group = await samples.ReadGroupAsync(placement, manifest, token).ConfigureAwait(false);
+        return new ClusterReadView(ClusterReadStatus.Success, state) { Groups = [group] };
     }
 
     private static async Task<ClusterReadView> ReadGroupsAsync(

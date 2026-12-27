@@ -41,6 +41,7 @@ internal sealed class NativeManagementEndpoint
     private static readonly ReadOnlyMemory<byte> UnhealthyBody = Encoding.UTF8.GetBytes(nameof(ReadinessStatus.Unhealthy));
     private readonly Func<string, CancellationToken, ValueTask<bool>> _authenticateBearer;
 
+    private readonly Func<string, string?, string?, CancellationToken, ValueTask<Response>>? _cluster;
     private readonly IServerLogger<NativeManagementEndpoint> _logger;
     private readonly MonitoringApiKey? _monitoringKey;
     private readonly PairingStore? _pairing;
@@ -51,8 +52,10 @@ internal sealed class NativeManagementEndpoint
         Func<string, CancellationToken, ValueTask<bool>> authenticateBearer,
         IServerLogger<NativeManagementEndpoint> logger,
         MonitoringApiKey? monitoringKey = null,
-        PairingStore? pairing = null)
+        PairingStore? pairing = null,
+        Func<string, string?, string?, CancellationToken, ValueTask<Response>>? cluster = null)
     {
+        _cluster = cluster;
         _services = services;
         _pairing = pairing;
         _monitoringKey = monitoringKey;
@@ -86,8 +89,10 @@ internal sealed class NativeManagementEndpoint
 
         if (parsed.Request is not { } request)
             return;
-        LogRequest(_logger, request.Path);
-        var response = await ExecuteAsync(request, remote.Address, token).ConfigureAwait(false);
+        LogRequest(_logger, request.Path.StartsWith("/cluster/", StringComparison.Ordinal) ? "/cluster/" : request.Path);
+        var response = request.Path.StartsWith("/cluster/", StringComparison.Ordinal)
+            ? await ReadClusterAsync(in request, token).ConfigureAwait(false)
+            : await ExecuteAsync(request, remote.Address, token).ConfigureAwait(false);
         await WriteAsync(stream, response, request.Head, token).ConfigureAwait(false);
     }
 
@@ -156,7 +161,7 @@ internal sealed class NativeManagementEndpoint
 
         var query = start[1].IndexOf('?', StringComparison.Ordinal);
         var path = query < 0 ? start[1] : start[1][..query];
-        return (new Request(path, bearer, apiKey, head, null), null);
+        return (new Request(path, bearer, apiKey, head, null, query < 0 ? null : start[1][(query + 1)..]), null);
     }
 
     private static async Task<(Request? Request, Response? Error)> ReadRequestAsync(Stream stream, CancellationToken cancellationToken)
@@ -177,7 +182,7 @@ internal sealed class NativeManagementEndpoint
                 var headerSize = delimiter >= 0 ? searchStart + delimiter : total;
                 if (headerSize > previous && HasInvalidHeaderBytes(buffer.AsSpan(previous, headerSize - previous)))
                     return (null, Response.Empty("400 Bad Request"));
-                if (delimiter >= 0 && total != headerSize + 4 && Encoding.ASCII.GetString(buffer, 0, headerSize).StartsWith("POST /monitoring/pair ", StringComparison.Ordinal))
+                if (delimiter >= 0 && total != headerSize + 4 && RejectTrailingBytes(buffer.AsSpan(0, headerSize)))
                     return (null, Response.Empty("400 Bad Request"));
                 if (delimiter >= 0)
                     return ParseRequest(Encoding.ASCII.GetString(buffer, 0, headerSize));
@@ -191,11 +196,15 @@ internal sealed class NativeManagementEndpoint
         }
     }
 
+    private static bool RejectTrailingBytes(ReadOnlySpan<byte> header) =>
+        header.StartsWith("POST /monitoring/pair "u8) || header.StartsWith("GET /cluster/"u8) || header.StartsWith("HEAD /cluster/"u8);
+
     private static bool TryReadHeaders(string[] lines, bool requireHost, bool rejectBody, out string? bearer, out string? apiKey)
     {
         bearer = null;
         apiKey = null;
         var authorizationSeen = false;
+        var lengthSeen = false;
         var hostSeen = false;
         for (var i = 1; i < lines.Length; i++)
         {
@@ -206,7 +215,7 @@ internal sealed class NativeManagementEndpoint
 
             var name = line[..colon];
             var value = line[(colon + 1)..].Trim();
-            if (!TryValidateHeader(name, value, rejectBody, ref hostSeen))
+            if (!TryValidateHeader(name, value, rejectBody, ref hostSeen, ref lengthSeen))
                 return false;
 
             if (!name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
@@ -251,8 +260,19 @@ internal sealed class NativeManagementEndpoint
         return lengthSeen && ticket != null;
     }
 
-    private static bool TryValidateHeader(ReadOnlySpan<char> name, ReadOnlySpan<char> value, bool rejectBody, ref bool hostSeen)
+    private static bool TryValidateHeader(ReadOnlySpan<char> name, ReadOnlySpan<char> value, bool rejectBody, ref bool hostSeen, ref bool lengthSeen)
     {
+        if (value.ContainsAny('\r', '\n'))
+            return false;
+
+        if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+        {
+            if (lengthSeen)
+                return false;
+
+            lengthSeen = true;
+        }
+
         if (rejectBody && HasUnsupportedBody(name, value))
             return false;
         if (!name.Equals("Host", StringComparison.OrdinalIgnoreCase))
@@ -358,12 +378,20 @@ internal sealed class NativeManagementEndpoint
         }
     }
 
-    private readonly record struct Request(string Path, string? Bearer, string? ApiKey, bool Head, string? PairTicket);
+    private ValueTask<Response> ReadClusterAsync(in Request request, CancellationToken token)
+    {
+        const string prefix = "/cluster/v1/";
+        return _cluster != null && request.Path.StartsWith(prefix, StringComparison.Ordinal)
+            ? _cluster(request.Path[prefix.Length..], request.Query, request.Bearer, token)
+            : ValueTask.FromResult(Response.Empty("404 Not Found"));
+    }
 
-    private readonly record struct Response(string Status, string? ContentType, ReadOnlyMemory<byte> Body, bool NoCache)
+    internal readonly record struct Response(string Status, string? ContentType, ReadOnlyMemory<byte> Body, bool NoCache)
     {
         internal static Response Empty(string status) => new(status, null, ReadOnlyMemory<byte>.Empty, false);
     }
+
+    private readonly record struct Request(string Path, string? Bearer, string? ApiKey, bool Head, string? PairTicket, string? Query = null);
 
     private static class Events
     {

@@ -29,6 +29,11 @@ public sealed class SquirixServerOptions
     /// <remarks>Must not be <see langword="null" />. Changes apply on the next host start.</remarks>
     public SquirixServerBackpressureOptions Backpressure { get; set; } = new();
 
+    /// <summary>Gets or sets the per-request authorizer that enables HTTPS cluster reads. Null disables these routes.</summary>
+    /// <remarks>Requires a dynamic cluster and an HTTPS management listener. Only programmatic configuration is supported.</remarks>
+    [JsonIgnore]
+    public ClusterReadAuthorizer? AuthorizeClusterRead { get; set; }
+
     /// <summary>Gets or sets the cluster identifier.</summary>
     public string ClusterId { get; set; } = "cluster";
 

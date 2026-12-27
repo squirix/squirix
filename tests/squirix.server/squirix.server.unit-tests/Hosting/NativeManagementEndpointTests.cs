@@ -258,6 +258,24 @@ public sealed class NativeManagementEndpointTests
         _ = await Assert.That(response.StartsWith($"HTTP/1.1 {status}\r\n", StringComparison.Ordinal)).IsTrue();
     }
 
+    /// <summary>Cluster routes are opt-in and accept no request body.</summary>
+    /// <param name="headers">Extra request fields.</param>
+    /// <param name="status">Expected status line.</param>
+    [Test]
+    [Arguments("", "404 Not Found")]
+    [Arguments("Authorization: ApiKey monitor\r\n", "404 Not Found")]
+    [Arguments("Content-Length: 1\r\n", "400 Bad Request")]
+    [Arguments("Content-Length: 0\r\nContent-Length: 0\r\n", "400 Bad Request")]
+    [Arguments("Transfer-Encoding: chunked\r\n", "400 Bad Request")]
+    [Arguments("Authorization: Bearer a\r\nAuthorization: Bearer b\r\n", "400 Bad Request")]
+    public async Task ValidatesClusterRequests(string headers, string status)
+    {
+        await using var services = new TestServiceCollection().BuildServiceProvider();
+        var request = $"GET /cluster/v1/nodes HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n";
+        var response = await ExchangeAsync(services, request, IPAddress.Loopback);
+        _ = await Assert.That(response.StartsWith($"HTTP/1.1 {status}\r\n", StringComparison.Ordinal)).IsTrue();
+    }
+
     private static async Task<string> ExchangeAsync(IServiceProvider services, string request, IPAddress address, int fragmentSize = int.MaxValue, PairingStore? pairing = null)
     {
         var endpoint = new NativeManagementEndpoint(services, static (_, _) => ValueTask.FromResult(false), NullLogger<NativeManagementEndpoint>.Instance, pairing: pairing);

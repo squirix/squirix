@@ -75,7 +75,7 @@ internal static partial class CatalogHandoffHost
                     (path, Path.Join(root, node.NodeId)),
                     token,
                     configuration: (null, null, null, ManualWorker.Suppress<CatalogHandoffWorker>, null),
-                    childTls: tls);
+                    security: (tls, null));
                 var group = RangeGroupAllocation.InitialGroupId(manifest.ClusterId, victimIndex);
                 var leader = await FindLeaderAsync([(app, node.Uri)], group.ToString("N"), null, token, TimeSpan.FromSeconds(25));
                 await using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };

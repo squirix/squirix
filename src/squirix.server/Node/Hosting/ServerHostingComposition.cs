@@ -295,6 +295,9 @@ internal static class ServerHostingComposition
             ExternalAccessSecurity.EnsureDataPlaneAuthenticatedForListenUri(respUri, authEnabled);
         _ = services.AddSquirixFrameworkServices();
         _ = services.Own(static sp => new LargeCacheRequests(sp.Require<FeatureState>().NetworkReplicationEnabled, sp.Require<PressureOptions>().MaxEstimatedCacheBytes));
+        if (args.AuthorizeClusterRead != null)
+            _ = services.Use(args.AuthorizeClusterRead);
+
         _ = services.Own(sp => new NativeClientService(
             sp,
             cluster,

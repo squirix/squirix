@@ -1,0 +1,93 @@
+using System;
+using System.IO;
+using System.Threading.Tasks;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Services;
+using Squirix.Server.TestKit;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Hosting;
+
+/// <summary>Request bounds, identity decoding and per-listener continuations.</summary>
+public sealed class ClusterHttpTests
+{
+    /// <summary>Checks strict UTF-8 percent decoding and rejection of ambiguous parameters.</summary>
+    [Test]
+    public async Task DecodesIdentityOnce()
+    {
+        var tokens = new ClusterPageTokens();
+        var query = ClusterHttpQuery.Parse("node", "nodeId=rack%2F%2B%23%25%3F%C3%A9%252F", tokens);
+        _ = await Assert.That(query!.NodeId).IsEqualTo("rack/+#%?é%2F");
+        foreach (var raw in new[] { "nodeId=x&nodeId=y", "nodeId=%FF", "nodeId=%C3", "nodeId=%", "nodeId=a+b", "nodeId=%00", "nodeId=x&unused=1" })
+            _ = await Assert.That(ClusterHttpQuery.Parse("node", raw, tokens)).IsNull();
+
+        _ = await Assert.That(ClusterHttpQuery.Parse("nodes", "consistency=other", tokens)).IsNull();
+        _ = await Assert.That(ClusterHttpQuery.Parse("nodes", "expectedCatalogRevision=18446744073709551616", tokens)).IsNull();
+    }
+
+    /// <summary>Only the issuing listener can resume its own unmodified cursor.</summary>
+    [Test]
+    public async Task BindsContinuationToListener()
+    {
+        var tokens = new ClusterPageTokens();
+        var query = new ClusterPageQuery { RequireCatalogQuorum = true, OwnerGroupId = Guid.NewGuid() };
+        var cursor = new ClusterContinuation(Guid.NewGuid(), ulong.MaxValue, ClusterCollection.Ranges, query, 501);
+        var encoded = tokens.Encode(cursor);
+        var decoded = tokens.Decode(encoded)!;
+        _ = await Assert.That(decoded.Revision).IsEqualTo(cursor.Revision);
+        _ = await Assert.That(decoded.ClusterId).IsEqualTo(cursor.ClusterId);
+        _ = await Assert.That(decoded.OwnerGroupId).IsEqualTo(cursor.OwnerGroupId);
+        _ = await Assert.That(decoded.Confirmed).IsTrue();
+        _ = await Assert.That(decoded.Position).IsEqualTo(501);
+        _ = await Assert.That(new ClusterPageTokens().Decode(encoded)).IsNull();
+        var changed = (encoded[0] == 'A' ? "B" : "A") + encoded[1..];
+        _ = await Assert.That(tokens.Decode(changed)).IsNull();
+    }
+
+    /// <summary>Checks the opt-in survives a programmatic copy and cannot enable plaintext reads.</summary>
+    [Test]
+    public async Task RequiresHttps()
+    {
+        var source = new SquirixServerOptions { AuthorizeClusterRead = static (_, _, _) => ValueTask.FromResult(ClusterReadAccess.Read) };
+        var target = new SquirixServerOptions();
+        Configurator.CopyOptions(source, target);
+        _ = await Assert.That(ReferenceEquals(source.AuthorizeClusterRead, target.AuthorizeClusterRead)).IsTrue();
+        var registrations = new TestServiceCollection();
+        _ = registrations.AddSingleton(target.AuthorizeClusterRead!);
+        await using var services = registrations.BuildServiceProvider();
+        var rejected = false;
+        try
+        {
+            _ = ClusterHttpReads.Create(services, new Uri("http://localhost:5000"));
+        }
+        catch (InvalidOperationException error)
+        {
+            rejected = error.Message.Contains("HTTPS", StringComparison.Ordinal);
+        }
+
+        _ = await Assert.That(rejected).IsTrue();
+    }
+
+    /// <summary>Checks the byte limit before any response is committed.</summary>
+    [Test]
+    public async Task BoundsJson()
+    {
+        var buffer = new ClusterResponseBuffer();
+        _ = buffer.GetMemory(ClusterResponseBuffer.MaximumBytes);
+        buffer.Advance(ClusterResponseBuffer.MaximumBytes);
+        _ = await Assert.That(buffer.Body.Length).IsEqualTo(ClusterResponseBuffer.MaximumBytes);
+        var rejected = false;
+        try
+        {
+            buffer.Advance(1);
+        }
+        catch (InvalidDataException error)
+        {
+            rejected = error.Message.Contains("response limit", StringComparison.Ordinal);
+        }
+
+        _ = await Assert.That(rejected).IsTrue();
+    }
+}

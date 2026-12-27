@@ -22,4 +22,6 @@ public sealed class ClusterPageQuery
 
     /// <summary>Gets the optional owner filter for range pages. Repeat it on every page.</summary>
     public Guid? OwnerGroupId { get; init; }
+
+    internal Guid? GroupId { get; init; }
 }

@@ -16,4 +16,10 @@ internal enum ClusterCollection
 
     /// <summary>Published intervals.</summary>
     Ranges = 4,
+
+    /// <summary>One metadata or data group.</summary>
+    Group = 5,
+
+    /// <summary>Catalog details without replica sampling.</summary>
+    Details = 6,
 }

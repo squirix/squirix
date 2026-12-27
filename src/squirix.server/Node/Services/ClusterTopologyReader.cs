@@ -75,6 +75,14 @@ internal static partial class ClusterTopologyReader
         return ranges.MoveToImmutable();
     }
 
+    internal static ClusterMember ReadMember(CatalogAdmission member, string? removing) => new()
+    {
+        NodeId = member.Node.NodeId,
+        Incarnation = member.Node.Incarnation,
+        AdmissionId = member.OperationId,
+        IsDraining = string.Equals(member.Node.NodeId, removing, StringComparison.Ordinal),
+    };
+
     private static void AddNodes(ImmutableArray<ClusterMember>.Builder nodes, CatalogCheckpoint state, CatalogMembership members, CancellationToken token)
     {
         var removing = state.Ranges?.Metadata.Removal?.Request.NodeId;
@@ -87,14 +95,6 @@ internal static partial class ClusterTopologyReader
             nodes.Add(ReadMember(member, removing));
         }
     }
-
-    private static ClusterMember ReadMember(CatalogAdmission member, string? removing) => new()
-    {
-        NodeId = member.Node.NodeId,
-        Incarnation = member.Node.Incarnation,
-        AdmissionId = member.OperationId,
-        IsDraining = string.Equals(member.Node.NodeId, removing, StringComparison.Ordinal),
-    };
 
     private sealed class Samples
     {

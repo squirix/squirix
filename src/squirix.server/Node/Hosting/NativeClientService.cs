@@ -108,12 +108,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var pairing = LoadPairing(managementUri, monitoringKey);
         var logger = _services.Require<IServerLoggerFactory>().CreateLogger<NativeClientService>();
         _ = _services.Find<PrometheusMetricsScraper>();
-        var management = new NativeManagementEndpoint(
-            _services,
-            AuthenticateManagementAsync,
-            new CategoryLogger<NativeManagementEndpoint>(_services.Require<IServerLoggerFactory>().CreateLogger(NativeManagementEndpoint.LogCategory)),
-            monitoringKey,
-            pairing);
+        var management = CreateManagementEndpoint(monitoringKey, pairing, managementUri);
         var listeners = new List<(Socket Socket, TcpListenerHost Listener)>();
         var sessions = new List<Task>();
 
@@ -291,6 +286,15 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         if (listeners[index].Socket.LocalEndPoint is IPEndPoint bound)
             RespUri = new UriBuilder(_respUri) { Port = bound.Port }.Uri;
     }
+
+    private NativeManagementEndpoint CreateManagementEndpoint(MonitoringApiKey? monitoringKey, PairingStore? pairing, Uri managementUri) =>
+        new(
+            _services,
+            AuthenticateManagementAsync,
+            new CategoryLogger<NativeManagementEndpoint>(_services.Require<IServerLoggerFactory>().CreateLogger(NativeManagementEndpoint.LogCategory)),
+            monitoringKey,
+            pairing,
+            ClusterHttpReads.Create(_services, managementUri));
 
     private ValueTask<bool> AuthenticateManagementAsync(string bearer, CancellationToken cancellationToken)
     {
