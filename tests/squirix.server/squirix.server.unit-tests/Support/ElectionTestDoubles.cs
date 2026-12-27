@@ -231,7 +231,7 @@ internal static class ElectionTestDoubles
 
         /// <summary>Queues the answers of the next promotions; later ones answer committed.</summary>
         /// <param name="answers">The answers.</param>
-        internal void AnswerPromotions(params bool[] answers)
+        internal void AnswerPromotions(params ReadOnlySpan<bool> answers)
         {
             lock (_sync)
             {
@@ -242,7 +242,7 @@ internal static class ElectionTestDoubles
 
         /// <summary>Queues the answers of the next retirements; later ones answer retired.</summary>
         /// <param name="answers">The answers.</param>
-        internal void AnswerRetirements(params bool[] answers)
+        internal void AnswerRetirements(params ReadOnlySpan<bool> answers)
         {
             lock (_sync)
             {

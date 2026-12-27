@@ -261,7 +261,8 @@ internal static partial class CatalogHandoffHost
             // v2 restores the frozen suffix above the last snapshot. It must not compact through the fence.
             var source = pair.Source.Committer;
             _ = await Assert.That(freeze!.Position.Index).IsGreaterThan(boundary);
-            _ = await Assert.That(source.Applier.RangePrefix!.ForkReplay().Pins(freeze.Position.Index)).IsTrue();
+            var frozenPrefix = await source.Applier.WaitForStablePrefixAsync(token, freeze.Position.Index);
+            _ = await Assert.That(frozenPrefix.ForkReplay().Pins(freeze.Position.Index)).IsTrue();
             _ = await source.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(1, 1, 1), pair.Source.App.Services.Require<IJournalCoordinator>(), token);
             _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var log)).IsTrue();
             _ = await Assert.That((await log!.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(boundary);
@@ -286,13 +287,14 @@ internal static partial class CatalogHandoffHost
             var group = id.Target.ToString("N");
             var (prior, _) = Array.Find(hosts, h => h.Address == replay.Endpoint);
             var registry = prior.Services.Require<ReplicaGroupRegistry>();
-            await (registry, group).WaitUntilAsync(static state => state.registry.TryGetLog(state.group, out _), token);
+            var appliers = prior.Services.Require<ReplicaGroupAppliers>();
+            var restoredPrefix = await appliers.WaitForRestoredPrefixAsync(registry, group, replay.Through, token);
             _ = await Assert.That(registry.TryGetLog(group, out var log)).IsTrue();
             var snapshot = (await log!.GetRetentionAsync(token)).SnapshotIndex;
             _ = await Assert.That(snapshot).IsGreaterThanOrEqualTo(replay.Through);
 
             // The snapshot belongs to this replica even if another voter now leads the group.
-            var installed = prior.Services.Require<ReplicaGroupAppliers>().For(group).RangePrefix!.ForkReplay().Latest(id.Attempt);
+            var installed = restoredPrefix.ForkReplay().Latest(id.Attempt);
             _ = await Assert.That(installed?.Step).IsEqualTo(RangeTransferStep.Publish);
             _ = await Assert.That(installed!.Decision).IsEqualTo(new HandoffLogPosition(paused.Proof.Decision, paused.Proof.DecisionTerm));
             _ = await Assert.That(installed.Seal).IsEqualTo(paused.Seal.Position);
@@ -669,7 +671,7 @@ internal static partial class CatalogHandoffHost
             await FreshReads.ChangeAsync(replaced.Target, owner.Epoch, state.Range, token);
             var acknowledged = Stopwatch.GetTimestamp();
             var reads = FreshReads.AfterAckAsync(stale, current, acknowledged, token);
-            var fresh = Task.WhenAll(Array.ConvertAll(probes, probe => DynamicMinorityNativeProbe.VerifyAsync(before.Source.Address, probe.Hint, "default", [probe.Key], token)));
+            var fresh = Task.WhenAll(Array.ConvertAll(probes, probe => DynamicMinorityNativeProbe.VerifyAsync(before.Source.Address, probe.Hint, "default", probe.Key, token)));
             var confirmation = before.Source.Committer.ConfirmReadAsync(token);
             held.Release();
             await held.WaitForDeliveryAsync(token);
@@ -812,7 +814,9 @@ internal static partial class CatalogHandoffHost
                 var current = await CreateRace.FindAsync(hosts, groups, null, token);
                 _ = await Assert.That(current.Source.Address).IsEqualTo(current.Target.Address);
                 _ = await Assert.That(current.Target.Term).IsGreaterThan(pair.Target.Term);
-                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"Prepared common authority at {current.Target.Address} in target term {current.Target.Term}.".AsMemory(), token);
+                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
+                    $"Prepared common authority at {current.Target.Address} in target term {current.Target.Term}.".AsMemory(),
+                    token);
                 return current;
             }
             finally
@@ -898,7 +902,10 @@ internal static partial class CatalogHandoffHost
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
                 var cursorHandoff = cursor != CursorSchedule.None;
                 var setup = network ?? (scenario.LoseBoth || cursorHandoff ? new ReplicaNetworkFaults() : null);
-                var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, probe != null || cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader))
+                var control = new CursorHosts(
+                    (owned, nodes, peers),
+                    (path, directory),
+                    (hosts, voters, setup, probe != null || cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader))
                 {
                     UseFastElections = restart == RestartPoint.None && apply == null && scenario.UseFastElections(probe != null),
                 };
@@ -928,15 +935,12 @@ internal static partial class CatalogHandoffHost
 
                 var rebuild = await ExerciseAsync(
                     hosts,
-                    (scenario.LoseSource, scenario.LoseBoth, scenario.LargeAfter, scenario.LoseVolume ? address => HandoffVolume.LoseVolumeAsync(directory, nodes, address, token) : null),
+                    (scenario.LoseSource, scenario.LoseBoth, scenario.LargeAfter,
+                        scenario.LoseVolume ? address => HandoffVolume.LoseVolumeAsync(directory, nodes, address, token) : null),
                     (LateReplies: network, Setup: setup),
                     token);
                 if (rebuild is { } target)
-                {
-                    var former = Array.Find(nodes, node => node.Uri == target.FormerTarget);
-                    await using var blank = await VoterHost.StartDataVoterAsync(owned, (former, peers, replicas), path, Path.Join(directory, "fresh-target"), token);
-                    await VerifyRebuiltTargetAsync(blank, target, token);
-                }
+                    await CheckFreshTargetAsync(target, owned, (nodes, peers, replicas), path, directory, token);
             }
             finally
             {
@@ -980,6 +984,20 @@ internal static partial class CatalogHandoffHost
             }
 
             await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"Stopping the verified common hosted authority at {stopped.Address}.".AsMemory(), token);
+        }
+
+        private static async Task CheckFreshTargetAsync(
+            RecoveryTarget target,
+            ClusterIdentity identity,
+            (ClusterNode[] Nodes, ServerPeer[] Peers, int Replicas) cluster,
+            string path,
+            TempDirectory directory,
+            CancellationToken token)
+        {
+            var former = Array.Find(cluster.Nodes, node => node.Uri == target.FormerTarget);
+            var voter = (former, cluster.Peers, cluster.Replicas);
+            await using var blank = await VoterHost.StartDataVoterAsync(identity, voter, path, Path.Join(directory, "fresh-target"), token);
+            await VerifyRebuiltTargetAsync(blank, target, token);
         }
 
         private static GenesisManifest CreateManifest(CatalogNodeIdentity[] voters, int replicas) => RangeHostingManifest.Create(
@@ -1076,7 +1094,8 @@ internal static partial class CatalogHandoffHost
                 var source = leader.Committer;
                 var freeze = await RangeHandoffDriver.ReadLocalAsync(source, original.Owner, id, token);
                 _ = await Assert.That(freeze!.Position.Index).IsGreaterThan(boundary);
-                _ = await Assert.That(source.Applier.RangePrefix!.ForkReplay().Pins(freeze.Position.Index)).IsTrue();
+                var frozenPrefix = await source.Applier.WaitForStablePrefixAsync(token, freeze.Position.Index);
+                _ = await Assert.That(frozenPrefix.ForkReplay().Pins(freeze.Position.Index)).IsTrue();
                 _ = await source.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(1, 1, 1), leader.App.Services.Require<IJournalCoordinator>(), token);
                 _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var log)).IsTrue();
                 _ = await Assert.That((await log!.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(boundary);

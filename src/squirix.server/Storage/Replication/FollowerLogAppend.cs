@@ -80,8 +80,8 @@ internal static class FollowerLogAppend
     {
         // Validate the whole batch for contiguity and conflicts before writing anything.
         var entries = request.Entries;
-        var lastVerifiedIndex = entries.Length == 0 ? request.PrevLogIndex : entries.Span[entries.Length - 1].LogIndex;
-        if (entries.Length == 0)
+        var lastVerifiedIndex = entries.Count == 0 ? request.PrevLogIndex : entries[^1].LogIndex;
+        if (entries.Count == 0)
             return CompleteAppend(owner, request.LeaderCommitIndex, lastVerifiedIndex);
 
         var error = PrepareAppendBatch(journal, owner, in request, out var toAppend, out var truncateAtIndex);
@@ -330,9 +330,9 @@ internal static class FollowerLogAppend
         toAppend = null;
         truncateAtIndex = null;
         var nextExpected = request.PrevLogIndex + 1;
-        var entries = request.Entries.Span;
+        var entries = request.Entries;
 
-        for (var i = 0; i < entries.Length; i++)
+        for (var i = 0; i < entries.Count; i++)
         {
             // A leader never sends an entry of a term above its own: such a batch is malformed, and taking it would leave this
             // copy with a last log term above its current term.

@@ -185,7 +185,8 @@ internal static partial class CatalogHandoffHost
             _ = await Assert.That(stage.Position).IsEqualTo(decision.Ready!.Value);
             _ = await Assert.That(stage.Freeze).IsEqualTo(decision.Barrier!.Value);
             _ = await Assert.That(stage.Digest).IsEqualTo(decision.Digest);
-            var prefix = target.Committer.Applier.RangePrefix!.ForkReplay();
+            var sealedPrefix = await target.Committer.Applier.WaitForStablePrefixAsync(token, stage.Position.Index);
+            var prefix = sealedPrefix.ForkReplay();
             _ = await Assert.That(prefix.TryGetReceiptPin(claim.Attempt, out var index, out _)).IsTrue();
             var entries = await log!.GetCommittedEntriesAsync(index - 1, 1, token);
             _ = await Assert.That(entries.Count).IsEqualTo(1);
@@ -217,7 +218,7 @@ internal static partial class CatalogHandoffHost
             {
                 Range = new NativeRangeStamp(claim.Cluster, claim.Parent.Id, claim.TargetConfiguration, claim.Attempt, RangePartitioner.Hash(key)),
             };
-            return DynamicMinorityNativeProbe.VerifyAsync(target.Address, hint, "default", [key], token);
+            return DynamicMinorityNativeProbe.VerifyAsync(target.Address, hint, "default", key, token);
         }
 
         private static ClusterDirectHint TargetHint(Authority target, RangeTransferIdentity claim)
@@ -236,7 +237,8 @@ internal static partial class CatalogHandoffHost
             var decision = RangeHandoffProof.Find(current, claim)!;
             _ = await Assert.That(decision.Applied).IsEqualTo(applied);
             _ = await Assert.That(decision.Ready).IsEqualTo(evidence.Stage.Position);
-            var published = target.Committer.Applier.RangePrefix!.ForkReplay().Latest(claim.Attempt);
+            var publishedPrefix = await target.Committer.Applier.WaitForStablePrefixAsync(token, applied.Index);
+            var published = publishedPrefix.ForkReplay().Latest(claim.Attempt);
             _ = await Assert.That(published?.Step).IsEqualTo(RangeTransferStep.Publish);
             _ = await Assert.That(published!.Decision).IsEqualTo(new HandoffLogPosition(decision.Decision, decision.DecisionTerm));
         }
@@ -299,7 +301,7 @@ internal static partial class CatalogHandoffHost
                 };
                 await WaitForCatalogAsync(source, Revision, token);
                 await source.Committer.ConfirmReadAsync(token);
-                await DynamicMinorityNativeProbe.VerifyAsync(source.Address, stale, "default", [Key], token);
+                await DynamicMinorityNativeProbe.VerifyAsync(source.Address, stale, "default", Key, token);
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
                 await (catalog, claim).WaitUntilAsync(
                     static state => RangeHandoffProof.Find(state.catalog.Current, state.claim) is { Released: > 0, Aborted: false },
@@ -310,7 +312,7 @@ internal static partial class CatalogHandoffHost
                 var current = RangeHandoffProof.Find(settled, claim)!.Change.Successors[0];
                 _ = await Assert.That((current.Owner, current.Epoch)).IsEqualTo((claim.Target, claim.Parent.Epoch + 1));
                 await Task.WhenAll(WaitForCatalogAsync(target, settled.Revision, token), WaitForCatalogAsync(source, settled.Revision, token));
-                await DynamicMinorityNativeProbe.VerifyAsync(source.Address, stale, "default", [Key], token);
+                await DynamicMinorityNativeProbe.VerifyAsync(source.Address, stale, "default", Key, token);
                 await VerifyValueAsync(target.Address, Key, Updated, token);
                 _ = await Assert.That(await TransferRunner.CompactCommittedPrefixAsync(target, token)).IsGreaterThan(Applied.Index);
                 await VerifyReceiptAsync(target, evidence, Applied, token);

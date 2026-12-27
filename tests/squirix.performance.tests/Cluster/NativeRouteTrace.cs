@@ -14,7 +14,7 @@ internal static class NativeRouteTrace
         var listener = new ActivityListener
         {
             ShouldListenTo = static source => string.Equals(source.Name, "Squirix.Client", StringComparison.Ordinal),
-            Sample = (ref ActivityCreationOptions<ActivityContext> options) =>
+            Sample = (ref options) =>
                 options.Parent.SpanId == parent.SpanId && string.Equals(options.Name, "client.native.attempt", StringComparison.Ordinal)
                     ? ActivitySamplingResult.AllDataAndRecorded
                     : ActivitySamplingResult.None,

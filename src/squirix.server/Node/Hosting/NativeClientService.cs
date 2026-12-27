@@ -174,7 +174,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         return new UriBuilder(string.Equals(primary.Scheme, "tcp", StringComparison.Ordinal) ? Uri.UriSchemeHttp : Uri.UriSchemeHttps, host, port).Uri;
     }
 
-    private static PairingStore? InvalidPairingListener() => throw new InvalidOperationException("Monitoring credentials require an HTTPS management listener.");
+    private static PairingStore InvalidPairingListener() => throw new InvalidOperationException("Monitoring credentials require an HTTPS management listener.");
 
     private static PairingStore? LoadPairing(Uri managementUri, MonitoringApiKey? monitoringKey)
     {

@@ -1,7 +1,7 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Collections;
 
 namespace Squirix.Server.Cluster.Replication;
 
@@ -42,7 +42,7 @@ internal interface IReplicaCommitPipeline
     /// <returns>An asynchronous operation.</returns>
     /// <exception cref="ArgumentException"><paramref name="mutations" /> is empty.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="mutations" /> is not a dense run of one term after the last appended entry.</exception>
-    ValueTask AppendLocalAsync(IReadOnlyList<PreparedReplicaMutation> mutations, CancellationToken cancellationToken);
+    ValueTask AppendLocalAsync(OneOrMany<PreparedReplicaMutation> mutations, CancellationToken cancellationToken);
 
     /// <summary>Applies a committed mutation to memory.</summary>
     /// <param name="mutation">Prepared mutation.</param>

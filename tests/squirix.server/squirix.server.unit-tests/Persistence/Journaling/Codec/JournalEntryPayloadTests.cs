@@ -36,6 +36,8 @@ public sealed class JournalEntryPayloadTests : ServerUnitTestBase
             _ = await Assert.That(DecodeValue(frame, null).IsSlice).IsFalse();
         }
 
+        return;
+
         static StoredValue DecodeValue(byte[] frame, byte[]? owner)
         {
             return JournalEntryPayload.TryDecode<StoredValue>(frame.AsSpan(1), out var entry, out _, owner) && entry != null

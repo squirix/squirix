@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
@@ -143,7 +144,7 @@ public sealed class RangeDecisionLedgerTests
 
         Task<bool> AdvanceAsync(RangeGrantDecision proof)
         {
-            return RangeGrantDriver.AdvanceAsync(state, proof, peers, default);
+            return RangeGrantDriver.AdvanceAsync(state, proof, peers, CancellationToken.None);
         }
 
         RangeGrantDecision Current()

@@ -41,7 +41,8 @@ internal static partial class CatalogHandoffHost
             };
             _ = await Assert.That(frame.IsRequest()).IsTrue();
             var applier = recipient.Committer.Applier;
-            var before = applier.RangePrefix!.ForkReplay().Latest(proposal.Identity.Attempt);
+            var initialPrefix = await applier.WaitForStablePrefixAsync(token);
+            var before = initialPrefix.ForkReplay().Latest(proposal.Identity.Attempt);
             try
             {
                 _ = await Assert.That(await handler.ExecuteRangeAsync(sender, frame, token)).IsNull();
@@ -55,7 +56,8 @@ internal static partial class CatalogHandoffHost
                 _ = await Assert.That(before?.Step).IsEqualTo(RangeTransferStep.Seal);
             }
 
-            _ = await Assert.That(applier.RangePrefix.ForkReplay().Latest(proposal.Identity.Attempt)).IsEqualTo(before);
+            var afterPrefix = await applier.WaitForStablePrefixAsync(token, initialPrefix.Image.Applied.Index);
+            _ = await Assert.That(afterPrefix.ForkReplay().Latest(proposal.Identity.Attempt)).IsEqualTo(before);
         }
 
         internal static async Task VerifyDefaultFenceAsync((Authority Source, Authority Target) pair, RangeTransferIdentity id, CancellationToken token)
@@ -63,7 +65,7 @@ internal static partial class CatalogHandoffHost
             foreach (var endpoint in new[] { pair.Source, pair.Target })
             {
                 var hint = CursorWire.DirectHint(endpoint, "default", Key, id.Parent.Epoch);
-                await DynamicMinorityNativeProbe.VerifyAsync(endpoint.Address, hint, "default", [Key], token);
+                await DynamicMinorityNativeProbe.VerifyAsync(endpoint.Address, hint, "default", Key, token);
             }
         }
 
@@ -125,7 +127,8 @@ internal static partial class CatalogHandoffHost
             await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Released, token, true);
             await CreateRace.WaitForViewsAsync(pair, View(metadata).Revision, token);
             await RejectAsync(metadata, pair.Source, freeze! with { Position = default, Freeze = default }, token);
-            _ = await Assert.That(pair.Source.Committer.Applier.RangePrefix!.ForkReplay().Latest(id.Attempt)).IsEqualTo(released);
+            var releasedPrefix = await pair.Source.Committer.Applier.WaitForStablePrefixAsync(token, released.Position.Index);
+            _ = await Assert.That(releasedPrefix.ForkReplay().Latest(id.Attempt)).IsEqualTo(released);
             await VerifyValueAsync(pair.Source.Address, KeyInRange(id.Parent, "before"), "source", token);
         }
 
@@ -332,13 +335,14 @@ internal static partial class CatalogHandoffHost
             await VerifyRecreationAsync(elected, removal, token);
             foreach (var participant in new[] { elected, pair.Target })
             {
-                var prior = participant.Committer.Applier.RangePrefix!.ForkReplay().Latest(old.Attempt)!;
+                var priorPrefix = await participant.Committer.Applier.WaitForStablePrefixAsync(token);
+                var prior = priorPrefix.ForkReplay().Latest(old.Attempt)!;
                 _ = await Assert.That(prior.Step).IsEqualTo(participant == elected ? RangeTransferStep.ReleaseFence : RangeTransferStep.Abort);
                 await RejectAsync(metadata, participant, prior with { Position = default }, token);
             }
 
             var stale = CursorWire.DirectHint(elected, "default", Key, fresh.Parent.Epoch);
-            await DynamicMinorityNativeProbe.VerifyAsync(elected.Address, stale, "default", [Key], token);
+            await DynamicMinorityNativeProbe.VerifyAsync(elected.Address, stale, "default", Key, token);
             var unchanged = await metadata.Committer.CommitCatalogAsync(
                 Command(approved, new RangeCatalogCommand(RangeCatalogAction.Abort, approved.Revision, abandoned.Change)),
                 token);

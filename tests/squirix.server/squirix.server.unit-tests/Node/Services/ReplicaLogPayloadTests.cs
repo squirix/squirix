@@ -143,7 +143,7 @@ public sealed class ReplicaLogPayloadTests : IsolatedStorageTestBase
 
     private static FollowerLog OpenLog(string root) => new(root, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
 
-    private static FollowerLogAppendRequest Request(params PreparedReplicaMutation[] mutations)
+    private static FollowerLogAppendRequest Request(params ReadOnlySpan<PreparedReplicaMutation> mutations)
     {
         var entries = new FollowerLogEntry[mutations.Length];
         for (var i = 0; i < entries.Length; i++)

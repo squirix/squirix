@@ -112,7 +112,8 @@ internal static partial class CatalogHandoffHost
             }
             catch (ServerCallException error) when (string.Equals(error.Message, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal))
             {
-                _ = await Assert.That(receiver.Committer.Applier.RangePrefix!.ForkReplay().Latest(original.Identity.Attempt)?.Position).IsEqualTo(replies[0]?.Record?.Position);
+                var receiptPrefix = await receiver.Committer.Applier.WaitForStablePrefixAsync(token, replies[0]!.Record!.Position.Index);
+                _ = await Assert.That(receiptPrefix.ForkReplay().Latest(original.Identity.Attempt)?.Position).IsEqualTo(replies[0]?.Record?.Position);
             }
         }
 

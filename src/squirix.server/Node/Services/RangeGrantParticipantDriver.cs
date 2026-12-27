@@ -26,7 +26,7 @@ internal static class RangeGrantParticipantDriver
         var (coordinator, factory) = await leader.EnsureStartedAsync(true, token).ConfigureAwait(false);
         var stamp = new HandoffLogPosition(leader.PeekNextIndex(), pipeline.Term);
         if (!Current() || leader.Applier.ServingRangePrefix is not { } prefix || stamp.Index != leader.Applier.AppliedIndex + 1 ||
-            !prefix.Matches(cluster, group, configuration, new HandoffLogPosition(stamp.Index - 1, stamp.Term)) || !participant.CurrentGrant(proof, prefix) ||
+            !prefix.Matches(cluster, group, configuration, stamp with { Index = stamp.Index - 1 }) || !participant.CurrentGrant(proof, prefix) ||
             !prefix.CanReconfigure(stamp.Index - 1, configuration))
             throw ServerOpContract.SlotTransferInProgress();
 

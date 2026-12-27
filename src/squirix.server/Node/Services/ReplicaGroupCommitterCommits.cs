@@ -191,7 +191,7 @@ internal static class ReplicaGroupCommitterCommits
                     cluster,
                     command.Group,
                     configuration,
-                    new HandoffLogPosition(stamp.Index - 1, stamp.Term)))
+                    stamp with { Index = stamp.Index - 1 }))
                 throw ServerOpContract.SlotTransferInProgress();
 
             var stamped = command with
@@ -536,7 +536,7 @@ internal static class ReplicaGroupCommitterCommits
                 cluster,
                 command.Group,
                 configuration,
-                new HandoffLogPosition(stamp.Index - 1, stamp.Term));
+                stamp with { Index = stamp.Index - 1 });
             return valid ? (configuration, prefix) : throw ServerOpContract.SlotTransferInProgress();
         }
     }

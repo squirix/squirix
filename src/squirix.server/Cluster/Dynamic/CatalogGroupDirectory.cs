@@ -61,7 +61,7 @@ internal sealed class CatalogGroupDirectory
             ? new CatalogGroupDirectory(Placements.Add(new CatalogGroupPlacement(plan, revision, null, 0)), membership, revision)
             : this;
 
-    internal CatalogGroupPlacement? FindPlacement(Guid groupId) => _groups.TryGetValue(groupId, out var placement) ? placement : null;
+    internal CatalogGroupPlacement? FindPlacement(Guid groupId) => CollectionExtensions.GetValueOrDefault(_groups, groupId);
 
     internal CatalogGroupPlan? FindPlan(Guid groupId) => FindPlacement(groupId)?.Plan;
 

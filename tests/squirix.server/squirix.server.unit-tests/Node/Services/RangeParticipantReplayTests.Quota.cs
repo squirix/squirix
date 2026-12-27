@@ -38,7 +38,7 @@ public sealed partial class RangeParticipantReplayTests
         var applied = await fixture.CommitAsync(log, fixture.Set(factory, first, 2), token);
         await CheckChargeAsync(applied, first);
         await VerifyCapacityAsync(applied, incoming, fixture);
-        foreach (var candidate in new CacheKey?[] { null, new("other", first.Key), new("cache", "unknown") })
+        foreach (var candidate in new CacheKey?[] { null, first with { Namespace = "other" }, new("cache", "unknown") })
             RejectVictim(fixture, incoming, candidate);
 
         _ = NodeExceptionAssert.For<ServerCallException>().Throws((fixture, incoming), static input => input.fixture.Set(input.fixture.Factory(null), input.incoming, 3));
@@ -96,7 +96,7 @@ public sealed partial class RangeParticipantReplayTests
         var harness = new FusedWriteHarness(data, journal);
         var fixture = new QuotaFixture(harness);
         var first = new CacheKey("cache", "held");
-        var other = new CacheKey("other", first.Key);
+        var other = first with { Namespace = "other" };
         var incoming = new CacheKey("cache", "gone");
         var deadline = fixture.Clock.GetUtcNow().UtcDateTime.AddSeconds(1);
         await using (var registry = Registry(root))

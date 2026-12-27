@@ -49,9 +49,7 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var owned = identity!;
         using var root = new TempDirectory("remove");
-        var ids = new CatalogNodeIdentity[peers.Length];
-        for (var i = 0; i < ids.Length; i++)
-            ids[i] = Voter(peers[i], i + 1);
+        var ids = CreateVoters(peers);
         var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [.. ids.AsSpan(0, 3)], 2, [.. ids.AsSpan(3, replicas - 3)]);
         var path = Path.Join(root, "genesis.json");
         var network = new ReplicaNetworkFaults();
@@ -89,6 +87,8 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
             CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, ids);
         }
 
+        return;
+
         async Task StartAsync(int index)
         {
             var node = nodes[index];
@@ -106,6 +106,14 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
     }
 
     private static CatalogHostState Catalog(ServerApplication app) => app.Services.Require<CatalogHostState>();
+
+    private static CatalogNodeIdentity[] CreateVoters(ReadOnlySpan<ServerPeer> peers)
+    {
+        var ids = new CatalogNodeIdentity[peers.Length];
+        for (var i = 0; i < ids.Length; i++)
+            ids[i] = Voter(peers[i], i + 1);
+        return ids;
+    }
 
     private static ClusterNode[] CreateNodes(int replicas)
     {
@@ -245,7 +253,7 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
             foreach (var (group, receipt) in _writes)
             {
                 _ = await Assert.That(Authorized(old, group)).IsNull();
-                await DynamicMinorityNativeProbe.VerifyAsync(_ids[2].NativeAddress, _hints[group], "default", [_originalKeys.GetValueOrDefault(group, receipt.Key)], token);
+                await DynamicMinorityNativeProbe.VerifyAsync(_ids[2].NativeAddress, _hints[group], "default", _originalKeys.GetValueOrDefault(group, receipt.Key), token);
                 _ = await DynamicMinorityNativeProbe.VerifyIsolatedAsync(_ids[2].NativeAddress, null, "default", receipt.Key, token);
             }
         }

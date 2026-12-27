@@ -326,7 +326,7 @@ public sealed partial class RangeParticipantReplayTests
             var target = recovered.GetEntry(address, token);
             _ = await Assert.That(target?.ReplicaOrigin).IsEqualTo(current);
             _ = await Assert.That(Encoding.UTF8.GetString(target!.Value.Memory.Span)).IsEqualTo("target-ack");
-            var source = recovered.GetEntry(new CacheKey(address.Namespace, retained), token);
+            var source = recovered.GetEntry(address with { Key = retained }, token);
             _ = await Assert.That(source == null ? null : Encoding.UTF8.GetString(source.Value.Memory.Span)).IsEqualTo(evictMoved ? "source-write" : null);
         }
 

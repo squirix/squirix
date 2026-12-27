@@ -13,7 +13,6 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
@@ -95,7 +94,7 @@ internal static partial class CatalogHandoffHost
                     _ = await Assert.That((await ReadAsync(client, request, token)).Found).IsFalse();
                 }
 
-                _ = await Assert.That(Floor(leader, requests[0].Key)).IsEqualTo(GetClock(leader).Prior);
+                _ = await Assert.That(await FloorAsync(leader, requests[0].Key, token)).IsEqualTo(GetClock(leader).Prior);
                 return requests;
             }
 
@@ -120,9 +119,9 @@ internal static partial class CatalogHandoffHost
                 return node.WaitUntilValueAsync(
                     async (authority, stopping) =>
                     {
-                        if (authority.Committer.Applier.ServingRangePrefix == null)
+                        if (authority.Committer.Applier.ServingRangePrefix is not { } prefix)
                             return false;
-                        if (Floor(authority, trigger) >= minimum)
+                        if (Floor(prefix, trigger) >= minimum)
                             return true;
                         var now = authority.Committer.Clock.GetUtcNow();
                         if (now.Ticks >= next)
@@ -163,10 +162,15 @@ internal static partial class CatalogHandoffHost
                 _ = await Assert.That(lost.StatusCode).IsEqualTo(FrameStatus.Unavailable);
             }
 
-            private static long Floor(Authority node, string key)
+            private static async Task<long> FloorAsync(Authority node, string key, CancellationToken token)
+            {
+                var prefix = await node.Committer.Applier.WaitForStablePrefixAsync(token);
+                return Floor(prefix, key);
+            }
+
+            private static long Floor(RangeServingPrefix prefix, string key)
             {
                 var hash = RangePartitioner.Hash(key);
-                var prefix = node.Committer.Applier.RangePrefix ?? ThrowHelper.Throw<RangeServingPrefix>(new InvalidOperationException("Missing applied range prefix."));
                 foreach (var interval in prefix.Image.Floors)
                 {
                     if (hash >= interval.Start && hash < interval.End)
@@ -234,7 +238,7 @@ internal static partial class CatalogHandoffHost
                 var client = new CacheWireClient(channel);
                 _ = await Assert.That(target.Committer.Registry.TryGetLog(target.Committer.GroupId, out var log)).IsTrue();
                 if (clock == null)
-                    _ = await Assert.That(Floor(target, requests[0].Key)).IsEqualTo(GetClock(target).Prior);
+                    _ = await Assert.That(await FloorAsync(target, requests[0].Key, token)).IsEqualTo(GetClock(target).Prior);
 
                 foreach (var request in requests)
                 {
@@ -244,7 +248,7 @@ internal static partial class CatalogHandoffHost
                         _ = await Assert.That(log!.Idempotency.Lookup(request.CacheName, request.OperationId, [], out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
                         var now = target.Committer.Clock.GetUtcNow();
                         _ = await Assert.That(ReplicaOperationWindow.CanStart(request.OperationId, now)).IsTrue();
-                        var floor = Floor(target, request.Key);
+                        var floor = await FloorAsync(target, request.Key, token);
                         _ = await Assert.That(ReplicaOperationWindow.CanStart(request.OperationId, now, floor)).IsFalse();
                         await VerifyUnknownAsync(client, request, token);
                     }
@@ -258,7 +262,7 @@ internal static partial class CatalogHandoffHost
 
                 if (clock != null)
                 {
-                    var discarded = Floor(target, requests[0].Key);
+                    var discarded = await FloorAsync(target, requests[0].Key, token);
                     await VerifyBoundaryAsync(client, requests, discarded, clock, token);
                 }
             }

@@ -156,7 +156,7 @@ internal sealed class SquirixReplicationServiceAdapter
             LastLogTerm = current.LastLogTerm,
             AppliedIndex = current.LastAppliedIndex,
             MemberState = GroupMemberStateNames.Of(current.MemberState),
-            CommittedVoting = current.VotingConfiguration is { } voting && voting.Index <= current.CommitIndex ? ReplicaVotingRecordCodec.Encode(voting) : default,
+            CommittedVoting = current.VotingConfiguration is { } voting && voting.Index <= current.CommitIndex ? ReplicaVotingRecordCodec.Encode(voting) : null,
         };
     }
 

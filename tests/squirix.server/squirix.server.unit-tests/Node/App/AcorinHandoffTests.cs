@@ -30,7 +30,7 @@ public sealed class AcorinHandoffTests
         var source = new ReplicaEntryOrigin(Guid.NewGuid(), 11);
         using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
         var key = new CacheKey("handoff", "key");
-        var probe = new CacheKey(key.Namespace, "probe");
+        var probe = key with { Key = "probe" };
         var group = source.Group.ToString("N");
         var groupMask = storage.BackingStore!.GroupCount - 1;
         var targetGroup = Guid.NewGuid();

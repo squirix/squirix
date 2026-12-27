@@ -126,7 +126,8 @@ internal static partial class CatalogHandoffHost
                 _ = await client.SetEntryAsync(write, cancellationToken: token);
             }
 
-            var image = owner.Committer.Applier.RangePrefix!.Image;
+            var storedPrefix = await owner.Committer.Applier.WaitForStablePrefixAsync(token);
+            var image = storedPrefix.Image;
             var single = await planner.PlanBatchAsync(range, image, 1, ReplicaTransferOptions.EntryBatchTargetBytes, token);
             _ = await Assert.That(single.Through).IsEqualTo(HandoffBoundary.FromKey(cache, Encoding.UTF8.GetBytes(keys[0])));
             var first = await planner.PlanBatchAsync(range, image, HandoffFields.MaximumPlannedKeys, ReplicaTransferOptions.EntryBatchTargetBytes, token);

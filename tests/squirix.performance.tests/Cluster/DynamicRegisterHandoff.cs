@@ -28,7 +28,12 @@ internal static class DynamicRegisterHandoff
     private static readonly string Stationary = RangeProcessKeys.Retained("register-stationary");
 
     internal static async Task RunAsync(
-        string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, DynamicProcessTiming stages, CancellationToken token)
+        string directory,
+        Guid clusterId,
+        DynamicProcessNode[] nodes,
+        ServerProcess[] processes,
+        DynamicProcessTiming stages,
+        CancellationToken token)
     {
         stages.Begin("prepare register workload");
         var options = new SquirixClientOptions { Endpoints = { nodes[0].Uri } };

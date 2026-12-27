@@ -12,7 +12,7 @@
       → UnitTests.Node.Services / Node.App / Node.*
         → UnitTests.Cluster / Acorin / Memory / Observability
           → UnitTests.Persistence (Storage)
-            → UnitTests kernel: Core, Errors, Utils, Threading
+            → UnitTests kernel: Collections, Core, Errors, Utils, Threading
 
   Test-internal structure:
     - UnitTests.Support holds shared helpers and depends on no other UnitTests namespace.
@@ -41,7 +41,7 @@
 
   <!-- New test areas need an explicit policy before they may acquire any dependencies. -->
   <Disallowed
-      From="/^Squirix\.Server\.UnitTests\.(?!(?:Adapters|ApiSnapshots|Architecture|Cluster|Core|Errors|Hosting|Acorin|Memory|Networking|Node|Observability|Persistence|SourceScanning|Support|Threading|Utils)(?:\.|$)).+$/"
+      From="/^Squirix\.Server\.UnitTests\.(?!(?:Adapters|ApiSnapshots|Architecture|Cluster|Collections|Core|Errors|Hosting|Acorin|Memory|Networking|Node|Observability|Persistence|SourceScanning|Support|Threading|Utils)(?:\.|$)).+$/"
       To="*" />
 
   <!-- ═══ Package boundary ═══ -->
@@ -59,20 +59,20 @@
 
   <!-- ═══ A1: test areas mirror production layering ═══ -->
 
-  <!-- Kernel: Core tests must stay free of node/cluster/storage orchestration (mirrors Squirix.Server.Core rules). -->
-  <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Storage.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Adapters.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Node.Hosting.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Cluster.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Node.Services.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Node.App.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Node.Backpressure.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Node.MemoryPressure.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Node.Observability.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Node.Endpoint.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Acorin.*" />
+  <!-- Core and Collections share the same kernel boundaries. -->
+  <Disallowed From="/^Squirix\.Server\.UnitTests\.(?:Collections|Core)(?:\.|$)/" To="Squirix.Server.Storage.*" />
+  <Disallowed From="/^Squirix\.Server\.UnitTests\.(?:Collections|Core)(?:\.|$)/" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="/^Squirix\.Server\.UnitTests\.(?:Collections|Core)(?:\.|$)/" To="Squirix.Server.Node.Hosting.*" />
+  <Disallowed From="/^Squirix\.Server\.UnitTests\.(?:Collections|Core)(?:\.|$)/" To="Squirix.Server.Cluster.*" />
+  <Disallowed From="/^Squirix\.Server\.UnitTests\.(?:Collections|Core)(?:\.|$)/" To="Squirix.Server.Node.Services.*" />
+  <Disallowed From="/^Squirix\.Server\.UnitTests\.(?:Collections|Core)(?:\.|$)/" To="Squirix.Server.Node.App.*" />
+  <Disallowed From="/^Squirix\.Server\.UnitTests\.(?:Collections|Core)(?:\.|$)/" To="Squirix.Server.Node.Backpressure.*" />
+  <Disallowed From="/^Squirix\.Server\.UnitTests\.(?:Collections|Core)(?:\.|$)/" To="Squirix.Server.Node.MemoryPressure.*" />
+  <Disallowed From="/^Squirix\.Server\.UnitTests\.(?:Collections|Core)(?:\.|$)/" To="Squirix.Server.Node.Observability.*" />
+  <Disallowed From="/^Squirix\.Server\.UnitTests\.(?:Collections|Core)(?:\.|$)/" To="Squirix.Server.Node.Endpoint.*" />
+  <Disallowed From="/^Squirix\.Server\.UnitTests\.(?:Collections|Core)(?:\.|$)/" To="Squirix.Server.Acorin.*" />
   <Disallowed
-      From="/^Squirix\.Server\.UnitTests\.Core(?:\.|$)/"
+      From="/^Squirix\.Server\.UnitTests\.(?:Collections|Core)(?:\.|$)/"
       To="/^Squirix\.Server\.Runtime(?:$|\.(?!Contracts(?:\.|$)).*)$/" />
 
   <!-- Kernel: error-contract tests must not pull transport mapping or orchestration (mirrors Squirix.Server.Errors rules;
@@ -258,6 +258,9 @@
   <Disallowed
       From="/^Squirix\.Server\.UnitTests\.Cluster(?:\.|$)/"
       To="/^Squirix\.Server\.UnitTests(?:$|\.(?!(?:Cluster|Support)(?:\.|$)).*)$/" />
+  <Disallowed
+      From="/^Squirix\.Server\.UnitTests\.Collections(?:\.|$)/"
+      To="/^Squirix\.Server\.UnitTests(?:$|\.(?!(?:Collections|Support)(?:\.|$)).*)$/" />
   <Disallowed
       From="/^Squirix\.Server\.UnitTests\.Core(?:\.|$)/"
       To="/^Squirix\.Server\.UnitTests(?:$|\.(?!(?:Core|Support)(?:\.|$)).*)$/" />

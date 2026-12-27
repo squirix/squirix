@@ -26,7 +26,7 @@ internal static class DynamicRespHandoff
     private static readonly string Moving = RangeProcessKeys.Moving("resp-moving");
     private static readonly string Stationary = RangeProcessKeys.Retained("resp-stationary");
 
-    internal static Task<ConnectionMultiplexer> ConnectAsync(DynamicProcessNode[] nodes, bool allowAdmin, CancellationToken token)
+    internal static Task<ConnectionMultiplexer> ConnectAsync(DynamicProcessNode node, bool allowAdmin, CancellationToken token)
     {
         var options = new ConfigurationOptions
         {
@@ -36,8 +36,7 @@ internal static class DynamicRespHandoff
             SslHost = "localhost",
             Protocol = RedisProtocol.Resp3,
         };
-        foreach (var node in nodes)
-            options.EndPoints.Add(node.RespUri.Host, node.RespUri.Port);
+        options.EndPoints.Add(node.RespUri.Host, node.RespUri.Port);
 
         if (DynamicProcessTls.CreateClientOptions().RemoteCertificateValidationCallback is { } validate)
             options.CertificateValidation += validate;
@@ -94,7 +93,7 @@ internal static class DynamicRespHandoff
         CancellationToken token)
     {
         timing.Begin("connect and warm");
-        await using var redis = await ConnectAsync([nodes[0]], false, token);
+        await using var redis = await ConnectAsync(nodes[0], false, token);
         var cache = redis.GetDatabase();
         await JoinObservation.WarmAsync(cache, "confirmed", token);
         var (sourceGroup, sourceEpoch, stationaryGroup, stationaryEpoch) = await ReadInitialAsync(nodes[0].Uri, token);
@@ -209,8 +208,8 @@ internal static class DynamicRespHandoff
     private static async Task<JsonObject> MeasureAsync(DynamicProcessNode[] nodes, ServerProcess[] members, ServerProcess? offline, CancellationToken token)
     {
         var observer = E2EThrowHelper.Required(Array.Find(members, process => process != offline), "No topology observer survived.");
-        await using var movingClient = await ConnectAsync([await LeaderNodeAsync(nodes, observer.Uri, Moving, token)], false, token);
-        await using var stationaryClient = await ConnectAsync([await LeaderNodeAsync(nodes, observer.Uri, Stationary, token)], false, token);
+        await using var movingClient = await ConnectAsync(await LeaderNodeAsync(nodes, observer.Uri, Moving, token), false, token);
+        await using var stationaryClient = await ConnectAsync(await LeaderNodeAsync(nodes, observer.Uri, Stationary, token), false, token);
 
         await GroupRoutes.WarmUpAsync(movingClient, stationaryClient, token);
         var routesBefore = await DescribeMeasuredRoutesAsync(observer.Uri, token);
@@ -307,8 +306,8 @@ internal static class DynamicRespHandoff
         _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
         _ = await Assert.That(newTerm).IsGreaterThan(term);
         timing.Begin("restore direct routes");
-        await using var movingClient = await ConnectAsync([await LeaderNodeAsync(clients.Nodes, survivor, Moving, token)], false, token);
-        await using var stationaryClient = await ConnectAsync([await LeaderNodeAsync(clients.Nodes, survivor, Stationary, token)], false, token);
+        await using var movingClient = await ConnectAsync(await LeaderNodeAsync(clients.Nodes, survivor, Moving, token), false, token);
+        await using var stationaryClient = await ConnectAsync(await LeaderNodeAsync(clients.Nodes, survivor, Stationary, token), false, token);
         var redirects = await ConfirmDirectRoutesAsync((movingClient.GetDatabase(), stationaryClient.GetDatabase()), members, offline, token);
         return (offline, new JsonObject
         {
@@ -528,12 +527,10 @@ internal static class DynamicRespHandoff
 
             internal async ValueTask<ConnectionMultiplexer> GetAsync(DynamicProcessNode node, CancellationToken token)
             {
-                if (!_clients.TryGetValue(node, out var client))
-                {
-                    client = await ConnectAsync([node], false, token);
-                    _clients.Add(node, client);
-                }
-
+                if (_clients.TryGetValue(node, out var client))
+                    return client;
+                client = await ConnectAsync(node, false, token);
+                _clients.Add(node, client);
                 return client;
             }
         }

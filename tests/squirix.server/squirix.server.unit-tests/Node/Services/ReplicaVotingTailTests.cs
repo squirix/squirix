@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Collections;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.IO;
@@ -59,7 +60,7 @@ public sealed class ReplicaVotingTailTests
         var status = await log.GetStatusAsync(cancellationToken);
         var lagging = new ReplicaLaggingFollowers(GroupId, new ReplicaEligibility(3), new ReplicaRepairQueue(3), NullLogger.Instance);
         var pipeline = new ReplicaGroupCommitPipeline(applier, log, [], ("n1", 0), lagging, in status, 2) { EntryPolicy = format };
-        await pipeline.AppendLocalAsync([factory.PrepareLeaderTerm(2)], cancellationToken);
+        await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(factory.PrepareLeaderTerm(2)), cancellationToken);
         return pipeline;
     }
 

@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Collections;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
@@ -35,8 +36,9 @@ internal static class ReplicaGroupGenesis
         var voting = ReplicaVotingConfiguration.Stable(voters.Length);
         var configuration = new ReplicaVotingRecord(1, 1, voters, in voting);
         var bytes = ReplicaVotingRecordCodec.Encode(configuration);
-        var initial = new FollowerLogAppendRequest(proposedLeader, 1, 0, 0, 0, new[] { new FollowerLogEntry(1, 1, bytes) });
-        var appended = await log.AppendAsync(initial, cancellationToken).ConfigureAwait(false);
+        var entry = new FollowerLogEntry(1, 1, bytes);
+        var request = new FollowerLogAppendRequest(proposedLeader, 1, 0, 0, 0, new OneOrMany<FollowerLogEntry>(entry));
+        var appended = await log.AppendAsync(request, cancellationToken).ConfigureAwait(false);
         if (!appended.Success)
             throw new InvalidDataException("Replica group refused its authorized initial voting configuration.");
     }

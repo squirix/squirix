@@ -90,7 +90,7 @@ internal static partial class CatalogHandoffHost
             _ = await Assert.That(joint.CanVoteInNewConfiguration(learner.Plan.ReplacedNodeId)).IsFalse();
             var oldHint = Hint(prior, leader, probe);
             _ = await Assert.That(oldHint.Range!.Configuration).IsLessThan(joint.Index);
-            await DynamicMinorityNativeProbe.VerifyAsync(leader.Address, oldHint, CursorWire.Cache, [probe], token);
+            await DynamicMinorityNativeProbe.VerifyAsync(leader.Address, oldHint, CursorWire.Cache, probe, token);
 
             // The catalog still advertises the pre-joint configuration. Use the Native leader endpoint
             // without a stale direct stamp and prove the write committed under the joint configuration.

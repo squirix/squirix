@@ -35,15 +35,21 @@ internal static class ReplicaStatusDiagnostics
             var snapshot = await source.GetSnapshotsAsync(token).ConfigureAwait(false);
             foreach (var group in snapshot)
             {
-                await TestLog.Output.WriteLineAsync(
-                    $"// Replica {nodeId}/{group.GroupId}: role={group.Role} term={group.CurrentTerm} observed={group.ObservedTerm} last={group.LastLogIndex} commit={group.CommitIndex} applied={group.LastAppliedIndex} member={group.MemberState} authority={group.HasAuthority} quorum={group.WriteQuorumAvailable}".AsMemory(), token).ConfigureAwait(false);
+                var buffer =
+                    $"// Replica {nodeId}/{group.GroupId}: role={group.Role} term={group.CurrentTerm} observed={group.ObservedTerm} last={group.LastLogIndex} commit={group.CommitIndex} applied={group.LastAppliedIndex} member={group.MemberState} authority={group.HasAuthority} quorum={group.WriteQuorumAvailable}"
+                       .AsMemory();
+                await TestLog.Output.WriteLineAsync(buffer, token).ConfigureAwait(false);
                 foreach (var copy in group.Peers)
-                    await TestLog.Output.WriteLineAsync($"// Replica peer {nodeId}/{group.GroupId}/{copy.PeerId}: state={copy.State} lag={copy.LagEntries}".AsMemory(), token).ConfigureAwait(false);
+                {
+                    var memory = $"// Replica peer {nodeId}/{group.GroupId}/{copy.PeerId}: state={copy.State} lag={copy.LagEntries}".AsMemory();
+                    await TestLog.Output.WriteLineAsync(memory, token).ConfigureAwait(false);
+                }
             }
         }
         catch (Exception exception) when (exception is InvalidOperationException or IOException or OperationCanceledException)
         {
-            await TestLog.Output.WriteLineAsync($"// Replica {nodeId}: diagnostic unavailable ({exception.GetType().Name}).".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+            await TestLog.Output.WriteLineAsync($"// Replica {nodeId}: diagnostic unavailable ({exception.GetType().Name}).".AsMemory(), CancellationToken.None)
+                         .ConfigureAwait(false);
         }
     }
 }

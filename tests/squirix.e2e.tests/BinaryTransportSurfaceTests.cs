@@ -80,6 +80,7 @@ public sealed class BinaryTransportSurfaceTests
         options.Endpoints.RemoveAt(0);
         options.Endpoints.Add(management);
         await VerifyConnectionAsync();
+        return;
 
         async Task VerifyConnectionAsync()
         {

@@ -155,7 +155,7 @@ internal static partial class CatalogHandoffHost
             var (next, second) = await NeighborReceipts.ReserveAsync(nodes, initial, local.Owner, early, earlyKey, Revision(owner), token);
             var target = await TransferRunner.ResumeRangeAsync(nodes, null, second, Revision(next), earlyKey, token);
             var (sibling, unrelated) = await WriteNeighborsAsync(target, earlyKey, neighbor, token);
-            var receipts = Receipts(target);
+            var receipts = await ReceiptsAsync(target);
             await VerifyReceiptOrderAsync(receipts);
             await VerifyAsync(target, false);
             target = await TransferRunner.ResumeRangeAsync(nodes, null, first, Revision(target), lateKey, token);
@@ -172,9 +172,9 @@ internal static partial class CatalogHandoffHost
                 return node.App.Services.Require<CatalogHostState>().Current!.Revision;
             }
 
-            (ulong, ulong) Receipts(Authority leader)
+            async Task<(ulong, ulong)> ReceiptsAsync(Authority leader)
             {
-                var image = leader.Committer.Applier.RangePrefix!.Image;
+                var image = (await leader.Committer.Applier.WaitForStablePrefixAsync(token)).Image;
                 return (NeighborReceipts.Index(image, sibling.OperationId), NeighborReceipts.Index(image, unrelated.OperationId));
             }
 
@@ -184,7 +184,7 @@ internal static partial class CatalogHandoffHost
                 await VerifyValueAsync(leader.Address, neighbor, "unrelated", token);
                 if (active)
                     await VerifyValueAsync(leader.Address, lateKey, "catalog-ready", token);
-                _ = await Assert.That(Receipts(leader)).IsEqualTo(receipts);
+                _ = await Assert.That(await ReceiptsAsync(leader)).IsEqualTo(receipts);
             }
         }
 
@@ -206,13 +206,14 @@ internal static partial class CatalogHandoffHost
             _ = await TransferRunner.ResumeRangeAsync(nodes, null, id, catalog.Current!.Revision, hit, token);
             var revision = catalog.Current.Revision;
             await WaitForCatalogAsync(source, revision, token);
-            var retirement = source.Committer.Applier.RangePrefix!.ForkReplay().Latest(id.Attempt)!;
+            var retired = await source.Committer.Applier.WaitForStablePrefixAsync(token);
+            var retirement = retired.ForkReplay().Latest(id.Attempt)!;
             _ = await Assert.That(retirement.Step).IsEqualTo(RangeTransferStep.Retire);
             _ = await Assert.That(await TransferRunner.CompactCommittedPrefixAsync(source, token)).IsGreaterThanOrEqualTo(retirement.Position.Index);
             await control.RestartWithoutGenesisAsync(token);
             var restored = await FindLeaderAsync(nodes, group, null, token);
             await WaitForCatalogAsync(restored, revision, token);
-            var prefix = restored.Committer.Applier.RangePrefix!;
+            var prefix = await restored.Committer.Applier.WaitForStablePrefixAsync(token, retirement.Position.Index);
             _ = await Assert.That(prefix.ForkReplay().Latest(id.Attempt)!.Step).IsEqualTo(RangeTransferStep.Retire);
             var former = restored.Committer;
             if (!former.Registry.TryGetLog(group, out var log))

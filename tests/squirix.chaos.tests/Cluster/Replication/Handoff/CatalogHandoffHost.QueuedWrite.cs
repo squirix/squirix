@@ -108,7 +108,8 @@ internal static partial class CatalogHandoffHost
         {
             var survivor = Array.Find(hosts, host => host.App != isolated.App && host.App != incumbent.App);
             var group = incumbent.Committer.GroupId;
-            var previous = incumbent.Committer.Applier.RangePrefix!.ForkReplay().Latest(intent.Attempt);
+            var formerPrefix = await incumbent.Committer.Applier.WaitForStablePrefixAsync(token);
+            var previous = formerPrefix.ForkReplay().Latest(intent.Attempt);
             _ = await Assert.That(previous?.Step).IsEqualTo(RangeTransferStep.Freeze);
             network.AdmitOnlyCandidate(group, survivor.App.Services.Require<CatalogHostState>().LocalNodeId);
             try
@@ -116,9 +117,10 @@ internal static partial class CatalogHandoffHost
                 incumbent.Committer.Election!.Voting.YieldLeadership(incumbent.Term);
                 var next = await FindLeaderAsync([survivor], group, null, token, TimeSpan.FromSeconds(25));
                 _ = await Assert.That(next.Term).IsGreaterThan(incumbent.Term);
-                var frozen = next.Committer.Applier.RangePrefix!.ForkReplay().Latest(intent.Attempt);
+                var nextPrefix = await next.Committer.Applier.WaitForStablePrefixAsync(token, previous!.Position.Index);
+                var frozen = nextPrefix.ForkReplay().Latest(intent.Attempt);
                 _ = await Assert.That(frozen?.Step).IsEqualTo(RangeTransferStep.Freeze);
-                _ = await Assert.That(frozen?.Position).IsEqualTo(previous!.Position);
+                _ = await Assert.That(frozen?.Position).IsEqualTo(previous.Position);
                 _ = await Assert.That(frozen?.Identity).IsEqualTo(previous.Identity);
             }
             finally
@@ -296,7 +298,7 @@ internal static partial class CatalogHandoffHost
             var cache = new CacheWireClient(channel);
             var read = await cache.GetValueAsync(new GetValueAsyncRequest { CacheName = Cache, Key = Displaced }, cancellationToken: token);
             _ = await Assert.That(read.Found).IsFalse();
-            await DynamicMinorityNativeProbe.VerifyAsync(placement.Former, placement.Prior, Cache, [Displaced], token);
+            await DynamicMinorityNativeProbe.VerifyAsync(placement.Former, placement.Prior, Cache, Displaced, token);
             var created = await SendCreateAsync(pair.Target, Hint(pair.Target), RpcOperationIdentity.New(), "new-owner-write", token);
             _ = await Assert.That(created.Added).IsTrue();
             await VerifyValueAsync(pair.Target.Address, Displaced, "new-owner-write", token);
@@ -326,7 +328,8 @@ internal static partial class CatalogHandoffHost
             {
                 await entered.Task.WaitAsync(token);
                 var applier = source.Committer.Applier;
-                _ = await Assert.That(applier.RangePrefix!.ForkReplay().Latest(intent.Attempt)).IsNull();
+                var initial = await Assert.That(applier.RangePrefix).IsNotNull();
+                _ = await Assert.That(initial.ForkReplay().Latest(intent.Attempt)).IsNull();
                 write = SendCreateAsync(source, Hint(source), operation, "committed-before-freeze", token);
                 await (Log: log, Through: through).WaitUntilValueAsync(
                     static async (state, stopping) => (await state.Log.GetStatusAsync(stopping)).CommitIndex > state.Through,
@@ -354,10 +357,16 @@ internal static partial class CatalogHandoffHost
             }
 
             _ = await Assert.That((await write).Added).IsTrue();
+            await VerifyAppliedFreezeAsync(source, intent, index, freeze, token);
+        }
+
+        private static async Task VerifyAppliedFreezeAsync(Authority source, RangeTransferIdentity intent, ulong index, Task<RangePeerFrame?> freeze, CancellationToken token)
+        {
             var frozen = (await freeze)?.Record;
             _ = await Assert.That(frozen?.Step).IsEqualTo(RangeTransferStep.Freeze);
             _ = await Assert.That(frozen!.Position.Index).IsGreaterThan(index);
-            var applied = source.Committer.Applier.RangePrefix!.ForkReplay().Latest(intent.Attempt);
+            var appliedPrefix = await source.Committer.Applier.WaitForStablePrefixAsync(token, frozen.Position.Index);
+            var applied = appliedPrefix.ForkReplay().Latest(intent.Attempt);
             _ = await Assert.That(applied?.Position).IsEqualTo(frozen.Position);
             _ = await Assert.That(applied?.Identity).IsEqualTo(intent);
         }

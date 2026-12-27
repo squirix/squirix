@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Collections;
 
 namespace Squirix.Server.Benchmarks;
 
@@ -36,8 +37,8 @@ public class ReplicaFollowerFanOutBenchmarks
             run[0] = new PreparedReplicaMutation(Identity, 1, logIndex, Payload);
             quorum.Admit(LeaderReplicaIndex, logIndex);
             var pending = new List<Task<FollowerCompletion>>(ReplicaCount - 1);
-            ReplicaFollowerFanOut.StartFollowers(quorum, LeaderReplicaIndex, pipeline, run, pending, CancellationToken.None);
-            await ReplicaFollowerFanOut.AwaitMajorityAsync(quorum, pipeline, pending, run, commitIndex, CancellationToken.None).ConfigureAwait(false);
+            ReplicaFollowerFanOut.StartFollowers(quorum, LeaderReplicaIndex, pipeline, new OneOrMany<PreparedReplicaMutation>(run), pending, CancellationToken.None);
+            await ReplicaFollowerFanOut.AwaitMajorityAsync(quorum, pipeline, pending, new OneOrMany<PreparedReplicaMutation>(run), commitIndex, CancellationToken.None).ConfigureAwait(false);
             commitIndex = logIndex;
         }
     }
@@ -58,7 +59,7 @@ public class ReplicaFollowerFanOutBenchmarks
             ValueTask.FromResult(
                 new ReplicaDurableAcknowledgement(mutation.GroupId, mutation.Term, mutation.LogIndex, mutation.OperationFingerprint, mutation.PayloadChecksum, true, true));
 
-        public ValueTask AppendLocalAsync(IReadOnlyList<PreparedReplicaMutation> mutations, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public ValueTask AppendLocalAsync(OneOrMany<PreparedReplicaMutation> mutations, CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
         public ValueTask ApplyMemoryAsync(PreparedReplicaMutation mutation, CancellationToken cancellationToken) => ValueTask.CompletedTask;
 

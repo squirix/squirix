@@ -198,6 +198,7 @@ internal static partial class CatalogHandoffHost
             }
 
             await ReplaceAfterPublicationAsync(hosts, control, metadata, pair.Source, state, token);
+            return;
 
             Task<(Authority Source, Authority Target)> ResolvePairAsync()
             {

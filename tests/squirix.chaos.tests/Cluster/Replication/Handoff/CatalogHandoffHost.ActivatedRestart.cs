@@ -55,7 +55,7 @@ internal static partial class CatalogHandoffHost
                     foreach (var key in new[] { Primary, KeyInRange(id.Parent, "absent") })
                     {
                         var hint = CursorWire.DirectHint(endpoint, Cache, key, epoch);
-                        await DynamicMinorityNativeProbe.VerifyAsync(endpoint.Address, hint, Cache, [key], token);
+                        await DynamicMinorityNativeProbe.VerifyAsync(endpoint.Address, hint, Cache, key, token);
                     }
 
                 var expected = $"{position.Index},{position.Term}";

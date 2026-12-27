@@ -214,12 +214,11 @@ internal static partial class CatalogHandoffHost
                     if (!ReplicaEntryPolicy.IsRangeTransfer(entry.Payload.Span))
                         continue;
                     var record = RangeTransferRecord.Decode(entry.Payload.Span);
-                    if (record.Identity == claim && record.Step == RangeTransferStep.Activate)
-                    {
-                        _ = await Assert.That(activation).IsNull();
-                        _ = await Assert.That(record.Position).IsEqualTo(new HandoffLogPosition(entry.LogIndex, entry.Term));
-                        activation = record;
-                    }
+                    if (record.Identity != claim || record.Step != RangeTransferStep.Activate)
+                        continue;
+                    _ = await Assert.That(activation).IsNull();
+                    _ = await Assert.That(record.Position).IsEqualTo(new HandoffLogPosition(entry.LogIndex, entry.Term));
+                    activation = record;
                 }
 
                 _ = await Assert.That(activation?.Decision).IsEqualTo(new HandoffLogPosition(proof.Decision, proof.DecisionTerm));
@@ -299,7 +298,8 @@ internal static partial class CatalogHandoffHost
             CancellationToken token)
         {
             await target.Committer.ConfirmReadAsync(token);
-            var image = target.Committer.Applier.ServingRangePrefix!.Image;
+            var receiptPrefix = await target.Committer.Applier.WaitForStablePrefixAsync(token, position.Index, true);
+            var image = receiptPrefix.Image;
             foreach (var expected in receipts)
             {
                 var matches = 0;

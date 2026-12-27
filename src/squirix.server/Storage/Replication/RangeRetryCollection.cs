@@ -120,8 +120,7 @@ internal static class RangeRetryCollection
             return null;
 
         var record = replay.Latest(previous);
-        if (record == null || record.Step is not (RangeTransferStep.Publish or RangeTransferStep.Retire) || record.Identity.Through is not { } cursor ||
-            record.Group != image.Group)
+        if (record is not { Step: (RangeTransferStep.Publish or RangeTransferStep.Retire) } || record.Identity.Through is not { } cursor || record.Group != image.Group)
             throw new InvalidDataException("A continuation requires its completed local batch.");
 
         foreach (var later in replay.Participants)

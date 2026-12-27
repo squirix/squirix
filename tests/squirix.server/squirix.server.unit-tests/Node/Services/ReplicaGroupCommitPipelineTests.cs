@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Collections;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
@@ -36,7 +37,7 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
         var pipeline = CreateRecordingPipeline(Task.FromException<FollowerLogAppendResult>(new OperationCanceledException()), appends);
 
         _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(
-            pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(),
+            pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(Mutation(1)), cancellationToken).AsTask(),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
@@ -53,7 +54,7 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
         var pipeline = CreateRecordingPipeline(Task.FromException<FollowerLogAppendResult>(new ObjectDisposedException("log")), appends);
 
         _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
-            pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(),
+            pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(Mutation(1)), cancellationToken).AsTask(),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
@@ -70,7 +71,7 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
         var pipeline = CreateRecordingPipeline(Task.FromResult(NotReady()), appends, FollowerLogReadiness.Ready, true);
 
         _ = await NodeAsyncAssert.ThrowsAsync<ReplicaShutdownRefusedException>(
-            pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(),
+            pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(Mutation(1)), cancellationToken).AsTask(),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
@@ -97,7 +98,7 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
             (new ReplicaReadIndexRound(1, 3, 0), true));
         try
         {
-            await pipeline.AppendLocalAsync([Mutation(1)], cancellationToken);
+            await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(Mutation(1)), cancellationToken);
             await AwaitAppendedAsync(routing, cancellationToken);
             await AssertFollowersAcknowledgedAsync(pipeline, cancellationToken);
 
@@ -123,7 +124,7 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
         var pipeline = await CreatePipelineAsync(registry, routing, cancellationToken);
         try
         {
-            await pipeline.AppendLocalAsync([Mutation(1)], cancellationToken);
+            await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(Mutation(1)), cancellationToken);
 
             _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
                 pipeline.AppendFollowerAsync(1, Mutation(2), cancellationToken).AsTask(),
@@ -160,7 +161,7 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
             var mutation = Mutation(1);
             routing.ParkNext("n3");
 
-            await pipeline.AppendLocalAsync([mutation], cancellationToken);
+            await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(mutation), cancellationToken);
             await routing.Parked.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
             var toFirst = FanOutAsync(pipeline, 0, mutation, cancellationToken);
             var toThird = FanOutAsync(pipeline, 2, mutation, cancellationToken);
@@ -195,7 +196,7 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
         {
             var mutation = Mutation(1);
 
-            await pipeline.AppendLocalAsync([mutation], cancellationToken);
+            await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(mutation), cancellationToken);
 
             await routing.AppendedAsync("n2", 1).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
             await routing.AppendedAsync("n3", 1).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
@@ -219,7 +220,7 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
         var pipeline = CreateRecordingPipeline(Task.FromResult(NotReady()), appends, FollowerLogReadiness.Ready, false);
 
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
-            pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(),
+            pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(Mutation(1)), cancellationToken).AsTask(),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
@@ -248,7 +249,7 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
             cancellationToken);
         try
         {
-            await pipeline.AppendLocalAsync([Mutation(1)], cancellationToken);
+            await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(Mutation(1)), cancellationToken);
             await AwaitAppendedAsync(routing, cancellationToken);
             await AssertFollowersAcknowledgedAsync(pipeline, cancellationToken);
 
@@ -281,7 +282,7 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
         appends.End(ReplicaLocalAppends.Outcome.Refused);
         var pipeline = CreateRecordingPipeline(Task.FromResult(new FollowerLogAppendResult(true, string.Empty, 1UL, 1UL)), appends);
 
-        await pipeline.AppendLocalAsync([Mutation(1)], cancellationToken);
+        await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(Mutation(1)), cancellationToken);
 
         _ = await Assert.That(appends.Snapshot()).IsEqualTo(new ReplicaAppendProgress(1UL, 1UL, 2UL, false, false));
     }
@@ -295,7 +296,7 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
         var pipeline = CreateRecordingPipeline(Task.FromException<FollowerLogAppendResult>(new IOException("write failed")), appends, FollowerLogReadiness.Failed);
 
         _ = await NodeAsyncAssert.ThrowsAsync<IOException>(
-            pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(),
+            pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(Mutation(1)), cancellationToken).AsTask(),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);

@@ -217,7 +217,7 @@ public sealed class JournalFrameWindowReaderTests : ServerUnitTestBase
         }
     }
 
-    private static byte[] BuildFrames(params int[] payloadLengths)
+    private static byte[] BuildFrames(params ReadOnlySpan<int> payloadLengths)
     {
         var total = 0;
         foreach (var payloadLength in payloadLengths)

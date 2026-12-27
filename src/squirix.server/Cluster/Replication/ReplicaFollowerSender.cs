@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Collections;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.Threading;
 using Squirix.Transport.Wire;
@@ -552,7 +553,7 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
     /// <param name="heartbeat">The heartbeat deferred while the slot was busy, to send next when no entry waits; otherwise <see langword="null" />.</param>
     /// <returns>The entries of the next request, or <see langword="null" /> when the loop sends the deferred heartbeat or ended.</returns>
     /// <remarks>The loop ends, and a later enqueue or lease end starts a new one, under the same lock hold that saw the entries run out.</remarks>
-    private List<PendingAppend>? TakeBatch(out FollowerBatch? heartbeat)
+    private OneOrMany<PendingAppend>? TakeBatch(out FollowerBatch? heartbeat)
     {
         heartbeat = null;
         lock (_sync)
@@ -607,7 +608,7 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         /// <param name="batch">The entries of the request.</param>
         /// <param name="result">The follower's answer.</param>
         /// <param name="nodeId">The follower, named in the refusal.</param>
-        internal static void Complete(List<PendingAppend> batch, in FollowerLogAppendResult result, string nodeId)
+        internal static void Complete(OneOrMany<PendingAppend> batch, in FollowerLogAppendResult result, string nodeId)
         {
             for (var i = 0; i < batch.Count; i++)
             {
@@ -620,7 +621,7 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         /// <summary>Fails the entries of a request that failed or timed out.</summary>
         /// <param name="batch">The entries of the request.</param>
         /// <param name="error">The failure.</param>
-        internal static void Fail(List<PendingAppend> batch, Exception error)
+        internal static void Fail(OneOrMany<PendingAppend> batch, Exception error)
         {
             for (var i = 0; i < batch.Count; i++)
                 _ = batch[i].Completion.TrySetException(error);
@@ -630,14 +631,20 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         /// <param name="batch">The entries, in log order; the first one names the term and the predecessor of the request.</param>
         /// <param name="leaderNodeId">The leader that sends the request.</param>
         /// <returns>The request, carrying the leader commit index of the last entry.</returns>
-        internal static FollowerBatch ToRequest(List<PendingAppend> batch, string leaderNodeId)
+        internal static FollowerBatch ToRequest(OneOrMany<PendingAppend> batch, string leaderNodeId)
         {
+            var first = batch[0];
+            if (batch.Count == 1)
+            {
+                var single = new OneOrMany<FollowerLogEntry>(first.Entry);
+                return new FollowerBatch(single, leaderNodeId, first.Entry.Term, first.PrevLogIndex, first.PrevLogTerm, first.LeaderCommitIndex);
+            }
+
             var entries = new FollowerLogEntry[batch.Count];
             for (var i = 0; i < entries.Length; i++)
                 entries[i] = batch[i].Entry;
 
-            var first = batch[0];
-            return new FollowerBatch(entries, leaderNodeId, first.Entry.Term, first.PrevLogIndex, first.PrevLogTerm, batch[^1].LeaderCommitIndex);
+            return new FollowerBatch(new OneOrMany<FollowerLogEntry>(entries), leaderNodeId, first.Entry.Term, first.PrevLogIndex, first.PrevLogTerm, batch[^1].LeaderCommitIndex);
         }
 
         /// <summary>Takes every waiting entry out, as when the sender closes.</summary>
@@ -670,25 +677,35 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         /// <param name="maxBytes">The most canonical payload bytes one request carries; a single larger entry still goes out alone.</param>
         /// <returns>The entries of the request, in log order.</returns>
         /// <remarks>Called only while some entry waits.</remarks>
-        internal List<PendingAppend> TakeBatch(int maxEntries, long maxBytes)
+        internal OneOrMany<PendingAppend> TakeBatch(int maxEntries, long maxBytes)
         {
             var first = Take();
-            var batch = new List<PendingAppend>(Math.Min(_pending.Count + 1, maxEntries)) { first };
+            if (_pending.Count == 0 || maxEntries == 1)
+                return new OneOrMany<PendingAppend>(first);
+
+            // Inspect the contiguous prefix under the sender lock before allocating its exact size.
+            var count = 1;
             var bytes = first.Bytes;
             var last = first;
-            while (batch.Count < maxEntries && _pending.Count > 0)
+            foreach (var next in _pending)
             {
-                var next = _pending.Peek();
-                if (!next.Follows(last) || bytes + next.Bytes > maxBytes)
+                if (count >= maxEntries || !next.Follows(last) || bytes + next.Bytes > maxBytes)
                     break;
 
-                _ = Take();
+                count++;
                 bytes += next.Bytes;
-                batch.Add(next);
                 last = next;
             }
 
-            return batch;
+            if (count == 1)
+                return new OneOrMany<PendingAppend>(first);
+
+            var batch = new PendingAppend[count];
+            batch[0] = first;
+            for (var i = 1; i < count; i++)
+                batch[i] = Take();
+
+            return new OneOrMany<PendingAppend>(batch);
         }
 
         /// <summary>Takes the waiting entries through a log index out, in log order.</summary>
@@ -920,7 +937,7 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         /// <summary>Sends one request and completes the entries it carried with the follower's answer.</summary>
         /// <param name="batch">The entries of the request, in log order.</param>
         /// <returns>A task that faults when the request fails or times out; the caller fails the entries then.</returns>
-        internal async Task SendBatchAsync(List<PendingAppend> batch)
+        internal async Task SendBatchAsync(OneOrMany<PendingAppend> batch)
         {
             var request = Backlog.ToRequest(batch, _owner._header.LeaderNodeId);
             var accepted = false;

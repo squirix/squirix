@@ -48,9 +48,11 @@ internal static class RerouteAttempts
 
         private readonly Queue<ServerCallException> _failures;
 
-        internal Attempts(params ServerCallException[] failures)
+        internal Attempts(params ReadOnlySpan<ServerCallException> failures)
         {
-            _failures = new Queue<ServerCallException>(failures);
+            _failures = new Queue<ServerCallException>(failures.Length);
+            foreach (var failure in failures)
+                _failures.Enqueue(failure);
         }
 
         internal Action? OnAttempt { get; init; }

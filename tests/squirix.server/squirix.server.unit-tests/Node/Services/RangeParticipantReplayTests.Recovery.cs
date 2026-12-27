@@ -167,12 +167,12 @@ public sealed partial class RangeParticipantReplayTests
 
         _ = await Assert.That(replay.ApplyMutationAsync(entry, harness.Cache, null, token, 4).AsTask()).Throws<ReplicaUnseededException>();
         _ = await Assert.That(Read(moved)?.Value.Integer).IsEqualTo(99L);
-        _ = await Assert.That(Read(retained)?.Value.Integer).IsEqualTo(moveVictim && !atomic ? default(long?) : 2L);
+        _ = await Assert.That(Read(retained)?.Value.Integer).IsEqualTo(moveVictim && !atomic ? null : 2L);
         var next = await replay.ApplyMutationAsync(entry, harness.Cache, null, token, 5);
         _ = await Assert.That(next.Image.Receipts.Length).IsEqualTo(2);
         _ = await Assert.That(Read(moved)?.Value.Integer).IsEqualTo(99L);
         _ = await Assert.That(Read(moved)?.ReplicaOrigin.Group).IsEqualTo(Target.GroupId);
-        _ = await Assert.That(Read(retained)?.Value.Integer).IsEqualTo(moveVictim && !atomic ? 3L : default(long?));
+        _ = await Assert.That(Read(retained)?.Value.Integer).IsEqualTo(moveVictim && !atomic ? 3L : null);
         return;
 
         NodeCacheEntry<StoredValue>? Read(CacheKey key)

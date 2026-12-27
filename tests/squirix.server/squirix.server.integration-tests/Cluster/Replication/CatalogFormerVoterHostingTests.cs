@@ -273,7 +273,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         _ = await Assert.That((vote.Granted, vote.RefusalCode)).IsEqualTo((false, RefusalCodes.NotMember));
         _ = await Assert.That((await log.GetStatusAsync(token)).CurrentTerm).IsEqualTo(before.CurrentTerm);
         _ = await Assert.That(hosts.Former.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group)).IsNull();
-        await DynamicMinorityNativeProbe.VerifyAsync(data.Endpoint, data.Hint, "default", [data.Key], token);
+        await DynamicMinorityNativeProbe.VerifyAsync(data.Endpoint, data.Hint, "default", data.Key, token);
     }
 
     private static async Task<ServerApplication> VerifyStartedVoterAsync(ServerApplication app, string nodeId)

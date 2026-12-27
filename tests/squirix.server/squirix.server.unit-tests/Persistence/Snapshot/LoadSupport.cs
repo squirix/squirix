@@ -27,7 +27,7 @@ internal static class LoadSupport
     /// <summary>Builds a file from raw records, a valid header and a valid footer.</summary>
     /// <param name="records">The encoded records.</param>
     /// <returns>The file bytes.</returns>
-    internal static byte[] AssembleFile(params byte[][] records)
+    internal static byte[] AssembleFile(params ReadOnlySpan<byte[]> records)
     {
         using var stream = new MemoryStream();
         Span<byte> header = stackalloc byte[SnapshotCodec.FileHeaderSize];

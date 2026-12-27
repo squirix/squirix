@@ -297,9 +297,11 @@ public sealed class OwnerRouterFallbackTests
         private readonly object _request = new();
         private readonly List<object> _requests = [];
 
-        internal Attempts(params ServerCallException[] failures)
+        internal Attempts(params ReadOnlySpan<ServerCallException> failures)
         {
-            _failures = new Queue<ServerCallException>(failures);
+            _failures = new Queue<ServerCallException>(failures.Length);
+            foreach (var failure in failures)
+                _failures.Enqueue(failure);
         }
 
         internal bool SameRequest => _requests.TrueForAll(r => ReferenceEquals(r, _request));

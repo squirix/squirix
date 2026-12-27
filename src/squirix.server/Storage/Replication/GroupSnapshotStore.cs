@@ -271,7 +271,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         return snapshot with
         {
             CommittedOutcomes = MaterializeValidatedOutcomes(in snapshot),
-            RangeImage = snapshot.RangeImage.IsEmpty ? default : snapshot.RangeImage.ToArray(),
+            RangeImage = snapshot.RangeImage.IsEmpty ? null : snapshot.RangeImage.ToArray(),
         };
     }
 
@@ -690,7 +690,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             return true;
         }
 
-        private static ReadOnlyMemory<byte> CopySection(ReadOnlySpan<byte> bytes, bool materialize) => materialize ? BufferEx.CopyToOwned(bytes) : default;
+        private static ReadOnlyMemory<byte> CopySection(ReadOnlySpan<byte> bytes, bool materialize) => materialize ? BufferEx.CopyToOwned(bytes) : null;
 
         private static bool HasCurrentVoting(ReadOnlySpan<byte> bytes, in SnapshotHeader header, out ReplicaVotingRecord? voting) =>
             ReplicaVotingRecordCodec.TryDecode(bytes, out voting) && voting.IsAtOrBefore(header.LastIncludedIndex, header.LastIncludedTerm);

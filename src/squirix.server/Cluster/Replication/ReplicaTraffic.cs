@@ -1,5 +1,5 @@
-using System.Collections.Generic;
 using System.Threading;
+using Squirix.Server.Collections;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
@@ -9,7 +9,7 @@ internal sealed class ReplicaTraffic
 {
     private ReplicaGroupRegistry? _registry;
 
-    internal static void Record(GroupResourceCounters counters, IReadOnlyList<FollowerLogEntry> entries)
+    internal static void Record(GroupResourceCounters counters, in OneOrMany<FollowerLogEntry> entries)
     {
         long ordinary = 0;
         long transfer = 0;
@@ -27,9 +27,9 @@ internal sealed class ReplicaTraffic
 
     internal void Observe(ReplicaGroupRegistry registry) => Volatile.Write(ref _registry, registry);
 
-    internal void Sending(string group, IReadOnlyList<FollowerLogEntry> entries)
+    internal void Sending(string group, in OneOrMany<FollowerLogEntry> entries)
     {
         if (entries.Count > 0 && Volatile.Read(ref _registry)?.TryGetLog(group, out var log) == true && log is FollowerLog local)
-            Record(local.Resources, entries);
+            Record(local.Resources, in entries);
     }
 }

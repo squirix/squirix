@@ -103,7 +103,7 @@ internal static partial class CatalogHandoffHost
                 {
                     Range = new NativeRangeStamp(id.Cluster, id.Parent.Id, id.TargetConfiguration, id.Attempt, RangePartitioner.Hash(pending)),
                 };
-                var read = DynamicMinorityNativeProbe.VerifyAsync(target.Address, hint, Cache, [pending], token);
+                var read = DynamicMinorityNativeProbe.VerifyAsync(target.Address, hint, Cache, pending, token);
                 var snapshot = await log.CaptureSnapshotAsync(token);
                 if (snapshot.Outcome == GroupSnapshotCaptureOutcome.Captured)
                     _ = await Assert.That(snapshot.Snapshot.LastIncludedIndex).IsLessThan(origin.Index);

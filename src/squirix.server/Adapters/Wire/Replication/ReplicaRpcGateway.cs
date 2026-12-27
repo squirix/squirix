@@ -30,7 +30,8 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
         using var lease = _pool.LeaseChannel(nodeId, cancellationToken);
         var request = MapRequest(in header, in batch);
-        Traffic.Sending(header.GroupId, batch.Entries);
+        var entries = batch.Entries;
+        Traffic.Sending(header.GroupId, in entries);
         var sentTimestamp = TimeProvider.System.GetTimestamp();
         var response = await lease.Client.SendAsync(PeerOperation.AppendReplicaEntries, request, AppendReplicaEntriesResponse.Parser, lease.Token).ConfigureAwait(false);
         return MapAppendResponse(response, sentTimestamp);
@@ -109,7 +110,7 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
             Header = MapHeader(in header),
             Target = target,
             TransferIntent = header.TransferIntent == Guid.Empty ? default(ReadOnlyMemory<byte>?) : header.TransferIntent.ToByteArray(true),
-            EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : default,
+            EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : null,
         };
         var response = await lease.Client.SendAsync(PeerOperation.TransferLeadership, request, ReplicaVoteResponse.Parser, lease.Token).ConfigureAwait(false);
         return response.Granted;
@@ -133,7 +134,7 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
             LastLogIndex = lastLogIndex,
             LastLogTerm = lastLogTerm,
             TransferIntent = header.TransferIntent == Guid.Empty ? default(ReadOnlyMemory<byte>?) : header.TransferIntent.ToByteArray(true),
-            EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : default,
+            EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : null,
         };
     }
 

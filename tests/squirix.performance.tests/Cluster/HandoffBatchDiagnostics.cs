@@ -62,14 +62,12 @@ internal static class HandoffBatchDiagnostics
                 or ClusterNativeRedirect.ReadIndexUnapplied or ClusterNativeRedirect.ExpiryNotStarted or Frames.OwnerUnreachableDetail => rpc.Status.Detail,
             _ => null,
         };
-        if (rpc.Status.Redirect is { } redirect)
-        {
-            report["group"] = redirect.Hint.GroupId;
-            report["epoch"] = redirect.Hint.Epoch;
-            report["term"] = redirect.Hint.Term;
-            report["asking"] = redirect.Hint.Asking;
-        }
-
+        if (rpc.Status.Redirect is not { } redirect)
+            return report;
+        report["group"] = redirect.Hint.GroupId;
+        report["epoch"] = redirect.Hint.Epoch;
+        report["term"] = redirect.Hint.Term;
+        report["asking"] = redirect.Hint.Asking;
         return report;
     }
 }

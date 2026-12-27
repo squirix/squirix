@@ -11,16 +11,22 @@ namespace Squirix.Server.Networking.Peer;
 /// <summary>Links delegated admission to the lifetime of the ingress connection.</summary>
 internal static class RespPeerRequest
 {
-    internal static async Task<RespForwardReply?> ExecuteAsync(SslStream stream, string peer, RespForwardFrame frame, RespPeerDispatch dispatch, CancellationToken token)
+    internal static async Task<RespForwardReply?> ExecuteAsync(
+        SslStream stream,
+        string peer,
+        RespForwardFrame frame,
+        RespPeerDispatch dispatch,
+        Memory<byte> probe,
+        CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var stop = new CancellationTokenSource();
-        return await DispatchAsync(stream, peer, frame, dispatch, request, stop, token).ConfigureAwait(false);
+        return await DispatchAsync((stream, probe), peer, frame, dispatch, request, stop, token).ConfigureAwait(false);
     }
 
     private static async ValueTask<RespForwardReply?> DispatchAsync(
-        SslStream stream,
+        (SslStream Stream, Memory<byte> Probe) connection,
         string peer,
         RespForwardFrame frame,
         RespPeerDispatch dispatch,
@@ -28,7 +34,7 @@ internal static class RespPeerRequest
         CancellationTokenSource stop,
         CancellationToken token)
     {
-        var watcher = WatchAsync(stream, request, stop.Token);
+        var watcher = WatchAsync(connection.Stream, connection.Probe[..1], request, stop.Token);
         RespForwardReply reply;
         try
         {
@@ -50,13 +56,13 @@ internal static class RespPeerRequest
         return request.IsCancellationRequested ? null : reply;
     }
 
-    private static async Task WatchAsync(SslStream stream, CancellationTokenSource request, CancellationToken stop)
+    private static async Task WatchAsync(SslStream stream, Memory<byte> probe, CancellationTokenSource request, CancellationToken stop)
     {
         try
         {
             // One outstanding exchange per peer stream. EOF means disconnect and any byte
             // before the reply violates framing. In both cases retire the stream.
-            _ = await stream.ReadAsync(new byte[1], stop).ConfigureAwait(false);
+            _ = await stream.ReadAsync(probe, stop).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {

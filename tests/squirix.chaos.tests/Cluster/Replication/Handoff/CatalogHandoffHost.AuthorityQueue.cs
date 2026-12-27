@@ -187,7 +187,8 @@ internal static partial class CatalogHandoffHost
             async Task RevokeAsync()
             {
                 using var gate = await leader.CatchUpGate.LockAsync(token);
-                _ = await Assert.That(leader.Applier.RangePrefix!.HasSourceFence(cache, keys.Prefix)).IsTrue();
+                var prefix = await Assert.That(leader.Applier.RangePrefix).IsNotNull();
+                _ = await Assert.That(prefix.HasSourceFence(cache, keys.Prefix)).IsTrue();
                 leader.Election!.Voting.YieldLeadership(source.Term);
             }
         }

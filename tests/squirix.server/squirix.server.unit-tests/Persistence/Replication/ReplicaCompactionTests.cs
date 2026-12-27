@@ -305,7 +305,7 @@ public sealed class ReplicaCompactionTests : ServerUnitTestBase
         _ = await log.AdvanceCommitAsync(3UL, cancellationToken);
         _ = await FollowerSnapshotScenario.CompactThroughAsync(log, dir, 3UL, cancellationToken);
 
-        var probe = new FollowerLogAppendRequest("leader", 1UL, 2UL, 1UL, 3UL, default);
+        var probe = new FollowerLogAppendRequest("leader", 1UL, 2UL, 1UL, 3UL, ReadOnlyMemory<FollowerLogEntry>.Empty);
         var result = await log.AppendAsync(probe, cancellationToken);
 
         _ = await Assert.That(result.Success).IsFalse();

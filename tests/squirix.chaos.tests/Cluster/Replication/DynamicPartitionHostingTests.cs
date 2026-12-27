@@ -181,16 +181,15 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
             var placement = (route.Group, route.Epoch);
             var present = await DynamicTopologyProbe.ReadLeaderHintAsync(client, endpoint, placement, Present, deadline.Token);
             var absent = await DynamicTopologyProbe.ReadLeaderHintAsync(client, endpoint, placement, endpoints.Absent, deadline.Token);
-            if (present is not { Range: { } hitRange } hit || absent is not { Range: { } missRange } miss || hit.Term != term || miss.Term != term)
+            if (present is { Range: { } hitRange } hit && absent is { Range: { } missRange } miss && hit.Term == term && miss.Term == term)
             {
-                // The observer and the elected voter may publish leadership at different times.
-                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token);
-                continue;
+                return hitRange.RangeId != missRange.RangeId || hitRange.Hash == missRange.Hash
+                    ? throw new InvalidOperationException("Both probes must identify distinct keys in the same serving range and term.")
+                    : new LeaderEndpoints(endpoints.Nodes[i].NodeId, endpoint, endpoints.Resp[i], hit, endpoints.Absent, miss);
             }
 
-            return hitRange.RangeId != missRange.RangeId || hitRange.Hash == missRange.Hash
-                ? throw new InvalidOperationException("Both probes must identify distinct keys in the same serving range and term.")
-                : new LeaderEndpoints(endpoints.Nodes[i].NodeId, endpoint, endpoints.Resp[i], hit, endpoints.Absent, miss);
+            // The observer and the elected voter may publish leadership at different times.
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token);
         }
     }
 

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Collections;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.Threading;
 
@@ -330,7 +331,7 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
     /// <param name="callerCancellation">The caller cancellation token.</param>
     /// <returns>The result payload of the run.</returns>
     internal async Task<ReadOnlyMemory<byte>> ExecuteAsync(
-        PreparedReplicaMutation[] run,
+        OneOrMany<PreparedReplicaMutation> run,
         bool batch,
         TimeSpan timeout,
         ReplicaCommitAttempt attempt,
@@ -406,10 +407,11 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
         _ownedTasks.Add(task);
     }
 
-    private async ValueTask<bool> AdvanceWriteCommitAsync(PreparedReplicaMutation[] run, ulong index, CancellationToken cancellationToken)
+    private async ValueTask<bool> AdvanceWriteCommitAsync(OneOrMany<PreparedReplicaMutation> run, ulong index, CancellationToken cancellationToken)
     {
-        foreach (var entry in run)
+        for (var i = 0; i < run.Count; i++)
         {
+            var entry = run[i];
             if (!entry.IsControlRecord && GroupRecordKinds.FromScope(entry.OperationScope) == GroupRecordKind.UserMutation)
                 continue;
             await Pipeline.AdvanceCommitIndexAsync(index, cancellationToken).ConfigureAwait(false);
@@ -426,7 +428,7 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
     /// <returns>An asynchronous operation.</returns>
     /// <exception cref="AggregateException">The advance or the apply failed; it holds <paramref name="waitError" /> and that failure, so the cause stays visible.</exception>
     /// <remarks>Call under the commit gate. A failed advance or apply leaves the entries retained, as for any commit that gave up; the outcome stays unknown either way.</remarks>
-    private async Task CommitCoveredPrefixAsync(PreparedReplicaMutation[] run, ulong majorityIndex, Exception waitError)
+    private async Task CommitCoveredPrefixAsync(OneOrMany<PreparedReplicaMutation> run, ulong majorityIndex, Exception waitError)
     {
         var previousCommitIndex = _commitIndex;
         var covered = PendingApply.CommittableIndex(previousCommitIndex, majorityIndex);
@@ -495,7 +497,7 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
     }
 
     private async Task<ReadOnlyMemory<byte>> ExecuteOrderedAsync(
-        PreparedReplicaMutation[] run,
+        OneOrMany<PreparedReplicaMutation> run,
         bool batch,
         ReplicaCommitAttempt attempt,
         CancellationToken preAppendCancellation,
@@ -503,7 +505,7 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
     {
         var first = run[0];
         var mutation = run[^1];
-        using var reservation = await _sequencer.ReserveAsync(run.Length, preAppendCancellation).ConfigureAwait(false);
+        using var reservation = await _sequencer.ReserveAsync(run.Count, preAppendCancellation).ConfigureAwait(false);
         if (first.LogIndex != reservation.Index)
             throw new InvalidOperationException("Prepared mutation does not match the reserved group log index.");
 
@@ -515,7 +517,7 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
         // Every locally appended mutation is retained until a commit covers it, so a later commit whose
         // index jumps over an ambiguous predecessor can still apply the whole range in order. Entries are
         // added and applied only under _commitGate (ordered bodies and ApplyCommittedAsync), which also keeps apply order exact.
-        for (var i = 0; i < run.Length; i++)
+        for (var i = 0; i < run.Count; i++)
             PendingApply.Retain(run[i]);
 
         _turn.Advance(first.LogIndex, reservation.Count);
@@ -531,7 +533,7 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
         {
             commitIndex = await this.CollectMajorityAsync(run, majorityCancellation).ConfigureAwait(false);
         }
-        catch (Exception error) when (run.Length > 1)
+        catch (Exception error) when (run.Count > 1)
         {
             // When a late acknowledgement already completed the majority of the whole run, the wait did not fail for the run: it
             // passes through to the decision point below. Otherwise a majority that covers only a prefix of the run still commits

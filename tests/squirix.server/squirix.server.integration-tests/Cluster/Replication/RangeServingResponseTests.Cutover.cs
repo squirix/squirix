@@ -293,7 +293,6 @@ public sealed partial class RangeServingResponseTests
         private readonly RangeResponseTrace _trace;
         private int _leader;
 
-        private RangeServingPrefix? _prefix;
         private ulong _previousTerm;
 
         internal ResponseLog(string root, Guid group, Func<CatalogCheckpoint> catalog, RangeResponseTrace trace)
@@ -329,8 +328,8 @@ public sealed partial class RangeServingResponseTests
 
         internal RangeServingPrefix Prefix
         {
-            get => _prefix ?? ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
-            private set => _prefix = value;
+            get => field ?? ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
+            private set;
         }
 
         internal ulong Term { get; private set; } = 1;
@@ -462,7 +461,7 @@ public sealed partial class RangeServingResponseTests
         }
 
         internal Task<FollowerLogAppendResult> HeartbeatAsync(CancellationToken token) => _logs[1].AppendAsync(
-            new FollowerLogAppendRequest(Members[_leader], Term, Index, _previousTerm, Index, default),
+            new FollowerLogAppendRequest(Members[_leader], Term, Index, _previousTerm, Index, ReadOnlyMemory<FollowerLogEntry>.Empty),
             token);
 
         internal string? Lookup(string key, CancellationToken token) => _raw.GetEntryRaw(new CacheKey(Cache, key), token)?.Value.Integer.ToString(CultureInfo.InvariantCulture);

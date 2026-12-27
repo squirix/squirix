@@ -163,7 +163,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
     /// <summary>Computes the count and the checksum a leader sends at the end of a transfer of entries.</summary>
     /// <param name="entries">The entries in the order they were sent.</param>
     /// <returns>The count and the CRC32C.</returns>
-    internal static ReplicaStateTotals TotalsOf(params ReplicaStateEntry[] entries)
+    internal static ReplicaStateTotals TotalsOf(params ReadOnlySpan<ReplicaStateEntry> entries)
     {
         var checksum = new ReplicaStateChecksum();
         for (var i = 0; i < entries.Length; i++)
@@ -207,7 +207,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
     /// <summary>Stores keys in the cache as an earlier life of the node left them.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <param name="keys">The keys; one that starts with <c language="text">other</c> belongs to another group.</param>
-    internal void Seed(CancellationToken cancellationToken, params string[] keys)
+    internal void Seed(CancellationToken cancellationToken, params ReadOnlySpan<string> keys)
     {
         for (var i = 0; i < keys.Length; i++)
             Cache.Set(new CacheKey(CacheName, keys[i]), new NodeCacheEntry<StoredValue>(StoredValue.FromText("old")), cancellationToken);

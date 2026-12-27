@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Collections;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
@@ -44,7 +46,7 @@ public sealed class ReplicaLeaderLaunchTests : IsolatedStorageTestBase
         using var tenure = new ReplicaLeaderTenure(term, new ReplicaDriverLease());
         var (pipeline, _, _, _, _, _) = await committer.LaunchAsync(log, tenure, false, cancellationToken);
         hooks.StallNextFrameWrite();
-        var appending = pipeline.AppendLocalAsync([ReplicaPipelineTestKit.Mutation(2, term)], cancellationToken).AsTask();
+        var appending = pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(ReplicaPipelineTestKit.Mutation(2, term)), cancellationToken).AsTask();
         try
         {
             await hooks.Entered.WaitAsync(Bound, TimeProvider.System, cancellationToken);
