@@ -1,7 +1,7 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Collections;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Adapters.Wire.Replication;
@@ -19,7 +19,7 @@ internal sealed class AppendReplicaEntriesRequest : WireMessage
 
     internal ReadOnlyMemory<byte> EffectiveVoting { get; set; }
 
-    internal IReadOnlyList<FollowerLogEntry> Entries { get; set; } = [];
+    internal OneOrMany<FollowerLogEntry> Entries { get; set; }
 
     internal EnvelopeHeader? Header { get; set; }
 
@@ -81,7 +81,7 @@ internal sealed class AppendReplicaEntriesRequest : WireMessage
         };
     }
 
-    private static FollowerLogEntry[] ReadEntries(ref WireReader reader, int flags, ulong previous, EnvelopeHeader? header)
+    private static OneOrMany<FollowerLogEntry> ReadEntries(ref WireReader reader, int flags, ulong previous, EnvelopeHeader? header)
     {
         var count = reader.ItemCount();
         var sequential = (flags & Sequential) != 0;
@@ -94,11 +94,24 @@ internal sealed class AppendReplicaEntriesRequest : WireMessage
         if (count > reader.Remaining / (sequential ? 1 : 3))
             throw new InvalidDataException("Incomplete replica log entries.");
 
-        var entries = count == 0 ? [] : new FollowerLogEntry[count];
-        var index = previous;
+        if (count == 0)
+            return default;
+
+        if (count == 1)
+            return new OneOrMany<FollowerLogEntry>(ReadEntry(ref reader, sequential, ref previous, term));
+
+        var entries = new FollowerLogEntry[count];
         for (var i = 0; i < count; i++)
-            entries[i] = new FollowerLogEntry(sequential ? ++index : reader.Unsigned(), sequential ? term : reader.Unsigned(), reader.Bytes(out _));
-        return entries;
+            entries[i] = ReadEntry(ref reader, sequential, ref previous, term);
+
+        return new OneOrMany<FollowerLogEntry>(entries);
+    }
+
+    private static FollowerLogEntry ReadEntry(ref WireReader reader, bool sequential, ref ulong index, ulong term)
+    {
+        var logIndex = sequential ? ++index : reader.Unsigned();
+        var entryTerm = sequential ? term : reader.Unsigned();
+        return new FollowerLogEntry(logIndex, entryTerm, reader.Bytes(out _));
     }
 
     private byte GetFlags()

@@ -185,18 +185,23 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
     {
         byte[] first = [1, 2, 3];
         byte[] second = [4, 5];
-        var batch = new FollowerBatch([new FollowerLogEntry(5, 2, first), new FollowerLogEntry(6, 3, second)], PeerNodeId, 3, 4, 2, 5);
+        FollowerLogEntry[] entries = [new(5, 2, first), new(6, 3, second)];
+        var batch = new FollowerBatch(entries, PeerNodeId, 3, 4, 2, 5);
         var header = Header();
 
         var request = ReplicaRpcGateway.MapRequest(in header, in batch);
 
-        _ = await Assert.That(ReferenceEquals(request.Entries, batch.Entries)).IsTrue();
         _ = await Assert.That(request.Entries.Count).IsEqualTo(2);
         _ = await Assert.That((request.Entries[0].LogIndex, request.Entries[0].Term)).IsEqualTo((5UL, 2UL));
         _ = await Assert.That((request.Entries[1].LogIndex, request.Entries[1].Term)).IsEqualTo((6UL, 3UL));
         _ = await Assert.That(request.Entries[0].Payload.Equals(first)).IsTrue().Because("The payload must be wrapped, not copied.");
         _ = await Assert.That(request.Entries[1].Payload.Equals(second)).IsTrue().Because("The payload must be wrapped, not copied.");
         _ = await Assert.That((request.PrevLogIndex, request.PrevLogTerm, request.LeaderCommitIndex)).IsEqualTo((4UL, 2UL, 5UL));
+
+        // Change the test-owned array after mapping to distinguish borrowing from a shallow copy.
+        entries[0] = entries[1];
+        _ = await Assert.That(batch.Entries[0]).IsEqualTo(entries[1]);
+        _ = await Assert.That(request.Entries[0]).IsEqualTo(entries[1]);
     }
 
     /// <summary>The header of an append and of a vote carries the bytes of the topology fingerprint, wrapped instead of copied.</summary>

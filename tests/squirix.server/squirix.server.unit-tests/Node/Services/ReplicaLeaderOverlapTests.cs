@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Collections;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
@@ -58,7 +59,7 @@ public sealed class ReplicaLeaderOverlapTests : IsolatedStorageTestBase
             mutations[index] = Mutation(ulong.CreateChecked(index + 1));
 
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var appending = pipeline.AppendLocalAsync(mutations, caller.Token).AsTask();
+        var appending = pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(mutations), caller.Token).AsTask();
         try
         {
             await hooks.Entered.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
@@ -105,7 +106,7 @@ public sealed class ReplicaLeaderOverlapTests : IsolatedStorageTestBase
         var pipeline = await CreatePipelineAsync(registry, routing, cancellationToken, allowEarlyReplication: false);
         hooks.StallNextFrameWrite();
         var mutation = Mutation(1);
-        var appending = pipeline.AppendLocalAsync([mutation], cancellationToken).AsTask();
+        var appending = pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(mutation), cancellationToken).AsTask();
         try
         {
             await hooks.Entered.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
@@ -148,7 +149,7 @@ public sealed class ReplicaLeaderOverlapTests : IsolatedStorageTestBase
         var pipeline = new ReplicaGroupCommitPipeline(new ReplicaGroupApplier(new StubCache(), NullLogger.Instance), log.Object, [], ("n1", 0), lagging, in status, 1);
         try
         {
-            await pipeline.AppendLocalAsync([Mutation(1)], cancellationToken);
+            await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(Mutation(1)), cancellationToken);
             _ = await Assert.That(pipeline.NextLogIndex).IsEqualTo(2UL);
             log.AppendAsync(Arg.Any<FollowerLogAppendRequest>(), Arg.Any<CancellationToken>()).WasCalled(Times.Once);
         }

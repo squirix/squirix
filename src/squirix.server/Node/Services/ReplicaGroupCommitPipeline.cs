@@ -1,12 +1,11 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Collections;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.Threading;
-using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Services;
 
@@ -38,7 +37,7 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
     private Task<ReplicaDurableAcknowledgement>[] _enqueued = [];
     private int _enqueuedCount;
     private ulong _enqueuedFirstIndex;
-    private (IReadOnlyList<PreparedReplicaMutation>? Run, ulong CommitIndex, bool Started) _pendingAppend;
+    private (OneOrMany<PreparedReplicaMutation> Run, ulong CommitIndex, bool Started) _pendingAppend;
     private PlacementAppend? _placement;
     private ulong _prevLogIndex;
     private ulong _prevLogTerm;
@@ -186,30 +185,16 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="mutations" /> is empty.</exception>
     /// <exception cref="InvalidOperationException">The run is not dense from the next index in one term, or carries an undecodable payload, or the log refused it.</exception>
-    public async ValueTask AppendLocalAsync(IReadOnlyList<PreparedReplicaMutation> mutations, CancellationToken cancellationToken)
+    public async ValueTask AppendLocalAsync(OneOrMany<PreparedReplicaMutation> mutations, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(mutations);
         if (mutations.Count == 0)
             throw new ArgumentException("At least one entry is required.", nameof(mutations));
 
         var count = mutations.Count;
         var first = mutations[0];
-        var groupId = EntryPolicy.IsDynamic ? _log.GroupId : string.Empty;
-        var entries = new FollowerLogEntry[count];
-        for (var i = 0; i < count; i++)
-        {
-            var mutation = mutations[i];
-            if (mutation.Term != first.Term || mutation.LogIndex != _prevLogIndex + 1 + ulong.CreateChecked(i))
-                throw new InvalidOperationException("Prepared mutations must be a dense run of one term that follows the last appended entry.");
-            var entry = new FollowerLogEntry(mutation.LogIndex, mutation.Term, mutation.CanonicalPayload);
-            if (!EntryPolicy.IsWellFormed(groupId, in entry))
-                throw new InvalidOperationException("Prepared mutation is not permitted by the group's record format.");
-
-            entries[i] = entry;
-        }
-
+        var entries = PrepareEntries(mutations);
         var commitIndex = _commitIndex;
-        var request = new FollowerLogAppendRequest(_selfId, first.Term, _prevLogIndex, _prevLogTerm, commitIndex, new ReadOnlyMemory<FollowerLogEntry>(entries));
+        var request = new FollowerLogAppendRequest(_selfId, first.Term, _prevLogIndex, _prevLogTerm, commitIndex, entries);
         if (_placement is { } pending && (count != 1 || !ReferenceEquals(first, pending.Mutation) || !pending.Fence.Current(Tenure, _applier.Catalog?.Current)))
             throw new RangePlacementExpiredException();
 
@@ -235,7 +220,7 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         }
         finally
         {
-            _pendingAppend.Run = null;
+            _pendingAppend.Run = default;
         }
     }
 
@@ -367,7 +352,7 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
     }
 
     private void EnqueueEntry(
-        IReadOnlyList<PreparedReplicaMutation> mutations,
+        OneOrMany<PreparedReplicaMutation> mutations,
         Task<ReplicaDurableAcknowledgement>[] enqueued,
         int i,
         (ulong Index, ulong Term) previous,
@@ -393,7 +378,7 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
     /// <summary>Queues every entry of an appended run on every sender in log order and records the run; never waits and never throws.</summary>
     /// <param name="mutations">The run.</param>
     /// <param name="commitIndex">The commit index the run carries.</param>
-    private void EnqueueRun(IReadOnlyList<PreparedReplicaMutation> mutations, ulong commitIndex)
+    private void EnqueueRun(OneOrMany<PreparedReplicaMutation> mutations, ulong commitIndex)
     {
         // The fan-out of an entry carries that very entry, so it names the predecessor, not the entry itself.
         var count = mutations.Count;
@@ -420,6 +405,33 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         _enqueuedCount = count;
     }
 
+    private OneOrMany<FollowerLogEntry> PrepareEntries(OneOrMany<PreparedReplicaMutation> mutations)
+    {
+        var groupId = EntryPolicy.IsDynamic ? _log.GroupId : string.Empty;
+        var term = mutations[0].Term;
+        var next = _prevLogIndex + 1;
+        if (mutations.Count == 1)
+            return new OneOrMany<FollowerLogEntry>(PrepareEntry(0));
+
+        var entries = new FollowerLogEntry[mutations.Count];
+        for (var i = 0; i < entries.Length; i++)
+            entries[i] = PrepareEntry(i);
+
+        return new OneOrMany<FollowerLogEntry>(entries);
+
+        FollowerLogEntry PrepareEntry(int index)
+        {
+            var mutation = mutations[index];
+            if (mutation.Term != term || mutation.LogIndex != next + ulong.CreateChecked(index))
+                throw new InvalidOperationException("Prepared mutations must be a dense run of one term that follows the last appended entry.");
+
+            var entry = new FollowerLogEntry(mutation.LogIndex, mutation.Term, mutation.CanonicalPayload);
+            return EntryPolicy.IsWellFormed(groupId, in entry)
+                ? entry
+                : throw new InvalidOperationException("Prepared mutation is not permitted by the group's record format.");
+        }
+    }
+
     /// <summary>Hands a static leader's new commit index to every follower, which would otherwise see it only with the next write.</summary>
     /// <param name="result">The result of advancing the local index.</param>
     /// <exception cref="InvalidOperationException">The log refused the advance.</exception>
@@ -442,7 +454,10 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
 
     private void StartPendingReplication()
     {
-        var run = ThrowHelper.Required(_pendingAppend.Run, "No leader append is being scheduled.");
+        var run = _pendingAppend.Run;
+        if (run.Count == 0)
+            throw new InvalidOperationException("No leader append is being scheduled.");
+
         EnqueueRun(run, _pendingAppend.CommitIndex);
         _pendingAppend.Started = true;
     }

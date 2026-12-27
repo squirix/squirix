@@ -1,9 +1,9 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Collections;
 using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Storage.Replication;
@@ -71,7 +71,7 @@ public sealed class CommitUnknownTransportTests : NodeIntegrationTestBase
         _ = expectations.AdvanceCommitIndexAsync(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
         _ = expectations.AppendFollowerAsync(Arg.Any<int>(), Arg.Any<PreparedReplicaMutation>(), Arg.Any<CancellationToken>())
                         .ReturnsAsync((_, _, _) => new ValueTask<ReplicaDurableAcknowledgement>(acknowledgement.Task));
-        _ = expectations.AppendLocalAsync(Arg.Any<IReadOnlyList<PreparedReplicaMutation>>(), Arg.Any<CancellationToken>()).ReturnsAsync((_, _) =>
+        _ = expectations.AppendLocalAsync(Arg.Any<OneOrMany<PreparedReplicaMutation>>(), Arg.Any<CancellationToken>()).ReturnsAsync((_, _) =>
         {
             localAppended.SetResult(true);
             return ValueTask.CompletedTask;

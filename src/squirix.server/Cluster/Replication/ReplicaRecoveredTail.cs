@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Squirix.Server.Attributes;
+using Squirix.Server.Collections;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
@@ -31,6 +32,17 @@ internal sealed class ReplicaRecoveredTail
         if (entries.Count == 0)
             throw new ArgumentException("A recovered tail holds at least one entry.", nameof(entries));
 
+        _entries = entries;
+        if (entries.Count == 1)
+        {
+            var only = entries[0];
+            if (only.Term == currentTerm)
+                _firstCurrentTermIndex = only.LogIndex;
+
+            Mutations = new OneOrMany<PreparedReplicaMutation>(rebuilder.Rebuild(only));
+            return;
+        }
+
         var mutations = new PreparedReplicaMutation[entries.Count];
         for (var i = 0; i < entries.Count; i++)
         {
@@ -44,8 +56,7 @@ internal sealed class ReplicaRecoveredTail
             mutations[i] = rebuilder.Rebuild(entry);
         }
 
-        _entries = entries;
-        Mutations = mutations;
+        Mutations = new OneOrMany<PreparedReplicaMutation>(mutations);
     }
 
     /// <summary>Gets the commit rule without retaining recovered entries or their payloads.</summary>
@@ -58,5 +69,5 @@ internal sealed class ReplicaRecoveredTail
     internal ulong LastIndex => _entries[^1].LogIndex;
 
     /// <summary>Gets the prepared form of every recovered entry, in index order, with the outcome payloads of their records.</summary>
-    internal IReadOnlyList<PreparedReplicaMutation> Mutations { get; }
+    internal OneOrMany<PreparedReplicaMutation> Mutations { get; }
 }

@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Collections;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
@@ -39,11 +40,11 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
         try
         {
             var firstRun = new[] { Mutation(1), Mutation(2) };
-            await pipeline.AppendLocalAsync(firstRun, cancellationToken);
+            await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(firstRun), cancellationToken);
             _ = await Assert.That(await AcknowledgedIndexesAsync(pipeline, 1, firstRun, cancellationToken)).IsEqualTo("12");
             _ = await Assert.That(await AcknowledgedIndexesAsync(pipeline, 2, firstRun, cancellationToken)).IsEqualTo("12");
             var lastRun = new[] { Mutation(3), Mutation(4) };
-            await pipeline.AppendLocalAsync(lastRun, cancellationToken);
+            await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(lastRun), cancellationToken);
 
             _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
                 FanOutAsync(pipeline, 1, Mutation(2), cancellationToken),
@@ -97,13 +98,13 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
         var pipeline = CreateSenderPipeline(routing, [2, 1024], static _ => new FollowerLogAppendResult(true, string.Empty, 0UL, 1UL));
         try
         {
-            await pipeline.AppendLocalAsync([Mutation(1)], cancellationToken);
+            await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(Mutation(1)), cancellationToken);
             var firstLimited = FanOutAsync(pipeline, 1, Mutation(1), cancellationToken);
             var firstOpen = FanOutAsync(pipeline, 2, Mutation(1), cancellationToken);
             await routing.Parked.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
             var run = new[] { Mutation(2), Mutation(3), Mutation(4), Mutation(5) };
 
-            await pipeline.AppendLocalAsync(run, cancellationToken);
+            await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(run), cancellationToken);
 
             var limited = new List<Task<ReplicaDurableAcknowledgement>>();
             var open = new List<Task<ReplicaDurableAcknowledgement>>();
@@ -152,10 +153,10 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
             [1024],
             request => refuse
                 ? new FollowerLogAppendResult(false, FollowerLogRefusal.LogMismatch, 0UL, 0UL)
-                : new FollowerLogAppendResult(true, string.Empty, request.PrevLogIndex + ulong.CreateChecked(request.Entries.Length), 1UL));
+                : new FollowerLogAppendResult(true, string.Empty, request.PrevLogIndex + ulong.CreateChecked(request.Entries.Count), 1UL));
         try
         {
-            await pipeline.AppendLocalAsync([Mutation(1)], cancellationToken);
+            await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(Mutation(1)), cancellationToken);
             var undecodable = new PreparedReplicaMutation(
                 new ReplicaOperationIdentity(GroupId, "client", "op-3", new byte[] { 1 }),
                 1,
@@ -213,7 +214,7 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
         {
             var entries = new[] { Mutation(1), Mutation(2), Mutation(3) };
 
-            await pipeline.AppendLocalAsync(entries, cancellationToken);
+            await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(entries), cancellationToken);
 
             _ = await Assert.That(await AcknowledgedIndexesAsync(pipeline, 1, entries, cancellationToken)).IsEqualTo("123");
             _ = await Assert.That(await AcknowledgedIndexesAsync(pipeline, 2, entries, cancellationToken)).IsEqualTo("123");
@@ -234,13 +235,13 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
         var requests = new List<FollowerLogAppendRequest>();
         var pipeline = CreateLoggedPipeline(requests);
 
-        await pipeline.AppendLocalAsync([Mutation(1), Mutation(2), Mutation(3)], cancellationToken);
+        await pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>([Mutation(1), Mutation(2), Mutation(3)]), cancellationToken);
 
         _ = await Assert.That(requests.Count).IsEqualTo(1);
         var request = requests[0];
-        _ = await Assert.That(request.Entries.Length).IsEqualTo(3);
-        for (var i = 0; i < request.Entries.Length; i++)
-            _ = await Assert.That(request.Entries.Span[i].LogIndex).IsEqualTo(ulong.CreateChecked(i + 1));
+        _ = await Assert.That(request.Entries.Count).IsEqualTo(3);
+        for (var i = 0; i < request.Entries.Count; i++)
+            _ = await Assert.That(request.Entries[i].LogIndex).IsEqualTo(ulong.CreateChecked(i + 1));
 
         _ = await Assert.That((request.PrevLogIndex, request.PrevLogTerm)).IsEqualTo((0UL, 0UL));
         _ = await Assert.That(pipeline.NextLogIndex).IsEqualTo(4UL);
@@ -263,7 +264,7 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
     }
 
     private static Task AppendRunAsync(ReplicaGroupCommitPipeline pipeline, PreparedReplicaMutation[] run, CancellationToken cancellationToken) =>
-        pipeline.AppendLocalAsync(run, cancellationToken).AsTask();
+        pipeline.AppendLocalAsync(new OneOrMany<PreparedReplicaMutation>(run), cancellationToken).AsTask();
 
     /// <summary>Walks the requests a follower received and returns the last index when each one names the last index of the one before as its predecessor.</summary>
     /// <param name="routing">The gateway that recorded the requests.</param>
@@ -291,7 +292,7 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
         _ = log.AppendLeaderAsync(Arg.Any<FollowerLogAppendRequest>(), Arg.Any<Action>(), Arg.Any<CancellationToken>()).ReturnsAsync((request, _, _) =>
         {
             requests.Add(request);
-            return Task.FromResult(new FollowerLogAppendResult(true, string.Empty, request.PrevLogIndex + ulong.CreateChecked(request.Entries.Length), 1UL));
+            return Task.FromResult(new FollowerLogAppendResult(true, string.Empty, request.PrevLogIndex + ulong.CreateChecked(request.Entries.Count), 1UL));
         });
         var status = default(FollowerLogStatus);
         var lagging = new ReplicaLaggingFollowers(GroupId, new ReplicaEligibility(3), new ReplicaRepairQueue(3), NullLogger.Instance);

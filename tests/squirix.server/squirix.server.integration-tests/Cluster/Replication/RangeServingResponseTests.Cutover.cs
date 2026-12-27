@@ -461,7 +461,7 @@ public sealed partial class RangeServingResponseTests
         }
 
         internal Task<FollowerLogAppendResult> HeartbeatAsync(CancellationToken token) => _logs[1].AppendAsync(
-            new FollowerLogAppendRequest(Members[_leader], Term, Index, _previousTerm, Index, default),
+            new FollowerLogAppendRequest(Members[_leader], Term, Index, _previousTerm, Index, ReadOnlyMemory<FollowerLogEntry>.Empty),
             token);
 
         internal string? Lookup(string key, CancellationToken token) => _raw.GetEntryRaw(new CacheKey(Cache, key), token)?.Value.Integer.ToString(CultureInfo.InvariantCulture);

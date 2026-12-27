@@ -215,7 +215,7 @@ internal sealed class NativePeerEndpoint
         if (!_replication)
             return new BinaryResponse(FrameStatus.Unimplemented);
         if (frame.Operation == PeerOperation.RespForward)
-            return await ForwardAsync(stream, peer, body, deadlineBudget, cancellationToken).ConfigureAwait(false);
+            return await ForwardAsync(stream, peer, body, meta.AsMemory(0, 1), deadlineBudget, cancellationToken).ConfigureAwait(false);
         if (frame.Operation == PeerOperation.RangeRetirement)
             return await RetirementAsync(peer, body, cancellationToken).ConfigureAwait(false);
         if (frame.Operation == PeerOperation.RangeLeadership)
@@ -282,6 +282,7 @@ internal sealed class NativePeerEndpoint
         SslStream stream,
         string peer,
         ReadOnlyMemory<byte> body,
+        Memory<byte> probe,
         ServerDeadlineBudget? deadlineBudget,
         CancellationToken cancellationToken)
     {
@@ -291,7 +292,7 @@ internal sealed class NativePeerEndpoint
             return new BinaryResponse(FrameStatus.InvalidArgument);
 
         var input = RespForwardFrame.Parser.ParseFrom(body.Span);
-        var output = await RespPeerRequest.ExecuteAsync(stream, peer, input, dispatch, cancellationToken).ConfigureAwait(false);
+        var output = await RespPeerRequest.ExecuteAsync(stream, peer, input, dispatch, probe, cancellationToken).ConfigureAwait(false);
         return output == null ? null : new BinaryResponse(FrameStatus.Ok, output);
     }
 
@@ -356,7 +357,9 @@ internal sealed class NativePeerEndpoint
         TimeSpan? budget = frame.Budget < 0 ? null : TimeSpan.FromTicks(frame.Budget);
         ServerDeadlineBudget? deadlineBudget = budget is { } time ? new ServerDeadlineBudget(clock, time, clock.GetTimestamp()) : null;
         using var deadline = new TimedCancellation(budget ?? Timeout.InfiniteTimeSpan, clock, abort);
-        var meta = ArrayPool<byte>.Shared.Rent(frame.Metadata);
+
+        // After decoding metadata, RESP borrows its first byte until the disconnect watcher has stopped.
+        var meta = ArrayPool<byte>.Shared.Rent(frame.Operation == PeerOperation.RespForward ? Math.Max(1, frame.Metadata) : frame.Metadata);
         var body = extended ? GC.AllocateUninitializedArray<byte>(frame.Body) : ArrayPool<byte>.Shared.Rent(frame.Body);
         try
         {

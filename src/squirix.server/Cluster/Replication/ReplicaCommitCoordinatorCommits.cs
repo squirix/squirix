@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Collections;
 using Squirix.Server.Storage.Replication;
 using static Squirix.Server.Cluster.Replication.ReplicaCommitCoordinator;
 
@@ -14,7 +15,7 @@ internal static class ReplicaCommitCoordinatorCommits
 
     extension(ReplicaCommitCoordinator coordinator)
     {
-        internal async ValueTask<ulong> CollectMajorityAsync(PreparedReplicaMutation[] run, CancellationToken cancellationToken)
+        internal async ValueTask<ulong> CollectMajorityAsync(OneOrMany<PreparedReplicaMutation> run, CancellationToken cancellationToken)
         {
             var mutation = run[^1];
             var followerCount = coordinator.Quorum.ReplicaCount - 1;
@@ -86,9 +87,9 @@ internal static class ReplicaCommitCoordinatorCommits
             }
         }
 
-        internal void RecordLeaderAcknowledgements(PreparedReplicaMutation[] run)
+        internal void RecordLeaderAcknowledgements(OneOrMany<PreparedReplicaMutation> run)
         {
-            for (var i = 0; i < run.Length; i++)
+            for (var i = 0; i < run.Count; i++)
             {
                 var entry = run[i];
                 var leader = new ReplicaDurableAcknowledgement(entry.GroupId, entry.Term, entry.LogIndex, entry.OperationFingerprint, entry.PayloadChecksum, true, true);
@@ -141,7 +142,7 @@ internal static class ReplicaCommitCoordinatorCommits
         {
             try
             {
-                var outcome = await coordinator.ExecuteAsync([mutation], false, timeout, attempt, cancellationToken).ConfigureAwait(false);
+                var outcome = await coordinator.ExecuteAsync(new OneOrMany<PreparedReplicaMutation>(mutation), false, timeout, attempt, cancellationToken).ConfigureAwait(false);
                 if (mutation.IsControlRecord)
                     return outcome; // PendingApply released the reservation and operation as soon as apply succeeded.
 
@@ -175,7 +176,7 @@ internal static class ReplicaCommitCoordinatorCommits
             try
             {
                 // Every entry resolved as it was applied, so nothing is left to resolve here.
-                return await coordinator.ExecuteAsync(mutations, true, timeout, attempt, cancellationToken).ConfigureAwait(false);
+                return await coordinator.ExecuteAsync(new OneOrMany<PreparedReplicaMutation>(mutations), true, timeout, attempt, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception) when (!attempt.MayBeDurable)
             {
@@ -192,7 +193,7 @@ internal static class ReplicaCommitCoordinatorCommits
             // Post-append failures keep every pin and operation, exactly as for a single entry.
         }
 
-        private async Task ObserveRemainingFollowersAsync(List<Task<FollowerCompletion>> pending, PreparedReplicaMutation[] run)
+        private async Task ObserveRemainingFollowersAsync(List<Task<FollowerCompletion>> pending, OneOrMany<PreparedReplicaMutation> run)
         {
             var lastIndex = run[^1].LogIndex;
 

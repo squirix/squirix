@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Collections;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Services;
@@ -58,7 +59,8 @@ internal static class ReplicaGroupCommitterVoting
             await committer.RetireCoordinatorAsync(false).ConfigureAwait(false);
             committer.ClearRun();
             var entry = new FollowerLogEntry(next.Index, next.Term, ReplicaVotingRecordCodec.Encode(next));
-            var request = new FollowerLogAppendRequest(committer.Probe.SelfId, term, status.LastLogIndex, status.LastLogTerm, status.CommitIndex, new[] { entry });
+            var entries = new OneOrMany<FollowerLogEntry>(entry);
+            var request = new FollowerLogAppendRequest(committer.Probe.SelfId, term, status.LastLogIndex, status.LastLogTerm, status.CommitIndex, entries);
             var appended = await log.AppendAsync(request, cancellationToken).ConfigureAwait(false);
             if (!appended.Success)
             {

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Collections;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
@@ -79,7 +80,7 @@ public sealed class ReplicatedExpirationFlowTests : NodeIntegrationTestBase
             var result = new ReplicaDurableAcknowledgement(mutation.GroupId, mutation.Term, mutation.LogIndex, mutation.OperationFingerprint, mutation.PayloadChecksum, true, true);
             return ValueTask.FromResult(result);
         });
-        _ = expectations.AppendLocalAsync(Arg.Any<IReadOnlyList<PreparedReplicaMutation>>(), Arg.Any<CancellationToken>()).ReturnsAsync((_, _) =>
+        _ = expectations.AppendLocalAsync(Arg.Any<OneOrMany<PreparedReplicaMutation>>(), Arg.Any<CancellationToken>()).ReturnsAsync((_, _) =>
         {
             trace.Add("local");
             return ValueTask.CompletedTask;

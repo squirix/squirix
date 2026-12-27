@@ -73,7 +73,8 @@ internal sealed class DynamicProcessNode : IDisposable
                 if (task.Exception is not { } failure)
                     continue;
                 foreach (var error in failure.InnerExceptions)
-                    TestContext.GetRequiredCurrent().Output.WriteLine(error.Message); }
+                    TestContext.GetRequiredCurrent().Output.WriteLine(error.Message);
+            }
 
             throw;
         }

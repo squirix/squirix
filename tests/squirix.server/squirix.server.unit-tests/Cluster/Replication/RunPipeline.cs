@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Collections;
 
 namespace Squirix.Server.UnitTests.Cluster.Replication;
 
@@ -80,7 +81,7 @@ internal sealed class RunPipeline : IReplicaCommitPipeline
         return mutation.LogIndex <= through ? ValueTask.FromResult(Acknowledge(mutation)) : new ValueTask<ReplicaDurableAcknowledgement>(LateAsync(mutation));
     }
 
-    public ValueTask AppendLocalAsync(IReadOnlyList<PreparedReplicaMutation> mutations, CancellationToken cancellationToken)
+    public ValueTask AppendLocalAsync(OneOrMany<PreparedReplicaMutation> mutations, CancellationToken cancellationToken)
     {
         if (LocalFailure is { } failure)
             return ValueTask.FromException(failure);

@@ -548,7 +548,7 @@ internal sealed partial class Group<T>
         /// <param name="max">The most keys to list.</param>
         /// <param name="include">Tells whether the caller can expire a key.</param>
         /// <returns>The keys listed.</returns>
-        private static List<SlotKey> ListDue(Group<T>[] groups, long nowTicks, int max, Func<SlotKey, bool> include)
+        private static List<SlotKey> ListDue(ReadOnlySpan<Group<T>> groups, long nowTicks, int max, Func<SlotKey, bool> include)
         {
             var budget = Math.Min(max, int.MaxValue / 4) * 4;
             var listed = new List<SlotKey>();

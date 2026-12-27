@@ -940,11 +940,7 @@ internal static partial class CatalogHandoffHost
                     (LateReplies: network, Setup: setup),
                     token);
                 if (rebuild is { } target)
-                {
-                    var former = Array.Find(nodes, node => node.Uri == target.FormerTarget);
-                    await using var blank = await VoterHost.StartDataVoterAsync(owned, (former, peers, replicas), path, Path.Join(directory, "fresh-target"), token);
-                    await VerifyRebuiltTargetAsync(blank, target, token);
-                }
+                    await CheckFreshTargetAsync(target, owned, (nodes, peers, replicas), path, directory, token);
             }
             finally
             {
@@ -988,6 +984,20 @@ internal static partial class CatalogHandoffHost
             }
 
             await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"Stopping the verified common hosted authority at {stopped.Address}.".AsMemory(), token);
+        }
+
+        private static async Task CheckFreshTargetAsync(
+            RecoveryTarget target,
+            ClusterIdentity identity,
+            (ClusterNode[] Nodes, ServerPeer[] Peers, int Replicas) cluster,
+            string path,
+            TempDirectory directory,
+            CancellationToken token)
+        {
+            var former = Array.Find(cluster.Nodes, node => node.Uri == target.FormerTarget);
+            var voter = (former, cluster.Peers, cluster.Replicas);
+            await using var blank = await VoterHost.StartDataVoterAsync(identity, voter, path, Path.Join(directory, "fresh-target"), token);
+            await VerifyRebuiltTargetAsync(blank, target, token);
         }
 
         private static GenesisManifest CreateManifest(CatalogNodeIdentity[] voters, int replicas) => RangeHostingManifest.Create(
@@ -1056,15 +1066,11 @@ internal static partial class CatalogHandoffHost
             if (loss.LoseBoth)
                 _ = await RespRace.VerifyAsync(hosts, activePair, stopped.App, RespRace.Active, original, token, await race);
 
-            if (staged == null)
+            if (staged != null)
             {
-                return loss.LoseSource || loss.LoseBoth
-                    ? null
-                    : await LargeStage.PrepareRecoveryAsync(hosts, activePair.Target, (stopped, key, active), loss.LargeAfter, staged, token);
+                var index = await PublicationIndexAsync(activePair.Target, target, id, token);
+                staged = staged.Transferred(in active, index);
             }
-
-            var index = await PublicationIndexAsync(activePair.Target, target, id, token);
-            staged = staged.Transferred(in active, index);
 
             return loss.LoseSource || loss.LoseBoth
                 ? null

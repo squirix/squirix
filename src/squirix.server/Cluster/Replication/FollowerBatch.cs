@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Squirix.Server.Attributes;
+using Squirix.Server.Collections;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
@@ -13,12 +14,24 @@ namespace Squirix.Server.Cluster.Replication;
 /// <param name="LeaderCommitIndex">Leader commit index.</param>
 [Immutable]
 internal readonly record struct FollowerBatch(
-    IReadOnlyList<FollowerLogEntry> Entries,
+    OneOrMany<FollowerLogEntry> Entries,
     string LeaderNodeId,
     ulong LeaderTerm,
     ulong PrevLogIndex,
     ulong PrevLogTerm,
     ulong LeaderCommitIndex)
 {
+    internal FollowerBatch(IReadOnlyList<FollowerLogEntry> entries, string leaderNodeId, ulong leaderTerm, ulong prevLogIndex, ulong prevLogTerm, ulong leaderCommitIndex)
+        : this(FromEntries(entries), leaderNodeId, leaderTerm, prevLogIndex, prevLogTerm, leaderCommitIndex)
+    {
+    }
+
     internal ReplicaVotingRecord? EffectiveVoting { get; init; }
+
+    private static OneOrMany<FollowerLogEntry> FromEntries(IReadOnlyList<FollowerLogEntry> entries) => entries.Count switch
+    {
+        0 => default,
+        1 => new OneOrMany<FollowerLogEntry>(entries[0]),
+        _ => new OneOrMany<FollowerLogEntry>(entries as FollowerLogEntry[] ?? [.. entries]),
+    };
 }

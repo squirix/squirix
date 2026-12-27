@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Collections;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Services;
@@ -72,7 +73,7 @@ internal sealed class ReplicaLeaderTenure : IDisposable
 
         var status = read.Status;
         var noop = factory.PrepareLeaderTerm(status.LastLogIndex + 1);
-        FollowerLogEntry[] entries = [new(noop.LogIndex, noop.Term, noop.CanonicalPayload)];
+        var entries = new OneOrMany<FollowerLogEntry>(new FollowerLogEntry(noop.LogIndex, noop.Term, noop.CanonicalPayload));
         var request = new FollowerLogAppendRequest(leaderId, Term, status.LastLogIndex, status.LastLogTerm, status.CommitIndex, entries);
         var appended = await log.AppendAsync(request, cancellationToken).ConfigureAwait(false);
         if (!appended.Success && string.Equals(appended.RefusalCode, FollowerLogRefusal.NotReady, StringComparison.Ordinal) && log.IsDisposed)

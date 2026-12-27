@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Collections;
 
 namespace Squirix.Server.Cluster.Replication;
 
@@ -22,7 +23,7 @@ internal static class ReplicaFollowerFanOut
         ReplicaCommitQuorum quorum,
         IReplicaCommitPipeline pipeline,
         List<Task<FollowerCompletion>> pending,
-        PreparedReplicaMutation[] run,
+        OneOrMany<PreparedReplicaMutation> run,
         ulong commitIndex,
         CancellationToken cancellationToken)
     {
@@ -69,7 +70,7 @@ internal static class ReplicaFollowerFanOut
     /// <param name="pipeline">Pipeline that appends to followers and records lagging replicas.</param>
     /// <param name="follower">The follower completion, of one entry or of the whole run.</param>
     /// <param name="run">The entries being committed, in log order.</param>
-    internal static void RecordCompletion(ReplicaCommitQuorum quorum, IReplicaCommitPipeline pipeline, in FollowerCompletion follower, PreparedReplicaMutation[] run)
+    internal static void RecordCompletion(ReplicaCommitQuorum quorum, IReplicaCommitPipeline pipeline, in FollowerCompletion follower, OneOrMany<PreparedReplicaMutation> run)
     {
         if (!follower.Recorded)
             RecordAcknowledgement(quorum, pipeline, in follower, run[^1]);
@@ -86,7 +87,7 @@ internal static class ReplicaFollowerFanOut
         ReplicaCommitQuorum quorum,
         int leaderReplicaIndex,
         IReplicaCommitPipeline pipeline,
-        PreparedReplicaMutation[] run,
+        OneOrMany<PreparedReplicaMutation> run,
         List<Task<FollowerCompletion>> pending,
         CancellationToken cancellationToken)
     {
@@ -108,7 +109,7 @@ internal static class ReplicaFollowerFanOut
 
             startedTasks[startedCount] = followerTask;
             pending.Add(
-                run.Length == 1
+                run.Count == 1
                     ? ReplicaFollowerObservation.AwaitFollowerAsync(replicaIndex, followerTask)
                     : ObserveRunAsync(replicaIndex, quorum, pipeline, run, EntryTasks(replicaIndex, pipeline, run, followerTask, cancellationToken)));
             startedCount++;
@@ -118,12 +119,12 @@ internal static class ReplicaFollowerFanOut
     private static Task<ReplicaDurableAcknowledgement>[] EntryTasks(
         int replicaIndex,
         IReplicaCommitPipeline pipeline,
-        PreparedReplicaMutation[] run,
+        OneOrMany<PreparedReplicaMutation> run,
         Task<ReplicaDurableAcknowledgement> lastTask,
         CancellationToken cancellationToken)
     {
         // Taken at once: the pipeline serves only its last run, and the observation outlives the commit that appended it.
-        var entryTasks = new Task<ReplicaDurableAcknowledgement>[run.Length];
+        var entryTasks = new Task<ReplicaDurableAcknowledgement>[run.Count];
         for (var i = 0; i < entryTasks.Length - 1; i++)
             entryTasks[i] = pipeline.AppendFollowerAsync(replicaIndex, run[i], cancellationToken).AsTask();
 
@@ -149,11 +150,11 @@ internal static class ReplicaFollowerFanOut
         int replicaIndex,
         ReplicaCommitQuorum quorum,
         IReplicaCommitPipeline pipeline,
-        PreparedReplicaMutation[] run,
+        OneOrMany<PreparedReplicaMutation> run,
         Task<ReplicaDurableAcknowledgement>[] entryTasks)
     {
         var lagging = false;
-        for (var i = 0; i < run.Length; i++)
+        for (var i = 0; i < run.Count; i++)
         {
             // Awaited as a plain task without rethrowing, so the wait builds no combinator and does not surface the fault of the append.
             var task = entryTasks[i];

@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Collections;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
@@ -181,12 +182,12 @@ public sealed class RangeResourceSamplerTests
         first.Counters.RecordFlush(10);
         second.Counters.RecordWrite(1000);
         second.Counters.RecordFlush(15);
-        ReplicaTraffic.Record(
-            first.Counters,
+        var entries = new OneOrMany<FollowerLogEntry>(
             [
                 new FollowerLogEntry(7, 3, new byte[8]),
                 new FollowerLogEntry(8, 3, Encoding.UTF8.GetBytes("SQR3\u0001\u0001\u0001\u0002A")),
             ]);
+        ReplicaTraffic.Record(first.Counters, in entries);
         second.Counters.RecordReplication(4, 0);
         var active = window.Capture(clock, 190, (120, 55), [second, first], 2, true);
         _ = await Assert.That(active.Complete).IsTrue();

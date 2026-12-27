@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Net.Security;
 using System.Threading;
 using System.Threading.Tasks;
@@ -183,6 +184,7 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
         var frame = Frame(Cluster);
         var first = RespPeerTransport.SendAsync(pool, TimeProvider.System, NativePeerFixture.Node, frame, token);
         await using var stream = await remote.AcceptTlsAsync(token);
+        using var probe = MemoryPool<byte>.Shared.Rent(1);
         await ExchangeAsync(first, frame);
         var next = Frame(Cluster);
         await ExchangeAsync(RespPeerTransport.SendAsync(pool, TimeProvider.System, NativePeerFixture.Node, next, token), next);
@@ -198,6 +200,7 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
                                              "node-a",
                                              command,
                                              static (_, _, _) => Task.FromResult(new RespForwardReply { Payload = [.. ":1\r\n"u8] }),
+                                             probe.Memory,
                                              token))
                                     .IsNotNull();
             await NativePeerFixture.ReplyAsync(stream, reply.ToByteArray(), token, id);
@@ -211,7 +214,8 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
         var authorizing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var admitted = false;
-        var received = RespPeerRequest.ExecuteAsync(stream, "node-a", frame, (_, _, cancellation) => AuthorizeAsync(cancellation), token);
+        using var probe = MemoryPool<byte>.Shared.Rent(1);
+        var received = RespPeerRequest.ExecuteAsync(stream, "node-a", frame, (_, _, cancellation) => AuthorizeAsync(cancellation), probe.Memory, token);
         try
         {
             await authorizing.Task.WaitAsync(token);
