@@ -83,7 +83,12 @@ runs:
             echo "test-outputs-only leaves benchmarks/ and samples/ out of the build, so it cannot be combined with analyzers." >&2
             exit 1
           fi
-          grep -vE '<Project Path="(benchmarks|samples)/' squirix.slnx > squirix.test-outputs.slnx
+          # PRs only need the regular test hosts. Other runs also check discovery for every test project.
+          excluded='benchmarks|samples'
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            excluded+='|tests/squirix[.](chaos|performance|stress)[.]tests'
+          fi
+          grep -vE "<Project Path=\"($excluded)/" squirix.slnx > squirix.test-outputs.slnx
           echo "path=squirix.test-outputs.slnx" >> "$GITHUB_OUTPUT"
         elif [ -n "${{ inputs.projects }}" ]; then
           if [ -n "$shard" ] || [ "${{ inputs.upload-outputs }}" = "true" ] || [ "${{ inputs.test-outputs-only }}" = "true" ]; then

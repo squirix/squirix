@@ -156,13 +156,13 @@ jobs:
 
             -   name: Check request allocations
                 run: |
-                    dotnet test --project tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj -c Release \
+                    dotnet test --project tests/squirix.performance.tests/Squirix.PerformanceTests.csproj -c Release \
                       --treenode-filter '/*/*/ServerLoggerFactoryTests/DisabledRequestScopeAllocatesNothing' \
                       --minimum-expected-tests 1 --zero-tests-policy strict
 
             -   name: Check journal writes
                 run: |
-                    dotnet test --project tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj -c Release --no-build \
+                    dotnet test --project tests/squirix.performance.tests/Squirix.PerformanceTests.csproj -c Release --no-build \
                       --treenode-filter '/*/*/DurableMutationWriteAckStallTests/QueuedFramesShareSegmentWrites' \
                       --minimum-expected-tests 1 --zero-tests-policy strict
 
@@ -312,7 +312,7 @@ jobs:
                     if [[ "$mode" == broadcast ]]; then export SQUIRIX_TEST_BROADCAST_HINT=1; fi
                     if [[ "$mode" == lost ]]; then export SQUIRIX_TEST_DROP_HINT=1; fi
                     export SQUIRIX_EVIDENCE_DIR="$RUNNER_TEMP/failover-evidence/mode-$mode"
-                    dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release \
+                    dotnet test --project tests/squirix.performance.tests/Squirix.PerformanceTests.csproj -c Release \
                       --treenode-filter '/*/*/LeaderStopSeriesTests/*' --minimum-expected-tests 2 --zero-tests-policy strict
                     test -s "$SQUIRIX_EVIDENCE_DIR/failover-leader-stop-series.json"
                     test -s "$SQUIRIX_EVIDENCE_DIR/failover-leader-stop-series-rf5.json"
@@ -440,8 +440,8 @@ jobs:
                     tested = "$(git rev-parse HEAD)"
                     workflow = $env:GITHUB_WORKFLOW_SHA
                   } | ConvertTo-Json | Set-Content (Join-Path $env:SQUIRIX_DYNAMIC_TEST_RESULTS 'revision.json')
-                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release `
-                    --treenode-filter '/*/*/DynamicProcessTests/RespClientRecoversAfterRangeMoveRf*' `
+                  dotnet test --project tests/squirix.performance.tests/Squirix.PerformanceTests.csproj -c Release `
+                    --treenode-filter '/*/*/HandoffPerformanceTests/MeasureRespRecovery*' `
                     --maximum-parallel-tests 1 --minimum-expected-tests 2 --zero-tests-policy strict `
                     --results-directory $env:SQUIRIX_DYNAMIC_TEST_RESULTS --report-trx --report-trx-filename resp-handoff.trx
                   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -482,8 +482,8 @@ jobs:
             - name: Record Native history
               shell: pwsh
               run: |
-                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
-                    --treenode-filter '/*/*/DynamicProcessTests/RegisterHandoffKeepsLegalHistoryRf*' `
+                  dotnet test --project tests/squirix.performance.tests/Squirix.PerformanceTests.csproj -c Release --no-build `
+                    --treenode-filter '/*/*/HandoffPerformanceTests/MeasureNativeRecovery*' `
                     --maximum-parallel-tests 1 --minimum-expected-tests 2 --zero-tests-policy strict `
                     --results-directory $env:SQUIRIX_DYNAMIC_TEST_RESULTS --report-trx --report-trx-filename native-handoff.trx
                   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -498,24 +498,12 @@ jobs:
                     }
                     "RF$replicas Native authority was observed at $([int]$result.authorityObservedMs) ms after leader exit. The first SDK read succeeded at $([int]$result.firstSuccessfulReadMs) ms." >> $env:GITHUB_STEP_SUMMARY
                   }
-            - name: Replay histories
+            - name: Verify handoff evidence
               shell: pwsh
               run: |
                   $results = $env:SQUIRIX_DYNAMIC_TEST_RESULTS
                   ./tools/ci/verify-dynamic-handoff.ps1 -Results $results -RevisionFile (Join-Path $results 'revision.json') `
                     -TestedRevision (git rev-parse HEAD)
-                  foreach ($replicas in 3, 5) {
-                    $prefix = "$replicas-replicas-handoff"
-                    $histories = [ordered]@{ 'before-restart' = "$prefix.before-restart.history.json"; 'after-restart' = "$prefix.history.json" }
-                    foreach ($phase in $histories.Keys) {
-                      $env:SQUIRIX_CHAOS_HISTORY = Join-Path $results $histories[$phase]
-                      dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
-                        --treenode-filter '/*/*/ProcessChaosTests/SavedHistoryHasLegalOrder' `
-                        --minimum-expected-tests 1 --zero-tests-policy strict `
-                        --results-directory $results --report-trx --report-trx-filename "dynamic-perf-rf$replicas-$phase-replay.trx"
-                      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-                    }
-                  }
             - name: Upload handoff results
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -562,7 +550,7 @@ jobs:
                     '{workflow: $workflow, tested: $tested, workload: $workload}' > "$SQUIRIX_DYNAMIC_TEST_RESULTS/revision.json"
                   dotnet publish src/squirix.server.host/Squirix.Server.Host.csproj -c Release -f net10.0 --self-contained false -o "$RUNNER_TEMP/rebalance-server"
                   export SQUIRIX_TEST_SERVER_HOST="$RUNNER_TEMP/rebalance-server/Squirix.Server.Host.dll"
-                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release -f net10.0 \
+                  dotnet test --project tests/squirix.performance.tests/Squirix.PerformanceTests.csproj -c Release -f net10.0 \
                     --treenode-filter '/*/*/DynamicRebalancePerformanceTests/MeasuresRebalanceWorkload' \
                     --minimum-expected-tests 1 --zero-tests-policy strict \
                     --results-directory "$SQUIRIX_DYNAMIC_TEST_RESULTS" --report-trx --report-trx-filename rebalance.trx

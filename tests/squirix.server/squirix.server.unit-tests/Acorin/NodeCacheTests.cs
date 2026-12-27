@@ -39,17 +39,6 @@ public sealed class NodeCacheTests : ServerUnitTestBase
         _ = st.Cache.Touch(st.Key, TimeSpan.FromSeconds(10), st.Ct);
     };
 
-    private static readonly Action<object?> UpdateRaceOp = static s =>
-    {
-        var st = s as RaceState ?? ThrowHelper.Throw<RaceState>(new InvalidOperationException());
-        for (var i = 0; i < 10000; i++)
-        {
-            st.Cache.Set(st.Key, new SlotEntry<string> { Value = "v" }, st.Ct);
-            if (st.Cache.Update(st.Key, "v", st.Ct) && st.Cache.GetEntry(st.Key, st.Ct) == null)
-                st.FalsePositives++;
-        }
-    };
-
     private static FrozenDictionary<string, string> TestTags { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["tenant"] = "t1",
@@ -303,31 +292,6 @@ public sealed class NodeCacheTests : ServerUnitTestBase
         await AssertTagsEqualAsync(TestTags, entry.Tags);
     }
 
-    /// <summary>UpdateAsync must not report success on a key that is concurrently reclaimed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Property(StressTrait.TraitName, StressTrait.TraitValue)]
-    public async Task UpdateNoFalseSuccessWhenReclaimed(CancellationToken cancellationToken)
-    {
-        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
-        var key = new SlotKey("ns", "race438");
-        var st = new RaceState(cache, key, cancellationToken);
-
-        // Seed the key before either concurrent task starts so the reclaimer races against a present
-        // entry from the first iteration instead of finishing before the updater writes the key.
-        cache.Set(key, new SlotEntry<string> { Value = "v" }, cancellationToken);
-
-        var updater = Task.Factory.StartNew(UpdateRaceOp, st, cancellationToken, TaskCreationOptions.None, TaskScheduler.Default);
-        var reclaimer = Task.Factory.StartNew(RemoveOp, st, cancellationToken, TaskCreationOptions.None, TaskScheduler.Default);
-
-        await Task.WhenAll(updater, reclaimer);
-
-        // A correct implementation reports success only when the entry is genuinely present at the CAS, so
-        // false positives stay at ~0; the small tolerance absorbs the rare legitimate post-update reclaim
-        // window on the fixed code path (the buggy equals fast-path yields dozens-to-hundreds).
-        _ = await Assert.That(st.FalsePositives <= 3).IsTrue().Because($"UpdateAsync reported success on a concurrently reclaimed key {st.FalsePositives} time(s).");
-    }
-
     /// <summary>Update on an expired key removes it and returns false.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -399,8 +363,6 @@ public sealed class NodeCacheTests : ServerUnitTestBase
         internal NodeCache<string> Cache { get; }
 
         internal CancellationToken Ct { get; }
-
-        internal int FalsePositives { get; set; }
 
         internal SlotKey Key { get; }
     }

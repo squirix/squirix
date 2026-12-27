@@ -3,22 +3,6 @@ name: Nightly chaos
 on:
     schedule:
         - cron: '0 20 * * *'
-    workflow_dispatch:
-        inputs:
-            seed:
-                description: 'Optional SQUIRIX_FAULT_SEED for schedule replay'
-                required: false
-                type: string
-            full_balance:
-                description: 'Run the full RF3 and RF5 slot balance checks'
-                required: false
-                default: false
-                type: boolean
-            parallel_cp:
-                description: 'Run live overlapping-slot handoffs with leader replacement and seedless restart'
-                required: false
-                default: false
-                type: boolean
 
 permissions:
     contents: read
@@ -35,7 +19,7 @@ jobs:
               id: checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  ref: ${{ github.event_name == 'schedule' && 'develop' || github.sha }}
+                  ref: develop
                   persist-credentials: false
 
             - name: Set up .NET
@@ -234,7 +218,6 @@ jobs:
               shell: pwsh
               env:
                   CHAOS_REPLICAS: '5'
-                  SQUIRIX_FAULT_SEED: ${{ inputs.seed }}
               run: |
                   $seed = dotnet run --file tools/chaos/run.cs -- --ci-seed
                   if ($LASTEXITCODE -ne 0 -or $seed -notmatch '^-?\d+$') {
@@ -326,16 +309,54 @@ jobs:
                       'HandoffWriteCut(5, append)',
                       'HandoffWriteCut(5, commit)',
                       'HandoffWriteCut(5, reply)',
-                      'CompetingDecisionsSurviveCatalogExit(False)',
-                      'CompetingDecisionsSurviveCatalogExit(True)',
                       'CompetingDecisionsSurviveElection(False)',
                       'CompetingDecisionsSurviveElection(True)',
-                      'CrashApplyingVoterAlone',
                       'CrashApplyingVoterAloneRf3',
-                      'CrashDuringPublishedCleanup',
                       'CrashDuringTargetApply',
-                      'CrashSealingVoterAlone',
                       'CrashSealingVoterAloneRf3',
+                      'DelayedActivationKeepsNeighborReceipts(False)',
+                      'DelayedActivationKeepsNeighborReceipts(True)',
+                      'DeletedCreateSurvivesReceiptCollection(3)',
+                      'DeletedCreateSurvivesReceiptCollection(5)',
+                      'DisconnectedClientCannotProveRefusal',
+                      'DurableGenesisNeedsLiveMajority',
+                      'ElectedSourceWaitsForAppliedFreeze',
+                      'ExpirySurvivesElectionAndReplay',
+                      'FreezeWaitsForCommittedWriteApply',
+                      'FrozenIntervalRefusesLiveTraffic',
+                      'FrozenRangeRefusesLiveTraffic',
+                      'FrozenRangeSurvivesMetadataOutage',
+                      'JointMajoritiesCannotActSeparately(False)',
+                      'JointMajoritiesCannotActSeparately(True)',
+                      'LatePeerRepliesCannotRestoreAuthority(3)',
+                      'LatePeerRepliesCannotRestoreAuthority(5)',
+                      'LateVoterInstallsCatalogAndSuffix',
+                      'LookupCannotCrossSourceRevocation(3)',
+                      'LookupCannotCrossSourceRevocation(5)',
+                      'OverlapSurvivesCatalogElection(3)',
+                      'OverlapSurvivesCatalogElection(5)',
+                      'QueuedBatchSurvivesPartialMove(3)',
+                      'QueuedBatchSurvivesPartialMove(5)',
+                      'QueuedBatchRechecksEveryAuthority(False)',
+                      'QueuedBatchRechecksEveryAuthority(True)',
+                      'QueuedWriteCannotAcknowledgeReusedIndex',
+                      'RecoversInterruptedSnapshotAndSuffix',
+                      'RedisClientDiscoversServingPrimaries',
+                      'AtomicRetrySurvivesElection(3)',
+                      'AtomicRetrySurvivesElection(5)',
+                      'RangeTrafficSurvivesRoundTrip',
+                      'ReplacedMetadataQuorumRestartsSeedless',
+                      'RestartBeforeActivationPublication',
+                      'RestartDuringDataJointVoting',
+                      'RestartWithPublishedCleanup',
+                      'WorkersShareActivationAcrossElection'
+                    )
+                    'dynamic-chaos' = @(
+                      'CompetingDecisionsSurviveCatalogExit(False)',
+                      'CompetingDecisionsSurviveCatalogExit(True)',
+                      'CrashApplyingVoterAlone',
+                      'CrashDuringPublishedCleanup',
+                      'CrashSealingVoterAlone',
                       'CrashWithoutSealingVolume',
                       'CursorSurvivesBothExitsBeforePublication(3, False)',
                       'CursorSurvivesBothExitsBeforePublication(3, True)',
@@ -345,18 +366,10 @@ jobs:
                       'CursorSurvivesBothLeaderExits(5)',
                       'DecidedTargetSurvivesSealingVolumeLoss(3)',
                       'DecidedTargetSurvivesSealingVolumeLoss(5)',
-                      'DelayedActivationKeepsNeighborReceipts(False)',
-                      'DelayedActivationKeepsNeighborReceipts(True)',
                       'DelayedPublishKeepsNeighborWrites(3, False)',
                       'DelayedPublishKeepsNeighborWrites(3, True)',
                       'DelayedPublishKeepsNeighborWrites(5, False)',
                       'DelayedPublishKeepsNeighborWrites(5, True)',
-                      'DeletedCreateSurvivesReceiptCollection(3)',
-                      'DeletedCreateSurvivesReceiptCollection(5)',
-                      'DisconnectedClientCannotProveRefusal',
-                      'DurableGenesisNeedsLiveMajority',
-                      'ElectedSourceWaitsForAppliedFreeze',
-                      'ExpirySurvivesElectionAndReplay',
                       'FiveVoterTargetStopsDuringApply(1)',
                       'FiveVoterTargetStopsDuringApply(2)',
                       'FiveVoterTargetStopsDuringApply(3)',
@@ -364,44 +377,24 @@ jobs:
                       'FiveVoterTargetStopsDuringApply(5)',
                       'FiveVotersFenceCompetingCreates(False)',
                       'FiveVotersFenceCompetingCreates(True)',
-                      'FreezeWaitsForCommittedWriteApply',
-                      'FrozenIntervalRefusesLiveTraffic',
-                      'FrozenRangeRefusesLiveTraffic',
-                      'FrozenRangeSurvivesMetadataOutage',
                       'HandoffContinuesAfterLeaderLoss(False, False, False)',
                       'HandoffContinuesAfterLeaderLoss(False, False, True)',
                       'HandoffContinuesAfterLeaderLoss(False, True, False)',
                       'HandoffContinuesAfterLeaderLoss(True, False, False)',
                       'HandoffResumesAfterSeedlessRestart(False)',
                       'HandoffResumesAfterSeedlessRestart(True)',
-                      'JointMajoritiesCannotActSeparately(False)',
-                      'JointMajoritiesCannotActSeparately(True)',
                       'LargeStagingSurvivesTargetDiskLoss',
-                      'LatePeerRepliesCannotRestoreAuthority(3)',
-                      'LatePeerRepliesCannotRestoreAuthority(5)',
-                      'LateVoterInstallsCatalogAndSuffix',
                       'LearnerRestoresLargeMovedSlot',
                       'LivePartitionsFenceBothProtocols(3)',
                       'LivePartitionsFenceBothProtocols(5)',
-                      'LookupCannotCrossSourceRevocation(3)',
-                      'LookupCannotCrossSourceRevocation(5)',
-                      'OverlapSurvivesCatalogElection(3)',
-                      'OverlapSurvivesCatalogElection(5)',
-                      'QueuedBatchSurvivesPartialMove(3)', 'QueuedBatchSurvivesPartialMove(5)',
-                      'QueuedBatchRechecksEveryAuthority(False)',
-                      'QueuedBatchRechecksEveryAuthority(True)',
-                      'QueuedWriteCannotAcknowledgeReusedIndex',
-                      'RecoversInterruptedSnapshotAndSuffix',
-                      'RedisClientDiscoversServingPrimaries',
-                      'RangePlannerBoundsEncodedValues(1000, 7)', 'RangePlannerBoundsEncodedValues(1024, 6)',
-                      'AtomicRetrySurvivesElection(3)', 'AtomicRetrySurvivesElection(5)',
-                      'RangeTrafficSurvivesRoundTrip',
-                      'ReplacedMetadataQuorumRestartsSeedless',
-                      'RestartBeforeActivationPublication',
-                      'RestartDuringDataJointVoting',
+                      'RangePlannerBoundsEncodedValues(1000, 7)',
+                      'RangePlannerBoundsEncodedValues(1024, 6)',
+                      'RemovalSurvivesPartitionsAndRestart(3, False)',
+                      'RemovalSurvivesPartitionsAndRestart(3, True)',
+                      'RemovalSurvivesPartitionsAndRestart(5, False)',
+                      'RemovalSurvivesPartitionsAndRestart(5, True)',
                       'RestartWithPartialCursor(False)',
                       'RestartWithPartialCursor(True)',
-                      'RestartWithPublishedCleanup',
                       'SealedAttemptSurvivesDataLeaderExit(False)',
                       'SealedAttemptSurvivesDataLeaderExit(True)',
                       'SplitAndMergeFenceRegisters(3)',
@@ -410,8 +403,7 @@ jobs:
                       'TargetVoterStopsDuringApply(2)',
                       'TargetVoterStopsDuringApply(3)',
                       'TargetVoterStopsDuringApply(4)',
-                      'TargetVoterStopsDuringApply(5)',
-                      'WorkersShareActivationAcrossElection'
+                      'TargetVoterStopsDuringApply(5)'
                     )
                   }
                   foreach ($suite in $expected.Keys) {
@@ -464,7 +456,6 @@ jobs:
 
     parallel-handoff-cp:
         name: Parallel handoffs (CP)
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.parallel_cp }}
         needs: checker-controls
         runs-on: ubuntu-latest
         timeout-minutes: 30
@@ -493,7 +484,7 @@ jobs:
                   New-Item -ItemType Directory -Force $results | Out-Null
                   @{workflow = $env:GITHUB_WORKFLOW_SHA; tested = (git rev-parse HEAD)} |
                     ConvertTo-Json | Set-Content (Join-Path $results 'revision.json')
-                  dotnet test --project tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj -c Release `
+                  dotnet test --project tests/squirix.chaos.tests/Squirix.ChaosTests.csproj -c Release `
                     --treenode-filter '/*/*/CatalogHandoffElectionHostingTests/Parallel*SurviveLeaderChanges' `
                     --maximum-parallel-tests 1 --minimum-expected-tests 13 --zero-tests-policy strict `
                     --results-directory $results --report-trx --report-trx-filename parallel-slots.trx
@@ -649,7 +640,6 @@ jobs:
 
     dynamic-cluster-balance:
         name: Full rebalance (RF${{ matrix.replicas }} / ${{ matrix.workload }})
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_balance }}
         needs: checker-controls
         runs-on: ubuntu-latest
         timeout-minutes: 175
@@ -742,8 +732,6 @@ jobs:
             fail-fast: false
             matrix:
                 replicas: [3, 5]
-        env:
-            SQUIRIX_FAULT_SEED: ${{ inputs.seed }}
         steps:
             - name: Check out code
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

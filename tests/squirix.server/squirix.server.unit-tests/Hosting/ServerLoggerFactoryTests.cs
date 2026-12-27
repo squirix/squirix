@@ -21,25 +21,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 /// <summary>Checks the structured log contract consumed by disk-recovery diagnostics.</summary>
 public sealed class ServerLoggerFactoryTests
 {
-    /// <summary>Opening and closing the default disabled request scope allocates no managed memory.</summary>
-    [Test]
-    [Explicit]
-    public async Task DisabledRequestScopeAllocatesNothing()
-    {
-        const int iterations = 1_000;
-        using var directory = new TempDirectory("squirix-scope-allocation");
-        using var settings = new ServerLoggingSettings(Path.Join(directory, "defaults.json"), directory, "Production");
-        using IServerLoggerFactory factory = new ServerLoggerFactory(settings, static _ => { });
-        var correlation = new ServerCallCorrelation(factory.CreateLogger<ServerCallCorrelation>(), "node-a");
-        ExerciseScope(correlation, iterations);
-
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        ExerciseScope(correlation, iterations);
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-
-        _ = await Assert.That(allocated).IsEqualTo(0L);
-    }
-
     /// <summary>An existing category observes replacement of an environment-specific settings file.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -158,11 +139,5 @@ public sealed class ServerLoggerFactoryTests
         _ = await Assert.That(output[^1]).EndsWith("[3099] Server RPC completed with Unavailable.");
         if (expectedCount == 2)
             _ = await Assert.That(output[0]).EndsWith("[3099] Server RPC completed with Ok.");
-    }
-
-    private static void ExerciseScope(ServerCallCorrelation correlation, int iterations)
-    {
-        for (var iteration = 0; iteration < iterations; iteration++)
-            correlation.LogResult(correlation.CreateLogScope("/cache/GetValue", null), default);
     }
 }

@@ -33,5 +33,5 @@ public sealed class HeldRangeTests
     [Arguments(5, true, "together")]
     [Timeout(300_000)]
     public Task HeldRangeSurvivesSelectedElection(int replicas, bool merged, string role, CancellationToken token) =>
-        CatalogHandoffHost.HeldRanges.RunAsync(replicas, merged, role, token);
+        CatalogHandoffHost.RunHeldRangeAsync(replicas, merged, role, token);
 }

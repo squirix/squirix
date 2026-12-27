@@ -101,7 +101,7 @@ runs:
           while IFS=$'\t' read -r -u 3 name project filter; do
             if [ -z "$name" ]; then continue; fi
             case "$name" in
-              server-unit|server-integration) group=server ;;
+              server-unit|server-integration|dynamic-chaos) group=server ;;
               # Keep process clusters off the runner during in-process RF5 bootstrap.
               dynamic-process) group=process ;;
               *) group=client ;;
@@ -113,7 +113,7 @@ runs:
             limit=${2:-0}
             case "$RUNNER_OS/$name" in
               Windows/dynamic-process) limit=$((cpus >= 4 ? cpus / 4 : 1)) ;;
-              Windows/dynamic-hosting) limit=$((cpus >= 2 ? cpus / 2 : 1)) ;;
+              Windows/dynamic-hosting|Windows/dynamic-chaos) limit=$((cpus >= 2 ? cpus / 2 : 1)) ;;
             esac
             parallel_args=()
             if (( limit > 0 )); then
@@ -154,7 +154,7 @@ runs:
             # Short cluster tests can finish for minutes without triggering a long-running test notice.
             # Print their names and durations without repeating successful hosts' captured server logs.
             progress_args=()
-            if [[ "$name" == server-integration || "$name" == dynamic-hosting ]]; then
+            if [[ "$name" == server-integration || "$name" == dynamic-hosting || "$name" == dynamic-chaos ]]; then
               progress_args=(--show-test-results all --show-stdout Failed --show-stderr Failed --show-slowest-tests 5)
             fi
 

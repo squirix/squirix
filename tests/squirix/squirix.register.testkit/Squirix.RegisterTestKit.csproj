@@ -9,6 +9,9 @@
         <ProjectReference Include="../../../src/squirix/Squirix.csproj" PrivateAssets="compile"/>
         <InternalsVisibleTo Include="Squirix.Server.IntegrationTests"/>
         <InternalsVisibleTo Include="Squirix.E2ETests"/>
+        <InternalsVisibleTo Include="Squirix.ChaosTests"/>
+        <InternalsVisibleTo Include="Squirix.PerformanceTests"/>
+        <InternalsVisibleTo Include="Squirix.StressTests"/>
         <Compile Include="../../shared/RegisterChecker/*.cs" Link="RegisterChecker/%(Filename)%(Extension)"/>
     </ItemGroup>
 </Project>

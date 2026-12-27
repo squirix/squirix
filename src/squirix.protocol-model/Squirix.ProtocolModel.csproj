@@ -13,6 +13,7 @@
     <ItemGroup>
         <InternalsVisibleTo Include="Squirix.ProtocolModel.Tests"/>
         <InternalsVisibleTo Include="Squirix.Server.IntegrationTests"/>
+        <InternalsVisibleTo Include="Squirix.ChaosTests"/>
     </ItemGroup>
 
     <ItemGroup>
