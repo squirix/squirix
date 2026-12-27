@@ -30,9 +30,9 @@ public sealed class JournalPreparedValueEncodingTests : ServerUnitTestBase
         using var value = JournalEntryPayload.PrepareValue(bytes);
         Array.Fill<byte>(bytes, 9);
         var entry = new NodeCacheEntry<object?>(bytes, 7, Deadline);
-        using var encoded = JournalEntryPayload.EncodeWithPreparedValue(entry, value);
+        var encoded = JournalEntryPayloadKit.EncodePrepared(PreparedJournalEntryBase.WithValue(entry, value));
         var expected = JournalEntryPayload.PrepareEncode(new NodeCacheEntry<object?>(new byte[] { 1, 2, 3, 4 }, 7, Deadline));
-        using var whole = JournalEntryPayload.Encode(in expected);
+        var whole = JournalEntryPayload.EncodeOwned(in expected);
 
         _ = await Assert.That(SameBytes(whole, encoded)).IsTrue();
     }
@@ -52,12 +52,12 @@ public sealed class JournalPreparedValueEncodingTests : ServerUnitTestBase
 
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["team"] = "json" }.ToFrozenDictionary(StringComparer.Ordinal);
         var entry = new NodeCacheEntry<object?>(json, 7, Deadline, tags: tags);
-        using var encoded = JournalEntryPayload.EncodeWithPreparedValue(entry, value);
+        var encoded = JournalEntryPayloadKit.EncodePrepared(PreparedJournalEntryBase.WithValue(entry, value));
         _ = await Assert.That(memory.SpanReads - readsBefore).IsEqualTo(1);
-        using var repeated = JournalEntryPayload.EncodeWithPreparedValue(entry, value);
+        var repeated = JournalEntryPayloadKit.EncodePrepared(PreparedJournalEntryBase.WithValue(entry, value));
         _ = await Assert.That(memory.SpanReads - readsBefore).IsEqualTo(2);
         var prepared = JournalEntryPayload.PrepareEncode(entry);
-        using var whole = JournalEntryPayload.Encode(in prepared);
+        var whole = JournalEntryPayload.EncodeOwned(in prepared);
         _ = await Assert.That(SameBytes(whole, encoded)).IsTrue();
         _ = await Assert.That(SameBytes(whole, repeated)).IsTrue();
         value.Dispose();
@@ -92,9 +92,9 @@ public sealed class JournalPreparedValueEncodingTests : ServerUnitTestBase
         {
             var entry = new NodeCacheEntry<object?>(value, 5, Deadline, tags: tags);
             var prepared = JournalEntryPayload.PrepareEncode(entry);
-            using var whole = JournalEntryPayload.Encode(in prepared);
+            var whole = JournalEntryPayload.EncodeOwned(in prepared);
             using var preparedValue = JournalEntryPayload.PrepareValue(value);
-            using var spliced = JournalEntryPayload.EncodeWithPreparedValue(entry, preparedValue);
+            var spliced = JournalEntryPayloadKit.EncodePrepared(PreparedJournalEntryBase.WithValue(entry, preparedValue));
 
             _ = await Assert.That(SameBytes(whole, spliced)).IsTrue();
         }
@@ -111,11 +111,11 @@ public sealed class JournalPreparedValueEncodingTests : ServerUnitTestBase
             static candidate =>
             {
                 using var preparedValue = JournalEntryPayload.PrepareValue<object?>("v");
-                using var payload = JournalEntryPayload.EncodeWithPreparedValue(candidate, preparedValue);
+                _ = PreparedJournalEntryBase.WithValue(candidate, preparedValue);
             });
     }
 
-    private static bool SameBytes(PooledJournalPayload left, PooledJournalPayload right) => left.Memory.Span.SequenceEqual(right.Memory.Span);
+    private static bool SameBytes(byte[] left, byte[] right) => left.AsSpan().SequenceEqual(right);
 
     [Mutable]
     private sealed class ReadCountingMemory : MemoryManager<byte>

@@ -2,10 +2,13 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 using Microsoft.Win32.SafeHandles;
+using Squirix.Server.Storage;
+using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Utils;
 
-namespace Squirix.Server.Storage.Journaling.Read;
+namespace Squirix.Server.UnitTests.Persistence.Journaling.Codec;
 
+/// <summary>Independent per-frame reference for the production window reader and recovery scanner.</summary>
 internal static class JournalFrameReader
 {
     /// <summary>Reads the frame at <paramref name="frameOffset" /> and verifies its checksum.</summary>

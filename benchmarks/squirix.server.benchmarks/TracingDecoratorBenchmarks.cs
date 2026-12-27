@@ -127,12 +127,12 @@ public class TracingDecoratorBenchmarks
 
         public long UsedBytes => 0;
 
-        public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, CancellationToken cancellationToken) => CompleteAsync();
+        public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, CancellationToken cancellationToken) => CompleteAsync();
 
         public ValueTask AppendPutWithEvictionAsync(
             JournalAppendContext ownership,
             CacheKey key,
-            ReadOnlyMemory<byte> entryBytes,
+            JournalPutPayload entryBytes,
             string evictedKey,
             CancellationToken cancellationToken) => CompleteAsync();
 

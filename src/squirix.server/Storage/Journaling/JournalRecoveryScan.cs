@@ -122,9 +122,8 @@ internal static class JournalRecoveryScan
         if (length <= JournalFraming.FileHeaderSize || ContainsOnlyZeros(handle, JournalFraming.FileHeaderSize, length))
             return HeaderState.TornCreation;
 
-        var firstFrame = JournalFrameReader.ReadNext(handle, JournalFraming.FileHeaderSize, length, out var rentedBuffer, out _);
-        if (rentedBuffer != null)
-            PayloadBuffer.Release(rentedBuffer);
+        using var reader = new JournalFrameWindowReader(handle, length);
+        var firstFrame = reader.ScanNext(JournalFraming.FileHeaderSize, [], out _);
 
         return firstFrame.Status == JournalFrameReadStatus.Success
             ? HeaderState.Damaged
@@ -203,7 +202,7 @@ internal static class JournalRecoveryScan
         long offset = JournalFraming.FileHeaderSize;
         while (true)
         {
-            var read = reader.ReadNext(offset, out _, out var payloadLength);
+            var read = reader.ScanNext(offset, [], out var payloadLength);
 
             switch (read.Status)
             {

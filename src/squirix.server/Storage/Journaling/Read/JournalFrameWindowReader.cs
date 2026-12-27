@@ -11,11 +11,11 @@ namespace Squirix.Server.Storage.Journaling.Read;
 
 /// <summary>
 /// Reads journal frames from a file of known length through a pooled read window, so walking a segment costs one read per window
-/// instead of several per frame. Results are identical to <see cref="JournalFrameReader.ReadNext" /> for the same file.
+/// instead of several per frame. Scanning and replay use the same frame boundaries.
 /// The reader never reads at or past the known file length and is not thread-safe.
 /// </summary>
 /// <remarks>
-/// A successful frame's payload is copied into a reader-owned buffer that starts at index zero; that buffer is valid only until the next
+/// With ReadNext, a successful frame's payload is copied into a reader-owned buffer that starts at index zero; that buffer is valid only until the next
 /// <see cref="ReadNext" /> call or <see cref="Dispose" />. Nothing returned aliases the window, so refilling it never invalidates a payload.
 /// </remarks>
 [Mutable]
@@ -64,17 +64,52 @@ internal sealed class JournalFrameWindowReader : IDisposable
     /// <returns>The frame status and the offset of the next frame on success, or the frame offset otherwise.</returns>
     internal JournalFrameReadResult ReadNext(long frameOffset, out byte[]? payloadBuffer, out int payloadLength)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         payloadBuffer = null;
-        payloadLength = 0;
-
-        var headerRead = Fill(frameOffset, JournalFrameEnvelope.HeaderSize);
-        return headerRead switch
+        var status = ReadHeader(frameOffset, out payloadLength);
+        return status switch
         {
-            0 => new JournalFrameReadResult(JournalFrameReadStatus.EndOfFile, frameOffset),
-            < JournalFrameEnvelope.HeaderSize => new JournalFrameReadResult(JournalFrameReadStatus.TruncatedHeader, frameOffset),
-            _ => ReadFrame(frameOffset, out payloadBuffer, out payloadLength),
+            JournalFrameReadStatus.Success when JournalFrameEnvelope.TotalLength(payloadLength) <= _windowSize => ReadFrameFromWindow(frameOffset, payloadLength, out payloadBuffer),
+            JournalFrameReadStatus.Success => ReadLargeFrame(frameOffset, payloadLength, out payloadBuffer),
+            _ => new JournalFrameReadResult(status, frameOffset),
         };
+    }
+
+    /// <summary>Checks the entire frame without retaining its body. Only consume the prefix on success.</summary>
+    /// <param name="frameOffset">The file offset of the frame length field.</param>
+    /// <param name="prefix">Receives up to the first prefix.Length payload bytes. May be empty.</param>
+    /// <param name="payloadLength">The accepted payload length, or zero if the header was invalid.</param>
+    /// <returns>The same status and next offset as <see cref="ReadNext" />.</returns>
+    internal JournalFrameReadResult ScanNext(long frameOffset, Span<byte> prefix, out int payloadLength)
+    {
+        var status = ReadHeader(frameOffset, out payloadLength);
+        if (status != JournalFrameReadStatus.Success)
+            return new JournalFrameReadResult(status, frameOffset);
+
+        var position = frameOffset + JournalFrameEnvelope.HeaderSize;
+        var remaining = payloadLength;
+        var crc = Crc32C.InitialValue;
+        while (remaining > 0)
+        {
+            // Consume whatever is buffered before refilling, even when the prefix spans windows.
+            if (Fill(position, 1) == 0)
+                return new JournalFrameReadResult(JournalFrameReadStatus.TruncatedPayload, frameOffset);
+
+            var chunk = _window.AsSpan(_windowOffset, Math.Min(_windowLength, remaining));
+            var copied = Math.Min(prefix.Length, chunk.Length);
+            chunk[..copied].CopyTo(prefix);
+            prefix = prefix[copied..];
+            crc = Crc32C.Append(crc, chunk);
+            position += chunk.Length;
+            remaining -= chunk.Length;
+        }
+
+        if (Fill(position, JournalFrameEnvelope.FooterSize) < JournalFrameEnvelope.FooterSize)
+            return new JournalFrameReadResult(JournalFrameReadStatus.TruncatedChecksum, frameOffset);
+
+        var expected = BinaryPrimitives.ReadUInt32LittleEndian(_window.AsSpan(_windowOffset));
+        return Crc32C.Finalize(crc) == expected
+            ? new JournalFrameReadResult(JournalFrameReadStatus.Success, position + JournalFrameEnvelope.FooterSize)
+            : new JournalFrameReadResult(JournalFrameReadStatus.ChecksumMismatch, frameOffset);
     }
 
     private static bool ChecksumMatches(ReadOnlySpan<byte> payload, ReadOnlySpan<byte> checksumBytes) =>
@@ -123,21 +158,22 @@ internal sealed class JournalFrameWindowReader : IDisposable
         return Math.Min(wanted, _windowLength);
     }
 
-    private JournalFrameReadResult ReadFrame(long frameOffset, out byte[]? payloadBuffer, out int payloadLength)
+    private JournalFrameReadStatus ReadHeader(long frameOffset, out int payloadLength)
     {
-        payloadBuffer = null;
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         payloadLength = 0;
+        var available = Fill(frameOffset, JournalFrameEnvelope.HeaderSize);
+        if (available < JournalFrameEnvelope.HeaderSize)
+            return available == 0 ? JournalFrameReadStatus.EndOfFile : JournalFrameReadStatus.TruncatedHeader;
+
         var declared = BinaryPrimitives.ReadInt32LittleEndian(_window.AsSpan(_windowOffset));
         if (declared is < 0 or > JournalSegmentLimits.MaxFramePayloadBytes)
-            return new JournalFrameReadResult(JournalFrameReadStatus.OversizedFrame, frameOffset);
+            return JournalFrameReadStatus.OversizedFrame;
 
         payloadLength = declared;
-        return (frameOffset + JournalFrameEnvelope.HeaderSize + declared > _fileLength, JournalFrameEnvelope.TotalLength(declared) <= _windowSize) switch
-        {
-            (true, _) => new JournalFrameReadResult(JournalFrameReadStatus.TruncatedPayload, frameOffset),
-            (false, true) => ReadFrameFromWindow(frameOffset, declared, out payloadBuffer),
-            (false, false) => ReadLargeFrame(frameOffset, declared, out payloadBuffer),
-        };
+        return declared > _fileLength - frameOffset - JournalFrameEnvelope.HeaderSize
+            ? JournalFrameReadStatus.TruncatedPayload
+            : JournalFrameReadStatus.Success;
     }
 
     private JournalFrameReadResult ReadFrameFromWindow(long frameOffset, int declared, out byte[]? payloadBuffer)
