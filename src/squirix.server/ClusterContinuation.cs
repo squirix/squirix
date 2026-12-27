@@ -14,6 +14,9 @@ public sealed class ClusterContinuation
         OwnerGroupId = query.OwnerGroupId;
         Confirmed = query.RequireCatalogQuorum;
         Position = position;
+        OperationKind = query.OperationKind;
+        OperationId = query.OperationId;
+        TargetGroupId = query.TargetGroupId;
     }
 
     internal Guid ClusterId { get; }
@@ -25,6 +28,12 @@ public sealed class ClusterContinuation
     internal Guid? OwnerGroupId { get; }
 
     internal bool Confirmed { get; }
+
+    internal ClusterOperationKind? OperationKind { get; }
+
+    internal Guid? OperationId { get; }
+
+    internal Guid? TargetGroupId { get; }
 
     internal int Position { get; }
 }

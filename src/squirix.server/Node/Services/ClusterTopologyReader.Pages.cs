@@ -28,7 +28,7 @@ internal static partial class ClusterTopologyReader
 
     internal static bool IsValidPage(ClusterPageQuery query, ClusterCollection collection, Guid clusterId)
     {
-        if (query.Limit is < 1 or > ClusterCapabilities.PageLimit)
+        if (query.Limit is < 1 or > ClusterCapabilities.PageLimit || !ClusterOperationReader.ValidFilters(query, collection))
             return false;
 
         if (query.OwnerGroupId is { } owner && (collection != ClusterCollection.Ranges || owner == Guid.Empty))
@@ -36,6 +36,7 @@ internal static partial class ClusterTopologyReader
 
         var cursor = query.Continuation;
         return cursor == null || (cursor.ClusterId == clusterId && cursor.Collection == collection && cursor.OwnerGroupId == query.OwnerGroupId &&
+                                  cursor.OperationKind == query.OperationKind && cursor.OperationId == query.OperationId && cursor.TargetGroupId == query.TargetGroupId &&
                                   cursor.Confirmed == query.RequireCatalogQuorum && cursor.Position > 0 &&
                                   (query.ExpectedCatalogRevision == null || query.ExpectedCatalogRevision == cursor.Revision));
     }
@@ -54,6 +55,9 @@ internal static partial class ClusterTopologyReader
 
         if (state?.Membership == null)
             return Task.FromResult(new ClusterReadView(ClusterReadStatus.CatalogNotReady));
+
+        if (collection is ClusterCollection.Operations or ClusterCollection.Operation)
+            return Task.FromResult(ClusterOperationReader.Read(state, query, token));
 
         if (collection == ClusterCollection.Nodes)
             return Task.FromResult(ReadMembers(state, query, token));

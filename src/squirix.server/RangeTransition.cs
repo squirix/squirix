@@ -6,7 +6,7 @@ using Squirix.Server.Node.Services;
 
 namespace Squirix.Server;
 
-/// <summary>An unreleased handoff. Successors describe intended geometry until publication.</summary>
+/// <summary>A recorded handoff attempt. Successors describe intended geometry until publication.</summary>
 public sealed class RangeTransition
 {
     internal RangeTransition(RangeDecision item, CancellationToken token)

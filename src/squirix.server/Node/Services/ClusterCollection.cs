@@ -22,4 +22,10 @@ internal enum ClusterCollection
 
     /// <summary>Catalog details without replica sampling.</summary>
     Details = 6,
+
+    /// <summary>One retained operation.</summary>
+    Operation = 7,
+
+    /// <summary>Active and retained operations.</summary>
+    Operations = 8,
 }

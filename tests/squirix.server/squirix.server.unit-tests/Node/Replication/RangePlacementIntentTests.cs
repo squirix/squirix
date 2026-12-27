@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Testing;
@@ -79,6 +80,27 @@ public sealed partial class RangePlacementIntentTests
         var allowed = PlacementSetup.WithBudget(state, budget with { Hosts = budget.Hosts.Add(host) });
         _ = await Assert.That(PlacementSetup.Replay(allowed, genesis, new RangePlacementIntentCommand(allowed.Revision, intent)).Ranges!.Metadata.Placement.Pending)
                         .IsEqualTo(intent);
+    }
+
+    /// <summary>A closed election without the requested winner cannot establish successful transfer.</summary>
+    [Test]
+    public async Task HistoryDistinguishesElectionFromTimeout()
+    {
+        var (state, genesis) = PlacementSetup.Create();
+        var accepted = PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, Move));
+        var query = new ClusterPageQuery { OperationKind = ClusterOperationKind.Placement };
+        var pending = ClusterOperationReader.Read(accepted, query, default).Operations![0];
+        var lookup = new ClusterPageQuery { OperationKey = OperationKey.Decode(pending.OperationRef) };
+        var timeout = new RangeLeadershipOutcome(RangeLeadershipResult.TimedOut, "alpha", 2, 1);
+        var command = new RangePlacementIntentCommand(accepted.Revision, Move, true, Leadership: timeout);
+        var closed = PlacementSetup.Restore(PlacementSetup.Replay(accepted, genesis, command));
+        var outcome = ClusterOperationReader.Read(closed, lookup, default).Operation!;
+        _ = await Assert.That(outcome.Status).IsEqualTo(ClusterOperationStatus.Unknown);
+        _ = await Assert.That(outcome.Stage).IsEqualTo("TimedOut");
+        var elected = PlacementSetup.Replay(accepted, genesis, command with { Leadership = Winner });
+        var success = ClusterOperationReader.Read(elected, lookup, default).Operation!;
+        _ = await Assert.That(success.Status).IsEqualTo(ClusterOperationStatus.Completed);
+        _ = await Assert.That(success.WinnerNodeId).IsEqualTo(Winner.Winner);
     }
 
     /// <summary>Missing placement limits cannot admit work or obstruct completion of durable work.</summary>

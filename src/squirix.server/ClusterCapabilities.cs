@@ -11,6 +11,7 @@ public sealed class ClusterCapabilities
         SupportsTopology = enabled;
         SupportsSnapshots = enabled;
         SupportsPaging = enabled;
+        SupportsOperationHistory = enabled;
         SupportsCatalogQuorum = enabled;
     }
 
@@ -22,6 +23,9 @@ public sealed class ClusterCapabilities
 
     /// <summary>Gets a value indicating whether members, groups and ranges can be read in pages.</summary>
     public bool SupportsPaging { get; }
+
+    /// <summary>Gets a value indicating whether retained catalog operations can be listed and looked up.</summary>
+    public bool SupportsOperationHistory { get; }
 
     /// <summary>Gets a value indicating whether callers can request a catalog read barrier, regardless of current quorum availability.</summary>
     public bool SupportsCatalogQuorum { get; }

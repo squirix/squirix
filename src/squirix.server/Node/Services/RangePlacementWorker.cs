@@ -269,6 +269,11 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         if (expectedClusterId is { } expected && expected != _catalog.Manifest.ClusterId)
             return new ClusterReadView(ClusterReadStatus.ClusterIdMismatch);
 
+        if (collection == ClusterCollection.Operation && page?.OperationKey == null)
+            return new ClusterReadView(ClusterReadStatus.InvalidOperationReference);
+        if (page?.OperationKey is { } key && key.ClusterId != _catalog.Manifest.ClusterId)
+            return new ClusterReadView(ClusterReadStatus.ClusterIdMismatch);
+
         if (page != null && !ClusterTopologyReader.IsValidPage(page, collection, _catalog.Manifest.ClusterId))
             return new ClusterReadView(ClusterReadStatus.InvalidPage);
 

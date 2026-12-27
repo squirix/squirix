@@ -9,7 +9,8 @@ namespace Squirix.Server.Node.Services;
     RespectRequiredConstructorParameters = true,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true,
-    Converters = new[] { typeof(DecimalStringConverter<ulong>), typeof(DecimalStringConverter<long>), typeof(DecimalStringConverter<UInt128>) })]
+    Converters = [typeof(DecimalStringConverter<ulong>), typeof(DecimalStringConverter<long>), typeof(DecimalStringConverter<UInt128>)])]
+[JsonSerializable(typeof(ClusterOperation))]
 [JsonSerializable(typeof(ClusterTopology))]
 [JsonSerializable(typeof(ClusterSnapshot))]
 [JsonSerializable(typeof(ClusterRange))]

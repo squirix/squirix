@@ -66,6 +66,11 @@ public sealed class RangeDecisionLedgerTests
         Reject(aborted, Commit(15, Transfer));
         Reject(aborted, new RangeCatalogCommand(RangeCatalogAction.Reserve, 15, Split));
         var released = Apply(aborted, new RangeCatalogCommand(RangeCatalogAction.Release, 15, Transfer, Decision: 15, Cleanup: new HandoffLogPosition(102, 4)));
+        var history = new ClusterPageQuery { OperationKind = ClusterOperationKind.RangeChange, OperationId = Transfer.Attempt };
+        var operation = ClusterOperationReader.Read(released, history, default).Operations![0];
+        _ = await Assert.That(operation.Status).IsEqualTo(ClusterOperationStatus.Rejected);
+        _ = await Assert.That(operation.Reason).IsEqualTo("Aborted");
+        _ = await Assert.That(operation.TerminalRevision).IsEqualTo(16UL);
         Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 16, Transfer));
         Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 16, Split with { Attempt = Transfer.Attempt }));
         var fresh = Apply(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 16, Split));

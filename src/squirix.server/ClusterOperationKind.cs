@@ -1,0 +1,29 @@
+namespace Squirix.Server;
+
+/// <summary>The domain that owns the durable operation identity.</summary>
+public enum ClusterOperationKind
+{
+    /// <summary>No operation domain was specified.</summary>
+    None = 0,
+
+    /// <summary>Original data group declaration.</summary>
+    GroupDeclaration = 1,
+
+    /// <summary>Data replica assignment through promotion.</summary>
+    ReplicaMove = 2,
+
+    /// <summary>Metadata voter replacement.</summary>
+    MetadataReplacement = 3,
+
+    /// <summary>Expansion into an empty group.</summary>
+    Expansion = 4,
+
+    /// <summary>Evacuation and permanent volume retirement.</summary>
+    NodeRemoval = 5,
+
+    /// <summary>An accepted automatic placement plan.</summary>
+    Placement = 6,
+
+    /// <summary>One range change attempt within a plan.</summary>
+    RangeChange = 7,
+}

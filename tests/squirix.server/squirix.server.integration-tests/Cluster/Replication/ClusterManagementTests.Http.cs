@@ -6,6 +6,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Node.Services;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
@@ -72,7 +73,51 @@ public sealed partial class ClusterManagementTests
         var embedded = RequireTopology(await enabled.Cluster.GetTopologyAsync(cancellationToken: token));
         await VerifyHttpMapAsync(uri, embedded, token);
         await VerifyConsistencyAsync(enabled, token);
+        await VerifyOperationsAsync(enabled, token);
         await VerifyLimitAsync(uri, token);
+    }
+
+    private async Task VerifyOperationsAsync(SquirixServer enabled, CancellationToken token)
+    {
+        const string path = "operations?kind=groupDeclaration";
+        var uri = enabled.ManagementUri;
+        var cluster = enabled.Cluster;
+        var page = await cluster.GetOperationsAsync(new ClusterPageQuery { OperationKind = ClusterOperationKind.GroupDeclaration, Limit = 1 }, token);
+        if (!page.IsSuccess)
+            throw new InvalidOperationException($"History read failed with {page.Status}.");
+
+        var first = page.Operations[0];
+        var detail = await cluster.GetOperationAsync(new ClusterOperationQuery { OperationRef = first.OperationRef }, token);
+        _ = await Assert.That(detail.Operation?.GroupId).IsEqualTo(first.GroupId);
+        var list = await GetAsync(uri, path + "&limit=1", "reader", HttpStatusCode.OK, token);
+        _ = await Assert.That(list.GetProperty("data")[0].GetProperty("operationRef").GetString()).IsEqualTo(first.OperationRef);
+        var cursor = list.GetProperty("continuation").GetString();
+        _ = await GetAsync(uri, $"operations?continuation={cursor}", "reader", HttpStatusCode.BadRequest, token);
+        _ = await GetAsync(uri, $"{path}&continuation={cursor}", "expired", HttpStatusCode.Unauthorized, token);
+        var next = await GetAsync(uri, $"{path}&continuation={cursor}", "reader", HttpStatusCode.OK, token);
+        _ = await Assert.That(next.GetProperty("data").GetArrayLength()).IsEqualTo(2);
+        var single = await GetAsync(uri, $"operations/{first.OperationRef}", "reader", HttpStatusCode.OK, token);
+        _ = await Assert.That(single.GetProperty("data").GetProperty("operationId").GetGuid()).IsEqualTo(first.OperationId);
+        var matches = await GetAsync(uri, $"{path}&operationId={first.OperationId:D}", "reader", HttpStatusCode.OK, token);
+        _ = await Assert.That(matches.GetProperty("data").GetArrayLength()).IsEqualTo(1);
+        await VerifyUnknownAsync(enabled, first, token);
+    }
+
+    private async Task VerifyUnknownAsync(SquirixServer enabled, ClusterOperation first, CancellationToken token)
+    {
+        var uri = enabled.ManagementUri;
+        var reference = new OperationKey(first.ClusterId, ClusterOperationKind.NodeRemoval, Id(999), 1).Encode();
+        var unknown = await enabled.Cluster.GetOperationAsync(new ClusterOperationQuery { OperationRef = reference }, token);
+        _ = await Assert.That(unknown.Status).IsEqualTo(ClusterReadStatus.OperationUnknown);
+        _ = await Assert.That(unknown.Operation).IsNull();
+        var missing = await GetAsync(uri, $"operations/{reference}", "reader", HttpStatusCode.NotFound, token);
+        _ = await Assert.That(missing.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("resourceUnknown");
+        _ = await GetAsync(uri, "operations/invalid", "reader", HttpStatusCode.BadRequest, token);
+        _ = await GetAsync(uri, $"operations?operationId={first.OperationId:D}", "reader", HttpStatusCode.BadRequest, token);
+        var other = new OperationKey(Id(502), first.Kind, first.OperationId, first.AcceptedRevision).Encode();
+        _ = await GetAsync(uri, $"operations/{other}", "reader", HttpStatusCode.Conflict, token);
+        var stale = new ClusterOperationQuery { OperationRef = first.OperationRef, ExpectedCatalogRevision = 0 };
+        _ = await Assert.That((await enabled.Cluster.GetOperationAsync(stale, token)).Status).IsEqualTo(ClusterReadStatus.RevisionChanged);
     }
 
     private async Task VerifyConsistencyAsync(SquirixServer enabled, CancellationToken token)

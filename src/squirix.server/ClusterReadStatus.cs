@@ -29,4 +29,10 @@ public enum ClusterReadStatus
 
     /// <summary>The full projection exceeds the record limit. Request pages at the returned revision.</summary>
     ProjectionTooLarge = 8,
+
+    /// <summary>No retained evidence matches the reference. This does not establish a rejection or expiry.</summary>
+    OperationUnknown = 9,
+
+    /// <summary>The supplied operation reference is malformed.</summary>
+    InvalidOperationReference = 10,
 }

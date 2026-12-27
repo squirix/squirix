@@ -19,6 +19,33 @@ public sealed class ClusterManagement
     /// <summary>Gets the embedded features supported by this server mode.</summary>
     public ClusterCapabilities Capabilities => new(_handle.FindPlacement() != null);
 
+    /// <summary>Looks up a durable operation without starting or retrying it.</summary>
+    /// <param name="query">The operation reference and optional consistency requirements.</param>
+    /// <param name="cancellationToken">Cancels this lookup.</param>
+    /// <returns>The recorded operation or the reason no record was returned.</returns>
+    public Task<ClusterOperationResult> GetOperationAsync(ClusterOperationQuery query, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        var page = new ClusterPageQuery
+        {
+            ExpectedClusterId = query.ExpectedClusterId,
+            ExpectedCatalogRevision = query.ExpectedCatalogRevision,
+            RequireCatalogQuorum = query.RequireCatalogQuorum,
+            OperationKey = OperationKey.Decode(query.OperationRef),
+        };
+        return ReadPageAsync(ClusterCollection.Operation, page, static (view, confirmed) => new ClusterOperationResult(view, confirmed), cancellationToken);
+    }
+
+    /// <summary>Reads a revision-pinned page of active and retained catalog operations.</summary>
+    /// <param name="query">Filters and continuation. Repeat all filters on every page.</param>
+    /// <param name="cancellationToken">Cancels this read.</param>
+    /// <returns>The selected operations or the reason the read was refused.</returns>
+    public Task<ClusterOperationsResult> GetOperationsAsync(ClusterPageQuery query, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return ReadPageAsync(ClusterCollection.Operations, query, static (view, confirmed) => new ClusterOperationsResult(view, confirmed), cancellationToken);
+    }
+
     /// <summary>Reads active members in admission order at one catalog revision.</summary>
     /// <param name="query">Page size, identity and consistency requirements and optional continuation.</param>
     /// <param name="cancellationToken">Cancels this read.</param>

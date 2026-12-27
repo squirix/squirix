@@ -1,4 +1,5 @@
 using System;
+using Squirix.Server.Node.Services;
 
 namespace Squirix.Server;
 
@@ -22,6 +23,17 @@ public sealed class ClusterPageQuery
 
     /// <summary>Gets the optional owner filter for range pages. Repeat it on every page.</summary>
     public Guid? OwnerGroupId { get; init; }
+
+    /// <summary>Gets the operation domain to include on operation pages.</summary>
+    public ClusterOperationKind? OperationKind { get; init; }
+
+    /// <summary>Gets the operation identifier to match within <see cref="OperationKind"/>.</summary>
+    public Guid? OperationId { get; init; }
+
+    /// <summary>Gets the optional expansion target filter for operation pages.</summary>
+    public Guid? TargetGroupId { get; init; }
+
+    internal OperationKey? OperationKey { get; init; }
 
     internal Guid? GroupId { get; init; }
 }

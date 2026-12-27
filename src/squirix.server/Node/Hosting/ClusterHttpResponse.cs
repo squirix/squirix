@@ -101,6 +101,7 @@ internal static class ClusterHttpResponse
 
     private static Response Refusal(ClusterReadView view) => view.Status switch
     {
+        ClusterReadStatus.OperationUnknown => Error("404 Not Found", "resourceUnknown", view.Checkpoint?.Revision),
         ClusterReadStatus.ClusterIdMismatch => Error("409 Conflict", "clusterMismatch"),
         ClusterReadStatus.NotCatalogLeader => Error("409 Conflict", "notCatalogLeader"),
         ClusterReadStatus.RevisionChanged => Error("409 Conflict", "revisionChanged", view.Checkpoint?.Revision),
@@ -190,6 +191,12 @@ internal static class ClusterHttpResponse
         var state = view.Checkpoint;
         switch (request.Resource)
         {
+            case "operations":
+                WriteItems(writer, view.Operations!, Json.ClusterOperation, token);
+                break;
+            case var _ when request.Collection == ClusterCollection.Operation:
+                JsonSerializer.Serialize(writer, view.Operation!, Json.ClusterOperation);
+                break;
             case "topology":
                 JsonSerializer.Serialize(writer, view.Topology!, Json.ClusterTopology);
                 break;

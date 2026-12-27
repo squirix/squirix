@@ -12,7 +12,7 @@ internal sealed class ClusterHttpQuery
 {
     private static readonly FrozenSet<string> Routes = new[]
     {
-        "topology", "snapshot", "nodes", "node", "groups", "ranges", "placement", "placement/host", "capabilities",
+        "topology", "snapshot", "nodes", "node", "groups", "ranges", "placement", "placement/host", "capabilities", "operations",
     }.ToFrozenSet(StringComparer.Ordinal);
 
     private static readonly UTF8Encoding Utf8 = new(false, true);
@@ -38,9 +38,13 @@ internal sealed class ClusterHttpQuery
 
     internal static bool IsKnown(string path) =>
         Routes.Contains(path) ||
-        path.StartsWith("groups/", StringComparison.Ordinal);
+        path.StartsWith("groups/", StringComparison.Ordinal) || path.StartsWith("operations/", StringComparison.Ordinal);
 
-    internal static string ResourceName(string path) => Routes.Contains(path) ? path : "groups";
+    internal static string ResourceName(string path)
+    {
+        var slash = path.IndexOf('/', StringComparison.Ordinal);
+        return slash < 0 || Routes.Contains(path) ? path : path[..slash];
+    }
 
     internal static ClusterHttpQuery? Parse(string path, string? raw, ClusterPageTokens tokens)
     {
@@ -54,6 +58,9 @@ internal sealed class ClusterHttpQuery
             return null;
 
         var collection = CollectionFor(path);
+        if (collection is ClusterCollection.Operations or ClusterCollection.Operation)
+            return ParseOperations(path, fields, confirmed, cluster, tokens);
+
         var page = collection is ClusterCollection.Nodes or ClusterCollection.Groups or ClusterCollection.Ranges;
         if (!TryNode(path, fields, out var nodeId, out var incarnation))
             return null;
@@ -77,6 +84,8 @@ internal sealed class ClusterHttpQuery
         "nodes" => ClusterCollection.Nodes,
         "groups" => ClusterCollection.Groups,
         "ranges" => ClusterCollection.Ranges,
+        "operations" => ClusterCollection.Operations,
+        _ when path.StartsWith("operations/", StringComparison.Ordinal) => ClusterCollection.Operation,
         _ when path.StartsWith("groups/", StringComparison.Ordinal) => ClusterCollection.Group,
         _ => ClusterCollection.Details,
     };
@@ -122,6 +131,54 @@ internal sealed class ClusterHttpQuery
             Continuation = cursor,
         };
         return fields.Count == 0 ? query : null;
+    }
+
+    private static ClusterHttpQuery? ParseOperations(string path, Dictionary<string, string> fields, bool confirmed, Guid? cluster, ClusterPageTokens tokens)
+    {
+        var single = path.StartsWith("operations/", StringComparison.Ordinal);
+        ClusterOperationKind? kind = null;
+        Guid? id = null;
+        Guid? target = null;
+        if (single)
+        {
+            if (fields.ContainsKey("limit") || fields.ContainsKey("continuation"))
+                return null;
+        }
+        else if (!TryKind(fields, out kind) || !TryId(fields, "operationId", out id) || !TryId(fields, "targetGroupId", out target))
+        {
+            return null;
+        }
+
+        var page = Options(fields, true, confirmed, cluster, null, null, tokens);
+        if (page == null)
+            return null;
+
+        var query = new ClusterPageQuery
+        {
+            ExpectedClusterId = cluster,
+            RequireCatalogQuorum = confirmed,
+            ExpectedCatalogRevision = page.ExpectedCatalogRevision,
+            Limit = page.Limit,
+            Continuation = page.Continuation,
+            OperationKind = kind,
+            OperationId = id,
+            TargetGroupId = target,
+            OperationKey = single ? OperationKey.Decode(path["operations/".Length..]) : null,
+        };
+        return new ClusterHttpQuery(path, CollectionFor(path), query, null, null);
+    }
+
+    private static bool TryKind(Dictionary<string, string> fields, out ClusterOperationKind? kind)
+    {
+        kind = null;
+        if (!fields.Remove("kind", out var value))
+            return true;
+
+        if (!Enum.TryParse<ClusterOperationKind>(value, true, out var parsed) || !string.Equals(Enum.GetName(parsed), value, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        kind = parsed;
+        return true;
     }
 
     private static Dictionary<string, string>? ParseFields(string? raw)

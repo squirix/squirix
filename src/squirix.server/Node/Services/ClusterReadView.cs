@@ -24,4 +24,8 @@ internal sealed class ClusterReadView
     internal IReadOnlyList<ReplicaGroup>? Groups { get; init; }
 
     internal IReadOnlyList<ClusterRange>? Ranges { get; init; }
+
+    internal ClusterOperation? Operation { get; init; }
+
+    internal IReadOnlyList<ClusterOperation>? Operations { get; init; }
 }

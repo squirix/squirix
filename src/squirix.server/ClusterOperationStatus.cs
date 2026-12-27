@@ -1,0 +1,20 @@
+namespace Squirix.Server;
+
+/// <summary>Outcome supported by the retained catalog evidence.</summary>
+public enum ClusterOperationStatus
+{
+    /// <summary>The evidence cannot establish the requested effect.</summary>
+    Unknown = 0,
+
+    /// <summary>The catalog accepted work that has no terminal evidence yet.</summary>
+    Accepted = 1,
+
+    /// <summary>The operation needs intervention before it can continue.</summary>
+    Blocked = 2,
+
+    /// <summary>The operation reached its recorded completion stage.</summary>
+    Completed = 3,
+
+    /// <summary>A retained decision rejected this attempt.</summary>
+    Rejected = 4,
+}
