@@ -40,10 +40,11 @@ internal static class JournalEntryPayload
     /// <param name="source">The payload.</param>
     /// <param name="entry">The decoded entry.</param>
     /// <param name="bytesRead">The number of bytes the entry spans.</param>
+    /// <param name="ownedFrame">A dedicated frame detached from the reader, if available.</param>
     /// <returns><see langword="true" /> when the payload decodes.</returns>
-    internal static bool TryDecode<T>(ReadOnlySpan<byte> source, out NodeCacheEntry<T>? entry, out int bytesRead)
+    internal static bool TryDecode<T>(ReadOnlySpan<byte> source, out NodeCacheEntry<T>? entry, out int bytesRead, byte[]? ownedFrame = null)
     {
-        if (CacheEntryCodec.TryRead(source, out entry, out bytesRead))
+        if (CacheEntryCodec.TryRead(source, out entry, out bytesRead, ownedFrame: ownedFrame))
             return true;
         entry = null;
         return false;

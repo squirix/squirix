@@ -8,7 +8,7 @@ namespace Squirix.Server.Storage.Journaling;
 internal sealed class JournalWriteBatchBuffer
 {
     /// <summary>Default coalescing buffer capacity when no explicit size is configured.</summary>
-    private const int DefaultCapacityBytes = 16 * 1024 * 1024;
+    internal const int DefaultCapacityBytes = 16 * 1024 * 1024;
 
     /// <summary>Size of the first backing array, below the large-object-heap threshold.</summary>
     private const int InitialAllocationBytes = 64 * 1024;
@@ -48,7 +48,7 @@ internal sealed class JournalWriteBatchBuffer
     internal bool TryStageAppend(in JournalWorkItem item)
     {
         var frameLength = item.FrameLength;
-        if (frameLength <= 0 || frameLength > _capacityBytes - StagedByteLength)
+        if (!item.ValueTail.IsEmpty || frameLength <= 0 || frameLength > _capacityBytes - StagedByteLength)
             return false;
 
         var frame = ThrowHelper.Required(item.FrameBytes, "Append work item is missing frame bytes.").AsSpan(0, frameLength);

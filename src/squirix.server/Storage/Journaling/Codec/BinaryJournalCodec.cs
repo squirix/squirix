@@ -59,12 +59,14 @@ internal static class BinaryJournalCodec
 
     internal static int Encode(JournalRecord record, Span<byte> destination, in EncodeContext context)
     {
-        WriteFixedPrefix(destination, record, context.KeyNamespaceLength, context.KeyLength, context.PayloadUtf8Length);
-
-        var offset = FixedPrefixSize;
-        offset += Encoding.UTF8.GetBytes(record.Key.Namespace, destination[offset..]);
-        offset += Encoding.UTF8.GetBytes(record.Key.Key, destination[offset..]);
+        var offset = WriteRecordPrefix(record, destination, in context);
         return WriteOperationPayload(record, destination, offset, in context);
+    }
+
+    internal static int EncodePutPrefix(JournalRecord record, Span<byte> destination, in EncodeContext context)
+    {
+        var offset = WriteRecordPrefix(record, destination, in context);
+        return WritePutPrefix(record, destination, offset, in context);
     }
 
     internal static EncodeContext PrepareEncode(JournalRecord record) => EncodeContext.From(record);
@@ -376,13 +378,24 @@ internal static class BinaryJournalCodec
     /// <returns>The offset after the encoded payload.</returns>
     private static int WritePutPayload(JournalRecord record, Span<byte> destination, int offset, in EncodeContext context)
     {
-        offset = MutationOperationIdCodec.EncodeMutationOperationIdPrefix(record.MutationOperationId, record.MutationFingerprint, in context, destination, offset);
-        if (record.EvictedKey is { } evictedKey)
-            offset = WriteStringField(evictedKey, context.EvictedKeyLength, destination, offset);
-
+        offset = WritePutPrefix(record, destination, offset, in context);
         var entry = record.PutPayload;
         entry.WriteTo(destination.Slice(offset, entry.Length));
         return offset + entry.Length;
+    }
+
+    private static int WritePutPrefix(JournalRecord record, Span<byte> destination, int offset, in EncodeContext context)
+    {
+        offset = MutationOperationIdCodec.EncodeMutationOperationIdPrefix(record.MutationOperationId, record.MutationFingerprint, in context, destination, offset);
+        return record.EvictedKey is { } evictedKey ? WriteStringField(evictedKey, context.EvictedKeyLength, destination, offset) : offset;
+    }
+
+    private static int WriteRecordPrefix(JournalRecord record, Span<byte> destination, in EncodeContext context)
+    {
+        WriteFixedPrefix(destination, record, context.KeyNamespaceLength, context.KeyLength, context.PayloadUtf8Length);
+        var offset = FixedPrefixSize;
+        offset += Encoding.UTF8.GetBytes(record.Key.Namespace, destination[offset..]);
+        return offset + Encoding.UTF8.GetBytes(record.Key.Key, destination[offset..]);
     }
 
     private static int WriteStringField(string value, int utf8Length, Span<byte> destination, int offset)

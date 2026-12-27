@@ -8,11 +8,13 @@ internal static class PayloadBuffer
 {
     private const int LargestPooledBytes = 32 * 1024 * 1024;
 
+    internal static bool IsPooled(int length) => length <= LargestPooledBytes;
+
     internal static void Release(byte[] buffer)
     {
-        if (buffer.Length <= LargestPooledBytes)
+        if (IsPooled(buffer.Length))
             ArrayPool<byte>.Shared.ReturnCleared(buffer);
     }
 
-    internal static byte[] Rent(int length) => length > LargestPooledBytes ? GC.AllocateUninitializedArray<byte>(length) : ArrayPool<byte>.Shared.Rent(length);
+    internal static byte[] Rent(int length) => IsPooled(length) ? ArrayPool<byte>.Shared.Rent(length) : GC.AllocateUninitializedArray<byte>(length);
 }

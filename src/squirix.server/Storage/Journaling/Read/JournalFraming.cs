@@ -48,13 +48,14 @@ internal static class JournalFraming
     }
 
     /// <summary>Writes the length prefix and the checksum around a body already encoded in place after the frame header.</summary>
-    /// <param name="frame">The whole frame, <see cref="FrameTotalLength" /> of its body long, with the body at <see cref="FrameHeaderSize" />.</param>
-    internal static void SealFrame(Span<byte> frame)
+    /// <param name="frame">The frame excluding any separately retained value, with space for the footer.</param>
+    /// <param name="tail">The last bytes of the body, logically preceding the checksum.</param>
+    internal static void SealFrame(Span<byte> frame, ReadOnlySpan<byte> tail = default)
     {
-        var bodyLength = frame.Length - FrameHeaderSize - FrameFooterSize;
-        BinaryPrimitives.WriteInt32LittleEndian(frame, bodyLength);
-        var crc = Crc32C.Compute(frame.Slice(FrameHeaderSize, bodyLength));
-        BinaryPrimitives.WriteUInt32LittleEndian(frame[(FrameHeaderSize + bodyLength)..], crc);
+        var prefix = frame[FrameHeaderSize..^FrameFooterSize];
+        BinaryPrimitives.WriteInt32LittleEndian(frame, checked(prefix.Length + tail.Length));
+        var crc = Crc32C.Append(Crc32C.InitialValue, prefix);
+        BinaryPrimitives.WriteUInt32LittleEndian(frame[^FrameFooterSize..], Crc32C.Finalize(Crc32C.Append(crc, tail)));
     }
 
     internal static void WriteFileHeader(Span<byte> destination)

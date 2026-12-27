@@ -14,6 +14,7 @@ internal sealed class CacheRequestContext : ICacheRequestContext
     private const int RouteReady = 2;
     private const int RouteWriting = 1;
     private object? _admissionGate;
+    private byte[]? _distributedBody;
     private int _routeState;
     private string? _routedCacheName;
     private string? _routedGroupId;
@@ -88,4 +89,10 @@ internal sealed class CacheRequestContext : ICacheRequestContext
     }
 
     internal void SetAdmissionGate(object? gate) => Volatile.Write(ref _admissionGate, gate);
+
+    internal void SetDistributedBody(byte[] owned) => _distributedBody = owned;
+
+    /// <summary>Transfers ownership once, even if a reroute invokes the local handler again.</summary>
+    /// <returns>The dedicated body or null when the handler must copy the payload.</returns>
+    internal byte[]? TakeDistributedBody() => Interlocked.Exchange(ref _distributedBody, null);
 }

@@ -28,6 +28,8 @@ internal readonly struct JournalPutPayload
 
     internal int Length { get; }
 
+    internal ISegmentedJournalEntryWriter? Segmented => _prepared as ISegmentedJournalEntryWriter;
+
     public static implicit operator JournalPutPayload(ReadOnlyMemory<byte> encoded)
     {
         return new JournalPutPayload(encoded);

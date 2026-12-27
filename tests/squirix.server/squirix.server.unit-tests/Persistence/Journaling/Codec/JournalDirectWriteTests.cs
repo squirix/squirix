@@ -1,11 +1,15 @@
 using System;
+using System.Buffers.Binary;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
+using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.TestKit;
+using Squirix.Server.Utils;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -63,6 +67,46 @@ public sealed class JournalDirectWriteTests
         _ = await Assert.That(allocated).IsLessThan(size);
         var decoded = BinaryJournalCodec.Decode(destination, written);
         _ = await Assert.That(decoded.PutEntryBytes.Span.SequenceEqual(JournalEntryPayloadKit.Encode(entry))).IsTrue();
+    }
+
+    /// <summary>The segmented representation retains the original suffix and seals exactly the legacy body.</summary>
+    /// <param name="assembled">Whether to assemble the entry around a separately prepared value.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SegmentedPutMatchesContiguousFrame(bool assembled)
+    {
+        const int offset = 37;
+        var bytes = new byte[JournalWriteBatchBuffer.DefaultCapacityBytes + offset + 1];
+        bytes[offset] = 7;
+        bytes[^1] = 42;
+        var value = StoredValue.FromPayloadSuffix(StoredValueKind.Binary, bytes, offset);
+        var entry = new NodeCacheEntry<StoredValue>(value, 7, DateTime.UnixEpoch);
+        var record = CreatePut(5);
+        using var prepared = PreparedJournalValue.FromStored(in value);
+        record.PutPayload = new JournalPutPayload(assembled ? PreparedJournalEntryBase.WithValue(entry, prepared) : JournalEntryPayload.PrepareEncode(entry));
+        var reference = EncodeBody(record);
+        var context = BinaryJournalCodec.PrepareEncode(record);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var item = JournalAppendEncoder.EncodeAppend(record, in context, null);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        var frame = item.FrameBytes!;
+        try
+        {
+            _ = await Assert.That(allocated).IsLessThan(bytes.Length);
+            _ = await Assert.That(item.ValueTail.Equals(bytes.AsMemory(offset))).IsTrue();
+            _ = await Assert.That(item.FrameLength).IsEqualTo(JournalFraming.FrameTotalLength(reference.Length));
+            _ = await Assert.That(BinaryPrimitives.ReadInt32LittleEndian(frame)).IsEqualTo(reference.Length);
+            var prefix = reference.Length - item.ValueTail.Length;
+            _ = await Assert.That(frame.AsSpan(JournalFraming.FrameHeaderSize, prefix).SequenceEqual(reference.AsSpan(0, prefix))).IsTrue();
+            _ = await Assert.That(item.ValueTail.Span.SequenceEqual(reference.AsSpan(prefix))).IsTrue();
+            var crc = BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(JournalFraming.FrameHeaderSize + prefix));
+            _ = await Assert.That(crc).IsEqualTo(Crc32C.Compute(reference));
+        }
+        finally
+        {
+            PayloadBuffer.Release(frame);
+        }
     }
 
     /// <summary>A short entry write cannot leave an uninitialized suffix for the checksum to cover.</summary>

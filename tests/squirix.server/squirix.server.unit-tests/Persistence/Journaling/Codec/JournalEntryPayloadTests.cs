@@ -16,6 +16,34 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling.Codec;
 [Immutable]
 public sealed class JournalEntryPayloadTests : ServerUnitTestBase
 {
+    /// <summary>Only a detached array containing the exact suffix can back the recovered value.</summary>
+    /// <exception cref="InvalidOperationException">A valid journal entry failed to decode.</exception>
+    [Test]
+    public async Task DetachedFrameRetainsOnlyExactSuffix()
+    {
+        foreach (var value in new[] { StoredValue.FromBinary([1, 2, 3]), StoredValue.FromOwnedJson([0xFF, 0x7B]), StoredValue.FromText("é") })
+        {
+            var bytes = JournalEntryPayloadKit.Encode(new NodeCacheEntry<StoredValue>(value, 9));
+            byte[] frame = [7, .. bytes];
+            byte[] padded = [.. frame, 0];
+            byte[] other = [.. frame];
+            var decoded = DecodeValue(frame, frame);
+            _ = await Assert.That(ReferenceEquals(decoded.RawBits().Payload, frame)).IsTrue();
+            _ = await Assert.That(decoded.Kind).IsEqualTo(value.Kind);
+            _ = await Assert.That(decoded.Memory.Span.SequenceEqual(value.Memory.Span)).IsTrue();
+            _ = await Assert.That(DecodeValue(frame, other).IsSlice).IsFalse();
+            _ = await Assert.That(DecodeValue(padded, padded).IsSlice).IsFalse();
+            _ = await Assert.That(DecodeValue(frame, null).IsSlice).IsFalse();
+        }
+
+        static StoredValue DecodeValue(byte[] frame, byte[]? owner)
+        {
+            return JournalEntryPayload.TryDecode<StoredValue>(frame.AsSpan(1), out var entry, out _, owner) && entry != null
+                ? entry.Value
+                : throw new InvalidOperationException("Failed to decode a valid journal entry.");
+        }
+    }
+
     /// <summary>Opaque JSON bytes that are not valid JSON survive the journal round trip byte for byte.</summary>
     [Test]
     public async Task InvalidJsonPayloadRoundTripsOpaquely()

@@ -34,6 +34,8 @@ internal readonly record struct DistributedCachePolicy
     /// <summary>Gets the sliding interval in ticks, when present.</summary>
     internal long? SlidingTicks { get; }
 
+    private static ReadOnlySpan<byte> Magic => "SQDC"u8;
+
     /// <summary>Reads and validates the policy without copying or interpreting the payload.</summary>
     /// <param name="bytes">The stored envelope.</param>
     /// <param name="policy">The validated policy on success.</param>
@@ -41,7 +43,7 @@ internal readonly record struct DistributedCachePolicy
     internal static bool TryRead(ReadOnlySpan<byte> bytes, out DistributedCachePolicy policy)
     {
         policy = default;
-        if (bytes.Length < HeaderLength || !bytes[..4].SequenceEqual("SQDC"u8) || bytes[4] != Version)
+        if (bytes.Length < HeaderLength || !bytes.StartsWith(Magic) || bytes[4] != Version)
             return false;
 
         var flags = bytes[5];
@@ -69,23 +71,7 @@ internal readonly record struct DistributedCachePolicy
     internal byte[] Encode(ReadOnlySpan<byte> value)
     {
         var bytes = GC.AllocateUninitializedArray<byte>(checked(HeaderLength + value.Length));
-        bytes.AsSpan(0, HeaderLength).Clear();
-        "SQDC"u8.CopyTo(bytes);
-        bytes[4] = Version;
-        byte flags = 0;
-        if (AbsoluteUnixMilliseconds is { } absolute)
-        {
-            flags |= AbsoluteFlag;
-            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(AbsoluteOffset), absolute);
-        }
-
-        if (SlidingTicks is { } sliding)
-        {
-            flags |= SlidingFlag;
-            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(SlidingOffset), sliding);
-        }
-
-        bytes[5] = flags;
+        WriteHeader(bytes);
         value.CopyTo(bytes.AsSpan(HeaderLength));
         return bytes;
     }
@@ -113,5 +99,26 @@ internal readonly record struct DistributedCachePolicy
         ticks = Math.Min(ticks, cap?.Ticks ?? DateTime.MaxValue.Ticks);
         deadline = new DateTime(ticks - (ticks % TimeSpan.TicksPerMillisecond), DateTimeKind.Utc);
         return true;
+    }
+
+    internal void WriteHeader(Span<byte> bytes)
+    {
+        bytes[..HeaderLength].Clear();
+        Magic.CopyTo(bytes);
+        bytes[4] = Version;
+        byte flags = 0;
+        if (AbsoluteUnixMilliseconds is { } absolute)
+        {
+            flags |= AbsoluteFlag;
+            BinaryPrimitives.WriteInt64LittleEndian(bytes[AbsoluteOffset..], absolute);
+        }
+
+        if (SlidingTicks is { } sliding)
+        {
+            flags |= SlidingFlag;
+            BinaryPrimitives.WriteInt64LittleEndian(bytes[SlidingOffset..], sliding);
+        }
+
+        bytes[5] = flags;
     }
 }

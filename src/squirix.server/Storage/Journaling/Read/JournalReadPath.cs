@@ -89,6 +89,8 @@ internal static class JournalReadPath
             _handle?.Dispose();
         }
 
+        internal byte[]? DetachEntryBuffer() => _reader!.DetachEntryBuffer(CurrentRecord.PutEntryBytes.Span);
+
         internal bool MoveNext()
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -96,6 +98,7 @@ internal static class JournalReadPath
                 return false;
 
             _cancellationToken.ThrowIfCancellationRequested();
+            _current = null;
             return _offset < _length && MoveNextFrame();
         }
 
@@ -167,6 +170,8 @@ internal static class JournalReadPath
 
             DisposeSegmentEnumerator();
         }
+
+        byte[]? IJournalRecordEnumerator.DetachEntryBuffer() => PositionedSegment().DetachEntryBuffer();
 
         bool IJournalRecordEnumerator.MoveNext() => MoveNext();
 

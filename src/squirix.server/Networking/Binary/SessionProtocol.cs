@@ -111,6 +111,9 @@ internal static class SessionProtocol
             if (call.ClusterDirectHint == null && !TryReadTrace(call, frame.Control, ref body))
                 return new BinaryResponse(FrameStatus.InvalidArgument);
 
+            if (frame.DedicatedBody is { } owned && Unsafe.BitCast<int, BinaryOperation>(operationId) == BinaryOperation.SetDistributed)
+                call.SetDistributedBody(owned);
+
             var callContext = new CacheRequestDispatcher.Request(call, budget, predecessor, ValueBytes: frame.ValueBytes, ReportUnknownMutationOutcome: call.ClusterDirectHint != null, Names: state.Connection.Names);
 #if SQUIRIX_RPC_TRACE
             trace?.Invoke("execute", port, frame.Id, operationId);

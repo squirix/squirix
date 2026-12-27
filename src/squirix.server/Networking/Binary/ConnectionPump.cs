@@ -403,6 +403,9 @@ internal sealed class ConnectionPump
     [StructLayout(LayoutKind.Auto)]
     internal readonly record struct RequestFrame(int Id, int Size, int Control, int? ValueBytes = null)
     {
+        /// <summary>Gets the exclusive buffer for an extended frame. Pages and pool rentals stay borrowed.</summary>
+        internal byte[]? DedicatedBody { get; init; }
+
         internal bool RequiresMutationOrder =>
             Unsafe.BitCast<int, BinaryOperation>(Frames.ReadOperationId(Control)) is not (BinaryOperation.GetDistributed or BinaryOperation.GetValue);
     }
@@ -728,7 +731,7 @@ internal sealed class ConnectionPump
                 cancellationToken.ThrowIfCancellationRequested();
                 QueuedCall[]? batch = null;
                 var count = 0;
-                pump.Dispatch(partial.Slot, partial.Frame with { Size = size, ValueBytes = valueBytes }, new FrameBody(body), ref batch, ref count);
+                pump.Dispatch(partial.Slot, partial.Frame with { Size = size, ValueBytes = valueBytes, DedicatedBody = body }, new FrameBody(body), ref batch, ref count);
                 pump.QueueExecution(ref batch, ref count);
                 return true;
             }
