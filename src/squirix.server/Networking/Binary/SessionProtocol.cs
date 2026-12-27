@@ -19,12 +19,20 @@ namespace Squirix.Server.Networking.Binary;
 
 internal static class SessionProtocol
 {
-    internal static Func<SessionConnection, Task> Create(IServiceProvider services, bool mutationReplay)
+    internal static Func<SessionConnection, Task> Create(IServiceProvider services, bool mutationReplay, Guid clusterId)
     {
         var validator = services.Find<NativeConnectionAuthenticationValidator>();
         var auth = new ConnectionAuthenticationMiddleware(connection => ServeAsync(connection, services, validator), validator, TimeProvider.System);
         var accepted = mutationReplay ? Frames.AcceptedWithMutationReplay : Frames.Accepted;
-        return connection => AcceptAsync(connection, auth, services, validator != null, accepted);
+        var reply = clusterId == Guid.Empty ? new byte[1] : new byte[1 + Frames.ClusterIdBytes];
+        reply[0] = accepted;
+        if (clusterId != Guid.Empty)
+        {
+            reply[0] |= Frames.ClusterMode;
+            _ = clusterId.TryWriteBytes(reply.AsSpan(1), true, out _);
+        }
+
+        return connection => AcceptAsync(connection, auth, services, validator != null, reply);
     }
 
     private static async Task AcceptAsync(
@@ -32,7 +40,7 @@ internal static class SessionProtocol
         ConnectionAuthenticationMiddleware authenticate,
         IServiceProvider services,
         bool requiresCredentials,
-        byte accepted)
+        byte[] accepted)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(connection.ConnectionClosed, connection.CloseRequested);
         using var timeout = new TimedCancellation(TimeSpan.FromSeconds(5), TimeProvider.System, stop.Token);
@@ -42,8 +50,11 @@ internal static class SessionProtocol
         var credentials = mode & ~Frames.ExtendedMode;
         var allowed = credentials == 1 ? requiresCredentials : credentials == 0 && !requiresCredentials;
         var writer = connection.Transport.Output;
-        writer.GetSpan(1)[0] = allowed ? accepted : Frames.Rejected;
-        writer.Advance(1);
+        if (allowed)
+            accepted.AsSpan().CopyTo(writer.GetSpan(accepted.Length));
+        else
+            writer.GetSpan(1)[0] = Frames.Rejected;
+        writer.Advance(allowed ? accepted.Length : 1);
 #if SQUIRIX_RPC_TRACE
         var trace = AppContext.GetData("Squirix.RpcTrace") as Action<string, int, int, long>;
         trace?.Invoke("accept", connection.RemoteEndPoint?.Port ?? 0, -1, connection.LocalEndPoint?.Port ?? 0);

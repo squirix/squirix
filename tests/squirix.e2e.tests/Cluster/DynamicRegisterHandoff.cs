@@ -30,7 +30,7 @@ internal static class DynamicRegisterHandoff
         string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, DynamicProcessTiming stages, CancellationToken token)
     {
         stages.Begin("prepare register workload");
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { nodes[0].Uri } };
+        var options = new SquirixClientOptions { Endpoints = { nodes[0].Uri } };
         await using var writer = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         await using var reader = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var (writeCache, readCache, versioned, scan, atomic) = await PrepareClientsAsync(writer, reader, token);

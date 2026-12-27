@@ -18,6 +18,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 {
     private readonly Channel<bool> _connect = Channel.CreateBounded<bool>(1);
     private readonly Uri _endpoint;
+    private readonly SessionIdentity? _identity;
     private readonly Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>>? _invoke;
     private readonly SslClientAuthenticationOptions? _tlsOptions;
     private readonly Func<CancellationToken, ValueTask<string>>? _tokenProvider;
@@ -28,9 +29,11 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
         Uri endpoint,
         Func<CancellationToken, ValueTask<string>>? tokenProvider,
         SslClientAuthenticationOptions? tlsOptions,
-        Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>>? invoke = null)
+        Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>>? invoke = null,
+        SessionIdentity? identity = null)
     {
         _endpoint = endpoint;
+        _identity = identity;
         _tokenProvider = tokenProvider;
         _tlsOptions = tlsOptions;
         _invoke = invoke;
@@ -199,7 +202,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
                 Volatile.Write(ref _connection, null);
             }
 
-            var connected = await Connection.ConnectAsync(_endpoint, _tokenProvider, _tlsOptions, token).ConfigureAwait(false);
+            var connected = await Connection.ConnectAsync(_endpoint, _tokenProvider, _tlsOptions, _identity, token).ConfigureAwait(false);
             Volatile.Write(ref _connection, connected);
             return connected;
         }
@@ -296,9 +299,10 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             Uri endpoint,
             Func<CancellationToken, ValueTask<string>>? provider,
             SslClientAuthenticationOptions? tlsOptions,
+            SessionIdentity? identity,
             CancellationToken token)
         {
-            var (socket, tls, replay, extended) = await BinaryClientProtocol.ConnectAsync(endpoint, provider, tlsOptions, token).ConfigureAwait(false);
+            var (socket, tls, replay, extended) = await BinaryClientProtocol.ConnectAsync(endpoint, provider, tlsOptions, token, identity).ConfigureAwait(false);
             return new Connection(socket, tls, replay, extended);
         }
 

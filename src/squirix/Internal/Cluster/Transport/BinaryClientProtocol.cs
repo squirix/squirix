@@ -50,15 +50,16 @@ internal static class BinaryClientProtocol
         Uri endpoint,
         Func<CancellationToken, ValueTask<string>>? provider,
         SslClientAuthenticationOptions? tlsOptions,
-        CancellationToken token)
+        CancellationToken token,
+        SessionIdentity? identity = null)
     {
         try
         {
-            return await ConnectAsync(endpoint, provider, tlsOptions, true, token).ConfigureAwait(false);
+            return await ConnectAsync(endpoint, provider, tlsOptions, true, identity, token).ConfigureAwait(false);
         }
         catch (ConnectionRejectedException exception) when (exception.PrefaceRejected)
         {
-            return await ConnectAsync(endpoint, provider, tlsOptions, false, token).ConfigureAwait(false);
+            return await ConnectAsync(endpoint, provider, tlsOptions, false, identity, token).ConfigureAwait(false);
         }
     }
 
@@ -253,6 +254,7 @@ internal static class BinaryClientProtocol
         Func<CancellationToken, ValueTask<string>>? provider,
         SslClientAuthenticationOptions? tlsOptions,
         bool extended,
+        SessionIdentity? identity,
         CancellationToken token)
     {
         var socket = new TcpClient { NoDelay = true };
@@ -268,7 +270,7 @@ internal static class BinaryClientProtocol
                 await tls.AuthenticateAsClientAsync(CreateTlsOptions(endpoint, tlsOptions), token).ConfigureAwait(false);
             }
 
-            var supportsMutationReplay = await NegotiateAsync(stream, provider, extended, token).ConfigureAwait(false);
+            var supportsMutationReplay = await NegotiateAsync(stream, provider, extended, identity, token).ConfigureAwait(false);
             return (socket, stream, supportsMutationReplay, extended);
         }
         catch
@@ -299,9 +301,9 @@ internal static class BinaryClientProtocol
 
     private static bool HasOwnedDistributedPayload(IWireParser parser, int status) => status == 0 && ReferenceEquals(parser, GetDistributedAsyncResponse.Parser);
 
-    private static async Task<bool> NegotiateAsync(Stream tls, Func<CancellationToken, ValueTask<string>>? provider, bool extended, CancellationToken token)
+    private static async Task<bool> NegotiateAsync(Stream tls, Func<CancellationToken, ValueTask<string>>? provider, bool extended, SessionIdentity? identity, CancellationToken token)
     {
-        var preface = ArrayPool<byte>.Shared.Rent(Frames.PrefaceBytes);
+        var preface = ArrayPool<byte>.Shared.Rent(Frames.ClusterIdBytes);
         try
         {
             BinaryPrimitives.WriteUInt32BigEndian(preface, Frames.Preface);
@@ -313,9 +315,23 @@ internal static class BinaryClientProtocol
             preface[4] = provider == null ? anonymous : bearer;
             await tls.WriteAsync(preface.AsMemory(0, Frames.PrefaceBytes), token).ConfigureAwait(false);
             await tls.ReadExactlyAsync(preface.AsMemory(0, 1), token).ConfigureAwait(false);
-            var replay = SupportsMutationReplay(preface[0]);
+            var replay = SupportsMutationReplay(preface[0] & ~Frames.ClusterMode);
+            var id = Guid.Empty;
+            if ((preface[0] & Frames.ClusterMode) != 0)
+            {
+                if (tls is not SslStream)
+                    throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, "Native cluster discovery requires HTTPS endpoints."));
+
+                await tls.ReadExactlyAsync(preface.AsMemory(0, Frames.ClusterIdBytes), token).ConfigureAwait(false);
+                id = new Guid(preface.AsSpan(0, Frames.ClusterIdBytes), true);
+                if (id == Guid.Empty)
+                    throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, "Missing cluster identity."));
+            }
+
+            identity?.Validate(id, false);
             if (provider != null)
                 _ = await ConnectionAuthentication.AuthenticateAsync(tls, provider, token).ConfigureAwait(false);
+            identity?.Validate(id, true);
             return replay;
         }
         finally
@@ -352,7 +368,7 @@ internal static class BinaryClientProtocol
         return new SquirixTransportException(new CallStatus(code, error.Detail));
     }
 
-    private static bool SupportsMutationReplay(byte preface) => preface switch
+    private static bool SupportsMutationReplay(int preface) => preface switch
     {
         Frames.Accepted => false,
         Frames.AcceptedWithMutationReplay => true,

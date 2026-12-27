@@ -163,7 +163,7 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
                     _ = await probe.WaitForStableLeaderAsync(group, members, TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
             }
 
-            _client = await E2EBenchmarkClientLease.ConnectAsync(heldA.HttpUri, CancellationToken.None, dynamic).ConfigureAwait(false);
+            _client = await E2EBenchmarkClientLease.ConnectAsync(heldA.HttpUri, CancellationToken.None).ConfigureAwait(false);
             _strings = await _client.Client.GetCacheAsync<string>("write-throughput-strings", CancellationToken.None).ConfigureAwait(false);
             _profiles = await _client.Client.GetCacheAsync<BenchmarkUserProfile>("write-throughput-profiles", CancellationToken.None).ConfigureAwait(false);
             await SeedAsync().ConfigureAwait(false);

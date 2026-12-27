@@ -9,6 +9,8 @@ internal static class Frames
 {
     internal const byte Accepted = 1;
     internal const byte AcceptedWithMutationReplay = 3;
+    internal const int ClusterIdBytes = 16;
+    internal const byte ClusterMode = 4;
     internal const string ErrorCodeTrailer = "squirix-error-code";
     internal const byte ExtendedMode = 2;
     internal const int ExtendedReplyBytes = sizeof(int);

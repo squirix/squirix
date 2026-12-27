@@ -26,7 +26,7 @@ internal static class DynamicLargeTransferScenario
 
     internal static async Task VerifyAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, CancellationToken token)
     {
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        var options = new SquirixClientOptions();
         options.Endpoints.Add(nodes[0].Uri);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-large", token);

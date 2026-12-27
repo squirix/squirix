@@ -159,7 +159,7 @@ internal static class DynamicWholeBalanceScenario
     }
 
     private static ValueTask<ISquirixClient> ConnectAsync(Uri endpoint, CancellationToken token) => SquirixClient.ConnectAsync(
-        new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { endpoint } },
+        new SquirixClientOptions { Endpoints = { endpoint } },
         DynamicProcessTls.CreateClientOptions(),
         token);
 

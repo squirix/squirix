@@ -68,7 +68,7 @@ public sealed class NativePreflightTests
                 token);
         }
 
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        var options = new SquirixClientOptions();
         options.Endpoints.Add(seed);
         await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
         var cache = await client.GetCacheAsync<string>("native-preflight", token);

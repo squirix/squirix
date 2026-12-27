@@ -102,7 +102,7 @@ internal static class DynamicRespHandoff
         var before = await MeasureAsync(nodes, processes, null, token);
 
         timing.Begin("native connect");
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { nodes[0].Uri } };
+        var options = new SquirixClientOptions { Endpoints = { nodes[0].Uri } };
         await using var sdk = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var native = await sdk.GetCacheAsync<string>("route-probes", token);
         before["groups"] = await GroupRoutes.VerifyGroupRoutesAsync((native, nodes), processes, null, (timing, "before join"), token);

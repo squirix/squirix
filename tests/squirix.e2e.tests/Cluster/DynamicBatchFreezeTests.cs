@@ -34,7 +34,7 @@ public sealed class DynamicBatchFreezeTests
         static async (handoff, seed, stable, stopping) =>
         {
             const string cacheName = "interrupted-source";
-            var options = new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { seed } };
+            var options = new SquirixClientOptions { Endpoints = { seed } };
             await using var client = await SquirixClient.ConnectAsync(options, HeldCatalogHandoff.ClientTls(), stopping);
             var cache = await client.GetCacheAsync<string>(cacheName, stopping);
             await cache.SetAsync(Moving, "acknowledged-before-freeze", cancellationToken: stopping);
@@ -50,7 +50,7 @@ public sealed class DynamicBatchFreezeTests
 
     private static async Task VerifyAsync(HeldCatalogHandoff handoff, Uri seed, string stable, CancellationToken token)
     {
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        var options = new SquirixClientOptions();
         options.Endpoints.Add(seed);
         await using var client = await SquirixClient.ConnectAsync(options, HeldCatalogHandoff.ClientTls(), token);
         var cache = await client.GetCacheAsync<string>("held-batch", token);

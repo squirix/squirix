@@ -16,11 +16,11 @@ internal sealed class NativeBinaryEndpoint
     private readonly IPEndPoint _local;
     private readonly Func<string> _nextConnectionId;
 
-    internal NativeBinaryEndpoint(IServiceProvider services, IPEndPoint local, bool mutationReplay, Func<string> nextConnectionId)
+    internal NativeBinaryEndpoint(IServiceProvider services, IPEndPoint local, bool mutationReplay, Guid clusterId, Func<string> nextConnectionId)
     {
         _local = local;
         _nextConnectionId = nextConnectionId;
-        _dispatch = SessionProtocol.Create(services, mutationReplay);
+        _dispatch = SessionProtocol.Create(services, mutationReplay, clusterId);
     }
 
     internal async Task ServeAsync(Stream stream, IPEndPoint remote, CancellationToken graceful, CancellationToken abort)

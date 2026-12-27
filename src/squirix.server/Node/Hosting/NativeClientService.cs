@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
@@ -301,7 +302,9 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
     {
         if (socket.LocalEndPoint is not IPEndPoint local)
             throw new InvalidOperationException("The public endpoint must be bound before accepting clients.");
-        var endpoint = new NativeBinaryEndpoint(_services, local, _mutationReplay, NextConnectionId);
+        var manifest = _services.Find<CatalogHostState>()?.Manifest;
+        var clusterId = manifest is { Version: GenesisManifest.RangeVersion } ? manifest.ClusterId : Guid.Empty;
+        var endpoint = new NativeBinaryEndpoint(_services, local, _mutationReplay, clusterId, NextConnectionId);
         return new TcpListenerHost(socket, tls, endpoint.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 1024);
     }
 

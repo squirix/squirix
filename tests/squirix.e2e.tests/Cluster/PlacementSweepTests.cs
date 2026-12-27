@@ -156,7 +156,7 @@ public sealed class PlacementSweepTests
     private static async Task MeasureAsync(PlacementSweep run, Uri endpoint, ServerProcess[] processes, CancellationToken token)
     {
         await DynamicTopologyProbe.WaitForServingGroupsAsync(endpoint, run.Groups, token);
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        var options = new SquirixClientOptions();
         options.Endpoints.Add(endpoint);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("placement-sweep", token);
