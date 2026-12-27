@@ -43,6 +43,7 @@ internal sealed class TopologyOptions
 
     internal required string NodeId { get; init; } = "node";
 
+    /// <summary>Gets the startup endpoints. The catalog tracks membership changes after startup.</summary>
     internal IReadOnlyList<ServerPeer> Peers => _peers;
 
     /// <summary>Gets a value indicating whether quorum reads require majority confirmation (default false).</summary>

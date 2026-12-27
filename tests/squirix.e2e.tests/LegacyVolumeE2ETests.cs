@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.E2ETests.Fixtures;
@@ -13,21 +14,13 @@ using TUnit.Core;
 
 namespace Squirix.E2ETests;
 
-/// <summary>Cluster package homogeneity: RF&gt;1 topologies require matching package versions.</summary>
-public sealed class ClusterPackageVersionE2ETests
+/// <summary>Legacy data cannot be adopted by a replacement node.</summary>
+public sealed class LegacyVolumeE2ETests
 {
-    /// <summary>A peer with a mismatched package version cannot reach readiness on an activated topology.</summary>
-    /// <remarks>
-    /// The scenario was specified under a preview-pinned test name; it is worded version-agnostically here:
-    /// no test binds to a specific preview version, only to the
-    /// functional package homogeneity requirement. A distinct version cannot be injected at E2E level by
-    /// design: the minimum version is a compile-time constant, and the node startup options expose no version
-    /// input. The isolated variation (identical topology, only the version differs) is covered by
-    /// TopologyFingerprintTests.FingerprintTracksPackageVersionChange; this test covers the enforcement side.
-    /// </remarks>
+    /// <summary>A replacement with a different identity cannot reuse a marked volume.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task MismatchedPackageVersionFailsReadiness(CancellationToken cancellationToken)
+    public async Task ReplacementRejectsLegacyVolume(CancellationToken cancellationToken)
     {
         using var heldA = ListenPortPool.EndToEndTests.HoldPort();
         using var heldB = ListenPortPool.EndToEndTests.HoldPort();
@@ -50,10 +43,7 @@ public sealed class ClusterPackageVersionE2ETests
         // nodeB is stopped to free dirB for the legacy restart below.
         await cluster.StopNodeAsync("nodeB");
 
-        // A peer built from an older package embeds that version in its topology fingerprint, so it
-        // necessarily presents a divergent identity. Restarting on the stopped node's directory with such
-        // an identity is refused by the activated-stamp comparison before storage opens, so the peer
-        // never reaches readiness on the activated topology.
+        await File.WriteAllBytesAsync(Path.Join(dirB, "topology.stamp"), [], cancellationToken);
         ClusterNode[] newTopology = [new("nodeLegacy", heldLeg.HttpUri), new("nodeB", heldB.HttpUri)];
         var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
             cluster.StartNodeAsync(new ClusterNode("nodeLegacy", heldLeg.HttpUri), newTopology, new ClusterStartOptions { ReplicaCount = 2, DataDir = dirB }, cancellationToken),
@@ -61,8 +51,6 @@ public sealed class ClusterPackageVersionE2ETests
             TimeProvider.System,
             cancellationToken);
 
-        _ = await Assert.That(exception.Message).Contains(": topology fingerprint changed (stamped ", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains("minimum cluster package version", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains("not supported in this release", StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).IsEqualTo("Legacy topology stamp found. Use a fresh volume.");
     }
 }

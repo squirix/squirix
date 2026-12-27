@@ -1,8 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Diagnostics.Metrics;
-using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -193,7 +191,8 @@ internal static class ServerHostingComposition
                 throw new InvalidOperationException("Replica storage requires a catalog identity.");
 
             await ValidateStandaloneStorageAsync(persistence, cancellationToken).ConfigureAwait(false);
-            await EnsureNotActivatedAsync(persistence.DataDir, cancellationToken).ConfigureAwait(false);
+            if (Directory.Exists(GroupStoragePaths.GetRoot(persistence.DataDir)))
+                throw new InvalidOperationException("Standalone startup cannot reuse replica group storage. Use a fresh volume.");
         }
         else
         {
@@ -205,6 +204,9 @@ internal static class ServerHostingComposition
 
     internal static async Task ValidateStandaloneStorageAsync(PersistenceOptions persistence, CancellationToken cancellationToken)
     {
+        if (LegacyVolume.HasStamp(persistence.DataDir))
+            throw new InvalidOperationException("Legacy topology stamp found. Use a fresh volume.");
+
         var genesis = await new CatalogGenesisStore(persistence.DataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
         var catalog = await new CatalogCheckpointStore(persistence.DataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
         if (genesis != null || catalog != null ||
@@ -279,28 +281,6 @@ internal static class ServerHostingComposition
         _ = services.Own<IReplicaVoteGateway>(static sp => sp.Require<ReplicaRpcGateway>());
         _ = services.Own<IReplicaBootstrapGateway>(static sp => new ReplicaBootstrapRpcGateway(sp.Require<IServerClientPool>()));
         _ = services.Own<IReplicaTransferGateway>(static sp => new ReplicaTransferRpcGateway(sp.Require<IServerClientPool>()));
-    }
-
-    /// <summary>Refuses an RF=1 start on a data directory activated for replication.</summary>
-    /// <param name="dataDir">Exclusive node data directory.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>A task that completes when the directory carries no activated topology stamp.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the directory carries an activated topology stamp.</exception>
-    /// <exception cref="System.IO.InvalidDataException">Thrown when the stamp is corrupt or unsupported.</exception>
-    /// <remarks>
-    /// Only RF&gt;1 activation writes the stamp, so any stamp means the directory holds replica group logs that an
-    /// RF=1 node would silently ignore. Runs before storage opens.
-    /// </remarks>
-    private static async Task EnsureNotActivatedAsync(string dataDir, CancellationToken cancellationToken)
-    {
-        var stamped = await new ActivatedTopologyStampStore(dataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
-        if (stamped == null)
-            return;
-
-        throw new InvalidOperationException(
-            $"Data directory was activated for replica count {stamped.ReplicaCount.ToString(CultureInfo.InvariantCulture)} " +
-            $"(generation {stamped.Generation.ToString(CultureInfo.InvariantCulture)}); starting it as RF=1 is not supported in this release. " +
-            "Start the node with the replica count the directory was activated with, or on an empty data directory.");
     }
 
     private static void RegisterCacheEndpoints(NodeServices services, TopologyOptions cluster, CompositionArgs args, bool persistenceEnabled, bool admitBeforeCommit)
@@ -421,11 +401,6 @@ internal static class ServerHostingComposition
         // Refuse an invalid topology while the builder is configured, before the mapped host opens or writes any storage.
         if (!TopologyValidator.TryValidate(cluster, out var topologyFailures))
             throw new InvalidOperationException(string.Join("; ", topologyFailures));
-
-        var groupIdFailures = new List<string>();
-        ReplicaGroupIdLimit.CollectFailures(groupIdFailures, cluster);
-        if (groupIdFailures.Count > 0)
-            throw new InvalidOperationException(string.Join("; ", groupIdFailures));
     }
 
     private static void ValidateTransportUri(Uri uri)

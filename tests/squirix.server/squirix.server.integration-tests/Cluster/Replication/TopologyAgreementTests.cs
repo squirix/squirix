@@ -18,20 +18,22 @@ using TUnit.Core;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
-/// <summary>Activated topology agreement across restarts: matching identity stays ready, changes are refused.</summary>
+/// <summary>Legacy markers prevent reuse across startup configurations. Unmarked replica storage can reopen.</summary>
 public sealed class TopologyAgreementTests : NodeIntegrationTestBase
 {
-    private const string Unsupported = "Changing the activated topology of an existing data directory is not supported in this release";
+    private const string Unsupported = "Legacy topology stamp found. Use a fresh volume.";
 
-    /// <summary>A restart that turns automatic failover and quorum reads on is refused at startup, and the error names the switches.</summary>
+    /// <summary>Changing the startup configuration cannot authorize a legacy volume.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task FailoverSwitchFlipIsRejected(CancellationToken cancellationToken)
+    public async Task LegacyVolumeRejectsFailoverSwitchFlip(CancellationToken cancellationToken)
     {
         var options = new IntegrationStartOptions { ReplicaCount = 3, UsePersistence = true, ExtraScope = "topology-switches" };
 
         await using var cluster = await StartClusterAsync("n1", "n2", "n3", options, cancellationToken);
+        var marker = Path.Join(cluster["n1"].DataDir, "topology.stamp");
         await cluster.StopNodeAsync("n1");
+        await File.WriteAllBytesAsync(marker, [], cancellationToken);
 
         var opt = new IntegrationStartOptions
         {
@@ -48,22 +50,23 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
             TimeProvider.System,
             cancellationToken);
 
-        _ = await Assert.That(exception.Message).Contains(": topology fingerprint changed (stamped ", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains("or the automatic failover and quorum read switches differ", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains(Unsupported, StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).IsEqualTo(Unsupported);
+        _ = await Assert.That(File.Exists(marker)).IsTrue();
     }
 
-    /// <summary>A restart with a new generation is refused at startup and names the changed generation.</summary>
+    /// <summary>Changing the startup configuration cannot authorize a legacy volume.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task GenerationChangeIsRejected(CancellationToken cancellationToken)
+    public async Task LegacyVolumeRejectsGenerationChange(CancellationToken cancellationToken)
     {
         var uriA = GetNextHttpUri();
         var uriB = GetNextHttpUri();
         var options = new IntegrationStartOptions { ReplicaCount = 2, UsePersistence = true, ExtraScope = "topology-generation" };
 
         await using var cluster = await StartClusterAsync([new ClusterNode("n1", uriA), new ClusterNode("n2", uriB)], options, cancellationToken);
+        var marker = Path.Join(cluster["n1"].DataDir, "topology.stamp");
         await cluster.StopNodeAsync("n1");
+        await File.WriteAllBytesAsync(marker, [], cancellationToken);
 
         var opt = new IntegrationStartOptions { ReplicaCount = 2, UsePersistence = true, CleanTestDir = false, ExtraScope = "topology-generation", ConfigurationGeneration = 2 };
         var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
@@ -72,21 +75,23 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
             TimeProvider.System,
             cancellationToken);
 
-        _ = await Assert.That(exception.Message).Contains(": generation changed (stamped 1, configured 2). ", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains(Unsupported, StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).IsEqualTo(Unsupported);
+        _ = await Assert.That(File.Exists(marker)).IsTrue();
     }
 
-    /// <summary>A restart with a different peer set but the same generation and replica count names the fingerprint change.</summary>
+    /// <summary>Changing the startup configuration cannot authorize a legacy volume.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task PeerChangeIsRejected(CancellationToken cancellationToken)
+    public async Task LegacyVolumeRejectsPeerChange(CancellationToken cancellationToken)
     {
         var uriA = GetNextHttpUri();
         var uriB = GetNextHttpUri();
         var options = new IntegrationStartOptions { ReplicaCount = 2, UsePersistence = true, ExtraScope = "topology-peers" };
 
         await using var cluster = await StartClusterAsync([new ClusterNode("n1", uriA), new ClusterNode("n2", uriB)], options, cancellationToken);
+        var marker = Path.Join(cluster["n1"].DataDir, "topology.stamp");
         await cluster.StopNodeAsync("n1");
+        await File.WriteAllBytesAsync(marker, [], cancellationToken);
 
         // Same listen URIs with a renamed second peer: only the remaining fingerprint inputs change.
         ClusterNode[] changed = [new("n1", uriA), new("n3", uriB)];
@@ -97,10 +102,8 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
             TimeProvider.System,
             cancellationToken);
 
-        _ = await Assert.That(exception.Message).Contains(": topology fingerprint changed (stamped ", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains(") while generation and replica count match, so the cluster id, slot layout, peers", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).DoesNotContain("generation changed", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains(Unsupported, StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).IsEqualTo(Unsupported);
+        _ = await Assert.That(File.Exists(marker)).IsTrue();
     }
 
     /// <summary>A refused restart surfaces the topology error and leaves a torn journal segment untouched, because the stamp is checked before the journal opens.</summary>
@@ -112,7 +115,9 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
 
         await using var cluster = await StartClusterAsync([new ClusterNode("n1", GetNextHttpUri()), new ClusterNode("n2", GetNextHttpUri())], options, cancellationToken);
         var dataDir = cluster["n1"].DataDir;
+        var marker = Path.Join(cluster["n1"].DataDir, "topology.stamp");
         await cluster.StopNodeAsync("n1");
+        await File.WriteAllBytesAsync(marker, [], cancellationToken);
         await JournalSegmentLeaseWait.WaitForReleasedAsync(dataDir, cancellationToken);
 
         var active = PathKit.Combine(dataDir, $"{FilePrefixes.Journal}{NodeInvariantIndexStrings.FormatD6(1)}{FileExtensions.Journal}");
@@ -126,20 +131,23 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
             TimeProvider.System,
             cancellationToken);
 
-        _ = await Assert.That(exception.Message).Contains(": generation changed (stamped 1, configured 2). ", StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).IsEqualTo(Unsupported);
+        _ = await Assert.That(File.Exists(marker)).IsTrue();
         var after = await File.ReadAllBytesAsync(active, cancellationToken);
         _ = await Assert.That(after.AsSpan().SequenceEqual(torn)).IsTrue();
     }
 
-    /// <summary>A restart with a new replica count is refused at startup and names the changed replica count.</summary>
+    /// <summary>Changing the startup configuration cannot authorize a legacy volume.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task ReplicaCountChangeIsRejected(CancellationToken cancellationToken)
+    public async Task LegacyVolumeRejectsReplicaCountChange(CancellationToken cancellationToken)
     {
         var options = new IntegrationStartOptions { ReplicaCount = 2, UsePersistence = true, ExtraScope = "topology-replicas" };
 
         await using var cluster = await StartClusterAsync("n1", "n2", "n3", options, cancellationToken);
+        var marker = Path.Join(cluster["n1"].DataDir, "topology.stamp");
         await cluster.StopNodeAsync("n1");
+        await File.WriteAllBytesAsync(marker, [], cancellationToken);
 
         var opt = new IntegrationStartOptions { ReplicaCount = 3, UsePersistence = true, CleanTestDir = false, ExtraScope = "topology-replicas" };
         var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
@@ -148,8 +156,8 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
             TimeProvider.System,
             cancellationToken);
 
-        _ = await Assert.That(exception.Message).Contains(": replica count changed (stamped 2, configured 3). ", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains(Unsupported, StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).IsEqualTo(Unsupported);
+        _ = await Assert.That(File.Exists(marker)).IsTrue();
     }
 
     /// <summary>A restart with the same activated identity starts and its group logs stay ready.</summary>
@@ -195,13 +203,7 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
             TimeProvider.System,
             cancellationToken);
 
-        _ = await Assert.That(exception.Message).StartsWith(
-            "Data directory holds durable cache journal state but no activated topology stamp, so it was last used by an RF=1 node; " +
-            "moving existing RF=1 data to RF>1 is not supported in this release.",
-            StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).EndsWith(
-            "Start the RF>1 node on an empty data directory, or migrate the data at the application level.",
-            StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).IsEqualTo("Cannot adopt standalone journal data into replica storage. Use a fresh volume.");
     }
 
     /// <summary>A data directory activated as RF=2 is refused as RF=1, whose startup would ignore the replica group logs.</summary>
@@ -221,9 +223,7 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
             TimeProvider.System,
             cancellationToken);
 
-        _ = await Assert.That(exception.Message).IsEqualTo(
-            "Data directory was activated for replica count 2 (generation 1); starting it as RF=1 is not supported in this release. " +
-            "Start the node with the replica count the directory was activated with, or on an empty data directory.");
+        _ = await Assert.That(exception.Message).IsEqualTo("Standalone startup cannot reuse replica group storage. Use a fresh volume.");
     }
 
     private static void WriteTornSegment(string path)

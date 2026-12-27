@@ -140,6 +140,8 @@ internal sealed class LostForwardResponseProbe
             _probe = probe;
         }
 
+        public int PeerCount => _inner.PeerCount;
+
         public ValueTask DisposeAsync() => _inner.DisposeAsync();
 
         public IPeerClient ForNode(string nodeId) => new LossyClient(_inner.ForNode(nodeId), _probe);

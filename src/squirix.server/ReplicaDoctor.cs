@@ -39,7 +39,7 @@ public static class ReplicaDoctor
                 return new ReplicaDoctorReport(true, ["A range cluster volume cannot be opened as Standalone."]);
 
             dataDirectory = Path.Join(dataDirectory, RangeVolume.DataName);
-            if (Path.Exists(Path.Join(dataDirectory, ActivatedTopologyStampStore.StampFileName)))
+            if (LegacyVolume.HasStamp(dataDirectory))
                 return new ReplicaDoctorReport(true, ["Legacy topology stamp found. Use a fresh volume."]);
 
             var genesis = await new CatalogGenesisStore(dataDirectory).ReadAsync(cancellationToken).ConfigureAwait(false);
@@ -111,12 +111,12 @@ public static class ReplicaDoctor
 
     private static ReplicaDoctorReport InspectUnmarked(SquirixServerOptions options, string directory)
     {
-        if (Path.Exists(Path.Join(directory, ActivatedTopologyStampStore.StampFileName)))
+        if (LegacyVolume.HasStamp(directory))
             return new ReplicaDoctorReport(true, ["Legacy topology stamp found. Use a fresh volume."]);
 
         if (options.UsesClusterCatalog && Directory.Exists(directory))
         {
-            if (ActivatedTopologyStampStore.HasDurableCacheJournalState(directory))
+            if (LegacyVolume.HasDurableCacheJournalState(directory))
                 return new ReplicaDoctorReport(true, ["Standalone journal cannot be opened as a cluster."]);
 
             using var entries = Directory.EnumerateFileSystemEntries(directory).GetEnumerator();

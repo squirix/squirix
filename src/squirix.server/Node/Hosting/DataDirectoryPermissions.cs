@@ -32,8 +32,8 @@ internal static class DataDirectoryPermissions
         [
             DataDirectoryLock.LockFileName,
             Ledger.CurrentFileName,
-            ActivatedTopologyStampStore.StampFileName,
-            ActivatedTopologyStampStore.StampTempFileName,
+            LegacyVolume.StampFileName,
+            LegacyVolume.StampTempFileName,
             CatalogGenesisStore.GenesisName,
             CatalogGenesisStore.TempName,
             CatalogCheckpointStore.FirstName,

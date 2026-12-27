@@ -28,7 +28,7 @@ internal static class ServiceRegistration
                 var mtlsOptions = sp.Require<MtlsOptions>();
                 var interNodeMtlsEnabled = certificate.Enabled;
                 return new ServerClientPool(
-                    CopyPeers(cluster),
+                    cluster.Peers,
                     new ServerClientPoolArgs
                     {
                         PolicyFactory = callPolicyFactory ?? (peer => ForwardingCallPolicyDefaults.Create(
@@ -55,16 +55,5 @@ internal static class ServiceRegistration
             _ = services.Own<IServerClientPool>(static sp => sp.Require<ServerClientPool>());
             return services;
         }
-    }
-
-    private static ServerPeer[] CopyPeers(TopologyOptions cluster)
-    {
-        var peers = cluster.Peers;
-        var copy = new ServerPeer[peers.Count];
-
-        for (var i = 0; i < peers.Count; i++)
-            copy[i] = peers[i];
-
-        return copy;
     }
 }

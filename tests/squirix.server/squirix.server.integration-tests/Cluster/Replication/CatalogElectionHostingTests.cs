@@ -17,6 +17,7 @@ using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Runtime.Diagnostics;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
@@ -96,6 +97,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             await using (var second = voters[1])
             {
                 timing.Mark("start-voters");
+                await AssertPeerCountAsync(first, 3, cancellationToken);
                 admitted = await Admission.JoinCandidateAsync(
                     ownedIdentity,
                     (nodes[3], peers),
@@ -104,6 +106,8 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                     (manifest.ClusterId, large, applicant, gate),
                     timing,
                     cancellationToken);
+                await AssertPeerCountAsync(first, 4, cancellationToken);
+                await AssertPeerCountAsync(second, 4, cancellationToken);
             }
 
             timing.Mark("shutdown");
@@ -112,6 +116,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             var image = admitted.Image == null ? null : await admitted.Image.ForRestartAsync(dataDirectory, groupId, cancellationToken, manifest.ClusterId);
             await using var resumed = await StartVoterAsync(ownedIdentity, (nodes[3], peers), null, candidateDirectory, cancellationToken, (null, manifest.ClusterId));
             await Admission.VerifyRecoveryAsync(resumed, nodes[3].NodeId, dataDirectory, admitted, image, cancellationToken);
+            await AssertPeerCountAsync(resumed, 4, cancellationToken);
             timing.Mark("restart-and-verify");
         }
         finally
@@ -163,6 +168,12 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         {
             CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters, applicant);
         }
+    }
+
+    private static async Task AssertPeerCountAsync(ServerApplication host, int expected, CancellationToken token)
+    {
+        var details = await host.Services.Require<IHealthReadyDetailsProvider>().GetSnapshotAsync(token);
+        _ = await Assert.That(details.ClientPool.PeerCount).IsEqualTo(expected);
     }
 
     private sealed record LearnerImage(LargeReplicaImage Image, ulong Through)
