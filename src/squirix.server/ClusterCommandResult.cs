@@ -35,8 +35,11 @@ public sealed class ClusterCommandResult
         Outcome = Code == ClusterCommandCode.Completed ? ClusterCommandOutcome.Completed : ClusterCommandOutcome.Accepted;
     }
 
-    /// <summary>Gets the retained operation, including its stable reference and affected group, for an accepted group command.</summary>
+    /// <summary>Gets the retained operation, including its stable reference and affected group, for an accepted group or removal command.</summary>
     public ClusterOperation? Operation { get; }
+
+    /// <summary>Gets removal progress or a preflight refusal when the catalog evaluated a removal request.</summary>
+    public SquirixNodeRemovalStatus? RemovalStatus { get; internal init; }
 
     /// <summary>Gets a value indicating whether the command was accepted or completed.</summary>
     [MemberNotNullWhen(true, nameof(ClusterId), nameof(CatalogRevision))]

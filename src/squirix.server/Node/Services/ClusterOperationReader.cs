@@ -98,7 +98,7 @@ internal static class ClusterOperationReader
         {
             CatalogGroupPlacement group => OperationProjection.Declaration(state, in key, group),
             CatalogLearnerAssignment learner => OperationProjection.Assignment(state, in key, learner),
-            CatalogRemoval removal => OperationProjection.Removal(state, in key, removal, entry.Terminal),
+            CatalogRemoval removal => OperationProjection.Removal(state, in key, removal, entry.Terminal, out _),
             RangeExpansion expansion => OperationProjection.Expansion(state, in key, expansion),
             RangePlacementIntent plan => OperationProjection.Placement(state, in key, plan, entry.Terminal),
             RangeDecision decision => OperationProjection.Change(state, in key, decision, token),

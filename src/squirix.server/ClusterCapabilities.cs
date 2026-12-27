@@ -8,6 +8,7 @@ public sealed class ClusterCapabilities
 
     internal ClusterCapabilities(bool enabled, bool readOnly = false)
     {
+        SupportsNodeRemoval = enabled && !readOnly;
         SupportsGroupChanges = enabled && !readOnly;
         SupportsPlacementChanges = enabled && !readOnly;
         SupportsTopology = enabled;
@@ -16,6 +17,9 @@ public sealed class ClusterCapabilities
         SupportsOperationHistory = enabled;
         SupportsCatalogQuorum = enabled;
     }
+
+    /// <summary>Gets a value indicating whether the embedded facade supports node evacuation and retirement.</summary>
+    public bool SupportsNodeRemoval { get; }
 
     /// <summary>Gets a value indicating whether embedded group declaration, replica moves and range expansion are supported.</summary>
     public bool SupportsGroupChanges { get; }

@@ -69,6 +69,7 @@ public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
             await stale.WaitUntilAsync(static view => view.LocalAdmission == CatalogJoinStatus.Rejected, ProgressTimeout, TimeProvider.System, token);
             _ = await Assert.That(stale.Serving).IsNull();
             _ = await Assert.That(observer.AuthorizesPeer(removal.Request.NodeId)).IsFalse();
+            await VerifyRetryAsync([first ? b : a, c, d], removal, observer.Current!.Membership!.Retirements[0].Revision, token);
         }
         finally
         {
@@ -83,15 +84,73 @@ public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
         var target = manifest.Voters[first ? 0 : 1];
         var observer = (first ? b : a).Services.Require<CatalogHostState>();
         var request = new CatalogRemovalRequest(manifest.ClusterId, Guid.NewGuid(), target.NodeId, target.Incarnation);
-        var result = await PlacementWorker(leader).BeginRemovalAsync(request, token);
-        _ = await Assert.That((result.Stage, result.RemainingGroups)).IsEqualTo(("Data", 2));
+        await using var handle = new SquirixServer.ApplicationHandle(leader);
+        await using var server = new SquirixServer(handle);
+        var cluster = server.Cluster;
+        _ = await Assert.That(cluster.Capabilities.SupportsNodeRemoval).IsTrue();
+        var input = ToRequest(request);
+        _ = NodeExceptionAssert.For<OperationCanceledException>().Throws(
+            (cluster, input),
+            static pair => _ = pair.cluster.RemoveNodeAsync(pair.input, new CancellationToken(true)));
+        var stale = await cluster.RemoveNodeAsync(ToRequest(request with { Incarnation = Guid.NewGuid() }), token);
+        _ = await Assert.That(stale.Code).IsEqualTo(ClusterCommandCode.InvalidIdentity);
+        _ = await Assert.That(stale.Operation).IsNull();
+
+        // Discard the first reply. Reconcile from the caller's original identity alone.
+        _ = await cluster.RemoveNodeAsync(input, token);
+        var result = await cluster.RemoveNodeAsync(input, token);
+        _ = await Assert.That(result.Outcome).IsEqualTo(ClusterCommandOutcome.Accepted);
+        _ = await Assert.That(result.Operation?.Stage).IsEqualTo("Data");
+        _ = await Assert.That(result.RemovalStatus?.RemainingGroups).IsEqualTo(2);
+        var legacy = await server.RemoveNodeAsync(input.ClusterId, input.OperationId, input.NodeId, input.Incarnation, token);
+        _ = await Assert.That(legacy.RemainingGroups).IsEqualTo(2);
         await observer.WaitUntilAsync(static view => view.Current?.Groups?.Placements[0].Learner != null, ProgressTimeout, TimeProvider.System, token);
         var removal = observer.Current!.Ranges!.Metadata.Removal!;
         _ = await Assert.That(removal.Request).IsEqualTo(request);
         _ = await Assert.That(removal.Steps.Length).IsEqualTo(2);
         _ = await Assert.That(observer.Current.MetadataLearners.IsEmpty).IsTrue();
-        await leader.DisposeAsync();
+        _ = await Assert.That(result.Operation?.AcceptedRevision).IsEqualTo(removal.Revision);
         return (observer, removal);
+    }
+
+    private static RemoveNodeRequest ToRequest(CatalogRemovalRequest request) => new()
+    {
+        ClusterId = request.ClusterId,
+        OperationId = request.OperationId,
+        NodeId = request.NodeId,
+        Incarnation = request.Incarnation,
+    };
+
+    private static async Task VerifyRetryAsync(ServerApplication[] hosts, CatalogRemoval removal, ulong retirement, CancellationToken token)
+    {
+        await hosts.WaitUntilAsync(static all => Array.Exists(all, IsLeader), ProgressTimeout, TimeProvider.System, token);
+        await using var handle = new SquirixServer.ApplicationHandle(Array.Find(hosts, IsLeader)!);
+        await using var server = new SquirixServer(handle);
+        var cluster = server.Cluster;
+        var query = new ClusterPageQuery
+        {
+            OperationId = removal.Request.OperationId,
+            OperationKind = ClusterOperationKind.NodeRemoval,
+            RequireCatalogQuorum = true,
+        };
+        var history = await cluster.GetOperationsAsync(query, token);
+        _ = await Assert.That(history.Operations!.Count).IsEqualTo(1);
+        var prior = history.Operations[0];
+        _ = await Assert.That(prior.TerminalRevision).IsEqualTo(retirement);
+        var result = await cluster.RemoveNodeAsync(ToRequest(removal.Request), token);
+        _ = await Assert.That(result.Outcome).IsEqualTo(ClusterCommandOutcome.Completed);
+        _ = await Assert.That(result.RemovalStatus?.Stage).IsEqualTo("Removed");
+        _ = await Assert.That(result.RemovalStatus?.Revision).IsEqualTo(retirement);
+        _ = await Assert.That(result.Operation?.OperationRef).IsEqualTo(prior.OperationRef);
+        _ = await Assert.That(result.CatalogRevision).IsEqualTo(prior.CatalogRevision);
+        var wrong = await cluster.RemoveNodeAsync(ToRequest(removal.Request with { Incarnation = Guid.NewGuid() }), token);
+        _ = await Assert.That(wrong.Code).IsEqualTo(ClusterCommandCode.InvalidIdentity);
+        _ = await Assert.That(wrong.Operation).IsNull();
+
+        static bool IsLeader(ServerApplication host)
+        {
+            return host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId)?.Tenure is { Authorized: true };
+        }
     }
 
     private static async Task VerifyPromotionsAsync(CatalogHostState observer, CatalogRemoval removal, CancellationToken token)

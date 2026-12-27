@@ -44,16 +44,16 @@ internal static class OperationProjection
         };
     }
 
-    internal static ClusterOperation Removal(CatalogCheckpoint state, in OperationKey key, CatalogRemoval removal, ulong? retired)
+    internal static ClusterOperation Removal(CatalogCheckpoint state, in OperationKey key, CatalogRemoval removal, ulong? retired, out SquirixNodeRemovalStatus progress)
     {
-        var progress = retired == null ? removal.Progress(state) : null;
+        progress = retired == null ? removal.Progress(state) : new SquirixNodeRemovalStatus("Removed", string.Empty, 0, retired.Value);
         var status = retired == null ? ClusterOperationStatus.Accepted : ClusterOperationStatus.Completed;
-        return new ClusterOperation(in key, state.Revision, status, progress?.Stage ?? "Removed")
+        return new ClusterOperation(in key, state.Revision, status, progress.Stage)
         {
             NodeId = removal.Request.NodeId,
             Incarnation = removal.Request.Incarnation,
-            RemainingGroups = progress?.RemainingGroups ?? 0,
-            Reason = progress?.Reason,
+            RemainingGroups = progress.RemainingGroups,
+            Reason = retired == null ? progress.Reason : null,
             TerminalRevision = retired,
         };
     }

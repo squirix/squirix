@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Services;
 
 namespace Squirix.Server;
@@ -18,6 +19,20 @@ public sealed partial class ClusterManagement
 
     /// <summary>Gets the embedded features supported by this server mode.</summary>
     public ClusterCapabilities Capabilities => new(_handle.FindPlacement() != null);
+
+    /// <summary>Evacuates one volume. Only a matching retirement proves permanent exclusion.</summary>
+    /// <param name="request">The original cluster, operation, node and volume identity, including on retries.</param>
+    /// <param name="cancellationToken">Cancels the wait. Reconcile with a confirmed operation read after possible dispatch.</param>
+    /// <returns>Removal progress or the reason the request could not proceed.</returns>
+    public Task<ClusterCommandResult> RemoveNodeAsync(RemoveNodeRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        var removal = new CatalogRemovalRequest(request.ClusterId, request.OperationId, request.NodeId, request.Incarnation);
+        return _handle.FindPlacement() is { } worker
+            ? worker.SubmitRemovalAsync(removal, cancellationToken)
+            : Task.FromResult(new ClusterCommandResult(ClusterCommandCode.DynamicClusterDisabled));
+    }
 
     /// <summary>Looks up a durable operation without starting or retrying it.</summary>
     /// <param name="query">The operation reference and optional consistency requirements.</param>

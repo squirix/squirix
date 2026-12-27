@@ -32,6 +32,9 @@ internal sealed partial class RangePlacementWorker
         return (new ClusterCommandResult(code, applied.ClusterId, applied.Revision), matches);
     }
 
+    internal Task<ClusterCommandResult> SubmitRemovalAsync(CatalogRemovalRequest request, CancellationToken token) =>
+        SubmitAsync(new RemoveNodeCommand(request, _catalog.Manifest), token);
+
     internal async Task<ClusterCommandResult> SubmitAsync(ICatalogEdit edit, CancellationToken token)
     {
         var cluster = _catalog.Manifest.ClusterId;
@@ -51,9 +54,12 @@ internal sealed partial class RangePlacementWorker
 
             dispatched = true;
             var (applied, index) = await read.Leader.CommitStampedCatalogAsync(command!, null, token).ConfigureAwait(false);
-            return command!.Range is { Action: RangeCatalogAction.Policy or RangeCatalogAction.EnrollHost } update
-                ? EvaluatePlacement(applied, update, index).Result
-                : GroupCommands.Evaluate(applied, command);
+            return command switch
+            {
+                { Operation: CatalogOperation.BeginRemoval } when edit is RemoveNodeCommand removal => removal.Evaluate(applied),
+                { Range: { Action: RangeCatalogAction.Policy or RangeCatalogAction.EnrollHost } update } => EvaluatePlacement(applied, update, index).Result,
+                _ => GroupCommands.Evaluate(applied, command!),
+            };
         }
         catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded or FrameStatus.Aborted)
         {

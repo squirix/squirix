@@ -94,25 +94,12 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
     internal async Task<SquirixNodeRemovalStatus> BeginRemovalAsync(CatalogRemovalRequest request, CancellationToken token)
     {
         var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
-        var refusal = state.PreviewRemoval(request, _catalog.Manifest, out _);
-        if (refusal != CatalogRemovalRequest.Refusal.None || state.Ranges!.Metadata.Removal != null || state.Membership!.IsRetired(request.NodeId))
-            return SquirixNodeRemovalStatus.Observe(state, request, refusal);
+        var removal = new RemoveNodeCommand(request, _catalog.Manifest);
+        if (removal.Prepare(state, out var command) is { } existing)
+            return existing.RemovalStatus!;
 
-        var command = new CatalogLogCommand(
-            CatalogLogCommand.RangeVersion,
-            state.ClusterId,
-            0,
-            0,
-            CatalogOperation.BeginRemoval,
-            null,
-            null,
-            null,
-            Removal: new CatalogRemovalIntent(state.Revision, request));
-        var applied = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
-        var result = applied.Ranges?.Metadata.Removal == null && applied.Membership?.IsRetired(request.NodeId) != true
-            ? CatalogRemovalRequest.Refusal.RevisionChanged
-            : applied.PreviewRemoval(request, _catalog.Manifest, out _);
-        return SquirixNodeRemovalStatus.Observe(applied, request, result);
+        var applied = await leader.CommitCatalogAsync(command!, token).ConfigureAwait(false);
+        return removal.Evaluate(applied).RemovalStatus!;
     }
 
     internal async Task<Guid?> DeclareGroupAsync(Guid cluster, Guid operation, string preferred, IReadOnlyList<string> voters, CancellationToken token)

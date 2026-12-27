@@ -25,20 +25,9 @@ public sealed class SquirixNodeRemovalStatus
     /// <summary>Gets the stage. Only Removed confirms that the identity is permanently excluded.</summary>
     public string Stage { get; }
 
-    internal static SquirixNodeRemovalStatus Observe(CatalogCheckpoint state, CatalogRemovalRequest request, CatalogRemovalRequest.Refusal result)
+    internal static SquirixNodeRemovalStatus Refused(CatalogRemovalRequest.Refusal result, ulong revision)
     {
-        if (result != CatalogRemovalRequest.Refusal.None)
-        {
-            var retry = result is CatalogRemovalRequest.Refusal.RevisionChanged or CatalogRemovalRequest.Refusal.CatalogNotReady;
-            return new SquirixNodeRemovalStatus(retry ? "Waiting" : "Refused", System.Enum.GetName(result) ?? "Unknown", 0, state.Revision);
-        }
-
-        foreach (var item in state.Membership!.Retirements)
-        {
-            if (item.Removal.Request == request)
-                return new SquirixNodeRemovalStatus("Removed", string.Empty, 0, item.Revision);
-        }
-
-        return state.Ranges!.Metadata.Removal!.Progress(state);
+        var retry = result is CatalogRemovalRequest.Refusal.RevisionChanged or CatalogRemovalRequest.Refusal.CatalogNotReady;
+        return new SquirixNodeRemovalStatus(retry ? "Waiting" : "Refused", System.Enum.GetName(result) ?? "Unknown", 0, revision);
     }
 }

@@ -41,15 +41,7 @@ public sealed class CatalogLogReplayTests
             await AppendAsync(log, Genesis(genesis, 1), 0, token);
             await AppendAsync(log, Admission(2, "d", 4), 1, token);
             _ = await log.AdvanceCommitAsync(2, token);
-            var replica = new CatalogReplicaState(store, genesis, log);
-            await replica.RecoverAsync(token);
-            var (outcome, cut) = await log.CaptureCompactionAsync(2, token);
-            _ = await Assert.That(outcome).IsEqualTo(GroupCompactionOutcome.Compacted);
-            var capture = cut!.Value;
-            var initial = capture.Snapshot;
-            capture = capture with { Snapshot = replica.AttachImage(in initial)!.Value };
-            using var publication = (await log.PrepareCompactionAsync(capture, token))!;
-            _ = await Assert.That(await log.CompactPreparedAsync(capture, publication, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+            await ReplayLog.CompactAsync(new CatalogReplicaState(store, genesis, log), log, 2, token);
             await AppendAsync(log, Admission(3, "e", 5), 2, token);
             await AppendAsync(log, Admission(4, "f", 6), 3, token);
             _ = await log.AdvanceCommitAsync(3, token);
@@ -209,6 +201,51 @@ public sealed class CatalogLogReplayTests
         var catalog = await store.ReplayCommittedAsync(restarted, genesis, cancellationToken);
         _ = await Assert.That(catalog!.Revision).IsEqualTo(1UL);
         _ = await Assert.That((await restarted.GetStatusAsync(cancellationToken)).LastAppliedIndex).IsEqualTo(1UL);
+    }
+
+    /// <summary>A retry after losing the reply and compacting the removal log observes the original retirement.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task CompactionRetainsRemovalIdentity(CancellationToken token)
+    {
+        using var directory = new TempDirectory("removal-compaction");
+        using var joining = new TempDirectory("removal-spare");
+        var manifest = RangeManifest(4);
+        var genesis = await new CatalogGenesisStore(directory).AuthorizeAsync("a", manifest, token);
+        var plans = RangeGroupAdmission.Initial(manifest);
+        var join = await new CatalogJoinStore(joining, true).PrepareAsync(Cluster, Node("d", 4) with { Incarnation = Guid.Empty }, token, manifest.DataReplicaCount);
+        var request = new CatalogRemovalRequest(Cluster, Id(94), "d", join.Node.Incarnation);
+        var edit = new RemoveNodeCommand(request, manifest);
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
+        await using (var log = OpenLog(directory))
+        {
+            var basis = await ReplayLog.DeclareAsync(log, genesis, store, plans, token);
+            _ = await ReplayLog.JoinAsync(log, genesis, store, join, basis, token);
+            var initial = await ReplayLog.InitializeAsync(log, basis, plans, token);
+            await AppendAsync(log, basis with { Index = 13, Operation = CatalogOperation.Range, Range = initial }, 12, token);
+            _ = await log.AdvanceCommitAsync(13, token);
+            var ready = await store.ReplayCommittedAsync(log, genesis, token);
+            _ = await Assert.That(edit.Prepare(ready!, out var begin)).IsNull();
+            await AppendAsync(log, begin! with { Index = 14, Term = 1 }, 13, token);
+            _ = await log.AdvanceCommitAsync(14, token);
+            var draining = await store.ReplayCommittedAsync(log, genesis, token);
+            var finish = draining!.Ranges!.Metadata.Removal!.NextAssignment(draining)!;
+            await AppendAsync(log, finish with { Index = 15, Term = 1 }, 14, token);
+            _ = await log.AdvanceCommitAsync(15, token);
+            await ReplayLog.CompactAsync(new CatalogReplicaState(store, genesis, log), log, 15, token);
+        }
+
+        File.Delete(Path.Join(directory, CatalogCheckpointStore.FirstName));
+        File.Delete(Path.Join(directory, CatalogCheckpointStore.SecondName));
+        await using var restarted = OpenLog(directory);
+        await restarted.OpenAsync(token);
+        var restored = await new CatalogCheckpointStore(directory, rangeFormat: true).ReplayCommittedAsync(restarted, genesis, token);
+        var result = edit.Prepare(restored!, out var retry);
+        _ = await Assert.That(retry).IsNull();
+        _ = await Assert.That(result?.Outcome).IsEqualTo(ClusterCommandOutcome.Completed);
+        _ = await Assert.That(result?.Operation?.AcceptedRevision).IsEqualTo(14UL);
+        _ = await Assert.That(result?.Operation?.TerminalRevision).IsEqualTo(15UL);
+        _ = await Assert.That(restored!.Membership!.Retirements.Length).IsEqualTo(1);
     }
 
     /// <summary>A join never implies group creation and a rejected layout leaves no genesis behind.</summary>
@@ -520,6 +557,18 @@ public sealed class CatalogLogReplayTests
                 3,
                 token);
             await AppendAsync(log, basis with { Index = 5, Range = new RangeCatalogCommand(RangeCatalogAction.Reserve, 4, split) }, 4, token);
+        }
+
+        internal static async Task CompactAsync(CatalogReplicaState replica, FollowerLog log, ulong index, CancellationToken token)
+        {
+            await replica.RecoverAsync(token);
+            var (outcome, cut) = await log.CaptureCompactionAsync(index, token);
+            _ = await Assert.That(outcome).IsEqualTo(GroupCompactionOutcome.Compacted);
+            var capture = cut!.Value;
+            var initial = capture.Snapshot;
+            capture = capture with { Snapshot = replica.AttachImage(in initial)!.Value };
+            using var publication = (await log.PrepareCompactionAsync(capture, token))!;
+            _ = await Assert.That(await log.CompactPreparedAsync(capture, publication, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
         }
 
         internal static async Task<CatalogLogCommand> DeclareAsync(

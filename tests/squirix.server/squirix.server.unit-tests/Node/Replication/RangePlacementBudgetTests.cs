@@ -200,9 +200,21 @@ public sealed class RangePlacementBudgetTests
         var reduced = state with { Ranges = state.Ranges with { Metadata = metadata with { Budget = budget with { Hosts = budget.Hosts.RemoveAt(3) } } } };
         _ = await Assert.That(reduced.PreviewRemoval(request, manifest, out var unavailable)).IsEqualTo(CatalogRemovalRequest.Refusal.InsufficientDataCapacity);
         _ = await Assert.That(unavailable.IsEmpty).IsTrue();
+        var edit = new RemoveNodeCommand(request, manifest);
+        var refused = edit.Prepare(reduced, out var proposal);
+        _ = await Assert.That(proposal).IsNull();
+        _ = await Assert.That(refused?.Code).IsEqualTo(ClusterCommandCode.InsufficientDataCapacity);
+        _ = await Assert.That(refused?.RemovalStatus?.Stage).IsEqualTo("Refused");
+        _ = await Assert.That(refused?.Operation).IsNull();
+        var founders = new CatalogMembership(state.ClusterId, 1, state.Membership!.Admissions.RemoveAt(3), true);
+        var noSpare = reduced with { Membership = founders, Groups = new CatalogGroupDirectory([], founders, state.Revision) };
+        _ = await Assert.That(edit.Prepare(noSpare, out _)?.Code).IsEqualTo(ClusterCommandCode.NoMetadataReplacement);
+        var waiting = edit.Prepare(state with { Groups = null }, out _);
+        _ = await Assert.That(waiting?.RemovalStatus?.Stage).IsEqualTo("Waiting");
+        _ = await Assert.That(waiting?.Code).IsEqualTo(ClusterCommandCode.CatalogNotReady);
 
         var plan = new CatalogLearnerPlan(Guid.NewGuid(), state.Groups!.Placements[0].Plan.GroupId, "d", "b");
-        var busy = state with { Groups = state.Groups.AssignLearner(plan, state.Membership!, 6), Revision = 6 };
+        var busy = state with { Groups = state.Groups.AssignLearner(plan, state.Membership, 6), Revision = 6 };
         _ = await Assert.That(busy.PreviewRemoval(request, manifest, out var conflict)).IsEqualTo(CatalogRemovalRequest.Refusal.PlacementBusy);
         _ = await Assert.That(conflict.IsEmpty).IsTrue();
     }
@@ -254,6 +266,11 @@ public sealed class RangePlacementBudgetTests
             Removal: new CatalogRemovalIntent(state.Revision, request));
         var stale = ReplayRemoval(state, genesis, begin with { Removal = new CatalogRemovalIntent(state.Revision - 1, request) });
         _ = await Assert.That(stale.Ranges!.Metadata.Removal).IsNull();
+        var edit = new RemoveNodeCommand(request, manifest);
+        var skipped = edit.Evaluate(stale);
+        _ = await Assert.That(skipped.Code).IsEqualTo(ClusterCommandCode.RevisionChanged);
+        _ = await Assert.That(skipped.RemovalStatus?.Stage).IsEqualTo("Waiting");
+        _ = await Assert.That(skipped.Operation).IsNull();
         var accepted = ReplayRemoval(state, genesis, begin);
         await VerifyRemovalIdentityAsync(accepted, manifest, request);
         var premature = ReplayRemoval(accepted, genesis, begin with { Operation = CatalogOperation.FinishRemoval, Removal = new CatalogRemovalIntent(accepted.Revision, request) });
@@ -305,6 +322,14 @@ public sealed class RangePlacementBudgetTests
         _ = await Assert.That(completed.Status).IsEqualTo(ClusterOperationStatus.Completed);
         _ = await Assert.That(completed.TerminalRevision).IsEqualTo(retired.Revision);
         _ = await Assert.That(completed.Incarnation).IsEqualTo(request.Incarnation);
+        var edit = new RemoveNodeCommand(request, manifest);
+        var retry = edit.Prepare(repeat, out var proposal);
+        _ = await Assert.That(proposal).IsNull();
+        _ = await Assert.That(retry?.Operation?.OperationRef).IsEqualTo(completed.OperationRef);
+        _ = await Assert.That(retry?.CatalogRevision).IsEqualTo(repeat.Revision);
+        _ = await Assert.That(retry?.RemovalStatus?.Revision).IsEqualTo(retired.Revision);
+        var wrong = new RemoveNodeCommand(request with { Incarnation = Guid.NewGuid() }, manifest);
+        _ = await Assert.That(wrong.Prepare(repeat, out _)?.Code).IsEqualTo(ClusterCommandCode.InvalidIdentity);
         var lost = repeat with { Revision = repeat.Revision + 1, Membership = state.Membership };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((repeat, lost), static pair => pair.repeat.ValidateSuccessor(pair.lost));
         await VerifyRejoinAsync(repeat, admission);
@@ -391,6 +416,13 @@ public sealed class RangePlacementBudgetTests
         _ = await Assert.That(state.PreviewRemoval(other, manifest, out _)).IsEqualTo(CatalogRemovalRequest.Refusal.ConflictingOperation);
         var concurrent = request with { OperationId = Guid.NewGuid() };
         _ = await Assert.That(state.PreviewRemoval(concurrent, manifest, out _)).IsEqualTo(CatalogRemovalRequest.Refusal.PlacementBusy);
+        var conflict = new RemoveNodeCommand(other, manifest).Prepare(state, out var proposal);
+        _ = await Assert.That(proposal).IsNull();
+        _ = await Assert.That(conflict?.Code).IsEqualTo(ClusterCommandCode.OperationConflict);
+        _ = await Assert.That(conflict?.RemovalStatus?.Reason).IsEqualTo("ConflictingOperation");
+        _ = await Assert.That(conflict?.Operation).IsNull();
+        var busy = new RemoveNodeCommand(concurrent, manifest).Prepare(state, out _);
+        _ = await Assert.That(busy?.Code).IsEqualTo(ClusterCommandCode.PlacementBusy);
         var ranges = state.Ranges!;
         var lost = state with { Revision = state.Revision + 1, Ranges = ranges with { Metadata = ranges.Metadata with { Removal = null } } };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((state, lost), static pair => pair.state.ValidateSuccessor(pair.lost));
@@ -405,6 +437,11 @@ public sealed class RangePlacementBudgetTests
         var promotion = new CatalogLearnerPromotion(step.GroupId, step.OperationId, 4, 3);
         var moved = ReplayRemoval(ready, genesis, data with { Operation = CatalogOperation.LearnerPromoted, Learner = null, LearnerPromotion = promotion });
         _ = await Assert.That(moved.Ranges!.Metadata.Removal!.NextAssignment(moved)).IsEqualTo(metadata);
+        var current = moved.Ranges.Metadata.Removal;
+        var progress = new RemoveNodeCommand(current.Request, genesis.Manifest).Prepare(moved, out var proposal);
+        _ = await Assert.That(proposal).IsNull();
+        _ = await Assert.That(progress?.Operation?.Stage).IsEqualTo("Catalog");
+        _ = await Assert.That(progress?.RemovalStatus?.RemainingGroups).IsEqualTo(1);
         var pending = ReplayRemoval(moved, genesis, metadata);
         _ = await Assert.That(CatalogMetadataLearners.Pending(pending.MetadataLearners)!.Plan).IsEqualTo(metadata.Learner);
     }

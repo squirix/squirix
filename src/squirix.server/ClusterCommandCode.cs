@@ -62,4 +62,16 @@ public enum ClusterCommandCode
 
     /// <summary>The operation identity, target or initial voter set is invalid.</summary>
     InvalidRequest = 19,
+
+    /// <summary>The removal identity does not match an admitted volume.</summary>
+    InvalidIdentity = 20,
+
+    /// <summary>Another placement transition must finish first.</summary>
+    PlacementBusy = 21,
+
+    /// <summary>The remaining hosts cannot safely accommodate the data replicas.</summary>
+    InsufficientDataCapacity = 22,
+
+    /// <summary>No admitted node can take over the metadata vote.</summary>
+    NoMetadataReplacement = 23,
 }
