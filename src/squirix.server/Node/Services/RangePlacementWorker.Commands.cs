@@ -32,7 +32,7 @@ internal sealed partial class RangePlacementWorker
         return (new ClusterCommandResult(code, applied.ClusterId, applied.Revision), matches);
     }
 
-    internal async Task<ClusterCommandResult> SubmitAsync(PlacementEdit edit, CancellationToken token)
+    internal async Task<ClusterCommandResult> SubmitAsync(ICatalogEdit edit, CancellationToken token)
     {
         var cluster = _catalog.Manifest.ClusterId;
         if (edit.ClusterId != cluster)
@@ -46,13 +46,14 @@ internal sealed partial class RangePlacementWorker
             if (await ConfirmCatalogAsync(token).ConfigureAwait(false) is not { } read)
                 return new ClusterCommandResult(ClusterCommandCode.NotCatalogLeader, cluster);
 
-            var code = edit.Prepare(read.State, out var update);
-            if (code != ClusterCommandCode.Applied)
-                return new ClusterCommandResult(code, cluster, read.State.Revision);
+            if (edit.Prepare(read.State, out var command) is { } result)
+                return result;
 
             dispatched = true;
-            var (result, _) = await CommitPlacementAsync(read.Leader, read.State, update!, token).ConfigureAwait(false);
-            return result;
+            var (applied, index) = await read.Leader.CommitStampedCatalogAsync(command!, null, token).ConfigureAwait(false);
+            return command!.Range is { Action: RangeCatalogAction.Policy or RangeCatalogAction.EnrollHost } update
+                ? EvaluatePlacement(applied, update, index).Result
+                : GroupCommands.Evaluate(applied, command);
         }
         catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded or FrameStatus.Aborted)
         {
@@ -67,7 +68,7 @@ internal sealed partial class RangePlacementWorker
         RangeCatalogCommand update,
         CancellationToken token)
     {
-        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: update);
+        var command = GroupCommands.Range(state, update);
         var (applied, index) = await leader.CommitStampedCatalogAsync(command, null, token).ConfigureAwait(false);
         return EvaluatePlacement(applied, update, index);
     }

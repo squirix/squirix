@@ -47,4 +47,19 @@ public enum ClusterCommandCode
 
     /// <summary>The replicated catalog refused the edit.</summary>
     ChangeRefused = 14,
+
+    /// <summary>The operation is recorded and still in progress.</summary>
+    Accepted = 15,
+
+    /// <summary>Retained evidence establishes the terminal effect.</summary>
+    Completed = 16,
+
+    /// <summary>The operation remains accepted but needs intervention.</summary>
+    Blocked = 17,
+
+    /// <summary>The supplied operation or group identity is bound to different work.</summary>
+    OperationConflict = 18,
+
+    /// <summary>The operation identity, target or initial voter set is invalid.</summary>
+    InvalidRequest = 19,
 }

@@ -88,6 +88,68 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
             : $"{pressure} journal=absent";
     }
 
+    private static async Task<Guid> DeclareAsync(ClusterManagement cluster, GenesisManifest manifest, Guid operation, CancellationToken token)
+    {
+        _ = await Assert.That(cluster.Capabilities.SupportsGroupChanges).IsTrue();
+        var first = VoterAt(0);
+        var second = VoterAt(1);
+        var third = VoterAt(2);
+        var accepted = await cluster.DeclareGroupAsync(Request("n2", first, third), token);
+        _ = await Assert.That(accepted.Outcome).IsEqualTo(ClusterCommandOutcome.Accepted);
+        var target = accepted.Operation!.GroupId!.Value;
+        var retry = await cluster.DeclareGroupAsync(Request("n2", third, first), token);
+        _ = await Assert.That(retry.Operation?.OperationRef).IsEqualTo(accepted.Operation.OperationRef);
+        var conflict = await cluster.DeclareGroupAsync(Request("n1", first, third), token);
+        _ = await Assert.That(conflict.Code).IsEqualTo(ClusterCommandCode.OperationConflict);
+        var stale = new ClusterNodeReference { NodeId = first.NodeId, Incarnation = Guid.NewGuid() };
+        var changed = await cluster.DeclareGroupAsync(Request("n2", stale, third), token);
+        _ = await Assert.That(changed.Code).IsEqualTo(ClusterCommandCode.OperationConflict);
+        return target;
+
+        ClusterNodeReference VoterAt(int index)
+        {
+            return new ClusterNodeReference { NodeId = manifest.Voters[index].NodeId, Incarnation = manifest.Voters[index].Incarnation };
+        }
+
+        DeclareGroupRequest Request(string preferred, ClusterNodeReference left, ClusterNodeReference right)
+        {
+            return new DeclareGroupRequest
+            {
+                ClusterId = manifest.ClusterId,
+                OperationId = operation,
+                PreferredLeaderId = preferred,
+                Voters = [left, second, right],
+            };
+        }
+    }
+
+    private static async Task<(ExpandRequest Request, string Reference)> StartExpansionAsync(
+        ClusterManagement cluster,
+        RangePlacementWorker worker,
+        Guid target,
+        Guid operation,
+        CancellationToken token)
+    {
+        var policy = await worker.ReadPolicyAsync(token);
+        policy.ObserveOnly = false;
+        policy.Split = true;
+        policy.Transfer = true;
+        _ = await Assert.That(await worker.ApplyPolicyAsync(policy, token)).IsTrue();
+        var snapshot = await worker.ReadPolicyAsync(token);
+        var request = new ExpandRequest
+        {
+            ClusterId = snapshot.ClusterId,
+            ExpectedCatalogRevision = snapshot.CatalogRevision,
+            ExpectedPolicyRevision = snapshot.PolicyRevision,
+            TargetGroupId = target,
+        };
+        var accepted = await cluster.ExpandAsync(request, token);
+        _ = await Assert.That(accepted.Outcome).IsEqualTo(ClusterCommandOutcome.Accepted);
+        _ = await Assert.That(accepted.Operation?.OperationId).IsEqualTo(operation);
+        _ = await Assert.That(await worker.ExpandAsync(snapshot, target, token)).IsTrue();
+        return (request, accepted.Operation!.OperationRef);
+    }
+
     private static async Task ExerciseAsync(ServerApplication[] hosts, GenesisManifest manifest, CancellationToken token)
     {
         var catalogs = Array.ConvertAll(hosts, static host => host.Services.Require<CatalogHostState>());
@@ -105,19 +167,18 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
         var (coordinator, _, _) = await LeaderAsync(hosts, manifest, CatalogLogCommand.GroupId, token);
         var worker = PlacementWorker(coordinator);
         var operation = Guid.NewGuid();
-        var target = await Assert.That(await worker.DeclareGroupAsync(manifest.ClusterId, operation, "n2", ["n1", "n2", "n3"], token)).IsNotNull();
+        await using var handle = new SquirixServer.ApplicationHandle(coordinator);
+        await using var server = new SquirixServer(handle);
+        var target = await DeclareAsync(server.Cluster, manifest, operation, token);
+        _ = await Assert.That(await worker.DeclareGroupAsync(manifest.ClusterId, operation, "n2", ["n1", "n2", "n3"], token)).IsEqualTo(target);
         _ = await Assert.That(target).IsNotEqualTo(parent.Owner);
         await catalogs.WaitUntilAsync(states => Array.TrueForAll(states, c => c.Current?.Groups?.FindPlacement(target)?.Proof != null), token);
         _ = await LeaderAsync(hosts, manifest, target.ToString("N"), token);
-        var policy = await worker.ReadPolicyAsync(token);
-        policy.ObserveOnly = false;
-        policy.Split = true;
-        policy.Transfer = true;
-        _ = await Assert.That(await worker.ApplyPolicyAsync(policy, token)).IsTrue();
-        var snapshot = await worker.ReadPolicyAsync(token);
-        _ = await Assert.That(await worker.ExpandAsync(snapshot, target, token)).IsTrue();
-
+        var (request, reference) = await StartExpansionAsync(server.Cluster, worker, target, operation, token);
         await WaitForExpansionAsync(hosts, catalogs, operation, token);
+        var completed = await server.Cluster.ExpandAsync(request, token);
+        _ = await Assert.That(completed.Outcome).IsEqualTo(ClusterCommandOutcome.Completed);
+        _ = await Assert.That(completed.Operation?.OperationRef).IsEqualTo(reference);
         var expected = catalogs[0].Current!.Ranges!;
         await VerifyExpansionAsync(catalogs, parent, expected, target, operation);
         var (destination, local, term) = await LeaderAsync(hosts, manifest, target.ToString("N"), token);

@@ -10,8 +10,15 @@ internal sealed record PlacementEdit(
     ulong PolicyRevision = 0,
     bool? Paused = null,
     Guid AdmissionId = default,
-    RangePlacementBudgetHost? Host = null)
+    RangePlacementBudgetHost? Host = null) : ICatalogEdit
 {
+    ClusterCommandResult? ICatalogEdit.Prepare(CatalogCheckpoint state, out CatalogLogCommand? command)
+    {
+        var code = Prepare(state, out var update);
+        command = code == ClusterCommandCode.Applied ? GroupCommands.Range(state, update!) : null;
+        return command == null ? new ClusterCommandResult(code, state.ClusterId, state.Revision) : null;
+    }
+
     internal static PlacementEdit From(ApplyPlacementRequest request)
     {
         var policy = new RangeCatalogPolicy(

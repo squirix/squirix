@@ -65,6 +65,8 @@ internal sealed class CatalogGroupDirectory
 
     internal CatalogGroupPlan? FindPlan(Guid groupId) => FindPlacement(groupId)?.Plan;
 
+    internal bool HasOperation(Guid operationId) => _operations.Contains(operationId);
+
     internal bool HasProof(Guid groupId) => _groups.TryGetValue(groupId, out var placement) && placement.Proof != null;
 
     internal CatalogGroupDirectory MarkReady(CatalogGroupProof proof, CatalogMembership membership, ulong revision)

@@ -53,7 +53,7 @@ public sealed partial class ClusterManagement
         return SubmitAsync(PlacementEdit.From(request), cancellationToken);
     }
 
-    private Task<ClusterCommandResult> SubmitAsync(PlacementEdit edit, CancellationToken token)
+    private Task<ClusterCommandResult> SubmitAsync(ICatalogEdit edit, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         return _handle.FindPlacement() is { } worker

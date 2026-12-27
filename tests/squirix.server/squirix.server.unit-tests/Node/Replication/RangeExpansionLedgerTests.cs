@@ -41,6 +41,18 @@ public sealed partial class RangeExpansionLedgerTests
 
         _ = await Assert.That(Expansion(state).Transfer(state)).IsNull();
         _ = await Assert.That(new PlacementPolicy(state, "Unknown").ExpansionBlocked).IsTrue();
+        var retry = new ExpandCommand(new ExpandRequest
+        {
+            ClusterId = state.ClusterId,
+            ExpectedCatalogRevision = 1,
+            ExpectedPolicyRevision = 1,
+            TargetGroupId = target.GroupId,
+        });
+        var stalled = retry.Prepare(state, out var proposal);
+        _ = await Assert.That(proposal).IsNull();
+        _ = await Assert.That(stalled?.Code).IsEqualTo(ClusterCommandCode.Blocked);
+        _ = await Assert.That(stalled?.Outcome).IsEqualTo(ClusterCommandOutcome.Accepted);
+        _ = await Assert.That(GroupCommands.Expansion(state, owner.Owner)?.Code).IsEqualTo(ClusterCommandCode.OperationConflict);
         var blocked = new ClusterSnapshot(new ClusterTopology(), state, default).Expansion!;
         var query = new ClusterPageQuery { TargetGroupId = target.GroupId };
         var operation = ClusterOperationReader.Read(state, query, default).Operations![0];
@@ -50,6 +62,9 @@ public sealed partial class RangeExpansionLedgerTests
         _ = await Assert.That(blocked.IsBlocked).IsTrue();
         _ = await Assert.That(blocked.CompletedRevision).IsNull();
         state = Pause(Pause(state, true), false);
+        var resumed = retry.Prepare(state, out _);
+        _ = await Assert.That(resumed?.Code).IsEqualTo(ClusterCommandCode.Accepted);
+        _ = await Assert.That(resumed?.Operation?.OperationRef).IsEqualTo(stalled!.Operation!.OperationRef);
         _ = await Assert.That(Expansion(state).Transfer(state)).IsNotNull();
     }
 
@@ -315,6 +330,11 @@ public sealed partial class RangeExpansionLedgerTests
         {
             var metadata = state.Ranges!.Metadata;
             var completed = Expansion(state);
+            var declaration = state.Groups!.FindPlan(completed.Target)!;
+            var declared = GroupCommands.Declaration(state, declaration)!.Operation!;
+            var expansion = GroupCommands.Expansion(state, completed.Target)!.Operation!;
+            _ = await Assert.That(declared.OperationId).IsEqualTo(expansion.OperationId);
+            _ = await Assert.That(declared.OperationRef).IsNotEqualTo(expansion.OperationRef);
             var query = new ClusterPageQuery { OperationId = completed.Plan, OperationKind = ClusterOperationKind.Expansion };
             var operation = ClusterOperationReader.Read(state, query, default).Operations![0];
             _ = await Assert.That(operation.Status).IsEqualTo(ClusterOperationStatus.Completed);

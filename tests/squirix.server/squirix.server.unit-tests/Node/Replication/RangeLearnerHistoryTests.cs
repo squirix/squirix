@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Transport.Wire;
@@ -59,7 +60,7 @@ public sealed class RangeLearnerHistoryTests
         var busy = With(enabled with { Placement = new RangePlacementQueue(intent, 11, null, 0, 0) }) with { Revision = 11 };
         await RefuseAsync(busy, command with { ExpectedRevision = busy.Revision });
 
-        var recovered = ReplayAssignment(state, command);
+        var recovered = await VerifyMoveAsync(state, learner, command);
         await VerifyRecoveredAssignmentAsync(recovered, first.GroupId, learner, route);
         await RefuseAsync(recovered, command);
         await RefuseAsync(recovered, command with { ExpectedRevision = recovered.Revision });
@@ -104,12 +105,15 @@ public sealed class RangeLearnerHistoryTests
         _ = await Assert.That(groups.RecordLearnerProof(new CatalogLearnerProof(first.GroupId, next.OperationId, 2, 5), membership, 11) == groups).IsTrue();
         var proven = groups.RecordLearnerProof(new CatalogLearnerProof(first.GroupId, next.OperationId, 3, 4), membership, 11);
         _ = await Assert.That(proven.FindPlacement(first.GroupId)!.EffectiveVoters.Contains("e", StringComparer.Ordinal)).IsFalse();
+        var caughtUp = Move(state, next).Prepare(restored with { Groups = proven, Revision = 11 }, out _);
+        _ = await Assert.That(caughtUp?.Outcome).IsEqualTo(ClusterCommandOutcome.Accepted);
         var assignment = proven.FindPlacement(first.GroupId)!.Learner!;
         var record = await VerifyQuorumAsync(assignment, placement.StorageId);
         var final = proven.RecordLearnerPromotion(new CatalogLearnerPromotion(first.GroupId, next.OperationId, record.Index, record.Term), membership, 12);
         var recovered = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(restored with { Revision = 12, Groups = final }));
         state.ValidateSuccessor(recovered);
         restored.ValidateSuccessor(recovered);
+        await VerifyPromotionsAsync(state, recovered, first, next);
         var promoted = recovered.Groups!.FindPlacement(first.GroupId)!;
         _ = await Assert.That(promoted.EffectiveVoters.AsSpan().SequenceEqual(["a", "b", "e"])).IsTrue();
         _ = await Assert.That(promoted.PreferredVoter).IsEqualTo("a");
@@ -141,6 +145,51 @@ public sealed class RangeLearnerHistoryTests
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
             (placement, membership),
             static item => _ = new CatalogGroupDirectory([item.placement with { PriorLearners = [] }], item.membership, 11));
+    }
+
+    private static async Task<CatalogCheckpoint> VerifyMoveAsync(CatalogCheckpoint state, CatalogLearnerPlan learner, RangeCatalogCommand command)
+    {
+        var move = Move(state, learner);
+        _ = await Assert.That(move.Prepare(state, out var proposal)).IsNull();
+        _ = await Assert.That(proposal!.Range).IsEqualTo(command);
+        var collision = Move(state, learner with { OperationId = state.Groups!.Placements[0].Plan.OperationId });
+        _ = await Assert.That(collision.Prepare(state, out _)?.Code).IsEqualTo(ClusterCommandCode.OperationConflict);
+        var stale = Move(state, learner, Guid.NewGuid());
+        _ = await Assert.That(stale.Prepare(state, out _)?.Code).IsEqualTo(ClusterCommandCode.InvalidAdmission);
+        var recovered = ReplayAssignment(state, command);
+        var accepted = GroupCommands.Evaluate(recovered, proposal);
+        _ = await Assert.That(accepted.Outcome).IsEqualTo(ClusterCommandOutcome.Accepted);
+        _ = await Assert.That(accepted.Operation?.TerminalRevision).IsNull();
+        _ = await Assert.That(move.Prepare(recovered, out _)?.Operation?.OperationRef).IsEqualTo(accepted.Operation!.OperationRef);
+        return recovered;
+    }
+
+    private static async Task VerifyPromotionsAsync(CatalogCheckpoint state, CatalogCheckpoint recovered, CatalogLearnerPlan first, CatalogLearnerPlan next)
+    {
+        var prior = Move(state, first).Prepare(recovered, out var replay);
+        _ = await Assert.That(replay).IsNull();
+        _ = await Assert.That(prior?.Outcome).IsEqualTo(ClusterCommandOutcome.Completed);
+        _ = await Assert.That(prior?.Operation?.TerminalRevision).IsEqualTo(9UL);
+        _ = await Assert.That(Move(state, next).Prepare(recovered, out _)?.Operation?.TerminalRevision).IsEqualTo(12UL);
+        var changed = Move(state, first, Guid.NewGuid());
+        _ = await Assert.That(changed.Prepare(recovered, out _)?.Code).IsEqualTo(ClusterCommandCode.OperationConflict);
+    }
+
+    private static MoveReplicaCommand Move(CatalogCheckpoint state, CatalogLearnerPlan plan, Guid? admission = null)
+    {
+        var candidate = state.Membership!.HistoricalAdmission(plan.CandidateNodeId)!;
+        var replaced = state.Membership.HistoricalAdmission(plan.ReplacedNodeId)!;
+        var request = new MoveReplicaRequest
+        {
+            ClusterId = state.ClusterId,
+            ExpectedCatalogRevision = state.Revision,
+            GroupId = plan.GroupId,
+            OperationId = plan.OperationId,
+            AdmissionId = admission ?? candidate.OperationId,
+            Target = new ClusterNodeReference { NodeId = plan.CandidateNodeId, Incarnation = candidate.Node.Incarnation },
+            ReplacedVoter = new ClusterNodeReference { NodeId = plan.ReplacedNodeId, Incarnation = replaced.Node.Incarnation },
+        };
+        return new MoveReplicaCommand(request);
     }
 
     private static (CatalogCheckpoint State, RangePlacementBudget Budget, CatalogLearnerPlan First) Create()

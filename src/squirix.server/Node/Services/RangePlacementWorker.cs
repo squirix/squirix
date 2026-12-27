@@ -82,24 +82,11 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
 
         if (state.Groups?.FindPlacement(plan.GroupId) is not { } placement)
             return false;
-        if (placement.Learner?.Plan == plan)
+        if (GroupCommands.FindAssignment(placement, plan) != null)
             return true;
-        foreach (var prior in placement.PriorLearners)
-        {
-            if (prior.Plan == plan)
-                return true;
-        }
-
-        var edit = new RangeCatalogCommand(RangeCatalogAction.AssignReplica, candidate.CatalogRevision, Learner: plan);
-        if (!edit.HasShape() || state.Revision != candidate.CatalogRevision || state.Ranges!.Metadata is not
-            {
-                Policy: { ObserveOnly: false, Paused: false, Execution.Replica: true },
-                Placement.Pending: null, Budget: { } budget,
-            }
-            || !budget.AllowsLearner(state, plan))
+        if (GroupCommands.Assign(state, plan, candidate.CatalogRevision) is not { } command)
             return false;
 
-        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: edit);
         var result = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
         return result.Groups?.FindPlacement(plan.GroupId)?.Learner?.Plan == plan;
     }
@@ -149,11 +136,10 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
 
         if (state.Groups?.FindPlan(plan.GroupId) == null)
         {
-            if (!RangeGroupAdmission.Allows(state, plan))
+            if (GroupCommands.Declare(state, plan) is not { } command)
                 return null;
 
             // The replicated declaration rechecks admission against the state at its log index.
-            var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, cluster, 0, 0, CatalogOperation.DeclareGroup, null, null, null, plan);
             state = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
         }
 
@@ -181,11 +167,9 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         if (state.Ranges!.Metadata.Expansion is { } existing)
             return existing.Target == target;
         if (snapshot.CatalogRevision != state.Revision || snapshot.PolicyRevision != state.Ranges.Metadata.Policy.Revision ||
-            RangeExpansion.Begin(state, target, state.Revision + 1) == null)
+            GroupCommands.Expand(state, target) is not { } command)
             return false;
 
-        var expansion = new RangeCatalogCommand(RangeCatalogAction.Expand, state.Revision, Group: target);
-        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: expansion);
         var applied = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
         return applied.Ranges?.Metadata.Expansion?.Target == target;
     }

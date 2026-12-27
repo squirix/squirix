@@ -8,6 +8,7 @@ public sealed class ClusterCapabilities
 
     internal ClusterCapabilities(bool enabled, bool readOnly = false)
     {
+        SupportsGroupChanges = enabled && !readOnly;
         SupportsPlacementChanges = enabled && !readOnly;
         SupportsTopology = enabled;
         SupportsSnapshots = enabled;
@@ -15,6 +16,9 @@ public sealed class ClusterCapabilities
         SupportsOperationHistory = enabled;
         SupportsCatalogQuorum = enabled;
     }
+
+    /// <summary>Gets a value indicating whether embedded group declaration, replica moves and range expansion are supported.</summary>
+    public bool SupportsGroupChanges { get; }
 
     /// <summary>Gets a value indicating whether embedded policy edits and host enrollment are supported.</summary>
     public bool SupportsPlacementChanges { get; }

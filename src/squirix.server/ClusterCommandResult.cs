@@ -20,6 +20,24 @@ public sealed class ClusterCommandResult
         };
     }
 
+    internal ClusterCommandResult(ClusterOperation operation)
+    {
+        Operation = operation;
+        ClusterId = operation.ClusterId;
+        CatalogRevision = operation.CatalogRevision;
+        Code = operation.Status switch
+        {
+            ClusterOperationStatus.Completed => ClusterCommandCode.Completed,
+            ClusterOperationStatus.Blocked => ClusterCommandCode.Blocked,
+            ClusterOperationStatus.Accepted => ClusterCommandCode.Accepted,
+            _ => throw new ArgumentOutOfRangeException(nameof(operation)),
+        };
+        Outcome = Code == ClusterCommandCode.Completed ? ClusterCommandOutcome.Completed : ClusterCommandOutcome.Accepted;
+    }
+
+    /// <summary>Gets the retained operation, including its stable reference and affected group, for an accepted group command.</summary>
+    public ClusterOperation? Operation { get; }
+
     /// <summary>Gets a value indicating whether the command was accepted or completed.</summary>
     [MemberNotNullWhen(true, nameof(ClusterId), nameof(CatalogRevision))]
     public bool IsSuccess => Outcome is ClusterCommandOutcome.Completed or ClusterCommandOutcome.Accepted && ClusterId != null && CatalogRevision != null;
