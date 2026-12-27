@@ -74,6 +74,27 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
         _ = await Assert.That(await KeyExistsAsync(inner, CacheName, key, cancellationToken)).IsTrue();
     }
 
+    /// <summary>Ensures two concurrent sets of one absent key with differently sized entries leave the total equal to the bytes of the stored entry.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ConcurrentSetsLeaveStoredEntryBytes(CancellationToken cancellationToken)
+    {
+        const string key = "set-set-race";
+        var physical = TestCache.Create<string>(TimeProvider.System);
+        var (cache, _, accounting, estimator) = CreateLocalOwnerCache(Self, physical, _testMeter);
+        var small = CreateEntry("a");
+        var large = CreateEntry("a much longer value than the other writer stores");
+
+        await RunSynchronizedConcurrentVoidAsync(
+            2,
+            index => cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, key), index == 0 ? small : large, cancellationToken).AsTask(),
+            cancellationToken);
+
+        var stored = await Assert.That(physical.GetEntry(new CacheKey(CacheName, key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(accounting.ReadEntryCount()).IsEqualTo(1);
+        _ = await Assert.That(accounting.ReadEstimatedBytes()).IsEqualTo(EstimateEntryBytes(estimator, CacheName, key, stored));
+    }
+
     /// <summary>Ensures concurrent local-owner TryAddAsync misses account memory for one physical entry only.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -149,28 +170,6 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
         _ = await Assert.That(await cache.RemoveExpirationAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, key), cancellationToken)).IsTrue();
         _ = await Assert.That(accounting.ReadEstimatedBytes()).IsEqualTo(bytesWithExpiration - expirationGrowth);
         _ = await Assert.That(accounting.ReadEntryCount()).IsEqualTo(1);
-    }
-
-    /// <summary>Ensures two concurrent sets of one absent key with differently sized entries leave the total equal to the bytes of the stored entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ConcurrentSetsLeaveStoredEntryBytes(CancellationToken cancellationToken)
-    {
-        const string key = "set-set-race";
-        var physical = TestCache.Create<string>(TimeProvider.System);
-        var (cache, _, accounting, estimator) = CreateLocalOwnerCache(Self, physical, _testMeter);
-        var small = CreateEntry("a");
-        var large = CreateEntry("a much longer value than the other writer stores");
-
-        await RunSynchronizedConcurrentVoidAsync(
-            2,
-            index => cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, key), index == 0 ? small : large, cancellationToken).AsTask(),
-            cancellationToken);
-
-        var stored = physical.GetEntry(new CacheKey(CacheName, key), cancellationToken);
-        _ = await Assert.That(stored).IsNotNull();
-        _ = await Assert.That(accounting.ReadEntryCount()).IsEqualTo(1);
-        _ = await Assert.That(accounting.ReadEstimatedBytes()).IsEqualTo(EstimateEntryBytes(estimator, CacheName, key, stored!));
     }
 
     /// <summary>Ensures SetAsync replace accounts for value-size growth on a local-owner entry.</summary>

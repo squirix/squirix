@@ -31,6 +31,24 @@ public sealed class BinaryJournalCodecRoundTripTests
         _ = await Assert.That(decoded.UnixMs).IsEqualTo(0);
     }
 
+    /// <summary>Decode rejects an idempotency outcome whose response length is negative rather than letting it escape as a non-data exception.</summary>
+    [Test]
+    public async Task DecodeRejectsNegativeResponseLength()
+    {
+        var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(BuildOutcomeWithResponseLength(-1), static value => _ = BinaryJournalCodec.Decode(value, value.Length));
+        _ = await Assert.That(ex.Message).Contains("truncated", StringComparison.Ordinal);
+    }
+
+    /// <summary>Decode rejects an idempotency outcome whose response length overruns the payload rather than overflowing the bounds check.</summary>
+    [Test]
+    public async Task DecodeRejectsOversizedResponseLength()
+    {
+        var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            BuildOutcomeWithResponseLength(int.MaxValue),
+            static value => _ = BinaryJournalCodec.Decode(value, value.Length));
+        _ = await Assert.That(ex.Message).Contains("truncated", StringComparison.Ordinal);
+    }
+
     /// <summary>Decode rejects a frame time no DateTimeOffset holds, which recovery and compaction would otherwise fail to convert.</summary>
     [Test]
     public async Task DecodeRejectsTimestampOutOfRange()
@@ -44,6 +62,20 @@ public sealed class BinaryJournalCodecRoundTripTests
     public async Task DecodeRejectsTruncatedFrameBody()
     {
         var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(TruncatedFrameBody, static value => _ = BinaryJournalCodec.Decode(value, value.Length));
+        _ = await Assert.That(ex.Message).Contains("truncated", StringComparison.Ordinal);
+    }
+
+    /// <summary>Decode rejects a namespace length that runs past the frame body rather than letting the key slice throw.</summary>
+    [Test]
+    public async Task DecodeRejectsTruncatedKey()
+    {
+        var record = CreateRecord(JournalOperationKind.Remove);
+        var prepared = BinaryJournalCodec.PrepareEncode(record);
+        var bodyBytes = BufferKit.ToOwnedBytes(prepared.BodyLength, (record, prepared), static (ctx, body) => _ = BinaryJournalCodec.Encode(ctx.record, body, in ctx.prepared));
+
+        // The u16 namespace length follows the u64 sequence, the i64 write time and the opcode byte.
+        BinaryPrimitives.WriteUInt16LittleEndian(bodyBytes.AsSpan(17), ushort.MaxValue);
+        var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(bodyBytes, static value => _ = BinaryJournalCodec.Decode(value, value.Length));
         _ = await Assert.That(ex.Message).Contains("truncated", StringComparison.Ordinal);
     }
 
@@ -71,40 +103,6 @@ public sealed class BinaryJournalCodecRoundTripTests
         _ = await Assert.That(ex.Message).Contains(eviction ? "eviction key is truncated" : "truncated", StringComparison.Ordinal);
     }
 
-    /// <summary>Decode rejects an idempotency outcome whose response length is negative rather than letting it escape as a non-data exception.</summary>
-    [Test]
-    public async Task DecodeRejectsNegativeResponseLength()
-    {
-        var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            BuildOutcomeWithResponseLength(-1),
-            static value => _ = BinaryJournalCodec.Decode(value, value.Length));
-        _ = await Assert.That(ex.Message).Contains("truncated", StringComparison.Ordinal);
-    }
-
-    /// <summary>Decode rejects an idempotency outcome whose response length overruns the payload rather than overflowing the bounds check.</summary>
-    [Test]
-    public async Task DecodeRejectsOversizedResponseLength()
-    {
-        var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            BuildOutcomeWithResponseLength(int.MaxValue),
-            static value => _ = BinaryJournalCodec.Decode(value, value.Length));
-        _ = await Assert.That(ex.Message).Contains("truncated", StringComparison.Ordinal);
-    }
-
-    /// <summary>Decode rejects a namespace length that runs past the frame body rather than letting the key slice throw.</summary>
-    [Test]
-    public async Task DecodeRejectsTruncatedKey()
-    {
-        var record = CreateRecord(JournalOperationKind.Remove);
-        var prepared = BinaryJournalCodec.PrepareEncode(record);
-        var bodyBytes = BufferKit.ToOwnedBytes(prepared.BodyLength, (record, prepared), static (ctx, body) => _ = BinaryJournalCodec.Encode(ctx.record, body, in ctx.prepared));
-
-        // The u16 namespace length follows the u64 sequence, the i64 write time and the opcode byte.
-        BinaryPrimitives.WriteUInt16LittleEndian(bodyBytes.AsSpan(17), ushort.MaxValue);
-        var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(bodyBytes, static value => _ = BinaryJournalCodec.Decode(value, value.Length));
-        _ = await Assert.That(ex.Message).Contains("truncated", StringComparison.Ordinal);
-    }
-
     /// <summary>Decode rejects unknown opcodes.</summary>
     [Test]
     public async Task DecodeRejectsUnknownOpcode()
@@ -115,42 +113,6 @@ public sealed class BinaryJournalCodecRoundTripTests
         bodyBytes[16] = 0xFF;
         var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(bodyBytes, static value => _ = BinaryJournalCodec.Decode(value, value.Length));
         _ = await Assert.That(ex.Message).Contains("Unknown journal opcode", StringComparison.Ordinal);
-    }
-
-    /// <summary>Prepare rejects an idempotency fingerprint that cannot fit the on-disk length prefix rather than silently truncating it.</summary>
-    [Test]
-    public async Task PrepareEncodeRejectsOversizedFingerprint()
-    {
-        var record = new JournalRecord
-        {
-            Sequence = 6,
-            UnixMs = 123,
-            Operation = JournalOperationKind.IdempotencyOutcome,
-            Key = new CacheKey(string.Empty, string.Empty),
-            IdempotencyOperationId = "0123456789abcdef0123456789abcdef",
-            IdempotencyFingerprint = new string('x', ushort.MaxValue + 1),
-            IdempotencyResponseBytes = IdempotencyResponseFixture,
-        };
-
-        var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(record, static value => BinaryJournalCodec.PrepareEncode(value));
-        _ = await Assert.That(ex.Message).Contains("maximum encoded length", StringComparison.Ordinal);
-    }
-
-    /// <summary>Prepare rejects a mutation operation id that cannot fit the on-disk length prefix.</summary>
-    [Test]
-    public async Task PrepareEncodeRejectsLongMutationId()
-    {
-        var record = new JournalRecord
-        {
-            Sequence = 1,
-            UnixMs = 1,
-            Operation = JournalOperationKind.Remove,
-            Key = CacheKey.Default("k"),
-            MutationOperationId = new string('x', ushort.MaxValue + 1),
-        };
-
-        var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(record, static value => BinaryJournalCodec.PrepareEncode(value));
-        _ = await Assert.That(ex.Message).Contains("maximum encoded length", StringComparison.Ordinal);
     }
 
     /// <summary>Encoded frame bytes stay byte-identical to the SJRN v1 layout and decode back, including non-ASCII text.</summary>
@@ -200,6 +162,42 @@ public sealed class BinaryJournalCodecRoundTripTests
         _ = await Assert.That(ex.Message).Contains("cannot be determined", StringComparison.Ordinal);
     }
 
+    /// <summary>Prepare rejects a mutation operation id that cannot fit the on-disk length prefix.</summary>
+    [Test]
+    public async Task PrepareEncodeRejectsLongMutationId()
+    {
+        var record = new JournalRecord
+        {
+            Sequence = 1,
+            UnixMs = 1,
+            Operation = JournalOperationKind.Remove,
+            Key = CacheKey.Default("k"),
+            MutationOperationId = new string('x', ushort.MaxValue + 1),
+        };
+
+        var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(record, static value => BinaryJournalCodec.PrepareEncode(value));
+        _ = await Assert.That(ex.Message).Contains("maximum encoded length", StringComparison.Ordinal);
+    }
+
+    /// <summary>Prepare rejects an idempotency fingerprint that cannot fit the on-disk length prefix rather than silently truncating it.</summary>
+    [Test]
+    public async Task PrepareEncodeRejectsOversizedFingerprint()
+    {
+        var record = new JournalRecord
+        {
+            Sequence = 6,
+            UnixMs = 123,
+            Operation = JournalOperationKind.IdempotencyOutcome,
+            Key = new CacheKey(string.Empty, string.Empty),
+            IdempotencyOperationId = "0123456789abcdef0123456789abcdef",
+            IdempotencyFingerprint = new string('x', ushort.MaxValue + 1),
+            IdempotencyResponseBytes = IdempotencyResponseFixture,
+        };
+
+        var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(record, static value => BinaryJournalCodec.PrepareEncode(value));
+        _ = await Assert.That(ex.Message).Contains("maximum encoded length", StringComparison.Ordinal);
+    }
+
     /// <summary>Idempotency outcome journal records round-trip through PrepareEncode, Encode, and Decode.</summary>
     [Test]
     public Task PrepareEncodeRoundTripsIdempotency() => PrepareEncodeRoundTripsDecodeCoreAsync(JournalOperationKind.IdempotencyOutcome);
@@ -224,20 +222,6 @@ public sealed class BinaryJournalCodecRoundTripTests
         // The response bytes close the frame body, preceded by their i32 length prefix.
         var responseLengthOffset = bodyBytes.Length - IdempotencyResponseFixture.Length - sizeof(int);
         BinaryPrimitives.WriteInt32LittleEndian(bodyBytes.AsSpan(responseLengthOffset), responseLength);
-        return bodyBytes;
-    }
-
-    /// <summary>Encodes a valid put frame, then overwrites its write time with <paramref name="unixMs" />.</summary>
-    /// <param name="unixMs">The write time to stamp into the encoded frame body.</param>
-    /// <returns>The frame body bytes carrying the stamped write time.</returns>
-    private static byte[] EncodeWithTimestamp(long unixMs)
-    {
-        var record = CreateRecord(JournalOperationKind.Put);
-        var prepared = BinaryJournalCodec.PrepareEncode(record);
-        var bodyBytes = BufferKit.ToOwnedBytes(prepared.BodyLength, (record, prepared), static (ctx, body) => _ = BinaryJournalCodec.Encode(ctx.record, body, in ctx.prepared));
-
-        // The write time follows the u64 sequence that opens the frame body.
-        BinaryPrimitives.WriteInt64LittleEndian(bodyBytes.AsSpan(sizeof(ulong)), unixMs);
         return bodyBytes;
     }
 
@@ -328,11 +312,25 @@ public sealed class BinaryJournalCodecRoundTripTests
                 IdempotencyFingerprint = "try-add-entry-async|default|k|abc123",
                 IdempotencyResponseBytes = IdempotencyResponseFixture,
             },
-            JournalOperationKind.AwaitDurabilityCommit or JournalOperationKind.WaitForStartup or JournalOperationKind.SnapshotCut
-                or JournalOperationKind.UnderSnapshotBarrier => throw new ArgumentOutOfRangeException(nameof(operation), operation, "Unsupported encodable operation."),
+            JournalOperationKind.AwaitDurabilityCommit or JournalOperationKind.WaitForStartup or JournalOperationKind.SnapshotCut or JournalOperationKind.UnderSnapshotBarrier =>
+                throw new ArgumentOutOfRangeException(nameof(operation), operation, "Unsupported encodable operation."),
             JournalOperationKind.IdempotencyStarted => throw new ArgumentOutOfRangeException(nameof(operation), operation, "Unsupported encodable operation."),
             _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, "Unsupported encodable operation."),
         };
+    }
+
+    /// <summary>Encodes a valid put frame, then overwrites its write time with <paramref name="unixMs" />.</summary>
+    /// <param name="unixMs">The write time to stamp into the encoded frame body.</param>
+    /// <returns>The frame body bytes carrying the stamped write time.</returns>
+    private static byte[] EncodeWithTimestamp(long unixMs)
+    {
+        var record = CreateRecord(JournalOperationKind.Put);
+        var prepared = BinaryJournalCodec.PrepareEncode(record);
+        var bodyBytes = BufferKit.ToOwnedBytes(prepared.BodyLength, (record, prepared), static (ctx, body) => _ = BinaryJournalCodec.Encode(ctx.record, body, in ctx.prepared));
+
+        // The write time follows the u64 sequence that opens the frame body.
+        BinaryPrimitives.WriteInt64LittleEndian(bodyBytes.AsSpan(sizeof(ulong)), unixMs);
+        return bodyBytes;
     }
 
     private static async Task PrepareEncodeRoundTripsDecodeCoreAsync(JournalOperationKind operation)
@@ -352,11 +350,8 @@ public sealed class BinaryJournalCodecRoundTripTests
 
             // 25 prefix + (2 + 32) operation id + (2 + 36) fingerprint + (4 + 1) response.
             JournalOperationKind.IdempotencyOutcome => 102,
-            JournalOperationKind.AwaitDurabilityCommit or JournalOperationKind.WaitForStartup or JournalOperationKind.SnapshotCut
-                or JournalOperationKind.UnderSnapshotBarrier => throw new ArgumentOutOfRangeException(
-                    nameof(operation),
-                    operation,
-                    "No golden body length for internal-only operation."),
+            JournalOperationKind.AwaitDurabilityCommit or JournalOperationKind.WaitForStartup or JournalOperationKind.SnapshotCut or JournalOperationKind.UnderSnapshotBarrier =>
+                throw new ArgumentOutOfRangeException(nameof(operation), operation, "No golden body length for internal-only operation."),
             JournalOperationKind.IdempotencyStarted => throw new ArgumentOutOfRangeException(nameof(operation), operation, "No golden body length for operation."),
             _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, "No golden body length for operation."),
         };

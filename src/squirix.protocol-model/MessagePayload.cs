@@ -18,17 +18,7 @@ internal readonly record struct MessagePayload(
     int PrevLogTerm)
 {
     internal MessagePayload(MessageRoute route, in MessageExtras extras)
-        : this(
-            route.Kind,
-            route.From,
-            route.To,
-            route.Term,
-            extras.LastLogIndex,
-            extras.LastLogTerm,
-            extras.Success,
-            extras.MatchIndex,
-            extras.ReadIndex,
-            extras.PrevLogTerm)
+        : this(route.Kind, route.From, route.To, route.Term, extras.LastLogIndex, extras.LastLogTerm, extras.Success, extras.MatchIndex, extras.ReadIndex, extras.PrevLogTerm)
     {
     }
 
@@ -53,6 +43,13 @@ internal readonly record struct MessagePayload(
         new MessageRoute(MsgKind.ReadIndexResponse, from, to, term),
         new MessageExtras(0, 0, ok, 0, readIndex));
 
+    /// <summary>Builds the hint a retiring leader sends to one successor.</summary>
+    /// <param name="from">The leaving leader.</param>
+    /// <param name="to">The named successor.</param>
+    /// <param name="term">The term of the leaving leader; the successor campaigns in the term after it.</param>
+    /// <returns>The payload.</returns>
+    internal static MessagePayload TransferHint(int from, int to, int term) => new(new MessageRoute(MsgKind.TransferHint, from, to, term), new MessageExtras(0, 0, false, 0, 0));
+
     internal static MessagePayload VoteRequest(int from, int to, int term, int lastLogIndex, int lastLogTerm) => new(
         new MessageRoute(MsgKind.RequestVote, from, to, term),
         new MessageExtras(lastLogIndex, lastLogTerm, false, 0, 0));
@@ -60,13 +57,4 @@ internal readonly record struct MessagePayload(
     internal static MessagePayload VoteResponse(int from, int to, int term, bool grant) => new(
         new MessageRoute(MsgKind.VoteResponse, from, to, term),
         new MessageExtras(0, 0, grant, 0, 0));
-
-    /// <summary>Builds the hint a retiring leader sends to one successor.</summary>
-    /// <param name="from">The leaving leader.</param>
-    /// <param name="to">The named successor.</param>
-    /// <param name="term">The term of the leaving leader; the successor campaigns in the term after it.</param>
-    /// <returns>The payload.</returns>
-    internal static MessagePayload TransferHint(int from, int to, int term) => new(
-        new MessageRoute(MsgKind.TransferHint, from, to, term),
-        new MessageExtras(0, 0, false, 0, 0));
 }

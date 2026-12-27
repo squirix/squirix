@@ -12,6 +12,8 @@ public readonly record struct FollowerLogDurabilityCounts(long MetaWrites, long 
     /// <summary>Returns the counts accumulated after <paramref name="earlier" />.</summary>
     /// <param name="earlier">An earlier snapshot of the same counters.</param>
     /// <returns>The per-counter difference.</returns>
-    public FollowerLogDurabilityCounts Since(in FollowerLogDurabilityCounts earlier) =>
-        new(MetaWrites - earlier.MetaWrites, FrameWrites - earlier.FrameWrites, Flushes - earlier.Flushes);
+    public FollowerLogDurabilityCounts Since(in FollowerLogDurabilityCounts earlier) => new(
+        MetaWrites - earlier.MetaWrites,
+        FrameWrites - earlier.FrameWrites,
+        Flushes - earlier.Flushes);
 }

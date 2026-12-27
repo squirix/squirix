@@ -36,8 +36,6 @@ internal interface IReplicaVoteGateway
             : await RequestVoteAsync(nodeId, header, last.Index, last.Term, linked.Token).ConfigureAwait(false);
     }
 
-    Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken) => Task.CompletedTask;
-
     /// <summary>Asks one voter whether it would grant a vote for the term the candidate proposes, without changing the voter.</summary>
     /// <param name="nodeId">Target voter node identifier.</param>
     /// <param name="header">Replication envelope identity; its term is the proposed term.</param>
@@ -60,4 +58,6 @@ internal interface IReplicaVoteGateway
     /// <returns>The voter answer with its durable term after the request; term zero when it refused before reaching its log.</returns>
     /// <remarks>A vote counts only when it is granted and its reply term equals the term of <paramref name="header" />.</remarks>
     Task<FollowerLogVoteResult> RequestVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken);
+
+    Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken) => Task.CompletedTask;
 }

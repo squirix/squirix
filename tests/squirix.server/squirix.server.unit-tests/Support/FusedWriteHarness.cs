@@ -82,10 +82,18 @@ internal sealed class FusedWriteHarness
     /// <summary>Gets the memory the decorator applies to.</summary>
     internal ICacheOwner<StoredValue> Physical { get; }
 
+    private DurableMutationExecutor Executor { get; }
+
     /// <summary>Gets the journal over the stallable writer.</summary>
     private StallableJournal Journal { get; }
 
-    private DurableMutationExecutor Executor { get; }
+    /// <summary>Builds a TryAddEntry request.</summary>
+    /// <param name="operationId">Operation id.</param>
+    /// <param name="value">The value added when the key is absent.</param>
+    /// <param name="key">Cache key.</param>
+    /// <returns>The request.</returns>
+    internal static TryAddEntryAsyncRequest AddIfAbsent(string operationId, string value, string key = Key) =>
+        new() { CacheName = CacheName, Key = key, OperationId = operationId, Entry = Entry(value, TimeSpan.FromMinutes(1)) };
 
     /// <summary>Builds a GetOrAdd request.</summary>
     /// <param name="operationId">Operation id.</param>
@@ -94,6 +102,11 @@ internal sealed class FusedWriteHarness
     /// <returns>The request.</returns>
     internal static GetOrAddAsyncRequest GetOrAdd(string operationId, string value, string key = Key) =>
         new() { CacheName = CacheName, Key = key, OperationId = operationId, Entry = Entry(value, TimeSpan.FromMinutes(1)) };
+
+    /// <summary>Builds a distinct valid operation id.</summary>
+    /// <param name="number">The distinguishing number.</param>
+    /// <returns>A 32-character lowercase hex operation id.</returns>
+    internal static string OpId(int number) => number.ToString("x32", CultureInfo.InvariantCulture);
 
     /// <summary>Builds a Remove request.</summary>
     /// <param name="operationId">Operation id.</param>
@@ -124,14 +137,6 @@ internal sealed class FusedWriteHarness
     internal static TouchAsyncRequest Touch(string operationId, TimeSpan expiration, string key = Key) =>
         new() { CacheName = CacheName, Key = key, OperationId = operationId, Expiration = expiration };
 
-    /// <summary>Builds a TryAddEntry request.</summary>
-    /// <param name="operationId">Operation id.</param>
-    /// <param name="value">The value added when the key is absent.</param>
-    /// <param name="key">Cache key.</param>
-    /// <returns>The request.</returns>
-    internal static TryAddEntryAsyncRequest AddIfAbsent(string operationId, string value, string key = Key) =>
-        new() { CacheName = CacheName, Key = key, OperationId = operationId, Entry = Entry(value, TimeSpan.FromMinutes(1)) };
-
     /// <summary>Builds an Update request.</summary>
     /// <param name="operationId">Operation id.</param>
     /// <param name="value">The new value.</param>
@@ -139,11 +144,6 @@ internal sealed class FusedWriteHarness
     /// <returns>The request.</returns>
     internal static UpdateAsyncRequest Update(string operationId, string value, string key = Key) =>
         new() { CacheName = CacheName, Key = key, OperationId = operationId, Entry = Entry(value) };
-
-    /// <summary>Builds a distinct valid operation id.</summary>
-    /// <param name="number">The distinguishing number.</param>
-    /// <returns>A 32-character lowercase hex operation id.</returns>
-    internal static string OpId(int number) => number.ToString("x32", CultureInfo.InvariantCulture);
 
     /// <summary>Reads every frame the segments hold right now, in order.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>

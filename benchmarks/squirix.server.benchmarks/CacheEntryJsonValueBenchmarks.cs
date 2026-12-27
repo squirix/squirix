@@ -21,16 +21,10 @@ public class CacheEntryJsonValueBenchmarks
     [Params(4, 64)]
     public int PropertyCount { get; set; }
 
-    /// <summary>Builds the value, the entry around it and its encoded form.</summary>
-    [GlobalSetup]
-    public void Setup()
-    {
-        var bytes = Encoding.UTF8.GetBytes(BuildJson(PropertyCount));
-        _entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromJson(bytes) };
-        _destination = new byte[CacheEntryCodec.ComputeEncodedLength(_entry)];
-        CacheEntryCodec.Write(_entry, _destination);
-        _encoded = _destination;
-    }
+    /// <summary>Validates and copies the JSON bytes of the entry out of the encoded form.</summary>
+    /// <returns>The number of bytes read.</returns>
+    [Benchmark]
+    public int Decode() => CacheEntryCodec.TryRead<StoredValue>(_encoded, out _, out var bytesRead) ? bytesRead : 0;
 
     /// <summary>Measures and writes the entry.</summary>
     /// <returns>The number of bytes written.</returns>
@@ -41,10 +35,16 @@ public class CacheEntryJsonValueBenchmarks
         return length + CacheEntryCodec.WriteMeasured(_entry, _destination);
     }
 
-    /// <summary>Validates and copies the JSON bytes of the entry out of the encoded form.</summary>
-    /// <returns>The number of bytes read.</returns>
-    [Benchmark]
-    public int Decode() => CacheEntryCodec.TryRead<StoredValue>(_encoded, out _, out var bytesRead) ? bytesRead : 0;
+    /// <summary>Builds the value, the entry around it and its encoded form.</summary>
+    [GlobalSetup]
+    public void Setup()
+    {
+        var bytes = Encoding.UTF8.GetBytes(BuildJson(PropertyCount));
+        _entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromJson(bytes) };
+        _destination = new byte[CacheEntryCodec.ComputeEncodedLength(_entry)];
+        CacheEntryCodec.Write(_entry, _destination);
+        _encoded = _destination;
+    }
 
     private static string BuildJson(int propertyCount)
     {

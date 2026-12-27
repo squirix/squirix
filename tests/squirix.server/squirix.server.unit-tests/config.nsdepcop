@@ -23,6 +23,7 @@
   Package boundary: no client SDK, no protocol model, no server host executable.
 -->
 <NsDepCopConfig IsEnabled="true"
+                InheritanceDepth="2"
                 ChildCanDependOnParentImplicitly="true"
                 CheckAssemblyDependencies="true"
                 MaxIssueCount="10000">

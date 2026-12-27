@@ -26,6 +26,50 @@ public sealed class BackpressureCacheDecoratorTests : DisposableServerUnitTestBa
 {
     private readonly Meter _testMeter = new("test");
 
+    /// <summary>Nested reads and writes reuse the inbound slot before resolving the client id.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AdmittedCallsSkipClientResolution(CancellationToken cancellationToken)
+    {
+        using var gate = new AdmissionGate(
+            new AdmissionOptions
+            {
+                MaxInFlight = 1,
+                MaxQueue = 0,
+                SlowdownThreshold = 1,
+                MaxSlowdownDelay = TimeSpan.Zero,
+            },
+            new BackpressureMetrics(_testMeter),
+            TimeProvider.System);
+
+        var (decision, lease) = await gate.AcquireAsync("cache", CacheOperationNames.Set, "jwt:client-a", cancellationToken);
+        using (lease)
+        {
+            _ = await Assert.That(decision.IsAccepted).IsTrue();
+            var entry = new NodeCacheEntry<string>("value");
+            var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+            _ = inner.GetValueAsync(new CacheKey("c", "k"), cancellationToken, Arg.Any<ICacheRequestContext?>())
+                     .ReturnsAsync(ValueTask.FromResult(new NodeCacheValueResult<string>(true, "value")));
+            _ = inner.SetEntryAsync("op-1", new CacheKey("c", "k"), entry, cancellationToken, Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.CompletedTask);
+            var clients = IBackpressureClientIdResolver.Mock(MockBehavior.Strict);
+            var cache = new BackpressureCacheDecorator<string>(inner.Object, gate, clients.Object);
+
+            var context = ICacheRequestContext.Mock(MockBehavior.Strict);
+            _ = context.IsAdmitted(gate).Returns(true);
+            var request = context.Object;
+            await cache.SetEntryAsync("op-1", new CacheKey("c", "k"), entry, cancellationToken, request);
+            var read = await cache.GetValueAsync(new CacheKey("c", "k"), cancellationToken, request);
+            _ = await Assert.That(read.Value).IsEqualTo("value");
+            _ = await Assert.That(gate.InFlight).IsEqualTo(1);
+            _ = await Assert.That(gate.QueueDepth).IsEqualTo(0);
+
+            inner.GetValueAsync(new CacheKey("c", "k"), cancellationToken, Arg.Any<ICacheRequestContext?>()).WasCalled(Times.Once);
+            inner.SetEntryAsync("op-1", new CacheKey("c", "k"), entry, cancellationToken, Arg.Any<ICacheRequestContext?>()).WasCalled(Times.Once);
+        }
+
+        _ = await Assert.That(gate.InFlight).IsEqualTo(0);
+    }
+
     /// <summary>Two client ids keep independent PerClientMaxInFlight budgets.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -49,17 +93,20 @@ public sealed class BackpressureCacheDecoratorTests : DisposableServerUnitTestBa
 
         var getValueCalls = 0;
         var innerExpectations = IRequestCache<string>.Mock(MockBehavior.Strict);
-        _ = innerExpectations.GetValueAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-                             .ReturnsAsync((_, _, _) =>
-                              {
-                                  _ = Interlocked.Increment(ref getValueCalls);
-                                  return ValueTask.FromResult(new NodeCacheValueResult<string>(false, null));
-                              });
+        _ = innerExpectations.GetValueAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync((_, _, _) =>
+        {
+            _ = Interlocked.Increment(ref getValueCalls);
+            return ValueTask.FromResult(new NodeCacheValueResult<string>(false, null));
+        });
         var inner = innerExpectations.Object;
         var cacheA = new BackpressureCacheDecorator<string>(inner, gate, CreateClientIdResolver("jwt:client-a"));
         var cacheB = new BackpressureCacheDecorator<string>(inner, gate, CreateClientIdResolver("jwt:client-b"));
 
-        var rejected = await NodeAsyncAssert.ThrowsAsync<SquirixException, NodeCacheValueResult<string>>(cacheA.GetValueAsync(new CacheKey("c", "k"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var rejected = await NodeAsyncAssert.ThrowsAsync<SquirixException, NodeCacheValueResult<string>>(
+            cacheA.GetValueAsync(new CacheKey("c", "k"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(rejected.Code).IsEqualTo(SquirixErrorCode.TooManyRequests);
 
         var otherClient = await cacheB.GetValueAsync(new CacheKey("c", "k"), cancellationToken);
@@ -90,66 +137,31 @@ public sealed class BackpressureCacheDecoratorTests : DisposableServerUnitTestBa
 
         var setEntryCalls = 0;
         var innerExpectations = IRequestCache<string>.Mock(MockBehavior.Strict);
-        _ = innerExpectations.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-                             .ReturnsAsync((_, _, _, _, _) =>
-                              {
-                                  _ = Interlocked.Increment(ref setEntryCalls);
-                                  return ValueTask.CompletedTask;
-                              });
+        _ = innerExpectations.SetEntryAsync(
+            Arg.Any<string>(),
+            Arg.Any<CacheKey>(),
+            Arg.Any<NodeCacheEntry<string>>(),
+            Arg.Any<CancellationToken>(),
+            Arg.Any<ICacheRequestContext?>()).ReturnsAsync((_, _, _, _, _) =>
+        {
+            _ = Interlocked.Increment(ref setEntryCalls);
+            return ValueTask.CompletedTask;
+        });
         var inner = innerExpectations.Object;
         var cacheA = new BackpressureCacheDecorator<string>(inner, gate, CreateClientIdResolver("jwt:client-a"));
         var cacheB = new BackpressureCacheDecorator<string>(inner, gate, CreateClientIdResolver("jwt:client-b"));
         var entry = new NodeCacheEntry<string>("value");
 
-        var rejected = await NodeAsyncAssert.ThrowsAsync<SquirixException>(cacheA.SetEntryAsync("op-1", new CacheKey("c", "k"), entry, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var rejected = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            cacheA.SetEntryAsync("op-1", new CacheKey("c", "k"), entry, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(rejected.Code).IsEqualTo(SquirixErrorCode.TooManyRequests);
         _ = await Assert.That(Volatile.Read(ref setEntryCalls)).IsEqualTo(0);
 
         await cacheB.SetEntryAsync("op-2", new CacheKey("c", "k"), entry, cancellationToken);
         _ = await Assert.That(Volatile.Read(ref setEntryCalls)).IsEqualTo(1);
-    }
-
-    /// <summary>Nested reads and writes reuse the inbound slot before resolving the client id.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task AdmittedCallsSkipClientResolution(CancellationToken cancellationToken)
-    {
-        using var gate = new AdmissionGate(
-            new AdmissionOptions
-            {
-                MaxInFlight = 1,
-                MaxQueue = 0,
-                SlowdownThreshold = 1,
-                MaxSlowdownDelay = TimeSpan.Zero,
-            },
-            new BackpressureMetrics(_testMeter),
-            TimeProvider.System);
-
-        var (decision, lease) = await gate.AcquireAsync("cache", CacheOperationNames.Set, "jwt:client-a", cancellationToken);
-        using (lease)
-        {
-            _ = await Assert.That(decision.IsAccepted).IsTrue();
-            var entry = new NodeCacheEntry<string>("value");
-            var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
-            _ = inner.GetValueAsync(new CacheKey("c", "k"), cancellationToken, Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult(new NodeCacheValueResult<string>(true, "value")));
-            _ = inner.SetEntryAsync("op-1", new CacheKey("c", "k"), entry, cancellationToken, Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.CompletedTask);
-            var clients = IBackpressureClientIdResolver.Mock(MockBehavior.Strict);
-            var cache = new BackpressureCacheDecorator<string>(inner.Object, gate, clients.Object);
-
-            var context = ICacheRequestContext.Mock(MockBehavior.Strict);
-            _ = context.IsAdmitted(gate).Returns(true);
-            var request = context.Object;
-            await cache.SetEntryAsync("op-1", new CacheKey("c", "k"), entry, cancellationToken, request);
-            var read = await cache.GetValueAsync(new CacheKey("c", "k"), cancellationToken, request);
-            _ = await Assert.That(read.Value).IsEqualTo("value");
-            _ = await Assert.That(gate.InFlight).IsEqualTo(1);
-            _ = await Assert.That(gate.QueueDepth).IsEqualTo(0);
-
-            inner.GetValueAsync(new CacheKey("c", "k"), cancellationToken, Arg.Any<ICacheRequestContext?>()).WasCalled(Times.Once);
-            inner.SetEntryAsync("op-1", new CacheKey("c", "k"), entry, cancellationToken, Arg.Any<ICacheRequestContext?>()).WasCalled(Times.Once);
-        }
-
-        _ = await Assert.That(gate.InFlight).IsEqualTo(0);
     }
 
     /// <inheritdoc />

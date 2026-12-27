@@ -27,13 +27,10 @@ internal sealed class ReadPage : MemoryManager<byte>
         // The array's MemoryHandle owns its pin.
     }
 
-    internal static (ReadPage? Page, int Offset) Find(in ReadOnlySequence<byte> buffer) =>
-        buffer.IsSingleSegment ? Find(buffer.First) : default;
+    internal static (ReadPage? Page, int Offset) Find(in ReadOnlySequence<byte> buffer) => buffer.IsSingleSegment ? Find(buffer.First) : default;
 
     internal static (ReadPage? Page, int Offset) Find(ReadOnlyMemory<byte> memory) =>
         MemoryMarshal.TryGetMemoryManager<byte, ReadPage>(memory, out var page, out var offset, out _) ? (page, offset) : default;
-
-    internal void Retain() => Interlocked.Increment(ref _references);
 
     internal void Release()
     {
@@ -43,13 +40,15 @@ internal sealed class ReadPage : MemoryManager<byte>
         PagePool.Return(this);
     }
 
+    internal void Retain() => Interlocked.Increment(ref _references);
+
+    protected override void Dispose(bool disposing) => Release();
+
     protected override bool TryGetArray(out ArraySegment<byte> segment)
     {
         segment = new ArraySegment<byte>(Bytes);
         return true;
     }
-
-    protected override void Dispose(bool disposing) => Release();
 
     private sealed class PagePool : MemoryPool<byte>
     {
@@ -58,8 +57,7 @@ internal sealed class ReadPage : MemoryManager<byte>
 
         public override int MaxBufferSize => Array.MaxLength;
 
-        public override IMemoryOwner<byte> Rent(int minBufferSize = -1) =>
-            RentPage(minBufferSize == -1 ? 4096 : minBufferSize);
+        public override IMemoryOwner<byte> Rent(int minBufferSize = -1) => RentPage(minBufferSize == -1 ? 4096 : minBufferSize);
 
         internal static void Return(ReadPage page)
         {

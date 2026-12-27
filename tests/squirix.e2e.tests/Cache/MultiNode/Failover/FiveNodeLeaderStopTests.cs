@@ -33,7 +33,6 @@ public sealed class FiveNodeLeaderStopTests
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(180_000)]
-    [ParallelLimiter<FailoverLimit>]
     [ExecutionPriority(Priority.Critical)]
     public async Task RfFiveSurvivesTwoLeaderStops(CancellationToken cancellationToken)
     {
@@ -60,7 +59,12 @@ public sealed class FiveNodeLeaderStopTests
                 await using (secondTimeline)
                 {
                     var threeSurvivors = FailoverSteps.Except(fourSurvivors, second);
-                    var two = await FailoverFault.RunAsync(scene with { Timeline = secondTimeline }, threeSurvivors, "second", (second, $"leader {second} stops", null), cancellationToken);
+                    var two = await FailoverFault.RunAsync(
+                        scene with { Timeline = secondTimeline },
+                        threeSurvivors,
+                        "second",
+                        (second, $"leader {second} stops", null),
+                        cancellationToken);
                     _ = await Assert.That(two.Elapsed).IsLessThanOrEqualTo(FailoverSteps.RecoveryBound).Because(secondTimeline.Dump() + Eventually.Dump(two.Attempts));
                     var (third, thirdTerm) = await probe.WaitForStableLeaderAsync(Group, threeSurvivors, FailoverSteps.Bound, cancellationToken);
                     var thirdElected = secondTimeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue;
@@ -70,13 +74,19 @@ public sealed class FiveNodeLeaderStopTests
                     var report = await GroupLogAudit.RunAsync(cluster.Cluster, Group, threeSurvivors, FailoverSteps.Bound, cancellationToken);
 
                     var dump = timeline.Dump() + secondTimeline.Dump();
-                    await AssertOutcomeAsync((one, two), ((first, firstTerm), (second, secondTerm), (third, thirdTerm)), (fourSurvivors, threeSurvivors, elected, thirdElected), dump);
+                    await AssertOutcomeAsync(
+                        (one, two),
+                        ((first, firstTerm), (second, secondTerm), (third, thirdTerm)),
+                        (fourSurvivors, threeSurvivors, elected, thirdElected),
+                        dump);
                     _ = await Assert.That(report.ClientEntries).IsGreaterThan(0);
                 }
             }
             catch (Exception exception) when (exception is not AssertionException)
             {
-                throw new InvalidOperationException($"The failover scenario failed: {exception.Message}{Environment.NewLine}{string.Concat(dumps.ConvertAll(static dump => dump()))}", exception);
+                throw new InvalidOperationException(
+                    $"The failover scenario failed: {exception.Message}{Environment.NewLine}{string.Concat(dumps.ConvertAll(static dump => dump()))}",
+                    exception);
             }
         }
     }

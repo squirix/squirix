@@ -27,29 +27,6 @@ public sealed class ReplicatedIdempotencyTests
     private const string OperationId = "0123456789abcdef0123456789abcdef";
 
     /// <summary>
-    /// The group committed and applied the write, then the journal shut down before any cache-journal frame: the group log is the durable
-    /// source, so the caller gets the committed outcome and not an unknown one.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ShutdownAfterCommitStaysSuccess(CancellationToken cancellationToken)
-    {
-        using var scenario = RecoveryScenarioBuilder.Create("squirix-replicated-idempotency-shutdown");
-        using var groupDir = new TempDirectory("squirix-replicated-idempotency-shutdown-group");
-        var persistence = CreatePersistence(scenario.DataDir);
-
-        await using var registry = await ReplicaOwnerTestKit.OpenRegistryAsync(groupDir, cancellationToken);
-        await using var journal = await CreateJournalAsync(scenario, persistence, cancellationToken);
-        await using var committer = ReplicaOwnerTestKit.CreateCommitter(registry, new ReplicaOwnerTestKit.ScriptedGateway(), new JournalingCache(journal), NullLogger<ReplicaGroupCommitter>.Instance);
-        var added = await committer.CommitTryAddAsync(OperationId, "default", Key, ReplicaOwnerTestKit.Entry(Key), cancellationToken);
-        await journal.DisposeAsync();
-        var status = await StatusAsync(registry, cancellationToken);
-
-        _ = await Assert.That(added).IsTrue();
-        _ = await Assert.That(status.CommitIndex).IsGreaterThan(0UL);
-    }
-
-    /// <summary>
     /// A committed entry whose effect writes no cache frame is answered with its committed outcome as well: a journal shutdown after the
     /// group commit is not a failure of the write.
     /// </summary>
@@ -63,7 +40,11 @@ public sealed class ReplicatedIdempotencyTests
 
         await using var registry = await ReplicaOwnerTestKit.OpenRegistryAsync(groupDir, cancellationToken);
         await using var journal = await CreateJournalAsync(scenario, persistence, cancellationToken);
-        await using var committer = ReplicaOwnerTestKit.CreateCommitter(registry, new ReplicaOwnerTestKit.ScriptedGateway(), new ReplicaOwnerTestKit.StubCache(), NullLogger<ReplicaGroupCommitter>.Instance);
+        await using var committer = ReplicaOwnerTestKit.CreateCommitter(
+            registry,
+            new ReplicaOwnerTestKit.ScriptedGateway(),
+            new ReplicaOwnerTestKit.StubCache(),
+            NullLogger<ReplicaGroupCommitter>.Instance);
         var added = await committer.CommitTryAddAsync(OperationId, "default", Key, ReplicaOwnerTestKit.Entry(Key), cancellationToken);
         await journal.DisposeAsync();
 
@@ -85,7 +66,11 @@ public sealed class ReplicatedIdempotencyTests
         await using (var registry = await ReplicaOwnerTestKit.OpenRegistryAsync(groupDir, cancellationToken))
         {
             await using var journal = await CreateJournalAsync(scenario, persistence, cancellationToken);
-            await using var committer = ReplicaOwnerTestKit.CreateCommitter(registry, new ReplicaOwnerTestKit.ScriptedGateway(), new JournalingCache(journal), NullLogger<ReplicaGroupCommitter>.Instance);
+            await using var committer = ReplicaOwnerTestKit.CreateCommitter(
+                registry,
+                new ReplicaOwnerTestKit.ScriptedGateway(),
+                new JournalingCache(journal),
+                NullLogger<ReplicaGroupCommitter>.Instance);
             var first = await committer.CommitTryAddAsync(OperationId, "default", Key, ReplicaOwnerTestKit.Entry(Key), cancellationToken);
             _ = await Assert.That(first).IsTrue();
         }
@@ -94,7 +79,11 @@ public sealed class ReplicatedIdempotencyTests
         await using var restartedRegistry = await ReplicaOwnerTestKit.OpenRegistryAsync(groupDir, cancellationToken);
         var before = await StatusAsync(restartedRegistry, cancellationToken);
         await using var restartedJournal = await CreateJournalAsync(scenario, persistence, cancellationToken);
-        await using var restartedCommitter = ReplicaOwnerTestKit.CreateCommitter(restartedRegistry, new ReplicaOwnerTestKit.ScriptedGateway(), new JournalingCache(restartedJournal), NullLogger<ReplicaGroupCommitter>.Instance);
+        await using var restartedCommitter = ReplicaOwnerTestKit.CreateCommitter(
+            restartedRegistry,
+            new ReplicaOwnerTestKit.ScriptedGateway(),
+            new JournalingCache(restartedJournal),
+            NullLogger<ReplicaGroupCommitter>.Instance);
 
         var retried = await restartedCommitter.CommitTryAddAsync(OperationId, "default", Key, ReplicaOwnerTestKit.Entry(Key), cancellationToken);
         var after = await StatusAsync(restartedRegistry, cancellationToken);
@@ -103,12 +92,31 @@ public sealed class ReplicatedIdempotencyTests
         _ = await Assert.That(after.LastLogIndex).IsEqualTo(before.LastLogIndex);
     }
 
-    private static PersistenceOptions CreatePersistence(string dataDir) => new() { DataDir = dataDir, JournalMaxSegmentMb = 16 };
-
-    private static async Task<FollowerLogStatus> StatusAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken)
+    /// <summary>
+    /// The group committed and applied the write, then the journal shut down before any cache-journal frame: the group log is the durable
+    /// source, so the caller gets the committed outcome and not an unknown one.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ShutdownAfterCommitStaysSuccess(CancellationToken cancellationToken)
     {
-        _ = registry.TryGetLog("n1", out var log);
-        return await log!.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        using var scenario = RecoveryScenarioBuilder.Create("squirix-replicated-idempotency-shutdown");
+        using var groupDir = new TempDirectory("squirix-replicated-idempotency-shutdown-group");
+        var persistence = CreatePersistence(scenario.DataDir);
+
+        await using var registry = await ReplicaOwnerTestKit.OpenRegistryAsync(groupDir, cancellationToken);
+        await using var journal = await CreateJournalAsync(scenario, persistence, cancellationToken);
+        await using var committer = ReplicaOwnerTestKit.CreateCommitter(
+            registry,
+            new ReplicaOwnerTestKit.ScriptedGateway(),
+            new JournalingCache(journal),
+            NullLogger<ReplicaGroupCommitter>.Instance);
+        var added = await committer.CommitTryAddAsync(OperationId, "default", Key, ReplicaOwnerTestKit.Entry(Key), cancellationToken);
+        await journal.DisposeAsync();
+        var status = await StatusAsync(registry, cancellationToken);
+
+        _ = await Assert.That(added).IsTrue();
+        _ = await Assert.That(status.CommitIndex).IsGreaterThan(0UL);
     }
 
     private static async Task<IJournalCoordinator> CreateJournalAsync(RecoveryScenarioBuilder scenario, PersistenceOptions persistence, CancellationToken cancellationToken) =>
@@ -121,21 +129,20 @@ public sealed class ReplicatedIdempotencyTests
             TimeProvider.System,
             out _);
 
-    private static Task RunRecoveryAsync(
-        RecoveryScenarioBuilder scenario,
-        PersistenceOptions persistence,
-        CancellationToken cancellationToken)
+    private static PersistenceOptions CreatePersistence(string dataDir) => new() { DataDir = dataDir, JournalMaxSegmentMb = 16 };
+
+    private static Task RunRecoveryAsync(RecoveryScenarioBuilder scenario, PersistenceOptions persistence, CancellationToken cancellationToken)
     {
         var recovery = new RecoveryService<object?>(
             new RecoveryOptions { BlockOnStart = true },
             NullLogger<RecoveryService<object?>>.Instance,
-            new RecoveryDependencies<object?>(
-                persistence,
-                scenario.Ledger,
-                scenario.Cache,
-                new AsyncManualResetEvent(true),
-                StoreFactory.CreateReader(),
-                TimeProvider.System));
+            new RecoveryDependencies<object?>(persistence, scenario.Ledger, scenario.Cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), TimeProvider.System));
         return recovery.StartAsync(cancellationToken);
+    }
+
+    private static async Task<FollowerLogStatus> StatusAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken)
+    {
+        _ = registry.TryGetLog("n1", out var log);
+        return await log!.GetStatusAsync(cancellationToken).ConfigureAwait(false);
     }
 }

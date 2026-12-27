@@ -27,6 +27,7 @@ internal sealed class ValueAllocator
     private readonly LinkedList<Twin> _available = new();
 
     private readonly int[] _heads = SizeClassTable.CreateHeads();
+    private readonly bool _immutableRecords;
 
     private readonly LinkedList<MediumBlock> _mediumAvailable = new();
 
@@ -41,7 +42,6 @@ internal sealed class ValueAllocator
     private readonly int _slabBytes;
 
     private readonly int _stripe;
-    private readonly bool _immutableRecords;
 
     private long _committed;
 
@@ -127,6 +127,14 @@ internal sealed class ValueAllocator
         return new Region(id, offset, length);
     }
 
+    internal bool CanAllocate(int length, long budget, Region previous) => RequiredBudget(length, previous) <= budget;
+
+    internal void DisposeMediumBlocks()
+    {
+        for (var i = 0; i < _pageCount; i++)
+            _pages[i].MediumOwner?.Dispose();
+    }
+
     internal Span<byte> GetBytes(Region r)
     {
         if (r.Layout == 0)
@@ -139,28 +147,12 @@ internal sealed class ValueAllocator
         return r.Layout < 0 ? page.AsSpan(_pages[r.Page].Readers?.Start ?? _pages[r.Page].End, r.Length) : page.AsSpan(r.Layout >> 16, ushort.CreateTruncating(r.Layout));
     }
 
-    internal ArraySegment<byte> GetSharedBytes(Region region, int offset, int length) =>
-        region.Length == 0
-            ? []
-            : new ArraySegment<byte>(_pages[region.Page].Buffer ?? Guard.Throw<byte[]>(new InvalidOperationException("Acorin record has no backing array.")), offset + sizeof(int), length);
-
-    internal bool CanAllocate(int length, long budget, Region previous) => RequiredBudget(length, previous) <= budget;
-
-    internal void DisposeMediumBlocks()
-    {
-        for (var i = 0; i < _pageCount; i++)
-            _pages[i].MediumOwner?.Dispose();
-    }
-
-    internal ReadGroup SwapReadGroup(Region region, ReadGroup prepared)
-    {
-        ref var page = ref _pages[region.Page];
-        var old = page.Readers!;
-        _ = Interlocked.Add(ref _committed, prepared.Bytes.Length - old.Bytes.Length);
-        page.Buffer = prepared.Bytes;
-        page.Readers = prepared;
-        return old;
-    }
+    internal ArraySegment<byte> GetSharedBytes(Region region, int offset, int length) => region.Length == 0
+        ? []
+        : new ArraySegment<byte>(
+            _pages[region.Page].Buffer ?? Guard.Throw<byte[]>(new InvalidOperationException("Acorin record has no backing array.")),
+            offset + sizeof(int),
+            length);
 
     internal ReadGroup? ReadGroupOf(Region region) => region.Length >= 65536 ? _pages[region.Page].Readers : null;
 
@@ -222,6 +214,16 @@ internal sealed class ValueAllocator
         var old = ReadGroupOf(previous);
         var reclaim = ReclaimableBytes(length, previous, old);
         return Committed - reclaim + AllocationCharge(length);
+    }
+
+    internal ReadGroup SwapReadGroup(Region region, ReadGroup prepared)
+    {
+        ref var page = ref _pages[region.Page];
+        var old = page.Readers!;
+        _ = Interlocked.Add(ref _committed, prepared.Bytes.Length - old.Bytes.Length);
+        page.Buffer = prepared.Bytes;
+        page.Readers = prepared;
+        return old;
     }
 
     private static long OwnedCharge(int length) => length == 0 ? 0 : (long.CreateTruncating(length) + sizeof(int) + 31) & ~7L;
@@ -490,6 +492,37 @@ internal sealed class ValueAllocator
         protected override bool ReleaseHandle() => NativeMethods.Munmap(handle, Bytes) == 0;
     }
 
+    internal sealed class MediumMappings
+    {
+        private readonly Lock _gate = new();
+
+        private readonly Queue<Extent> _ready = new();
+
+        internal bool Huge { get; }
+
+        [UnsupportedOSPlatform("windows")]
+        internal (Extent Owner, nint Address) Rent()
+        {
+            lock (_gate)
+            {
+                while (_ready.TryPeek(out var current))
+                {
+                    var slot = current.Rent();
+                    if (slot != 0)
+                        return (current, slot);
+                    _ = _ready.Dequeue();
+                }
+            }
+
+            var created = new Extent(Huge);
+            var first = created.Rent();
+            Marshal.WriteByte(first, 0);
+            lock (_gate)
+                _ready.Enqueue(created);
+            return (created, first);
+        }
+    }
+
     internal sealed class PairPool
     {
         internal const int SlabBytes = 32 * 2 * SlotWidth;
@@ -609,37 +642,6 @@ internal sealed class ValueAllocator
             internal ref uint Free => ref _free;
 
             internal LinkedListNode<Slab>? Node { get; set; }
-        }
-    }
-
-    internal sealed class MediumMappings
-    {
-        private readonly Lock _gate = new();
-
-        private readonly Queue<Extent> _ready = new();
-
-        internal bool Huge { get; }
-
-        [UnsupportedOSPlatform("windows")]
-        internal (Extent Owner, nint Address) Rent()
-        {
-            lock (_gate)
-            {
-                while (_ready.TryPeek(out var current))
-                {
-                    var slot = current.Rent();
-                    if (slot != 0)
-                        return (current, slot);
-                    _ = _ready.Dequeue();
-                }
-            }
-
-            var created = new Extent(Huge);
-            var first = created.Rent();
-            Marshal.WriteByte(first, 0);
-            lock (_gate)
-                _ready.Enqueue(created);
-            return (created, first);
         }
     }
 

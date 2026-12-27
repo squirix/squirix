@@ -44,6 +44,98 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
         _ = await Assert.That(results).All(static result => result);
     }
 
+    /// <summary>Verifies RemoveExpirationAsync removes expiration for an existing expiring key and the value remains after the old expiration window.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RemoveExpiryClearsOnlyTheExpiryAsync(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch.AddDays(1));
+        var cache = new NodeCache<string>(clock, new EntrySizeEstimator<string>());
+        cache.Set(SlotKey.Default("k1"), new SlotEntry<string> { Value = "v", ExpiresUtc = clock.GetUtcNow().UtcDateTime.AddMilliseconds(150), Version = 1 }, cancellationToken);
+
+        var entryBefore = await Assert.That(cache.GetEntry(SlotKey.Default("k1"), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entryBefore.ExpiresUtc).IsNotNull();
+
+        var ok = cache.RemoveExpiration(SlotKey.Default("k1"), cancellationToken);
+        _ = await Assert.That(ok).IsTrue();
+
+        var entryAfter = await Assert.That(cache.GetEntry(SlotKey.Default("k1"), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entryAfter.ExpiresUtc).IsNull();
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        var found = cache.GetValue(SlotKey.Default("k1"), cancellationToken);
+        _ = await Assert.That(found.Found).IsTrue();
+        _ = await Assert.That(found.Value).IsEqualTo("v");
+    }
+
+    /// <summary>Verifies RemoveExpirationAsync on a non-expiring key returns false and leaves the value and absence of expiration unchanged.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RemoveExpiryNonExpiringFalseKeepsLive(CancellationToken cancellationToken)
+    {
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        cache.Set(SlotKey.Default("k"), new SlotEntry<string> { Value = "v", Version = 1 }, cancellationToken);
+
+        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsFalse();
+        var entry = await Assert.That(cache.GetEntry(SlotKey.Default("k"), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.Value).IsEqualTo("v");
+        _ = await Assert.That(entry.ExpiresUtc).IsNull();
+    }
+
+    /// <summary>Verifies RemoveExpirationAsync returns false for a missing key.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RemoveExpiryReturnsFalseForMissingKey(CancellationToken cancellationToken)
+    {
+        var cache = new NodeCache<int>(TimeProvider.System, new EntrySizeEstimator<int>());
+        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("missing"), cancellationToken)).IsFalse();
+    }
+
+    /// <summary>Verifies RemoveExpirationAsync removes expiration once and returns false when the key is already persistent.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RemoveExpiryReturnsFalseForPersistent(CancellationToken cancellationToken)
+    {
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        cache.Set(
+            SlotKey.Default("k"),
+            new SlotEntry<string>
+            {
+                Value = "v",
+                Expiration = TimeSpan.FromMinutes(1),
+            },
+            cancellationToken);
+
+        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsTrue();
+        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsFalse();
+        var entry = await Assert.That(cache.GetEntry(SlotKey.Default("k"), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.Value).IsEqualTo("v");
+        _ = await Assert.That(entry.ExpiresUtc).IsNull();
+    }
+
+    /// <summary>Verifies RemoveExpirationAsync does not resurrect an already expired entry.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RemoveExpiryWontResurrectExpiredEntry(CancellationToken cancellationToken)
+    {
+        var timeProvider = new FakeTimeProvider();
+        var cache = new NodeCache<string>(timeProvider, new EntrySizeEstimator<string>());
+
+        cache.Set(
+            SlotKey.Default("k"),
+            new SlotEntry<string>
+            {
+                Value = "v",
+                Expiration = TimeSpan.FromMilliseconds(10),
+            },
+            cancellationToken);
+
+        timeProvider.Advance(TimeSpan.FromMilliseconds(30));
+
+        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsFalse();
+        var result = cache.GetValue(SlotKey.Default("k"), cancellationToken);
+        _ = await Assert.That(result.Found).IsFalse();
+    }
+
     /// <summary>A same-key expiry mutation observes the replacement and preserves its value and version.</summary>
     /// <param name="persist">Whether to remove the deadline instead of extending it.</param>
     /// <param name="cancellationToken">Test cancellation.</param>
@@ -104,102 +196,6 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
         _ = await Assert.That(entry?.ExpiresUtc).IsEqualTo(persist ? null : now.Add(extension));
         clock.Advance(extension);
         _ = await Assert.That(cache.GetValue(key, cancellationToken).Found).IsEqualTo(persist);
-    }
-
-    /// <summary>Verifies RemoveExpirationAsync removes expiration for an existing expiring key and the value remains after the old expiration window.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RemoveExpiryClearsOnlyTheExpiryAsync(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch.AddDays(1));
-        var cache = new NodeCache<string>(clock, new EntrySizeEstimator<string>());
-        cache.Set(SlotKey.Default("k1"), new SlotEntry<string> { Value = "v", ExpiresUtc = clock.GetUtcNow().UtcDateTime.AddMilliseconds(150), Version = 1 }, cancellationToken);
-
-        var entryBefore = cache.GetEntry(SlotKey.Default("k1"), cancellationToken);
-        _ = await Assert.That(entryBefore).IsNotNull();
-        _ = await Assert.That(entryBefore.ExpiresUtc).IsNotNull();
-
-        var ok = cache.RemoveExpiration(SlotKey.Default("k1"), cancellationToken);
-        _ = await Assert.That(ok).IsTrue();
-
-        var entryAfter = cache.GetEntry(SlotKey.Default("k1"), cancellationToken);
-        _ = await Assert.That(entryAfter).IsNotNull();
-        _ = await Assert.That(entryAfter.ExpiresUtc).IsNull();
-        clock.Advance(TimeSpan.FromMilliseconds(200));
-        var found = cache.GetValue(SlotKey.Default("k1"), cancellationToken);
-        _ = await Assert.That(found.Found).IsTrue();
-        _ = await Assert.That(found.Value).IsEqualTo("v");
-    }
-
-    /// <summary>Verifies RemoveExpirationAsync on a non-expiring key returns false and leaves the value and absence of expiration unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RemoveExpiryNonExpiringFalseKeepsLive(CancellationToken cancellationToken)
-    {
-        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
-        cache.Set(SlotKey.Default("k"), new SlotEntry<string> { Value = "v", Version = 1 }, cancellationToken);
-
-        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsFalse();
-        var entry = cache.GetEntry(SlotKey.Default("k"), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry.Value).IsEqualTo("v");
-        _ = await Assert.That(entry.ExpiresUtc).IsNull();
-    }
-
-    /// <summary>Verifies RemoveExpirationAsync returns false for a missing key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RemoveExpiryReturnsFalseForMissingKey(CancellationToken cancellationToken)
-    {
-        var cache = new NodeCache<int>(TimeProvider.System, new EntrySizeEstimator<int>());
-        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("missing"), cancellationToken)).IsFalse();
-    }
-
-    /// <summary>Verifies RemoveExpirationAsync removes expiration once and returns false when the key is already persistent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RemoveExpiryReturnsFalseForPersistent(CancellationToken cancellationToken)
-    {
-        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
-        cache.Set(
-            SlotKey.Default("k"),
-            new SlotEntry<string>
-            {
-                Value = "v",
-                Expiration = TimeSpan.FromMinutes(1),
-            },
-            cancellationToken);
-
-        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsTrue();
-        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsFalse();
-        var entry = cache.GetEntry(SlotKey.Default("k"), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry.Value).IsEqualTo("v");
-        _ = await Assert.That(entry.ExpiresUtc).IsNull();
-    }
-
-    /// <summary>Verifies RemoveExpirationAsync does not resurrect an already expired entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RemoveExpiryWontResurrectExpiredEntry(CancellationToken cancellationToken)
-    {
-        var timeProvider = new FakeTimeProvider();
-        var cache = new NodeCache<string>(timeProvider, new EntrySizeEstimator<string>());
-
-        cache.Set(
-            SlotKey.Default("k"),
-            new SlotEntry<string>
-            {
-                Value = "v",
-                Expiration = TimeSpan.FromMilliseconds(10),
-            },
-            cancellationToken);
-
-        timeProvider.Advance(TimeSpan.FromMilliseconds(30));
-
-        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsFalse();
-        var result = cache.GetValue(SlotKey.Default("k"), cancellationToken);
-        _ = await Assert.That(result.Found).IsFalse();
     }
 
     private static async Task<bool> RunTouchAfterGateAsync(object? state)

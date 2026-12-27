@@ -93,8 +93,7 @@ public sealed class OpenTelemetryJournalOperationTracerTests
 
     private static async Task<Activity> AssertActivityAsync(string expectedDisplayName)
     {
-        var activity = Activity.Current;
-        _ = await Assert.That(activity).IsNotNull();
+        var activity = await Assert.That(Activity.Current).IsNotNull();
         _ = await Assert.That(activity.DisplayName).IsEqualTo(expectedDisplayName);
         return activity;
     }

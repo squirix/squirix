@@ -16,6 +16,44 @@ namespace Squirix.Server.UnitTests.Observability;
 [Immutable]
 public sealed class ReplicaLeaderMetricsTests : ServerUnitTestBase
 {
+    /// <summary>Verifies an unknown commit is counted by the closed name of the record kind.</summary>
+    [Test]
+    public async Task CountsUnknownCommitsByKind()
+    {
+        using var meter = new Meter("Squirix");
+        using var listener = CreateListener(meter, out var records);
+        var metrics = new ReplicationMetrics(meter);
+
+        metrics.ReportUnknownCommit(GroupRecordKind.UserMutation);
+        metrics.ReportUnknownCommit(GroupRecordKind.UserMutation);
+        metrics.ReportUnknownCommit(GroupRecordKind.Expiration);
+
+        _ = await Assert.That(Count(records, "squirix_replication_unknown_commit_total", "user_mutation")).IsEqualTo(2);
+        _ = await Assert.That(Count(records, "squirix_replication_unknown_commit_total", "expiration")).IsEqualTo(1);
+    }
+
+    /// <summary>Verifies a follower, and a leader whose coordinator does not run, report no peer series and no quorum, and authority zero.</summary>
+    [Test]
+    public async Task FollowerReportsNoPeerSeries()
+    {
+        using var meter = new Meter("Squirix");
+        using var listener = CreateListener(meter, out var records);
+        var metrics = new ReplicationMetrics(meter);
+        var following = new ReplicaStatusSnapshot("node-a", "group-a", 3, 4, 4, 10, 7, 7, true, true, true, false, true, GroupMemberState.Complete);
+        var promoting = new ReplicaStatusSnapshot("node-a", "group-b", 3, 4, 4, 10, 7, 7, true, true, true, false, true, GroupMemberState.Complete)
+        {
+            Role = ReplicaElectionRole.Leader,
+        };
+        metrics.ReportGroup(in following, ReplicaReadinessVerdict.Ready);
+        metrics.ReportGroup(in promoting, ReplicaReadinessVerdict.Ready);
+        listener.RecordObservableInstruments();
+
+        _ = await Assert.That(Count(records, "squirix_replication_lag_entries", null)).IsEqualTo(0);
+        _ = await Assert.That(Count(records, "squirix_replication_quorum_available", null)).IsEqualTo(0);
+        _ = await Assert.That(Count(records, "squirix_replication_leader_authority", null)).IsEqualTo(2);
+        _ = await Assert.That(Sum(records, "squirix_replication_leader_authority")).IsEqualTo(0.0);
+    }
+
     /// <summary>Verifies the leader reports the lag of each other copy, its write quorum and its authority, and they follow the next report.</summary>
     [Test]
     public async Task LeaderReportsOtherCopies()
@@ -52,28 +90,6 @@ public sealed class ReplicaLeaderMetricsTests : ServerUnitTestBase
         await AssertValueAsync(records, "squirix_replication_quorum_available", null, 0);
     }
 
-    /// <summary>Verifies a follower, and a leader whose coordinator does not run, report no peer series and no quorum, and authority zero.</summary>
-    [Test]
-    public async Task FollowerReportsNoPeerSeries()
-    {
-        using var meter = new Meter("Squirix");
-        using var listener = CreateListener(meter, out var records);
-        var metrics = new ReplicationMetrics(meter);
-        var following = new ReplicaStatusSnapshot("node-a", "group-a", 3, 4, 4, 10, 7, 7, true, true, true, false, true, GroupMemberState.Complete);
-        var promoting = new ReplicaStatusSnapshot("node-a", "group-b", 3, 4, 4, 10, 7, 7, true, true, true, false, true, GroupMemberState.Complete)
-        {
-            Role = ReplicaElectionRole.Leader,
-        };
-        metrics.ReportGroup(in following, ReplicaReadinessVerdict.Ready);
-        metrics.ReportGroup(in promoting, ReplicaReadinessVerdict.Ready);
-        listener.RecordObservableInstruments();
-
-        _ = await Assert.That(Count(records, "squirix_replication_lag_entries", null)).IsEqualTo(0);
-        _ = await Assert.That(Count(records, "squirix_replication_quorum_available", null)).IsEqualTo(0);
-        _ = await Assert.That(Count(records, "squirix_replication_leader_authority", null)).IsEqualTo(2);
-        _ = await Assert.That(Sum(records, "squirix_replication_leader_authority")).IsEqualTo(0.0);
-    }
-
     /// <summary>Verifies a group reported as leader and then as follower leaves no peer or quorum series behind.</summary>
     [Test]
     public async Task SteppingDownRemovesLeaderSeries()
@@ -99,46 +115,6 @@ public sealed class ReplicaLeaderMetricsTests : ServerUnitTestBase
         await AssertValueAsync(records, "squirix_replication_leader_authority", null, 0);
     }
 
-    /// <summary>Verifies an unknown commit is counted by the closed name of the record kind.</summary>
-    [Test]
-    public async Task CountsUnknownCommitsByKind()
-    {
-        using var meter = new Meter("Squirix");
-        using var listener = CreateListener(meter, out var records);
-        var metrics = new ReplicationMetrics(meter);
-
-        metrics.ReportUnknownCommit(GroupRecordKind.UserMutation);
-        metrics.ReportUnknownCommit(GroupRecordKind.UserMutation);
-        metrics.ReportUnknownCommit(GroupRecordKind.Expiration);
-
-        _ = await Assert.That(Count(records, "squirix_replication_unknown_commit_total", "user_mutation")).IsEqualTo(2);
-        _ = await Assert.That(Count(records, "squirix_replication_unknown_commit_total", "expiration")).IsEqualTo(1);
-    }
-
-    private static int Count(List<Record> records, string name, string? label)
-    {
-        var count = 0;
-        for (var i = 0; i < records.Count; i++)
-        {
-            if (string.Equals(records[i].Name, name, StringComparison.Ordinal) && (label == null || string.Equals(records[i].Label, label, StringComparison.Ordinal)))
-                count++;
-        }
-
-        return count;
-    }
-
-    private static double Sum(List<Record> records, string name)
-    {
-        var sum = 0.0;
-        for (var i = 0; i < records.Count; i++)
-        {
-            if (string.Equals(records[i].Name, name, StringComparison.Ordinal))
-                sum += records[i].Value;
-        }
-
-        return sum;
-    }
-
     private static async Task AssertValueAsync(List<Record> records, string name, string? label, double expected)
     {
         var found = false;
@@ -153,6 +129,36 @@ public sealed class ReplicaLeaderMetricsTests : ServerUnitTestBase
         }
 
         _ = await Assert.That(found).IsTrue().Because($"Expected a measurement of '{name}'.");
+    }
+
+    private static void Capture(object? state, string name, double value, ReadOnlySpan<KeyValuePair<string, object?>> tags)
+    {
+        if (state is not List<Record> captured)
+            return;
+
+        string? group = null;
+        string? label = null;
+        for (var i = 0; i < tags.Length; i++)
+        {
+            if (string.Equals(tags[i].Key, "group", StringComparison.Ordinal))
+                group = tags[i].Value as string;
+            else if (string.Equals(tags[i].Key, "peer", StringComparison.Ordinal) || string.Equals(tags[i].Key, "operation", StringComparison.Ordinal))
+                label = tags[i].Value as string;
+        }
+
+        captured.Add(new Record(name, value, group, label));
+    }
+
+    private static int Count(List<Record> records, string name, string? label)
+    {
+        var count = 0;
+        for (var i = 0; i < records.Count; i++)
+        {
+            if (string.Equals(records[i].Name, name, StringComparison.Ordinal) && (label == null || string.Equals(records[i].Label, label, StringComparison.Ordinal)))
+                count++;
+        }
+
+        return count;
     }
 
     private static MeterListener CreateListener(Meter meter, out List<Record> records)
@@ -173,22 +179,16 @@ public sealed class ReplicaLeaderMetricsTests : ServerUnitTestBase
         return listener;
     }
 
-    private static void Capture(object? state, string name, double value, ReadOnlySpan<KeyValuePair<string, object?>> tags)
+    private static double Sum(List<Record> records, string name)
     {
-        if (state is not List<Record> captured)
-            return;
-
-        string? group = null;
-        string? label = null;
-        for (var i = 0; i < tags.Length; i++)
+        var sum = 0.0;
+        for (var i = 0; i < records.Count; i++)
         {
-            if (string.Equals(tags[i].Key, "group", StringComparison.Ordinal))
-                group = tags[i].Value as string;
-            else if (string.Equals(tags[i].Key, "peer", StringComparison.Ordinal) || string.Equals(tags[i].Key, "operation", StringComparison.Ordinal))
-                label = tags[i].Value as string;
+            if (string.Equals(records[i].Name, name, StringComparison.Ordinal))
+                sum += records[i].Value;
         }
 
-        captured.Add(new Record(name, value, group, label));
+        return sum;
     }
 
     private sealed class Record

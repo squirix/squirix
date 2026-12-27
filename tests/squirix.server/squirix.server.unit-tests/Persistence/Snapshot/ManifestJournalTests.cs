@@ -59,7 +59,11 @@ public sealed class ManifestJournalTests : IsolatedStorageTestBase
         await using var journal = new SnapshotCutJournal(1, 1);
 
         using (new ExclusiveRangeLock(Path.Join(Dir, "man-current"), SlotFormat.FileSize))
-            _ = await NodeAsyncAssert.ThrowsAsync<IOException>(SnapshotOnceAsync(store, journal, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<IOException>(
+                SnapshotOnceAsync(store, journal, cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
 
         _ = await Assert.That(store.PublishFailure).IsNotNull();
         _ = await Assert.That(journal.FailedWith).IsSameReferenceAs(store.PublishFailure);
@@ -90,26 +94,25 @@ public sealed class ManifestJournalTests : IsolatedStorageTestBase
             var writerExpectations = ISnapshotWriter.Mock(MockBehavior.Strict);
             _ = writerExpectations.AllocateIndex(Arg.Any<int>()).Returns(static publishedIndex => publishedIndex + 1);
             _ = writerExpectations
-                                  .WriteAsync(
-                                       Arg.Any<int>(),
-                                       Arg.Any<IReadOnlyList<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>>(),
-                                       Arg.Any<IReadOnlyList<PersistedIdempotencyRecord>>(),
-                                       Arg.Any<CancellationToken>()).ReturnsAsync(
-                                       Bind.To<(RollOnClockTimeProvider Clock, bool RollDuringFileWrite, RollRecorder Recorder), Func<int,
-                                           IReadOnlyList<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>, IReadOnlyList<PersistedIdempotencyRecord>, CancellationToken,
-                                           ValueTask<string>>>(
-                                           (clock, rollDuringFileWrite, recorder),
-                                           static shared => (_, _, _, _) =>
-                                           {
-                                               if (!shared.RollDuringFileWrite)
-                                               {
-                                                   shared.Clock.Arm(shared.Recorder.Post);
-                                                   return ValueTask.FromResult("snap-test-path");
-                                               }
+               .WriteAsync(
+                    Arg.Any<int>(),
+                    Arg.Any<IReadOnlyList<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>>(),
+                    Arg.Any<IReadOnlyList<PersistedIdempotencyRecord>>(),
+                    Arg.Any<CancellationToken>()).ReturnsAsync(
+                    Bind.To<(RollOnClockTimeProvider Clock, bool RollDuringFileWrite, RollRecorder Recorder), Func<int,
+                        IReadOnlyList<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>, IReadOnlyList<PersistedIdempotencyRecord>, CancellationToken, ValueTask<string>>>(
+                        (clock, rollDuringFileWrite, recorder),
+                        static shared => (_, _, _, _) =>
+                        {
+                            if (!shared.RollDuringFileWrite)
+                            {
+                                shared.Clock.Arm(shared.Recorder.Post);
+                                return ValueTask.FromResult("snap-test-path");
+                            }
 
-                                               shared.Recorder.Post();
-                                               return new ValueTask<string>(shared.Recorder.Committed.Task.ContinueWith(static _ => "snap-test-path", TaskScheduler.Default));
-                                           }));
+                            shared.Recorder.Post();
+                            return new ValueTask<string>(shared.Recorder.Committed.Task.ContinueWith(static _ => "snap-test-path", TaskScheduler.Default));
+                        }));
 
             await SnapshotWithClockAsync(store, journal, writerExpectations.Object, clock, cancellationToken);
         }
@@ -201,6 +204,20 @@ public sealed class ManifestJournalTests : IsolatedStorageTestBase
         _ = await new Coordinator(opt, journal, deps, timeProvider).SnapshotAsync(journal, cancellationToken).ConfigureAwait(false);
     }
 
+    [Mutable]
+    private sealed class RollOnClockTimeProvider : TimeProvider
+    {
+        private Action? _onNextRead;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            Interlocked.Exchange(ref _onNextRead, null)?.Invoke();
+            return base.GetUtcNow();
+        }
+
+        internal void Arm(Action onNextRead) => Volatile.Write(ref _onNextRead, onNextRead);
+    }
+
     /// <summary>Queues a segment roll on the manifest publisher and records how the roll ended.</summary>
     [Mutable]
     private sealed class RollRecorder
@@ -225,19 +242,5 @@ public sealed class ManifestJournalTests : IsolatedStorageTestBase
                 Failure = ex;
                 _ = Committed.TrySetException(ex);
             });
-    }
-
-    [Mutable]
-    private sealed class RollOnClockTimeProvider : TimeProvider
-    {
-        private Action? _onNextRead;
-
-        public override DateTimeOffset GetUtcNow()
-        {
-            Interlocked.Exchange(ref _onNextRead, null)?.Invoke();
-            return base.GetUtcNow();
-        }
-
-        internal void Arm(Action onNextRead) => Volatile.Write(ref _onNextRead, onNextRead);
     }
 }

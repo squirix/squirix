@@ -1,0 +1,206 @@
+using System;
+using System.Collections.Frozen;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Runtime.InteropServices;
+using Squirix.Networking.Scurry;
+using Squirix.Transport;
+
+namespace Squirix.Internal.Cluster.Transport;
+
+/// <summary>A validated, complete catalog and the data leader hints that were available when it was read.</summary>
+internal sealed partial class NativeClusterTopology
+{
+    private readonly FrozenSet<Uri> _endpoints;
+    private readonly FrozenDictionary<string, Group> _groups;
+    private readonly FrozenDictionary<string, Uri> _nodes;
+    private readonly RangeView _view;
+
+    private NativeClusterTopology(
+        Guid cluster,
+        ulong revision,
+        FrozenDictionary<string, Group> groups,
+        FrozenDictionary<string, Uri> nodes,
+        FrozenSet<Uri> endpoints,
+        RangeView view)
+    {
+        Cluster = cluster;
+        Revision = revision;
+        _groups = groups;
+        _nodes = nodes;
+        _endpoints = endpoints;
+        _view = view;
+    }
+
+    internal Guid Cluster { get; }
+
+    internal ImmutableArray<Uri> Endpoints => _nodes.Values;
+
+    internal ulong Revision { get; }
+
+    internal static NativeClusterTopology Parse(ClusterTopologyResponse response)
+    {
+        if (response.Version != 2 || !Guid.TryParseExact(response.ClusterId, "N", out var cluster) || cluster == Guid.Empty || response.Revision == 0)
+            throw InvalidTopology();
+
+        var nodes = ReadNodes(response.Nodes);
+        var groups = ReadGroups(response.Groups, nodes);
+        return new NativeClusterTopology(
+            cluster,
+            response.Revision,
+            groups.ToFrozenDictionary(StringComparer.Ordinal),
+            nodes.ToFrozenDictionary(StringComparer.Ordinal),
+            nodes.Values.ToFrozenSet(),
+            RangeView.Create(response, cluster, groups));
+    }
+
+    internal bool CanReplace(NativeClusterTopology prior)
+    {
+        if (prior.Cluster != Cluster || Revision < prior.Revision)
+            return false;
+
+        foreach (var (id, group) in prior._groups)
+        {
+            if (!_groups.TryGetValue(id, out var known))
+                continue;
+
+            if ((known.Term != 0 && known.Term < group.Term) || known.Configuration < group.Configuration ||
+                (known.Configuration == group.Configuration && !known.Voters.SetEquals(group.Voters)) ||
+                (known.Term == group.Term && known.Leader != null && group.Leader != null && known.Leader != group.Leader))
+                return false;
+        }
+
+        return (Revision != prior.Revision || HasSameMembers(prior)) && _view.CanReplace(prior._view, Revision == prior.Revision);
+    }
+
+    internal bool ContainsEndpoint(Uri address) => _endpoints.Contains(address);
+
+    internal Uri? LeaderFor(string group) => _groups.GetValueOrDefault(group)?.Leader;
+
+    internal NativeClusterTopology RetainTermBounds(NativeClusterTopology? prior)
+    {
+        if (prior == null || prior.Cluster != Cluster)
+            return this;
+
+        Dictionary<string, Group>? groups = null;
+        foreach (var (id, group) in _groups)
+        {
+            if (!prior._groups.TryGetValue(id, out var previous) || previous.Term <= group.Term)
+                continue;
+
+            groups ??= new Dictionary<string, Group>(_groups, StringComparer.Ordinal);
+
+            // A lagging observer of one group must not suppress a newer map or another group's leader.
+            // Retain a known endpoint only for exactly the same voter incarnation and configuration.
+            Uri? retained = null;
+            if (group.Leader != null && previous.Leader != null && group.Configuration == previous.Configuration)
+            {
+                foreach (var voter in group.Voters)
+                {
+                    if (_nodes[voter] == previous.Leader && prior._nodes.GetValueOrDefault(voter) == previous.Leader &&
+                        _view.Incarnations[voter] == prior._view.Incarnations.GetValueOrDefault(voter))
+                    {
+                        retained = previous.Leader;
+                        break;
+                    }
+                }
+            }
+
+            groups[id] = group with { Term = previous.Term, Leader = retained };
+        }
+
+        return groups == null ? this : new NativeClusterTopology(Cluster, Revision, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes, _endpoints, _view);
+    }
+
+    internal string[] ServingGroups()
+    {
+        var groups = new HashSet<string>(StringComparer.Ordinal);
+        _view.AddServingGroups(groups);
+
+        var ordered = new string[groups.Count];
+        groups.CopyTo(ordered);
+        Array.Sort(ordered, StringComparer.Ordinal);
+        return ordered;
+    }
+
+    internal NativeClusterTopology WithLeader(in NativeClusterRoute route)
+    {
+        var group = _groups[route.Hint.GroupId];
+        if (group.Term == route.Hint.Term && group.Leader == route.Address)
+            return this;
+
+        var groups = new Dictionary<string, Group>(_groups, StringComparer.Ordinal)
+        {
+            [route.Hint.GroupId] = group with { Leader = route.Address, Term = route.Hint.Term },
+        };
+        return new NativeClusterTopology(Cluster, Revision, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes, _endpoints, _view);
+    }
+
+    private static SquirixTransportException InvalidTopology() => new(new CallStatus(CacheTransportStatusCode.DataLoss, "Invalid native cluster topology."));
+
+    private static Dictionary<string, Group> ReadGroups(List<ClusterTopologyGroup> entries, Dictionary<string, Uri> nodes)
+    {
+        var groups = new Dictionary<string, Group>(entries.Count, StringComparer.Ordinal);
+        foreach (var group in CollectionsMarshal.AsSpan(entries))
+        {
+            var voters = ReadVoters(group.Voters, nodes);
+
+            var leader = group.LeaderNodeId;
+            var leading = group.LeaderTerm >= 2 && voters.Contains(leader);
+            if (!Guid.TryParseExact(group.GroupId, "N", out var id) || id == Guid.Empty || voters.Count < 3 || (!leading && (leader.Length != 0 || group.LeaderTerm != 0)) ||
+                !groups.TryAdd(group.GroupId, new Group(leading ? nodes[leader] : null, group.LeaderTerm, voters, group.Configuration)))
+                throw InvalidTopology();
+        }
+
+        return groups;
+    }
+
+    private static Dictionary<string, Uri> ReadNodes(List<ClusterTopologyNode> entries)
+    {
+        var nodes = new Dictionary<string, Uri>(entries.Count, StringComparer.Ordinal);
+        var addresses = new HashSet<Uri>();
+        foreach (var node in CollectionsMarshal.AsSpan(entries))
+        {
+            if (node.NodeId.Length == 0 || !Uri.TryCreate(node.NativeAddress, UriKind.Absolute, out var address) ||
+                !string.Equals(address.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal) || address.UserInfo.Length != 0 || address.AbsolutePath.Length != 1 ||
+                address.Query.Length != 0 || address.Fragment.Length != 0 || !addresses.Add(address) || !nodes.TryAdd(node.NodeId, address))
+                throw InvalidTopology();
+        }
+
+        return nodes;
+    }
+
+    private static HashSet<string> ReadVoters(List<ClusterTopologyVoter> entries, Dictionary<string, Uri> nodes)
+    {
+        var voters = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var voter in CollectionsMarshal.AsSpan(entries))
+        {
+            if (!nodes.ContainsKey(voter.NodeId) || !voters.Add(voter.NodeId))
+                throw InvalidTopology();
+        }
+
+        return voters;
+    }
+
+    private bool HasSameMembers(NativeClusterTopology prior)
+    {
+        if (_nodes.Count != prior._nodes.Count || _groups.Count != prior._groups.Count)
+            return false;
+
+        foreach (var (id, address) in prior._nodes)
+        {
+            if (!_nodes.TryGetValue(id, out var known) || known != address)
+                return false;
+        }
+
+        foreach (var (id, group) in prior._groups)
+        {
+            if (!_groups.TryGetValue(id, out var known) || known.Configuration != group.Configuration || !known.Voters.SetEquals(group.Voters))
+                return false;
+        }
+
+        return true;
+    }
+
+    private sealed record Group(Uri? Leader, ulong Term, HashSet<string> Voters, ulong Configuration);
+}

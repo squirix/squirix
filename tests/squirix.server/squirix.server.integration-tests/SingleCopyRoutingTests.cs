@@ -28,26 +28,6 @@ public sealed class SingleCopyRoutingTests : NodeIntegrationTestBase
 
     private Uri UriB => Fixture.UriB;
 
-    /// <summary>A repeated raw remove evaluates the replacement at its owner.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ForwardedRemoveUsesCurrentState(CancellationToken cancellationToken)
-    {
-        var key = TestKeyOwnerHelper.TwoNode.FindKeyOwnedBy("default", "node-b", "forwarded-remove");
-        using var entryChannel = CreateBinaryChannel(UriA);
-        var entry = new CacheWireClient(entryChannel);
-        using var ownerChannel = CreateBinaryChannel(UriB);
-        var owner = new CacheWireClient(ownerChannel);
-        var request = new RemoveAsyncRequest { CacheName = "default", Key = key, OperationId = RpcOperationIdentity.New() };
-
-        _ = await owner.SetEntryAsync(CreateSet(key, "original"), cancellationToken: cancellationToken);
-        _ = await Assert.That((await entry.RemoveAsync(request, cancellationToken: cancellationToken)).Removed).IsTrue();
-        _ = await owner.SetEntryAsync(CreateSet(key, "replacement"), cancellationToken: cancellationToken);
-        _ = await Assert.That((await entry.RemoveAsync(request, cancellationToken: cancellationToken)).Removed).IsTrue();
-        var current = await owner.GetValueAsync(new GetValueAsyncRequest { CacheName = "default", Key = key }, cancellationToken: cancellationToken);
-        _ = await Assert.That(current.Found).IsFalse();
-    }
-
     /// <summary>Reads sent to a non-owner are forwarded to the key owner and return what the owner holds.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -68,6 +48,26 @@ public sealed class SingleCopyRoutingTests : NodeIntegrationTestBase
         _ = await Assert.That(value.Value!.StringValue).IsEqualTo("owner-value");
         _ = await Assert.That(entry.Found).IsTrue();
         _ = await Assert.That(expiration.HasExpiration).IsTrue();
+    }
+
+    /// <summary>A repeated raw remove evaluates the replacement at its owner.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ForwardedRemoveUsesCurrentState(CancellationToken cancellationToken)
+    {
+        var key = TestKeyOwnerHelper.TwoNode.FindKeyOwnedBy("default", "node-b", "forwarded-remove");
+        using var entryChannel = CreateBinaryChannel(UriA);
+        var entry = new CacheWireClient(entryChannel);
+        using var ownerChannel = CreateBinaryChannel(UriB);
+        var owner = new CacheWireClient(ownerChannel);
+        var request = new RemoveAsyncRequest { CacheName = "default", Key = key, OperationId = RpcOperationIdentity.New() };
+
+        _ = await owner.SetEntryAsync(CreateSet(key, "original"), cancellationToken: cancellationToken);
+        _ = await Assert.That((await entry.RemoveAsync(request, cancellationToken: cancellationToken)).Removed).IsTrue();
+        _ = await owner.SetEntryAsync(CreateSet(key, "replacement"), cancellationToken: cancellationToken);
+        _ = await Assert.That((await entry.RemoveAsync(request, cancellationToken: cancellationToken)).Removed).IsTrue();
+        var current = await owner.GetValueAsync(new GetValueAsyncRequest { CacheName = "default", Key = key }, cancellationToken: cancellationToken);
+        _ = await Assert.That(current.Found).IsFalse();
     }
 
     private static SetEntryAsyncRequest CreateSet(string key, string value, TimeSpan? expiration = null) => new()

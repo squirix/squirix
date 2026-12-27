@@ -29,22 +29,6 @@ internal sealed class FollowerLogMirror
         _clock = clock;
     }
 
-    /// <summary>Takes the pending mirror copy when it has finished, and logs its failure when it says something about the storage.</summary>
-    /// <returns><see langword="true" /> when the finished mirror copy failed in a way that fails the readiness of the log.</returns>
-    /// <remarks>An unfinished mirror copy is left pending; the next publish or the dispose waits for it.</remarks>
-    internal bool TakeReadinessFailure()
-    {
-        if (_journal.Metadata.PendingMirror is not { IsCompleted: true } pending)
-            return false;
-
-        _journal.Metadata.PendingMirror = null;
-        if (pending.Exception is not { } failure || !FollowerLogAppend.FailsReadiness(failure.GetBaseException()))
-            return false;
-
-        ReplicaFollowerLog.FollowerLogMirrorFailed(_log, failure.GetBaseException(), _groupId);
-        return true;
-    }
-
     /// <summary>Takes the log gate within the shutdown budget, which bounds the gate wait and the mirror copy wait together, and waits under it for the pending mirror copy.</summary>
     /// <param name="gate">The log gate.</param>
     /// <param name="acks">The registry of the tracked durable work.</param>
@@ -76,6 +60,22 @@ internal sealed class FollowerLogMirror
             ReplicaFollowerLog.FollowerLogLeakedOnShutdownTimeout(_log, _groupId, _budget, faulted);
             return null;
         }
+    }
+
+    /// <summary>Takes the pending mirror copy when it has finished, and logs its failure when it says something about the storage.</summary>
+    /// <returns><see langword="true" /> when the finished mirror copy failed in a way that fails the readiness of the log.</returns>
+    /// <remarks>An unfinished mirror copy is left pending; the next publish or the dispose waits for it.</remarks>
+    internal bool TakeReadinessFailure()
+    {
+        if (_journal.Metadata.PendingMirror is not { IsCompleted: true } pending)
+            return false;
+
+        _journal.Metadata.PendingMirror = null;
+        if (pending.Exception is not { } failure || !FollowerLogAppend.FailsReadiness(failure.GetBaseException()))
+            return false;
+
+        ReplicaFollowerLog.FollowerLogMirrorFailed(_log, failure.GetBaseException(), _groupId);
+        return true;
     }
 
     [SuppressMessage("Usage", "VSTHRD003", Justification = "The pending mirror is the ack of a work item this log scheduled; the work item or the shutdown drain completes it.")]

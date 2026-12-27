@@ -104,9 +104,7 @@ public sealed class TempDirectoryTests
             await child.WaitForExitAsync(cancellationToken);
             _ = await output;
             var error = await errors;
-            return !kill && child.ExitCode != 0
-                ? ThrowHelper.Throw<string>(new InvalidOperationException("Cleanup child failed: " + error))
-                : path;
+            return !kill && child.ExitCode != 0 ? ThrowHelper.Throw<string>(new InvalidOperationException("Cleanup child failed: " + error)) : path;
         }
         finally
         {

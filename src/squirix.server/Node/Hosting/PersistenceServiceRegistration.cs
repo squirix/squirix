@@ -27,11 +27,7 @@ internal static class PersistenceServiceRegistration
         _ = services.Use(options);
 
         // The runtime is created without I/O so the container owns it from the first resolve; OpenPersistenceAsync opens it after the host is built.
-        _ = services.Own(sp => new PersistenceRuntime(
-            options,
-            new ManifestRetentionFailureMetrics(sp.Find<Meter>()),
-            sp.Require<IServerLoggerFactory>(),
-            ResolveClock(sp)));
+        _ = services.Own(sp => new PersistenceRuntime(options, new ManifestRetentionFailureMetrics(sp.Find<Meter>()), sp.Require<IServerLoggerFactory>(), ResolveClock(sp)));
 
         RegisterPersistenceHostedServices(services, waitForRecovery, metricsEnabled);
         RegisterPersistenceRuntime(services);
@@ -55,6 +51,11 @@ internal static class PersistenceServiceRegistration
         await runtime.OpenAsync(cancellationToken).ConfigureAwait(false);
         _ = services.Require<JournalCoordinatorHost>();
     }
+
+    /// <summary>Finds the segment I/O stall probe of the owned journal; a coordinator without one reports no stall.</summary>
+    /// <param name="coordinator">The journal coordinator owned by the host.</param>
+    /// <returns>The probe, or <see langword="null" /> when the coordinator does not record its segment I/O.</returns>
+    private static JournalStallProbe? FindStallProbe(IJournalCoordinator coordinator) => coordinator is IJournalStallProbeSource state ? state.StallProbe : null;
 
     private static void RegisterPersistenceHostedServices(NodeServices services, bool blockOnStart, bool metricsEnabled)
     {
@@ -157,9 +158,7 @@ internal static class PersistenceServiceRegistration
 
     private static void RegisterRuntimeHealthChecks(NodeServices services)
     {
-        var journalRecovery = new ReadinessCheck(
-            "journal_recovery",
-            static sp => new JournalRecoveryReadinessHealthCheck(sp.Require<AsyncManualResetEvent>()));
+        var journalRecovery = new ReadinessCheck("journal_recovery", static sp => new JournalRecoveryReadinessHealthCheck(sp.Require<AsyncManualResetEvent>()));
 
         var journalMaintenance = new ReadinessCheck(
             "journal_maintenance",
@@ -179,11 +178,6 @@ internal static class PersistenceServiceRegistration
     /// <param name="sp">The service provider.</param>
     /// <returns>The clock the persistence components measure time with.</returns>
     private static TimeProvider ResolveClock(IServiceProvider sp) => sp.Require<TimeProvider>();
-
-    /// <summary>Finds the segment I/O stall probe of the owned journal; a coordinator without one reports no stall.</summary>
-    /// <param name="coordinator">The journal coordinator owned by the host.</param>
-    /// <returns>The probe, or <see langword="null" /> when the coordinator does not record its segment I/O.</returns>
-    private static JournalStallProbe? FindStallProbe(IJournalCoordinator coordinator) => coordinator is IJournalStallProbeSource state ? state.StallProbe : null;
 
     [Mutable]
     private sealed class PersistenceRuntime : IAsyncDisposable

@@ -18,7 +18,7 @@ public sealed class ConfigurationGenerationTests : ServerUnitTestBase
     [Test]
     public async Task DefaultsToOne()
     {
-        _ = await Assert.That(new SquirixServerOptions().ConfigurationGeneration).IsEqualTo(1u);
+        _ = await Assert.That(Configurator.ToClusterConfig(new SquirixServerOptions()).ConfigurationGeneration).IsEqualTo(1u);
         var topology = new TopologyOptions(new ServerPeer { NodeId = "n1", Uri = new Uri("https://localhost:6001") })
         {
             ClusterId = "c1",
@@ -45,7 +45,6 @@ public sealed class ConfigurationGenerationTests : ServerUnitTestBase
                 Policy = FingerprintPolicy.Default,
                 ConfigurationGeneration = 1,
                 ReplicaCount = 1,
-                VirtualNodes = 128,
                 MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion,
                 QuorumAckMode = PolicyOptions.QuorumAckMode,
                 AutomaticFailoverEnabled = false,
@@ -59,7 +58,6 @@ public sealed class ConfigurationGenerationTests : ServerUnitTestBase
                 Policy = FingerprintPolicy.Default,
                 ConfigurationGeneration = 2,
                 ReplicaCount = 1,
-                VirtualNodes = 128,
                 MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion,
                 QuorumAckMode = PolicyOptions.QuorumAckMode,
                 AutomaticFailoverEnabled = false,

@@ -39,15 +39,14 @@ public class ServerCallPolicyBudgetBenchmarks
     {
         var policy = ThrowHelper.Required(_policy, "Benchmark policy was not initialized.");
         return await policy.ExecuteAsync(
-                               42,
-                               static async (value, _) =>
-                               {
-                                   await Task.Yield();
-                                   return value;
-                               },
-                               CancellationToken.None,
-                               WithBudget ? _budget : null)
-                           .ConfigureAwait(false);
+            42,
+            static async (value, _) =>
+            {
+                await Task.Yield();
+                return value;
+            },
+            CancellationToken.None,
+            WithBudget ? _budget : null).ConfigureAwait(false);
     }
 
     /// <summary>Creates a policy whose attempt limit is shorter than the operation budget.</summary>

@@ -141,7 +141,8 @@ internal sealed class TcpListenerHost
             await using var interrupt = abort.UnsafeRegister(static state => (state as Socket)?.Dispose(), socket).ConfigureAwait(false);
             await _serve(network, remote, graceful, abort).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is IOException or SocketException or AuthenticationException or OperationCanceledException || (abort.IsCancellationRequested && exception is ObjectDisposedException))
+        catch (Exception exception) when (exception is IOException or SocketException or AuthenticationException or OperationCanceledException ||
+                                          (abort.IsCancellationRequested && exception is ObjectDisposedException))
         {
             LogConnectionFailure(_log, exception);
         }

@@ -94,9 +94,9 @@ public sealed class MtlsSocketHandshakeTests : ServerUnitTestBase
 
         private readonly X509CertificateCollection _clientCertificates;
         private readonly SemaphoreSlim _inboundValidations = new(0);
-        private readonly RemoteCertificateValidationCallback _validateRemoteServer;
-        private readonly CancellationTokenSource _stop = new();
         private readonly Socket _listener = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        private readonly CancellationTokenSource _stop = new();
+        private readonly RemoteCertificateValidationCallback _validateRemoteServer;
         private Task _running = Task.CompletedTask;
 
         private MtlsInternalListenerHost(X509Certificate2 serverCertificate, X509Certificate2 clientCertificate, X509Certificate2 trustAnchor, string serverNodeId)
@@ -195,9 +195,8 @@ public sealed class MtlsSocketHandshakeTests : ServerUnitTestBase
         {
             try
             {
-                return certificate != null
-                       && InboundChains.TryVerify(certificate, TimeProvider.System.GetUtcNow(), out var verdict)
-                       && MtlsTopology.IsRemotePeer(ExpectedInboundPeerNodeIds, verdict.NodeId);
+                return certificate != null && InboundChains.TryVerify(certificate, TimeProvider.System.GetUtcNow(), out var verdict) &&
+                       MtlsTopology.IsRemotePeer(ExpectedInboundPeerNodeIds, verdict.NodeId);
             }
             finally
             {

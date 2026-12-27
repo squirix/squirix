@@ -55,30 +55,6 @@ public sealed class ReplicaFollowerSignalTests : ServerUnitTestBase
         _ = await Assert.That(await IsRaisedAsync(registry, cancellationToken)).IsEqualTo(TimedWaitResult.TimedOut);
     }
 
-    private static async Task<ReplicaGroupRegistry> OpenAsync(string dir, CancellationToken cancellationToken)
-    {
-        await SeededLogs.SeedGroupsAsync(dir, ["n1", GroupId], cancellationToken);
-        var registry = new ReplicaGroupRegistry(dir, ["n1", GroupId], 3, Fingerprint, 1, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }) { ElectionClock = TimeProvider.System };
-        try
-        {
-            await registry.OpenAsync(cancellationToken);
-        }
-        catch
-        {
-            await registry.DisposeAsync();
-            throw;
-        }
-
-        return registry;
-    }
-
-    /// <summary>Takes the pending notification of the group without waiting.</summary>
-    /// <param name="registry">The registry of the group.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>The signaled result when a notification was pending.</returns>
-    private static Task<TimedWaitResult> IsRaisedAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken) =>
-        registry.ApplySignalFor(GroupId).WaitAsync(TimeSpan.Zero, TimeProvider.System, cancellationToken);
-
     private static FollowerBatch Batch(ulong logIndex, ulong prevIndex, ulong commitIndex)
     {
         var record = new ReplicaLogRecord(
@@ -97,5 +73,29 @@ public sealed class ReplicaFollowerSignalTests : ServerUnitTestBase
             0,
             0);
         return new FollowerBatch([FollowerLogEntry.Of(in record)], "n2", 1, prevIndex, prevIndex == 0 ? 0UL : 1UL, commitIndex);
+    }
+
+    /// <summary>Takes the pending notification of the group without waiting.</summary>
+    /// <param name="registry">The registry of the group.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>The signaled result when a notification was pending.</returns>
+    private static Task<TimedWaitResult> IsRaisedAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken) =>
+        registry.ApplySignalFor(GroupId).WaitAsync(TimeSpan.Zero, TimeProvider.System, cancellationToken);
+
+    private static async Task<ReplicaGroupRegistry> OpenAsync(string dir, CancellationToken cancellationToken)
+    {
+        await SeededLogs.SeedGroupsAsync(dir, ["n1", GroupId], cancellationToken);
+        var registry = new ReplicaGroupRegistry(dir, ["n1", GroupId], 3, Fingerprint, 1, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }) { ElectionClock = TimeProvider.System };
+        try
+        {
+            await registry.OpenAsync(cancellationToken);
+        }
+        catch
+        {
+            await registry.DisposeAsync();
+            throw;
+        }
+
+        return registry;
     }
 }

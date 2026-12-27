@@ -23,32 +23,9 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
 
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
-    private static readonly TimeSpan UnreachedBatchDeadline = TimeSpan.FromHours(1);
-
     private static readonly byte[] Payload = [1, 2, 3];
 
-    /// <summary>A grouped mutation parked in an open batch at graceful stop applies to memory and reports no commit-unknown outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StopAppliesParkedMutation(CancellationToken cancellationToken)
-    {
-        await using var stallable = await StallableJournal.CreateAsync(Dir, UnreachedBatchDeadline, 64, cancellationToken);
-        var journal = stallable.Journal;
-        var log = new EventRecordingLogger();
-        var applied = 0;
-        var executor = new DurableMutationExecutor(journal, log);
-        var mutation = ExecutePutAsync(executor, journal, "k", () => Interlocked.Increment(ref applied));
-
-        // The idle journal thread waits without a timeout until a waiter registers in the batch, so this pins the parked path.
-        await journal.WaitUntilAsync(static j => j.GroupCommit!.GetJournalThreadWaitTimeoutMs() != Timeout.Infinite, Bound, TimeProvider.System, cancellationToken);
-        _ = await Assert.That(mutation.IsCompleted).IsFalse();
-
-        await stallable.ShutdownAsync();
-
-        _ = await Assert.That(await mutation.WaitAsync(Bound, TimeProvider.System, cancellationToken)).IsEqualTo(1);
-        _ = await Assert.That(Volatile.Read(ref applied)).IsEqualTo(1);
-        _ = await Assert.That(log.Count(CommitOutcomeUnknownEventId)).IsEqualTo(0);
-    }
+    private static readonly TimeSpan UnreachedBatchDeadline = TimeSpan.FromHours(1);
 
     /// <summary>A barrier wait without a frame of its own, parked at graceful stop, completes and a barrier issued after the stop succeeds.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -85,6 +62,29 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
         _ = await Assert.That(log.Count(CommitOutcomeUnknownEventId)).IsEqualTo(0);
     }
 
+    /// <summary>A grouped mutation parked in an open batch at graceful stop applies to memory and reports no commit-unknown outcome.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StopAppliesParkedMutation(CancellationToken cancellationToken)
+    {
+        await using var stallable = await StallableJournal.CreateAsync(Dir, UnreachedBatchDeadline, 64, cancellationToken);
+        var journal = stallable.Journal;
+        var log = new EventRecordingLogger();
+        var applied = 0;
+        var executor = new DurableMutationExecutor(journal, log);
+        var mutation = ExecutePutAsync(executor, journal, "k", () => Interlocked.Increment(ref applied));
+
+        // The idle journal thread waits without a timeout until a waiter registers in the batch, so this pins the parked path.
+        await journal.WaitUntilAsync(static j => j.GroupCommit!.GetJournalThreadWaitTimeoutMs() != Timeout.Infinite, Bound, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(mutation.IsCompleted).IsFalse();
+
+        await stallable.ShutdownAsync();
+
+        _ = await Assert.That(await mutation.WaitAsync(Bound, TimeProvider.System, cancellationToken)).IsEqualTo(1);
+        _ = await Assert.That(Volatile.Read(ref applied)).IsEqualTo(1);
+        _ = await Assert.That(log.Count(CommitOutcomeUnknownEventId)).IsEqualTo(0);
+    }
+
     /// <summary>
     /// A stop that times out over a slow final fsync faults the parked wait before the fsync completes; when that fsync later succeeds the
     /// group commit stays unsealed, so the parked and late waits both remain failed.
@@ -113,15 +113,14 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
         _ = await NodeAsyncAssert.ThrowsAsync<JournalShutdownRefusedException>(CommitAsync(journal), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
 
-    private static Task<int> ExecutePutAsync(DurableMutationExecutor executor, IJournalCoordinator journal, string key, Func<int> apply) =>
-        executor.ExecuteAsync(
-            CacheKey.Default(key),
-            static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
-            new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, Func<int> Apply), int>(
-                (journal, CacheKey.Default(key), apply),
-                static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, s.Key, Payload, ct),
-                static (s, _) => ValueTask.FromResult(s.Apply())),
-            CancellationToken.None).AsTask();
-
     private static Task CommitAsync(JournalCoordinator journal) => journal.AwaitDurabilityCommitAsync(CancellationToken.None).AsTask();
+
+    private static Task<int> ExecutePutAsync(DurableMutationExecutor executor, IJournalCoordinator journal, string key, Func<int> apply) => executor.ExecuteAsync(
+        CacheKey.Default(key),
+        static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
+        new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, Func<int> Apply), int>(
+            (journal, CacheKey.Default(key), apply),
+            static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, s.Key, Payload, ct),
+            static (s, _) => ValueTask.FromResult(s.Apply())),
+        CancellationToken.None).AsTask();
 }

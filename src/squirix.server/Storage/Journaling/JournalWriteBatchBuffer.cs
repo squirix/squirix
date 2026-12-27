@@ -28,9 +28,7 @@ internal sealed class JournalWriteBatchBuffer
     }
 
     /// <summary>Gets the bytes for the synchronous write. A single frame stays owned by the pending append registry.</summary>
-    internal ReadOnlySpan<byte> ActiveSpan => _pending.Count == 1
-        ? _pending[0].FrameBytes.AsSpan(0, StagedByteLength)
-        : _buffer.AsSpan(0, StagedByteLength);
+    internal ReadOnlySpan<byte> ActiveSpan => _pending.Count == 1 ? _pending[0].FrameBytes.AsSpan(0, StagedByteLength) : _buffer.AsSpan(0, StagedByteLength);
 
     /// <summary>Gets the allocated coalescing array length, or zero before the first multi-frame batch.</summary>
     internal int AllocatedLength => _buffer?.Length ?? 0;

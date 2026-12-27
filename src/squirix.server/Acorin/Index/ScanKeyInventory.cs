@@ -17,16 +17,9 @@ internal sealed class ScanKeyInventory
             _namespaces.Add(key.Namespace, [with(StringComparer.Ordinal), key.Key]);
     }
 
-    internal void Remove(SlotKey key)
-    {
-        if (_namespaces.TryGetValue(key.Namespace, out var keys) && keys.Remove(key.Key) && keys.Count == 0)
-            _ = _namespaces.Remove(key.Namespace);
-    }
-
     internal int CopyAfter(string cacheName, string afterKey, Span<string> destination)
     {
-        if (destination.IsEmpty || !_namespaces.TryGetValue(cacheName, out var keys) ||
-            keys.Max is not { } upper || string.CompareOrdinal(afterKey, upper) >= 0)
+        if (destination.IsEmpty || !_namespaces.TryGetValue(cacheName, out var keys) || keys.Max is not { } upper || string.CompareOrdinal(afterKey, upper) >= 0)
             return 0;
 
         var count = 0;
@@ -41,5 +34,11 @@ internal sealed class ScanKeyInventory
         }
 
         return count;
+    }
+
+    internal void Remove(SlotKey key)
+    {
+        if (_namespaces.TryGetValue(key.Namespace, out var keys) && keys.Remove(key.Key) && keys.Count == 0)
+            _ = _namespaces.Remove(key.Namespace);
     }
 }

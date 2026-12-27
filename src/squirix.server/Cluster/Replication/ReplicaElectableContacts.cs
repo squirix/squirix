@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using Squirix.Server.Attributes;
+using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
 
@@ -17,9 +18,10 @@ internal sealed class ReplicaElectableContacts
     /// <summary>Marks a follower slot that never answered in that role.</summary>
     private const long NoContact = long.MinValue;
 
+    private readonly long[] _candidate;
+
     private readonly TimeProvider _clock;
     private readonly long[] _voter;
-    private readonly long[] _candidate;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaElectableContacts" /> class.</summary>
     /// <param name="replicaCount">The number of replicas of the group, the leader included.</param>
@@ -30,6 +32,61 @@ internal sealed class ReplicaElectableContacts
         _voter = new long[replicaCount];
         _candidate = new long[replicaCount];
         Reset();
+    }
+
+    internal bool CanStand(int slot, TimeSpan window)
+    {
+        var timestamp = Volatile.Read(ref _candidate[slot]);
+        return timestamp != NoContact && _clock.GetElapsedTime(timestamp) < window;
+    }
+
+    /// <summary>Tells whether the followers that answered lately as voters form a majority of the group without the leader, with a candidate among them.</summary>
+    /// <param name="leaderReplicaIndex">The slot of this node, which does not count.</param>
+    /// <param name="window">How recent an answer must be.</param>
+    /// <returns><see langword="true" /> when more than half of all replicas are such voters and at least one answered from a ready log.</returns>
+    /// <param name="replicaCount">The active stable group width, or the original allocated width by default.</param>
+    internal bool HasMajority(int leaderReplicaIndex, TimeSpan window, int? replicaCount = null)
+    {
+        var width = replicaCount ?? _voter.Length;
+        var voters = 0;
+        var hasCandidate = false;
+        for (var i = 0; i < width; i++)
+        {
+            if (i == leaderReplicaIndex)
+                continue;
+
+            var at = Volatile.Read(ref _voter[i]);
+            if (at == NoContact || _clock.GetElapsedTime(at) >= window)
+                continue;
+
+            voters++;
+            var stood = Volatile.Read(ref _candidate[i]);
+            if (stood != NoContact && _clock.GetElapsedTime(stood) < window)
+                hasCandidate = true;
+        }
+
+        return hasCandidate && voters * 2 > width;
+    }
+
+    internal bool HasQuorum(int leaderSlot, TimeSpan window, in ReplicaVotingConfiguration voting)
+    {
+        ulong replies = 0;
+        ulong candidates = 0;
+        for (var slot = 0; slot < voting.SlotCount; slot++)
+        {
+            if (slot == leaderSlot || !voting.Contains(slot))
+                continue;
+
+            var at = Volatile.Read(ref _voter[slot]);
+            if (at == NoContact || _clock.GetElapsedTime(at) >= window)
+                continue;
+
+            replies |= 1UL << slot;
+            if (CanStand(slot, window))
+                candidates |= 1UL << slot;
+        }
+
+        return candidates != 0 && voting.HasQuorum(replies);
     }
 
     /// <summary>Records that a follower answered as a voter now, and as a candidate only when its log is ready, so the latest answer decides.</summary>
@@ -45,12 +102,6 @@ internal sealed class ReplicaElectableContacts
         Volatile.Write(ref _candidate[replicaIndex], canStand ? now : NoContact);
     }
 
-    internal bool CanStand(int slot, TimeSpan window)
-    {
-        var timestamp = Volatile.Read(ref _candidate[slot]);
-        return timestamp != NoContact && _clock.GetElapsedTime(timestamp) < window;
-    }
-
     /// <summary>Forgets every contact, as a new leadership starts.</summary>
     internal void Reset()
     {
@@ -59,31 +110,5 @@ internal sealed class ReplicaElectableContacts
             Volatile.Write(ref _voter[i], NoContact);
             Volatile.Write(ref _candidate[i], NoContact);
         }
-    }
-
-    /// <summary>Tells whether the followers that answered lately as voters form a majority of the group without the leader, with a candidate among them.</summary>
-    /// <param name="leaderReplicaIndex">The slot of this node, which does not count.</param>
-    /// <param name="window">How recent an answer must be.</param>
-    /// <returns><see langword="true" /> when more than half of all replicas are such voters and at least one answered from a ready log.</returns>
-    internal bool HasMajority(int leaderReplicaIndex, TimeSpan window)
-    {
-        var voters = 0;
-        var hasCandidate = false;
-        for (var i = 0; i < _voter.Length; i++)
-        {
-            if (i == leaderReplicaIndex)
-                continue;
-
-            var at = Volatile.Read(ref _voter[i]);
-            if (at == NoContact || _clock.GetElapsedTime(at) >= window)
-                continue;
-
-            voters++;
-            var stood = Volatile.Read(ref _candidate[i]);
-            if (stood != NoContact && _clock.GetElapsedTime(stood) < window)
-                hasCandidate = true;
-        }
-
-        return hasCandidate && voters * 2 > _voter.Length;
     }
 }

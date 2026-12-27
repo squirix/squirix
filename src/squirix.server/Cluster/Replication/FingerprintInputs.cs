@@ -38,7 +38,4 @@ internal sealed class FingerprintInputs
 
     /// <summary>Gets the configured replica factor.</summary>
     internal required int ReplicaCount { get; init; }
-
-    /// <summary>Gets the vnode count used by the ownership ring.</summary>
-    internal required int VirtualNodes { get; init; }
 }

@@ -58,24 +58,6 @@ public sealed class ExpirationAddSetTests : ClockTestBase
         _ = await Assert.That((await cache.GetValueAsync("try-add", cancellationToken)).Value).IsEqualTo("new");
     }
 
-    /// <summary>Verifies AddAsync and TryAddAsync succeed with immediate expiration and leave no live keys.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ImmediateExpiryLeavesNoLiveKeys(CancellationToken cancellationToken)
-    {
-        var cache = await Client.GetCacheAsync<string>("add-immediate-expiration", cancellationToken);
-        var expiry = Expiry.In(TimeSpan.Zero);
-
-        var added = await cache.TryAddAsync("try-add", "v", expiry, cancellationToken);
-        _ = await Assert.That(added).IsTrue();
-        _ = await Assert.That((await cache.GetValueAsync("try-add", cancellationToken)).Found).IsFalse();
-        _ = await Assert.That((await cache.GetValueAsync("try-add", cancellationToken)).Found).IsFalse();
-
-        await cache.AddAsync("add", "v", expiry, cancellationToken);
-        _ = await Assert.That((await cache.GetValueAsync("add", cancellationToken)).Found).IsFalse();
-        _ = await Assert.That((await cache.GetValueAsync("add", cancellationToken)).Found).IsFalse();
-    }
-
     /// <summary>Verifies GetExpirationAsync returns remaining expiration for expiring entries and null for persistent or missing ones.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -120,6 +102,24 @@ public sealed class ExpirationAddSetTests : ClockTestBase
         _ = await Assert.That(hit.Value).IsEqualTo("v");
         Clock.Advance(expiration + TimeSpan.FromSeconds(2));
         _ = await Assert.That((await cache.GetValueAsync("k1", cancellationToken)).Found).IsFalse();
+    }
+
+    /// <summary>Verifies AddAsync and TryAddAsync succeed with immediate expiration and leave no live keys.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ImmediateExpiryLeavesNoLiveKeys(CancellationToken cancellationToken)
+    {
+        var cache = await Client.GetCacheAsync<string>("add-immediate-expiration", cancellationToken);
+        var expiry = Expiry.In(TimeSpan.Zero);
+
+        var added = await cache.TryAddAsync("try-add", "v", expiry, cancellationToken);
+        _ = await Assert.That(added).IsTrue();
+        _ = await Assert.That((await cache.GetValueAsync("try-add", cancellationToken)).Found).IsFalse();
+        _ = await Assert.That((await cache.GetValueAsync("try-add", cancellationToken)).Found).IsFalse();
+
+        await cache.AddAsync("add", "v", expiry, cancellationToken);
+        _ = await Assert.That((await cache.GetValueAsync("add", cancellationToken)).Found).IsFalse();
+        _ = await Assert.That((await cache.GetValueAsync("add", cancellationToken)).Found).IsFalse();
     }
 
     /// <summary>Verifies value-based SetAsync applies relative expiration options to the stored entry.</summary>

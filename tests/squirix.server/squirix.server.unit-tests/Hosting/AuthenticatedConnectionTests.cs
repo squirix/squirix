@@ -14,6 +14,28 @@ namespace Squirix.Server.UnitTests.Hosting;
 [Immutable]
 public sealed class AuthenticatedConnectionTests
 {
+    /// <summary>Expiry asks the binary session to stop admitting work without aborting the connection.</summary>
+    [Test]
+    public async Task ExpiryRequestsGracefulClose()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var lifetime = new Lifetime();
+        var connection = AuthenticatedConnection.Create(
+            new ClaimsPrincipal(),
+            (DateTime.UnixEpoch, DateTime.UnixEpoch.AddMinutes(1)),
+            new JwtValidationOptions(),
+            null,
+            null,
+            lifetime.RequestClose)!;
+        await using var timer = connection.CreateExpiryTimer(clock);
+        clock.Advance(TimeSpan.FromSeconds(59));
+        _ = await Assert.That(lifetime.Requests).IsEqualTo(0);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        _ = await Assert.That(lifetime.Requests).IsEqualTo(1);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        _ = await Assert.That(lifetime.Requests).IsEqualTo(1);
+    }
+
     /// <summary>Checks the lower bound again when a clock moves backwards and excludes the expiry instant.</summary>
     [Test]
     public async Task LifetimeChecksBothBounds()
@@ -27,42 +49,18 @@ public sealed class AuthenticatedConnectionTests
         _ = await Assert.That(connection.IsWithinLifetime(upper)).IsFalse();
     }
 
-    /// <summary>Expiry asks the binary session to stop admitting work without aborting the connection.</summary>
-    [Test]
-    public async Task ExpiryRequestsGracefulClose()
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var lifetime = new Lifetime();
-        var connection = AuthenticatedConnection.Create(new ClaimsPrincipal(), (DateTime.UnixEpoch, DateTime.UnixEpoch.AddMinutes(1)), new JwtValidationOptions(), null, null, lifetime.RequestClose)!;
-        await using var timer = connection.CreateExpiryTimer(clock);
-        clock.Advance(TimeSpan.FromSeconds(59));
-        _ = await Assert.That(lifetime.Requests).IsEqualTo(0);
-        clock.Advance(TimeSpan.FromSeconds(1));
-        _ = await Assert.That(lifetime.Requests).IsEqualTo(1);
-        clock.Advance(TimeSpan.FromMinutes(1));
-        _ = await Assert.That(lifetime.Requests).IsEqualTo(1);
-    }
-
-    /// <summary>The connection owns identity claims and property dictionaries independently of the validated principal.</summary>
-    [Test]
-    public async Task SnapshotOwnsIdentityClaims()
-    {
-        var identity = CreateIdentity();
-        var connection = AuthenticatedConnection.Create(new ClaimsPrincipal(identity), (DateTime.UnixEpoch, DateTime.MaxValue), new JwtValidationOptions(), null, null, static () => { })!;
-        identity.FindFirst("seed")!.Properties["state"] = "changed";
-        identity.AddClaim(new Claim("source-change", "unexpected"));
-        var snapshot = connection.ClonePrincipal()!;
-        _ = await Assert.That(snapshot.HasClaim("seed", "original")).IsTrue();
-        _ = await Assert.That(snapshot.FindFirst("seed")!.Properties["state"]).IsEqualTo("original");
-        _ = await Assert.That(snapshot.HasClaim("source-change", "unexpected")).IsFalse();
-    }
-
     /// <summary>Changing an existing request identity cannot mutate another request or the connection snapshot.</summary>
     [Test]
     public async Task RequestIdentityCopiesAreIndependent()
     {
         var identity = CreateIdentity();
-        var connection = AuthenticatedConnection.Create(new ClaimsPrincipal(identity), (DateTime.UnixEpoch, DateTime.MaxValue), new JwtValidationOptions(), null, null, static () => { })!;
+        var connection = AuthenticatedConnection.Create(
+            new ClaimsPrincipal(identity),
+            (DateTime.UnixEpoch, DateTime.MaxValue),
+            new JwtValidationOptions(),
+            null,
+            null,
+            static () => { })!;
         var first = connection.ClonePrincipal()!;
         var second = connection.ClonePrincipal()!;
         first.FindFirst("seed")!.Properties["state"] = "changed";
@@ -79,6 +77,26 @@ public sealed class AuthenticatedConnectionTests
         _ = await Assert.That(later.HasClaim("seed", "original")).IsTrue();
         _ = await Assert.That(later.FindFirst("seed")!.Properties["state"]).IsEqualTo("original");
         _ = await Assert.That(later.HasClaim("request-change", "unexpected")).IsFalse();
+    }
+
+    /// <summary>The connection owns identity claims and property dictionaries independently of the validated principal.</summary>
+    [Test]
+    public async Task SnapshotOwnsIdentityClaims()
+    {
+        var identity = CreateIdentity();
+        var connection = AuthenticatedConnection.Create(
+            new ClaimsPrincipal(identity),
+            (DateTime.UnixEpoch, DateTime.MaxValue),
+            new JwtValidationOptions(),
+            null,
+            null,
+            static () => { })!;
+        identity.FindFirst("seed")!.Properties["state"] = "changed";
+        identity.AddClaim(new Claim("source-change", "unexpected"));
+        var snapshot = connection.ClonePrincipal()!;
+        _ = await Assert.That(snapshot.HasClaim("seed", "original")).IsTrue();
+        _ = await Assert.That(snapshot.FindFirst("seed")!.Properties["state"]).IsEqualTo("original");
+        _ = await Assert.That(snapshot.HasClaim("source-change", "unexpected")).IsFalse();
     }
 
     private static ClaimsIdentity CreateIdentity()

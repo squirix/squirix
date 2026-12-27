@@ -112,7 +112,10 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
         _ = await Assert.That(status.LastLogIndex).IsEqualTo(0UL);
     }
 
-    /// <summary>Disposing the log while a caller's frame flush never returns reports that caller's append as unconfirmed, caused by <see cref="ObjectDisposedException" />, within the budget.</summary>
+    /// <summary>
+    /// Disposing the log while a caller's frame flush never returns reports that caller's append as unconfirmed, caused by <see cref="ObjectDisposedException" />, within the
+    /// budget.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeReleasesCallerStuckInLogFlush(CancellationToken cancellationToken)
@@ -163,7 +166,11 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
             _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(commit, StallTimeout, TimeProvider.System, cancellationToken);
             _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(applied, StallTimeout, TimeProvider.System, cancellationToken);
             await AssertUnconfirmedByShutdownAsync(append, logger, cancellationToken);
-            _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(log.AdvanceCommitAsync(1UL, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
+                log.AdvanceCommitAsync(1UL, cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             hooks.Release();
             await hooks.Flushed.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
         }
@@ -299,8 +306,16 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
             await DisposeStalledAsync(log, clock, cancellationToken);
 
             _ = await NodeAsyncAssert.ThrowsAsync<ReplicaShutdownRefusedException>(queued, StallTimeout, TimeProvider.System, cancellationToken);
-            _ = await NodeAsyncAssert.ThrowsAsync<ReplicaShutdownRefusedException>(log.AppendAsync(Append(2UL, "b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-            _ = await NodeAsyncAssert.ThrowsAsync<ReplicaShutdownRefusedException>(log.AppendAsync(Append(2UL, "b"), ReadOnlyMemory<byte>.Empty, 0UL, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<ReplicaShutdownRefusedException>(
+                log.AppendAsync(Append(2UL, "b"), cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<ReplicaShutdownRefusedException>(
+                log.AppendAsync(Append(2UL, "b"), ReadOnlyMemory<byte>.Empty, 0UL, cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             var failure = await NodeAsyncAssert.ThrowsAsync<GroupLogAppendUnconfirmedException>(holder, StallTimeout, TimeProvider.System, cancellationToken);
             _ = await Assert.That(failure.InnerException).IsNotTypeOf<ReplicaShutdownRefusedException>();
             _ = await Assert.That(failure.InnerException).IsTypeOf<ObjectDisposedException>();
@@ -437,15 +452,11 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
         return log;
     }
 
-    private Task<FollowerLog> OpenLogOnClockAsync(
-        StallableFollowerLogFaultHooks hooks,
-        IServerLogger<FollowerLog> logger,
-        TimeProvider clock,
-        CancellationToken cancellationToken) =>
-        OpenLogAsync(
-            new FollowerLogOptions { TimeProvider = TimeProvider.System, FaultHooks = hooks, ShutdownBudget = ShutdownBudget, ShutdownTimeProvider = clock },
-            logger,
-            cancellationToken);
+    private Task<FollowerLog>
+        OpenLogOnClockAsync(StallableFollowerLogFaultHooks hooks, IServerLogger<FollowerLog> logger, TimeProvider clock, CancellationToken cancellationToken) => OpenLogAsync(
+        new FollowerLogOptions { TimeProvider = TimeProvider.System, FaultHooks = hooks, ShutdownBudget = ShutdownBudget, ShutdownTimeProvider = clock },
+        logger,
+        cancellationToken);
 
     /// <summary>Releases the stall and closes the handle the timed-out dispose leaked, as the process exit would.</summary>
     /// <param name="log">The disposed log.</param>

@@ -35,13 +35,40 @@ public sealed class JournalRingWakeTests
     {
         using var ring = new BoundedJournalRing(2, false);
         ring.NotifyWorkAvailable();
-        await using var waiter = ThreadRace.Start(
-            ring,
-            static r => r.WaitForWork(120_000, CancellationToken.None),
-            static r => r.NotifyWorkAvailable(),
-            cancellationToken);
+        await using var waiter = ThreadRace.Start(ring, static r => r.WaitForWork(120_000, CancellationToken.None), static r => r.NotifyWorkAvailable(), cancellationToken);
 
         await waiter.Completion.WaitAsync(Guard, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(ring.TryDequeue(out _)).IsFalse();
+    }
+
+    /// <summary>Repeated publication races with wait registration from an empty ring without losing a wakeup or item.</summary>
+    /// <param name="useHighResolutionTimer">Whether finite waits may use the high-resolution timer.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task EmptyRingWaitRacingPublishConservesWork(bool useHighResolutionTimer, CancellationToken cancellationToken)
+    {
+        using var ring = new BoundedJournalRing(1, useHighResolutionTimer);
+        using var phases = new Barrier(2);
+        using var guard = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        guard.CancelAfter(Guard);
+        var run = new WakeRun(ring, phases, guard.Token);
+        var consumer = Task.Factory.StartNew(run.Consume, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var producer = Task.Factory.StartNew(run.ProduceAsync, CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default).Unwrap();
+        try
+        {
+            await Task.WhenAll(consumer, producer).WaitAsync(Guard, TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            await guard.CancelAsync();
+            ring.NotifyWorkAvailable();
+            await Task.WhenAll(consumer, producer).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        _ = await Assert.That(run.Invalid).IsFalse();
+        _ = await Assert.That(run.Completed).IsEqualTo(256);
         _ = await Assert.That(ring.TryDequeue(out _)).IsFalse();
     }
 
@@ -74,37 +101,6 @@ public sealed class JournalRingWakeTests
         await waiter.Completion.WaitAsync(Guard, TimeProvider.System, cancellationToken);
         _ = await Assert.That(ring.TryDequeue(out var found)).IsTrue();
         _ = await Assert.That(found).IsSameReferenceAs(item);
-    }
-
-    /// <summary>Repeated publication races with wait registration from an empty ring without losing a wakeup or item.</summary>
-    /// <param name="useHighResolutionTimer">Whether finite waits may use the high-resolution timer.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task EmptyRingWaitRacingPublishConservesWork(bool useHighResolutionTimer, CancellationToken cancellationToken)
-    {
-        using var ring = new BoundedJournalRing(1, useHighResolutionTimer);
-        using var phases = new Barrier(2);
-        using var guard = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        guard.CancelAfter(Guard);
-        var run = new WakeRun(ring, phases, guard.Token);
-        var consumer = Task.Factory.StartNew(run.Consume, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        var producer = Task.Factory.StartNew(run.ProduceAsync, CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default).Unwrap();
-        try
-        {
-            await Task.WhenAll(consumer, producer).WaitAsync(Guard, TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            await guard.CancelAsync();
-            ring.NotifyWorkAvailable();
-            await Task.WhenAll(consumer, producer).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        }
-
-        _ = await Assert.That(run.Invalid).IsFalse();
-        _ = await Assert.That(run.Completed).IsEqualTo(256);
-        _ = await Assert.That(ring.TryDequeue(out _)).IsFalse();
     }
 
     /// <summary>Several producers racing an idle consumer preserve every distinct item and release every ring slot.</summary>

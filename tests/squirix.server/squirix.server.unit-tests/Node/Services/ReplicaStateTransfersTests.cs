@@ -82,10 +82,12 @@ public sealed class ReplicaStateTransfersTests : IsolatedStorageTestBase
     {
         await using var registry = await OpenRegistryAsync(OwnerDir, cancellationToken);
         var election = registry.StateFor(GroupId);
+        election.SetElectionDriven(true);
+        _ = election.BecomeLeader(1UL);
 
-        ReplicaStateTransfers.Post(election, 1, ReplicaTransferReply.Refused(1UL, RefusalCodes.TransferBusy));
+        ReplicaStateTransfers.Post(election, 1, ReplicaTransferReply.Refused(1UL, RefusalCodes.TransferBusy), (1UL, null));
         var afterOtherRefusal = election.TransferProgress.IsRecent(HangGuard);
-        ReplicaStateTransfers.Post(election, 1, ReplicaTransferReply.Refused(1UL, RefusalCodes.JournalBusy));
+        ReplicaStateTransfers.Post(election, 1, ReplicaTransferReply.Refused(1UL, RefusalCodes.JournalBusy), (1UL, null));
 
         _ = await Assert.That((afterOtherRefusal, election.TransferProgress.IsRecent(HangGuard))).IsEqualTo((false, true));
     }
@@ -102,18 +104,18 @@ public sealed class ReplicaStateTransfersTests : IsolatedStorageTestBase
 
         var target = ThrowHelper.Required(leader.Committer.RunningPipeline, "The committer must be started.").CatchUpTargetFor(1);
         using var empty = leader.Committer.TransferPin.Begin();
-        var (nothing, _) = await leader.Committer.CaptureForTransferAsync(target, Durable(), empty, cancellationToken);
+        var (nothing, _) = await leader.Committer.CaptureForTransferAsync((target.Pipeline, target.Term), Durable(), empty, cancellationToken);
 
         await leader.CommitAsync("k9", cancellationToken);
         leader.Committer.DropStartedState();
         await leader.CommitAsync("k10", cancellationToken);
         using var stale = leader.Committer.TransferPin.Begin();
-        var (replaced, _) = await leader.Committer.CaptureForTransferAsync(target, Durable(), stale, cancellationToken);
+        var (replaced, _) = await leader.Committer.CaptureForTransferAsync((target.Pipeline, target.Term), Durable(), stale, cancellationToken);
         _ = leader.Registry.TryGetLog(GroupId, out var log);
         _ = log!.Idempotency.Reserve("client", "pending", [1], GroupRecordKind.UserMutation, 2UL, 1UL, GroupReserveKit.Unlogged);
         var fresh = ThrowHelper.Required(leader.Committer.RunningPipeline, "The committer must be started.").CatchUpTargetFor(1);
         using var unresolved = leader.Committer.TransferPin.Begin();
-        var (outcome, _) = await leader.Committer.CaptureForTransferAsync(fresh, Durable(), unresolved, cancellationToken);
+        var (outcome, _) = await leader.Committer.CaptureForTransferAsync((fresh.Pipeline, fresh.Term), Durable(), unresolved, cancellationToken);
 
         _ = await Assert.That(nothing).IsEqualTo(ReplicaTransferOutcome.NothingApplied);
         _ = await Assert.That(replaced).IsEqualTo(ReplicaTransferOutcome.NotLeading);
@@ -188,9 +190,7 @@ public sealed class ReplicaStateTransfersTests : IsolatedStorageTestBase
         await using var leader = await OpenTimedLeaderAsync(registry, FollowerMode.Incomplete, clock, cancellationToken);
         var transfer = new ScriptedTransferGateway { RefuseAt = "begin", RefusalCode = refusalCode };
         var transfers = Transfers(transfer, cancellationToken);
-        var initial = string.Equals(refusalCode, RefusalCodes.ChecksumMismatch, StringComparison.Ordinal)
-            ? new ReplicaReadinessOptions().InitialDelay
-            : TimeSpan.FromSeconds(30);
+        var initial = string.Equals(refusalCode, RefusalCodes.ChecksumMismatch, StringComparison.Ordinal) ? new ReplicaReadinessOptions().InitialDelay : TimeSpan.FromSeconds(30);
         await CatchUpOnceAsync(leader, transfers, cancellationToken);
         clock.Advance(initial);
         await CatchUpOnceAsync(leader, transfers, cancellationToken);
@@ -398,7 +398,12 @@ public sealed class ReplicaStateTransfersTests : IsolatedStorageTestBase
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <param name="writes">The number of writes to commit.</param>
     /// <returns>The leader.</returns>
-    private static async Task<Leader> OpenTimedLeaderAsync(ReplicaGroupRegistry registry, FollowerMode lagging, TimeProvider? budgetClock, CancellationToken cancellationToken, int writes = 3)
+    private static async Task<Leader> OpenTimedLeaderAsync(
+        ReplicaGroupRegistry registry,
+        FollowerMode lagging,
+        TimeProvider? budgetClock,
+        CancellationToken cancellationToken,
+        int writes = 3)
     {
         var gateway = new ScriptedGateway();
         gateway.Set("n2", FollowerMode.Match);
@@ -456,13 +461,15 @@ public sealed class ReplicaStateTransfersTests : IsolatedStorageTestBase
 
         public ValueTask DisposeAsync() => Committer.DisposeAsync();
 
-        internal Task CommitAsync(string key, CancellationToken cancellationToken) =>
-            Committer.CommitSetAsync(NewOperationId(), "cache", key, Entry(key), cancellationToken).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        internal Task CommitAsync(string key, CancellationToken cancellationToken) => Committer.CommitSetAsync(NewOperationId(), "cache", key, Entry(key), cancellationToken)
+                                                                                               .WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
 
         /// <summary>Makes the applied index durable and drops the log through it, so a follower that lacks entries cannot be caught up from the log.</summary>
         /// <param name="cancellationToken">The test cancellation token.</param>
         /// <returns>A task that completes when the log is compacted.</returns>
-        internal Task<ReplicaLogCompactionOutcome> CompactAsync(CancellationToken cancellationToken) =>
-            Committer.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(long.MaxValue, 1), Durable(), cancellationToken);
+        internal Task<ReplicaLogCompactionOutcome> CompactAsync(CancellationToken cancellationToken) => Committer.CompactOwnedLogAsync(
+            new ReplicaLogCompactionPolicy(long.MaxValue, 1),
+            Durable(),
+            cancellationToken);
     }
 }

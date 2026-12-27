@@ -28,6 +28,35 @@ public sealed class ReplicaCommitBatchRefusalTests : IsolatedStorageTestBase
 
     private static readonly TimeSpan DisposeBudget = TimeSpan.FromMilliseconds(200);
 
+    /// <summary>
+    /// A budget that ends while the batch is formed refuses the write being prepared, commits the writes prepared before it, and leaves the writes behind
+    /// it queued for the next batch.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task BudgetEndWhileFormingKeepsPrefix(CancellationToken cancellationToken)
+    {
+        var local = RecoveredCache();
+        var budgetTime = new FakeTimeProvider();
+        await using var registry = await OpenRegistryAsync(DefaultOptions(), cancellationToken);
+        await using var committer = CreateCommitter(registry, local, new AcceptingGateway(), budgetTime);
+        var held = await committer.Gate.LockAsync(cancellationToken);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var leader = SetAsync(committer, "k1", cancellationToken);
+        var expiring = PrepareWriteAsync(committer, "k2", (_, _, token) => WaitForCancellationAsync(entered, token), cancellationToken);
+        var behind = SetAsync(committer, "k3", cancellationToken);
+        held.Dispose();
+        await entered.Task.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+
+        budgetTime.Advance(SmallBudget);
+
+        var refused = await NodeAsyncAssert.ThrowsAsync<SquirixException>(expiring, StallTimeout, TimeProvider.System, cancellationToken);
+        await Task.WhenAll(leader, behind).WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(refused.Code).IsEqualTo(SquirixErrorCode.TooManyRequests);
+        _ = await Assert.That(Applied(local)).IsEqualTo("k1,k3");
+        _ = await Assert.That(committer.CommitRoundTotals).IsEqualTo((2L, 2L));
+    }
+
     /// <summary>A dispose that finds the leader stuck on the commit gate refuses every queued write as without a leader, except one a retained entry answers.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -95,6 +124,37 @@ public sealed class ReplicaCommitBatchRefusalTests : IsolatedStorageTestBase
         _ = await Assert.That((await GetOwnedLog(registry).GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(2UL);
     }
 
+    /// <summary>A refusal before the append that finds the log holding the first entry is counted as an unknown outcome only when the caller asks for it.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PreAppendUnknownIsCountedOnlyOnRequest(CancellationToken cancellationToken)
+    {
+        using var meter = new Meter("squirix-unknown-preappend");
+        var count = 0;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, target) =>
+        {
+            if (ReferenceEquals(instrument.Meter, meter) && string.Equals(instrument.Name, UnknownCommitInstrument, StringComparison.Ordinal))
+                target.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, _, _) => Interlocked.Add(ref count, int.CreateChecked(value)));
+        listener.Start();
+        await using var registry = await OpenRegistryAsync(DefaultOptions(), cancellationToken);
+        await using var committer = CreateCommitter(registry, RecoveredCache(), new AcceptingGateway(), (TimeProvider.System, new ReplicationMetrics(meter)));
+        await SetAsync(committer, "k0", cancellationToken).WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        var (_, factory) = await committer.EnsureStartedAsync(true, cancellationToken);
+        var held = factory.PrepareSet(NewOperationId(), Cache, "k0", Entry(), 1UL);
+        var error = new IOException("Injected local append failure.");
+
+        var silent = await committer.MapPreAppendFailureAsync(error, held, 0UL, false);
+        var countedAfterSilent = Volatile.Read(ref count);
+        var reported = await committer.MapPreAppendFailureAsync(error, held, 0UL);
+
+        _ = await Assert.That(silent is SquirixException { Code: SquirixErrorCode.CommitOutcomeUnknown }).IsTrue();
+        _ = await Assert.That(reported is SquirixException { Code: SquirixErrorCode.CommitOutcomeUnknown }).IsTrue();
+        _ = await Assert.That((countedAfterSilent, Volatile.Read(ref count))).IsEqualTo((0, 1));
+    }
+
     /// <summary>
     /// A higher term that reaches the log while a batch is formed makes the append of the batch refuse: every write of it fails with its own stale-term
     /// refusal, and nothing is applied.
@@ -158,7 +218,9 @@ public sealed class ReplicaCommitBatchRefusalTests : IsolatedStorageTestBase
         listener.Start();
         var faults = new StateInstallFaultHooks();
         var local = RecoveredCache();
-        await using var registry = await OpenRegistryAsync(new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System, FaultHooks = faults }, cancellationToken);
+        await using var registry = await OpenRegistryAsync(
+            new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System, FaultHooks = faults },
+            cancellationToken);
         await using var committer = CreateCommitter(registry, local, new AcceptingGateway(), (TimeProvider.System, new ReplicationMetrics(meter)));
         var held = await committer.Gate.LockAsync(cancellationToken);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -186,67 +248,12 @@ public sealed class ReplicaCommitBatchRefusalTests : IsolatedStorageTestBase
         await SequenceAssert.EqualAsync(["user_mutation", "user_mutation", "user_mutation"], kinds.ToArray(), StringComparer.Ordinal);
     }
 
-    /// <summary>A refusal before the append that finds the log holding the first entry is counted as an unknown outcome only when the caller asks for it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PreAppendUnknownIsCountedOnlyOnRequest(CancellationToken cancellationToken)
-    {
-        using var meter = new Meter("squirix-unknown-preappend");
-        var count = 0;
-        using var listener = new MeterListener();
-        listener.InstrumentPublished = (instrument, target) =>
-        {
-            if (ReferenceEquals(instrument.Meter, meter) && string.Equals(instrument.Name, UnknownCommitInstrument, StringComparison.Ordinal))
-                target.EnableMeasurementEvents(instrument);
-        };
-        listener.SetMeasurementEventCallback<long>((_, value, _, _) => Interlocked.Add(ref count, int.CreateChecked(value)));
-        listener.Start();
-        await using var registry = await OpenRegistryAsync(DefaultOptions(), cancellationToken);
-        await using var committer = CreateCommitter(registry, RecoveredCache(), new AcceptingGateway(), (TimeProvider.System, new ReplicationMetrics(meter)));
-        await SetAsync(committer, "k0", cancellationToken).WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        var (_, factory) = await committer.EnsureStartedAsync(true, cancellationToken);
-        var held = factory.PrepareSet(NewOperationId(), Cache, "k0", Entry(), 1UL);
-        var error = new IOException("Injected local append failure.");
-
-        var silent = await committer.MapPreAppendFailureAsync(error, held, 0UL, false);
-        var countedAfterSilent = Volatile.Read(ref count);
-        var reported = await committer.MapPreAppendFailureAsync(error, held, 0UL);
-
-        _ = await Assert.That(silent is SquirixException { Code: SquirixErrorCode.CommitOutcomeUnknown }).IsTrue();
-        _ = await Assert.That(reported is SquirixException { Code: SquirixErrorCode.CommitOutcomeUnknown }).IsTrue();
-        _ = await Assert.That((countedAfterSilent, Volatile.Read(ref count))).IsEqualTo((0, 1));
-    }
-
-    /// <summary>
-    /// A budget that ends while the batch is formed refuses the write being prepared, commits the writes prepared before it, and leaves the writes behind
-    /// it queued for the next batch.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task BudgetEndWhileFormingKeepsPrefix(CancellationToken cancellationToken)
-    {
-        var local = RecoveredCache();
-        var budgetTime = new FakeTimeProvider();
-        await using var registry = await OpenRegistryAsync(DefaultOptions(), cancellationToken);
-        await using var committer = CreateCommitter(registry, local, new AcceptingGateway(), budgetTime);
-        var held = await committer.Gate.LockAsync(cancellationToken);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var leader = SetAsync(committer, "k1", cancellationToken);
-        var expiring = PrepareWriteAsync(committer, "k2", (_, _, token) => WaitForCancellationAsync(entered, token), cancellationToken);
-        var behind = SetAsync(committer, "k3", cancellationToken);
-        held.Dispose();
-        await entered.Task.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-
-        budgetTime.Advance(SmallBudget);
-
-        var refused = await NodeAsyncAssert.ThrowsAsync<SquirixException>(expiring, StallTimeout, TimeProvider.System, cancellationToken);
-        await Task.WhenAll(leader, behind).WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        _ = await Assert.That(refused.Code).IsEqualTo(SquirixErrorCode.TooManyRequests);
-        _ = await Assert.That(Applied(local)).IsEqualTo("k1,k3");
-        _ = await Assert.That(committer.CommitRoundTotals).IsEqualTo((2L, 2L));
-    }
-
-    private static async ValueTask<PreparedReplicaMutation> PrepareAfterAsync(ReplicaMutationFactory factory, string key, ulong index, TaskCompletionSource entered, TaskCompletionSource proceed)
+    private static async ValueTask<PreparedReplicaMutation> PrepareAfterAsync(
+        ReplicaMutationFactory factory,
+        string key,
+        ulong index,
+        TaskCompletionSource entered,
+        TaskCompletionSource proceed)
     {
         _ = entered.TrySetResult();
         await proceed.Task.ConfigureAwait(false);
@@ -260,5 +267,6 @@ public sealed class ReplicaCommitBatchRefusalTests : IsolatedStorageTestBase
         throw new InvalidOperationException("The wait for the budget ended without a cancellation.");
     }
 
-    private Task<ReplicaGroupRegistry> OpenRegistryAsync(FollowerLogOptions options, CancellationToken cancellationToken) => ReplicaCommitBatchKit.OpenRegistryAsync(Dir, options, cancellationToken);
+    private Task<ReplicaGroupRegistry> OpenRegistryAsync(FollowerLogOptions options, CancellationToken cancellationToken) =>
+        ReplicaCommitBatchKit.OpenRegistryAsync(Dir, options, cancellationToken);
 }

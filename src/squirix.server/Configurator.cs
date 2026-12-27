@@ -77,7 +77,6 @@ public static class Configurator
             options.DataDirectory = FilePathValidator.ResolveValidatedDirectoryPath(dataDirectory);
 
         ApplyRuntimeDefaults(options);
-        AlignLocalPeerWithNodeUrl(options);
         options.Validate();
     }
 
@@ -104,11 +103,13 @@ public static class Configurator
         target.ExpirationSweepIntervalMilliseconds = source.ExpirationSweepIntervalMilliseconds;
         target.Resp = source.Resp;
         target.ClusterId = source.ClusterId;
+        target.RebalanceConcurrency = source.RebalanceConcurrency;
+        target.GenesisManifestPath = source.GenesisManifestPath;
+        target.Join = source.Join?.Snapshot();
+        target.MetadataReplacement = source.MetadataReplacement?.Snapshot();
         target.NodeId = source.NodeId;
         target.Uri = source.Uri;
-        target.VirtualNodes = source.VirtualNodes;
         target.ReplicaCount = source.ReplicaCount;
-        target.ConfigurationGeneration = source.ConfigurationGeneration;
         target.AutomaticFailoverEnabled = source.AutomaticFailoverEnabled;
         target.QuorumReadsEnabled = source.QuorumReadsEnabled;
         target.WaitForRecovery = source.WaitForRecovery;
@@ -127,7 +128,6 @@ public static class Configurator
             GroupCommitMaxBatch = source.Journal.GroupCommitMaxBatch,
             GroupCommitMaxWait = source.Journal.GroupCommitMaxWait,
         };
-        target.Peers = SquirixServerPeerOptions.Copy(source.Peers);
     }
 
     /// <summary>Creates hosting options from an optional settings file and configuration callback.</summary>
@@ -147,7 +147,7 @@ public static class Configurator
         {
             var path = ResolveSettingsPath(settingsPath);
             var missingCluster = settingsPath == null ? MissingCluster.UseDefaults : MissingCluster.Reject;
-            options = await LoadHostingSettingsAsync(path, missingCluster, cancellationToken).ConfigureAwait(false);
+            options = await LoadHostingSettingsAsync(path, missingCluster, cancellationToken, configure != null).ConfigureAwait(false);
         }
         else
         {
@@ -205,6 +205,16 @@ public static class Configurator
     public static Task<SquirixServerOptions> LoadAsync(string settingsFilePath, CancellationToken cancellationToken = default) =>
         LoadHostingSettingsAsync(settingsFilePath, MissingCluster.Reject, cancellationToken);
 
+    /// <summary>Attempts to load <c language="csharp">Squirix:Cluster</c> from a settings file.</summary>
+    /// <param name="path">Path to the settings JSON file.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>
+    /// A tuple where <c language="csharp">Success</c> is <see langword="true" /> when loading and validation succeed,
+    /// <c language="csharp">Options</c> holds the validated options, and <c language="csharp">Error</c> holds failure text when applicable.
+    /// </returns>
+    public static Task<(bool Success, SquirixServerOptions? Options, string? Error)> LoadFromFileAsync(string path, CancellationToken cancellationToken = default) =>
+        LoadFromFileAsync(path, MissingCluster.Reject, false, cancellationToken);
+
     /// <summary>Loads settings from the discovered settings file or, when no settings file exists, creates ephemeral local defaults.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Validated server options.</returns>
@@ -241,19 +251,12 @@ public static class Configurator
     /// <exception cref="ArgumentException">Thrown when the path is empty, contains invalid characters, or has <c language="csharp">.</c> / <c language="csharp">..</c> segments.</exception>
     public static string ResolveValidatedFilePath(string path) => FilePathValidator.ResolveValidatedFilePath(path);
 
-    /// <summary>Attempts to load <c language="csharp">Squirix:Cluster</c> from a settings file.</summary>
-    /// <param name="path">Path to the settings JSON file.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>
-    /// A tuple where <c language="csharp">Success</c> is <see langword="true" /> when loading and validation succeed,
-    /// <c language="csharp">Options</c> holds the validated options, and <c language="csharp">Error</c> holds failure text when applicable.
-    /// </returns>
-    public static Task<(bool Success, SquirixServerOptions? Options, string? Error)> LoadFromFileAsync(string path, CancellationToken cancellationToken = default) =>
-        LoadFromFileAsync(path, MissingCluster.Reject, false, cancellationToken);
-
     /// <summary>Validates cluster and, when <paramref name="strict" /> is <see langword="true" />, optional settings sections.</summary>
     /// <param name="settingsFilePath">Path to the settings JSON file.</param>
-    /// <param name="strict">When <see langword="true" />, also validates <c language="csharp">MemoryPressure</c>, <c language="csharp">Snapshot</c>, and <c language="csharp">PrometheusMetrics</c> sections.</param>
+    /// <param name="strict">
+    /// When <see langword="true" />, also validates <c language="csharp">MemoryPressure</c>, <c language="csharp">Snapshot</c>, and
+    /// <c language="csharp">PrometheusMetrics</c> sections.
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>
     /// A tuple where <c language="csharp">Success</c> is <see langword="true" /> when validation succeeds and <c language="csharp">Error</c> holds failure text when applicable.
@@ -308,102 +311,6 @@ public static class Configurator
         };
     }
 
-    private static async Task<(bool Success, SquirixServerOptions? Options, string? Error)> LoadFromFileAsync(
-        string path,
-        MissingCluster missingCluster,
-        bool applyRespEnvironment,
-        CancellationToken cancellationToken)
-    {
-        string validatedPath;
-        try
-        {
-            validatedPath = FilePathValidator.ResolveValidatedFilePath(path);
-        }
-        catch (ArgumentException ex)
-        {
-            return (false, null, ex.Message);
-        }
-
-        if (!File.Exists(validatedPath))
-            return (false, null, $"Settings file does not exist: {validatedPath}");
-
-        try
-        {
-            var bytes = await File.ReadAllBytesAsync(validatedPath, cancellationToken).ConfigureAwait(false);
-            using var document = JsonDocument.Parse(bytes, JsonOptions);
-            var root = document.RootElement;
-            var squirix = root.TryGetProperty("Squirix", out var section) ? section : root;
-            var hasCluster = squirix.TryGetProperty("Cluster", out var cluster);
-            if (!hasCluster && missingCluster == MissingCluster.Reject)
-                return (false, null, "Settings file must define Squirix.Cluster.");
-
-            var options = hasCluster
-                ? ThrowHelper.Required(cluster.Deserialize(SquirixServerHostingJsonContext.Default.SquirixServerOptions), "Cannot deserialize Squirix.Cluster.")
-                : CreateDefaultOptions(missingCluster);
-            options.SettingsFilePath = validatedPath;
-            options.Eviction = EvictionSettings.Read(squirix);
-            if (squirix.TryGetProperty("Resp", out var resp))
-                options.Resp = ThrowHelper.Required(resp.Deserialize(SquirixServerHostingJsonContext.Default.RespFileSettings), "Cannot deserialize Squirix.Resp.").ToOptions();
-
-            if (applyRespEnvironment)
-                options.Resp = RespSettings.ApplyEnvironment(options.Resp);
-
-            ApplyRuntimeDefaults(options);
-            return options.TryValidate(out var failures) ? (true, options, null) : (false, null, string.Join(Environment.NewLine, failures));
-        }
-        catch (ArgumentException ex)
-        {
-            return (false, null, ex.Message);
-        }
-        catch (JsonException ex)
-        {
-            return (false, null, ex.Message);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return (false, null, ex.Message);
-        }
-    }
-
-    private static async Task<SquirixServerOptions> LoadHostingSettingsAsync(string? path, MissingCluster missingCluster, CancellationToken cancellationToken)
-    {
-        if (path == null)
-        {
-            var defaults = CreateDefaultOptions(missingCluster);
-            defaults.Resp = RespSettings.ApplyEnvironment(defaults.Resp);
-            return defaults;
-        }
-
-        var (success, loaded, error) = await LoadFromFileAsync(path, missingCluster, true, cancellationToken).ConfigureAwait(false);
-        if (!success)
-            throw new InvalidOperationException(error);
-
-        var options = ThrowHelper.Required(loaded, "Settings file did not produce server options.");
-        var (_, metrics) = await PrometheusMetricsBootstrap.MergeFromSettingsFilePathAsync(path, new PrometheusMetricsEndpointOptions(), cancellationToken).ConfigureAwait(false);
-        options.PrometheusMetricsEnabled = metrics.Enabled;
-        options.PrometheusMetricsPath = metrics.Path;
-        return options;
-    }
-
-    /// <summary>Aligns the local peer URI with the node URI after command-line overrides.</summary>
-    /// <param name="options">Server options to update.</param>
-    private static void AlignLocalPeerWithNodeUrl(SquirixServerOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-
-        for (var i = 0; i < options.Peers.Count; i++)
-        {
-            var peer = options.Peers[i];
-            if (!string.Equals(peer.NodeId, options.NodeId, StringComparison.Ordinal))
-                continue;
-
-            if (!string.Equals(peer.Uri.AbsoluteUri, options.Uri.AbsoluteUri, StringComparison.OrdinalIgnoreCase))
-                peer.Uri = options.Uri;
-
-            return;
-        }
-    }
-
     private static SquirixServerOptions CreateDefaultOptions(MissingCluster missingCluster)
     {
         if (missingCluster != MissingCluster.UseEphemeralDefaults)
@@ -428,6 +335,93 @@ public static class Configurator
                 // Best-effort probe cleanup: the listener is disposed right after and a failed release changes nothing.
             }
         }
+    }
+
+    private static async Task<(bool Success, SquirixServerOptions? Options, string? Error)> LoadFromFileAsync(
+        string path, MissingCluster missingCluster, bool applyRespEnvironment, CancellationToken cancellationToken, bool validateAfterOverrides = false)
+    {
+        string validatedPath;
+        try
+        {
+            validatedPath = FilePathValidator.ResolveValidatedFilePath(path);
+        }
+        catch (ArgumentException ex)
+        {
+            return (false, null, ex.Message);
+        }
+
+        if (!File.Exists(validatedPath))
+            return (false, null, $"Settings file does not exist: {validatedPath}");
+
+        try
+        {
+            var bytes = await File.ReadAllBytesAsync(validatedPath, cancellationToken).ConfigureAwait(false);
+            using var document = JsonDocument.Parse(bytes, JsonOptions);
+            var root = document.RootElement;
+            var squirix = root.TryGetProperty("Squirix", out var section) ? section : root;
+            var hasCluster = squirix.TryGetProperty("Cluster", out var cluster);
+            if (!hasCluster && missingCluster == MissingCluster.Reject)
+                return (false, null, "Settings file must define Squirix.Cluster.");
+
+            if (hasCluster && cluster.ValueKind == JsonValueKind.Object && SquirixServerOptions.ContainsStaticTopology(cluster))
+                return (false, null, "Static cluster topology is not supported. Remove Peers, VirtualNodes and ConfigurationGeneration. To run a cluster, configure GenesisManifestPath or Join and a fresh data directory.");
+
+            var options = hasCluster
+                ? ThrowHelper.Required(cluster.Deserialize(SquirixServerHostingJsonContext.Default.SquirixServerOptions), "Cannot deserialize Squirix.Cluster.")
+                : CreateDefaultOptions(missingCluster);
+            options.SettingsFilePath = validatedPath;
+
+            options.Eviction = EvictionSettings.Read(squirix);
+            if (squirix.TryGetProperty("Resp", out var resp))
+                options.Resp = ThrowHelper.Required(resp.Deserialize(SquirixServerHostingJsonContext.Default.RespFileSettings), "Cannot deserialize Squirix.Resp.").ToOptions();
+
+            if (applyRespEnvironment)
+                options.Resp = RespSettings.ApplyEnvironment(options.Resp);
+
+            ApplyRuntimeDefaults(options);
+
+            // The host validates the effective options after applying CLI overrides such as --enable-replication.
+            if (validateAfterOverrides)
+                return (true, options, null);
+
+            return options.TryValidate(out var failures) ? (true, options, null) : (false, null, string.Join(Environment.NewLine, failures));
+        }
+        catch (ArgumentException ex)
+        {
+            return (false, null, ex.Message);
+        }
+        catch (JsonException ex)
+        {
+            return (false, null, ex.Message);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return (false, null, ex.Message);
+        }
+    }
+
+    private static async Task<SquirixServerOptions> LoadHostingSettingsAsync(
+        string? path,
+        MissingCluster missingCluster,
+        CancellationToken cancellationToken,
+        bool validateAfterOverrides = false)
+    {
+        if (path == null)
+        {
+            var defaults = CreateDefaultOptions(missingCluster);
+            defaults.Resp = RespSettings.ApplyEnvironment(defaults.Resp);
+            return defaults;
+        }
+
+        var (success, loaded, error) = await LoadFromFileAsync(path, missingCluster, true, cancellationToken, validateAfterOverrides).ConfigureAwait(false);
+        if (!success)
+            throw new InvalidOperationException(error);
+
+        var options = ThrowHelper.Required(loaded, "Settings file did not produce server options.");
+        var (_, metrics) = await PrometheusMetricsBootstrap.MergeFromSettingsFilePathAsync(path, new PrometheusMetricsEndpointOptions(), cancellationToken).ConfigureAwait(false);
+        options.PrometheusMetricsEnabled = metrics.Enabled;
+        options.PrometheusMetricsPath = metrics.Path;
+        return options;
     }
 
     private static class RespSettings

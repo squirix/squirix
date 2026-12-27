@@ -15,10 +15,7 @@ internal sealed class MsbuildProjectIndex
     private readonly FrozenSet<string> _localNames;
     private readonly FrozenDictionary<string, string> _properties;
 
-    internal MsbuildProjectIndex(
-        FrozenDictionary<string, string> properties,
-        FrozenDictionary<string, List<string>> includes,
-        FrozenSet<string> localNames)
+    internal MsbuildProjectIndex(FrozenDictionary<string, string> properties, FrozenDictionary<string, List<string>> includes, FrozenSet<string> localNames)
     {
         _properties = properties;
         _includes = includes;

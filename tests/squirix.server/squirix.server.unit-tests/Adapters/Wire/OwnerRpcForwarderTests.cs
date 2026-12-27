@@ -27,8 +27,8 @@ namespace Squirix.Server.UnitTests.Adapters.Wire;
 public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
 {
     private const string ClientId = "jwt:client";
-    private const string Owner = "node-b";
     private const string OperationId = "0123456789abcdef0123456789abcdef";
+    private const string Owner = "node-b";
 
     private readonly Meter _testMeter = new("test-owner-forwarder");
 
@@ -48,7 +48,11 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
 
         var refusedInvoker = new CapturingCallInvoker(static _ => new RemoveAsyncResponse());
         var refusing = CreateForwarder(refusedInvoker, CreatePolicy(), CreateGate([], Decision.Rejected("busy")));
-        var refusal = await NodeAsyncAssert.ThrowsAsync<SquirixException>(refusing.RemoveAsync(Owner, new RemoveAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refusal = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            refusing.RemoveAsync(Owner, new RemoveAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(refusal.Code).IsEqualTo(SquirixErrorCode.TooManyRequests);
         _ = await Assert.That(refusedInvoker.Requests.Count).IsEqualTo(0);
@@ -62,7 +66,11 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
         var invoker = new CapturingCallInvoker(failure: static () => new ServerCallException(FrameStatus.Unavailable, ServerOpContract.CommitOutcomeUnknownDetail));
         var forwarder = CreateForwarder(invoker);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarder.SetEntryAsync(Owner, new SetEntryAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarder.SetEntryAsync(Owner, new SetEntryAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
@@ -84,9 +92,21 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
         var reset = CreateForwarder(new CapturingCallInvoker(failure: static () => new IOException("connection reset")));
         var request = new GetValueAsyncRequest { CacheName = "c", Key = "k" };
 
-        var refusedFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(refused.GetValueAsync(Owner, request, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var startedFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(started.GetValueAsync(Owner, request, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var resetFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(reset.GetValueAsync(Owner, request, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refusedFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            refused.GetValueAsync(Owner, request, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var startedFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            started.GetValueAsync(Owner, request, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var resetFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            reset.GetValueAsync(Owner, request, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(refusedFailure.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         _ = await Assert.That(refusedFailure.Message).IsEqualTo(ServerOpContract.OwnerUnreachableDetail);
@@ -96,28 +116,34 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
         _ = await Assert.That(OwnerUnreachableFailure.IsLocal(resetFailure)).IsFalse();
     }
 
-    /// <summary>
-    /// A failure the owner sent with the unreachable detail, or a client failure after the call started, is relayed and never taken for a
-    /// failed connect of this node.
-    /// </summary>
+    /// <summary>A pool that is disposed under the call, at the client lookup or in the policy, surfaces as Unavailable.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task RelayedUnreachableIsNotLocal(CancellationToken cancellationToken)
+    public async Task DisposedPoolMapsToUnavailable(CancellationToken cancellationToken)
     {
-        var relayed = CreateForwarder(
-            new CapturingCallInvoker(failure: static () => new ServerCallException(FrameStatus.Unavailable, ServerOpContract.OwnerUnreachableDetail)));
-        var broken = CreateForwarder(
-            new CapturingCallInvoker(
-                failure: static () => new ServerCallException(FrameStatus.Unavailable, "start failed", new HttpRequestException(HttpRequestError.ResponseEnded, "ended"))));
+        var disposedPolicy = CreatePolicy();
+        await disposedPolicy.DisposeAsync();
         var request = new GetValueAsyncRequest { CacheName = "c", Key = "k" };
+        var policyDisposed = CreateForwarder(new CapturingCallInvoker(), disposedPolicy);
+        var poolExpectations = IServerClientPool.Mock(MockBehavior.Strict);
+        _ = poolExpectations.ForNode(Arg.Any<string>()).Returns(static _ => throw new ObjectDisposedException("pool"));
+        var lookupDisposed = new OwnerRpcForwarder(poolExpectations.Object, CreateGate([], Decision.Accepted()), CreateClientIdResolver(), RingAgreements.Create());
 
-        var relayedFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(relayed.GetValueAsync(Owner, request, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var brokenFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(broken.GetValueAsync(Owner, request, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var fromPolicy = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            policyDisposed.GetValueAsync(Owner, request, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var fromLookup = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            lookupDisposed.GetValueAsync(Owner, request, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
-        _ = await Assert.That(relayedFailure.Message).IsEqualTo(ServerOpContract.OwnerUnreachableDetail);
-        _ = await Assert.That(OwnerUnreachableFailure.IsLocal(relayedFailure)).IsFalse();
-        _ = await Assert.That(brokenFailure.Message).IsEqualTo("start failed");
-        _ = await Assert.That(OwnerUnreachableFailure.IsLocal(brokenFailure)).IsFalse();
+        _ = await Assert.That(fromPolicy.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(fromPolicy.Message).IsEqualTo("ServerPeer client pool is disposed.");
+        _ = await Assert.That(fromLookup.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(fromLookup.Message).IsEqualTo("ServerPeer client pool is disposed.");
     }
 
     /// <summary>Every RPC reaches the owner as the same request instance on the matching method.</summary>
@@ -160,131 +186,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
         }
     }
 
-    /// <summary>A pool that is disposed under the call, at the client lookup or in the policy, surfaces as Unavailable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DisposedPoolMapsToUnavailable(CancellationToken cancellationToken)
-    {
-        var disposedPolicy = CreatePolicy();
-        await disposedPolicy.DisposeAsync();
-        var request = new GetValueAsyncRequest { CacheName = "c", Key = "k" };
-        var policyDisposed = CreateForwarder(new CapturingCallInvoker(), disposedPolicy);
-        var poolExpectations = IServerClientPool.Mock(MockBehavior.Strict);
-        _ = poolExpectations.ForNode(Arg.Any<string>()).Returns(static _ => throw new ObjectDisposedException("pool"));
-        var lookupDisposed = new OwnerRpcForwarder(poolExpectations.Object, CreateGate([], Decision.Accepted()), CreateClientIdResolver(), RingAgreements.Create());
-
-        var fromPolicy = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(policyDisposed.GetValueAsync(Owner, request, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var fromLookup = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(lookupDisposed.GetValueAsync(Owner, request, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(fromPolicy.StatusCode).IsEqualTo(FrameStatus.Unavailable);
-        _ = await Assert.That(fromPolicy.Message).IsEqualTo("ServerPeer client pool is disposed.");
-        _ = await Assert.That(fromLookup.StatusCode).IsEqualTo(FrameStatus.Unavailable);
-        _ = await Assert.That(fromLookup.Message).IsEqualTo("ServerPeer client pool is disposed.");
-    }
-
-    /// <summary>The owner failure keeps its status, detail and application trailers, including binary trailer values.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RelayPreservesApplicationTrailers(CancellationToken cancellationToken)
-    {
-        var trailers = new BinaryCallError
-        {
-            Detail = "Key is owned by 'x'.",
-            Trailers =
-            {
-                new BinaryCallError.Types.Trailer { Key = "squirix-error-code", Text = "stale-owner" },
-                new BinaryCallError.Types.Trailer { Key = "detail-bin", Binary = new byte[] { 1, 2, 3 } },
-            },
-        };
-        var invoker = new CapturingCallInvoker(failure: () => new ServerCallException(FrameStatus.FailedPrecondition, trailers));
-        var forwarder = CreateForwarder(invoker);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarder.RemoveAsync(Owner, new RemoveAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
-        _ = await Assert.That(failure.Message).IsEqualTo("Key is owned by 'x'.");
-        _ = await Assert.That(failure.Error.Trailers.Count).IsEqualTo(2);
-        _ = await Assert.That(failure.FindTrailer("squirix-error-code")).IsEqualTo("stale-owner");
-        _ = await Assert.That(failure.Error.Trailers[1].Key).IsEqualTo("detail-bin");
-        _ = await Assert.That(Convert.ToHexString(failure.Error.Trailers[1].Binary.Span)).IsEqualTo("010203");
-    }
-
-    /// <summary>The owner response is returned as is.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OwnerResponseIsReturnedUnchanged(CancellationToken cancellationToken)
-    {
-        var response = new GetOrAddAsyncResponse { Added = false, Found = true, Value = new CacheValue { StringValue = "v" } };
-        var forwarder = CreateForwarder(new CapturingCallInvoker(_ => response));
-
-        var result = await forwarder.GetOrAddAsync(Owner, new GetOrAddAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken);
-
-        _ = await Assert.That(result).IsSameReferenceAs(response);
-    }
-
-    /// <summary>A ring-mismatch refusal from the owner fences the entry node and reaches the client with its trailer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RingMismatchFromOwnerFencesEntryNode(CancellationToken cancellationToken)
-    {
-        var agreement = RingAgreements.Create();
-        var invoker = new CapturingCallInvoker(failure: static () => RingMismatchFailure.Mismatch());
-        var forwarder = CreateForwarder(invoker, agreement: agreement);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarder.RemoveAsync(Owner, new RemoveAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(RingMismatchFailure.IsMismatch(failure)).IsTrue();
-        _ = await Assert.That(invoker.Requests.Count).IsEqualTo(1);
-        _ = await Assert.That(agreement.IsFenced).IsTrue();
-        _ = await Assert.That(agreement.FirstMismatch).IsEqualTo(new RingMismatchReport(Owner, RingMismatchDirection.Outbound, "unknown"));
-    }
-
-    /// <summary>A ring-fenced refusal from the owner does not fence the entry node, because the owner agrees with it on the ring.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RingFencedFromOwnerDoesNotFence(CancellationToken cancellationToken)
-    {
-        var agreement = RingAgreements.Create();
-        var invoker = new CapturingCallInvoker(failure: static () => RingMismatchFailure.Fenced());
-        var forwarder = CreateForwarder(invoker, agreement: agreement);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarder.RemoveAsync(Owner, new RemoveAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(RingMismatchFailure.IsRefusal(failure)).IsTrue();
-        _ = await Assert.That(invoker.Requests.Count).IsEqualTo(1);
-        _ = await Assert.That(agreement.IsFenced).IsFalse();
-    }
-
-    /// <summary>A stale-owner refusal from the owner does not fence the entry node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StaleOwnerFromOwnerDoesNotFence(CancellationToken cancellationToken)
-    {
-        var agreement = RingAgreements.Create();
-        var invoker = new CapturingCallInvoker(failure: static () => StaleOwnerFailure.Create("node-c", Owner));
-        var forwarder = CreateForwarder(invoker, agreement: agreement);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarder.RemoveAsync(Owner, new RemoveAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
-        _ = await Assert.That(agreement.IsFenced).IsFalse();
-    }
-
-    /// <summary>An admission refusal by the owner passes through to the client after one attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ResourceExhaustedIsNotRetried(CancellationToken cancellationToken)
-    {
-        var invoker = new CapturingCallInvoker(failure: static () => new ServerCallException(FrameStatus.ResourceExhausted, "Server is overloaded (busy)."));
-        var forwarder = CreateForwarder(invoker);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarder.TouchAsync(Owner, new TouchAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.ResourceExhausted);
-        _ = await Assert.That(failure.Message).IsEqualTo("Server is overloaded (busy).");
-        _ = await Assert.That(invoker.Requests.Count).IsEqualTo(1);
-    }
-
     /// <summary>The forwarding defaults size the per-owner permits as half of the entry admission limit.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -323,6 +224,160 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
         _ = await Assert.That(await first).IsEqualTo(1);
     }
 
+    /// <summary>The owner response is returned as is.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OwnerResponseIsReturnedUnchanged(CancellationToken cancellationToken)
+    {
+        var response = new GetOrAddAsyncResponse { Added = false, Found = true, Value = new CacheValue { StringValue = "v" } };
+        var forwarder = CreateForwarder(new CapturingCallInvoker(_ => response));
+
+        var result = await forwarder.GetOrAddAsync(Owner, new GetOrAddAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken);
+
+        _ = await Assert.That(result).IsSameReferenceAs(response);
+    }
+
+    /// <summary>The owner failure keeps its status, detail and application trailers, including binary trailer values.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RelayPreservesApplicationTrailers(CancellationToken cancellationToken)
+    {
+        var trailers = new BinaryCallError
+        {
+            Detail = "Key is owned by 'x'.",
+            Trailers =
+            {
+                new BinaryCallError.Types.Trailer { Key = "squirix-error-code", Text = "stale-owner" },
+                new BinaryCallError.Types.Trailer { Key = "detail-bin", Binary = new byte[] { 1, 2, 3 } },
+            },
+        };
+        var invoker = new CapturingCallInvoker(failure: () => new ServerCallException(FrameStatus.FailedPrecondition, trailers));
+        var forwarder = CreateForwarder(invoker);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarder.RemoveAsync(Owner, new RemoveAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
+        _ = await Assert.That(failure.Message).IsEqualTo("Key is owned by 'x'.");
+        _ = await Assert.That(failure.Error.Trailers.Count).IsEqualTo(2);
+        _ = await Assert.That(failure.FindTrailer("squirix-error-code")).IsEqualTo("stale-owner");
+        _ = await Assert.That(failure.Error.Trailers[1].Key).IsEqualTo("detail-bin");
+        _ = await Assert.That(Convert.ToHexString(failure.Error.Trailers[1].Binary.Span)).IsEqualTo("010203");
+    }
+
+    /// <summary>
+    /// A failure the owner sent with the unreachable detail, or a client failure after the call started, is relayed and never taken for a
+    /// failed connect of this node.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RelayedUnreachableIsNotLocal(CancellationToken cancellationToken)
+    {
+        var relayed = CreateForwarder(new CapturingCallInvoker(failure: static () => new ServerCallException(FrameStatus.Unavailable, ServerOpContract.OwnerUnreachableDetail)));
+        var broken = CreateForwarder(
+            new CapturingCallInvoker(
+                failure: static () => new ServerCallException(FrameStatus.Unavailable, "start failed", new HttpRequestException(HttpRequestError.ResponseEnded, "ended"))));
+        var request = new GetValueAsyncRequest { CacheName = "c", Key = "k" };
+
+        var relayedFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            relayed.GetValueAsync(Owner, request, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var brokenFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            broken.GetValueAsync(Owner, request, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(relayedFailure.Message).IsEqualTo(ServerOpContract.OwnerUnreachableDetail);
+        _ = await Assert.That(OwnerUnreachableFailure.IsLocal(relayedFailure)).IsFalse();
+        _ = await Assert.That(brokenFailure.Message).IsEqualTo("start failed");
+        _ = await Assert.That(OwnerUnreachableFailure.IsLocal(brokenFailure)).IsFalse();
+    }
+
+    /// <summary>An admission refusal by the owner passes through to the client after one attempt.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ResourceExhaustedIsNotRetried(CancellationToken cancellationToken)
+    {
+        var invoker = new CapturingCallInvoker(failure: static () => new ServerCallException(FrameStatus.ResourceExhausted, "Server is overloaded (busy)."));
+        var forwarder = CreateForwarder(invoker);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarder.TouchAsync(Owner, new TouchAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.ResourceExhausted);
+        _ = await Assert.That(failure.Message).IsEqualTo("Server is overloaded (busy).");
+        _ = await Assert.That(invoker.Requests.Count).IsEqualTo(1);
+    }
+
+    /// <summary>A ring-fenced refusal from the owner does not fence the entry node, because the owner agrees with it on the ring.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RingFencedFromOwnerDoesNotFence(CancellationToken cancellationToken)
+    {
+        var agreement = RingAgreements.Create();
+        var invoker = new CapturingCallInvoker(failure: static () => RingMismatchFailure.Fenced());
+        var forwarder = CreateForwarder(invoker, agreement: agreement);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarder.RemoveAsync(Owner, new RemoveAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(RingMismatchFailure.IsRefusal(failure)).IsTrue();
+        _ = await Assert.That(invoker.Requests.Count).IsEqualTo(1);
+        _ = await Assert.That(agreement.IsFenced).IsFalse();
+    }
+
+    /// <summary>A ring-mismatch refusal from the owner fences the entry node and reaches the client with its trailer.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RingMismatchFromOwnerFencesEntryNode(CancellationToken cancellationToken)
+    {
+        var agreement = RingAgreements.Create();
+        var invoker = new CapturingCallInvoker(failure: static () => RingMismatchFailure.Mismatch());
+        var forwarder = CreateForwarder(invoker, agreement: agreement);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarder.RemoveAsync(Owner, new RemoveAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(RingMismatchFailure.IsMismatch(failure)).IsTrue();
+        _ = await Assert.That(invoker.Requests.Count).IsEqualTo(1);
+        _ = await Assert.That(agreement.IsFenced).IsTrue();
+        _ = await Assert.That(agreement.FirstMismatch).IsEqualTo(new RingMismatchReport(Owner, RingMismatchDirection.Outbound, "unknown"));
+    }
+
+    /// <summary>A stale-owner refusal from the owner does not fence the entry node.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StaleOwnerFromOwnerDoesNotFence(CancellationToken cancellationToken)
+    {
+        var agreement = RingAgreements.Create();
+        var invoker = new CapturingCallInvoker(failure: static () => StaleOwnerFailure.Create("node-c", Owner));
+        var forwarder = CreateForwarder(invoker, agreement: agreement);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarder.RemoveAsync(Owner, new RemoveAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
+        _ = await Assert.That(agreement.IsFenced).IsFalse();
+    }
+
     /// <summary>An Unavailable from the owner is relayed after one attempt and frees the entry slot.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -337,7 +392,11 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
         var invoker = new CapturingCallInvoker(failure: static () => new ServerCallException(FrameStatus.Unavailable, "owner is down"));
         var forwarder = CreateForwarder(invoker, policy, gate);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarder.TouchAsync(Owner, new TouchAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarder.TouchAsync(Owner, new TouchAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         _ = await Assert.That(invoker.Requests.Count).IsEqualTo(1);
@@ -346,21 +405,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
 
     /// <inheritdoc />
     protected override void DisposeManaged() => _testMeter.Dispose();
-
-    private static object CreateResponse(string method) => method switch
-    {
-        "GetEntry" => new GetEntryAsyncResponse(),
-        "GetExpiration" => new GetExpirationAsyncResponse(),
-        "GetOrAdd" => new GetOrAddAsyncResponse(),
-        "GetValue" => new GetValueAsyncResponse(),
-        "Remove" => new RemoveAsyncResponse(),
-        "RemoveExpiration" => new RemoveExpirationAsyncResponse(),
-        "SetEntry" => new SetAsyncResponse(),
-        "Touch" => new TouchAsyncResponse(),
-        "TryAddEntry" => new TryAddAsyncResponse(),
-        "Update" => new UpdateAsyncResponse(),
-        _ => throw new ArgumentOutOfRangeException(nameof(method), method, "Unsupported method."),
-    };
 
     private static IBackpressureClientIdResolver CreateClientIdResolver()
     {
@@ -379,6 +423,21 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
         });
         return expectations.Object;
     }
+
+    private static object CreateResponse(string method) => method switch
+    {
+        "GetEntry" => new GetEntryAsyncResponse(),
+        "GetExpiration" => new GetExpirationAsyncResponse(),
+        "GetOrAdd" => new GetOrAddAsyncResponse(),
+        "GetValue" => new GetValueAsyncResponse(),
+        "Remove" => new RemoveAsyncResponse(),
+        "RemoveExpiration" => new RemoveExpirationAsyncResponse(),
+        "SetEntry" => new SetAsyncResponse(),
+        "Touch" => new TouchAsyncResponse(),
+        "TryAddEntry" => new TryAddAsyncResponse(),
+        "Update" => new UpdateAsyncResponse(),
+        _ => throw new ArgumentOutOfRangeException(nameof(method), method, "Unsupported method."),
+    };
 
     private OwnerRpcForwarder CreateForwarder(CapturingCallInvoker invoker, IServerCallPolicy? policy = null, IBackpressureGate? gate = null, RingAgreement? agreement = null)
     {

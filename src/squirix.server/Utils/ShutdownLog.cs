@@ -20,6 +20,10 @@ internal static class ShutdownLog
     private static class Events
     {
         internal static readonly LogEvent DeferredReleaseFailedEvent = new(3101, nameof(DeferredReleaseFailed), "Deferred node shutdown or storage release failed");
-        internal static readonly LogEvent WorkerShutdownTimeoutEvent = new(3100, nameof(WorkerShutdownTimeout), "Node workers exceeded the 30-second shutdown budget. Storage release is deferred until shutdown completes");
+
+        internal static readonly LogEvent WorkerShutdownTimeoutEvent = new(
+            3100,
+            nameof(WorkerShutdownTimeout),
+            "Node workers exceeded the 30-second shutdown budget. Storage release is deferred until shutdown completes");
     }
 }

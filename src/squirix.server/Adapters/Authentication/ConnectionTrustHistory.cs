@@ -13,9 +13,7 @@ internal sealed class ConnectionTrustHistory
     internal static bool IsCurrent(AuthenticatedConnection connection, DateTime now)
     {
         return connection.HistoricalStarted is not { } started ||
-               (connection.Options.Metadata is { } manager &&
-                manager.UseLastKnownGoodConfiguration &&
-                now - started < manager.LastKnownGoodLifetime);
+               (connection.Options.Metadata is { UseLastKnownGoodConfiguration: true } manager && now - started < manager.LastKnownGoodLifetime);
     }
 
     internal IReadOnlyList<JwtMetadata> GetCandidates(JwtValidationOptions options, DateTime now)
@@ -63,8 +61,9 @@ internal sealed class ConnectionTrustHistory
         return true;
     }
 
-    private static DateTime AddClamped(DateTime started, TimeSpan lifetime) =>
-        lifetime.Ticks > DateTime.MaxValue.Ticks - started.Ticks ? DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc) : started.Add(lifetime);
+    private static DateTime AddClamped(DateTime started, TimeSpan lifetime) => lifetime.Ticks > DateTime.MaxValue.Ticks - started.Ticks
+        ? DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc)
+        : started.Add(lifetime);
 
     private static bool ContainsKey(JwtMetadata configuration, JwtVerificationKey? key)
     {
@@ -78,8 +77,8 @@ internal sealed class ConnectionTrustHistory
         return false;
     }
 
-    private static bool HasExplicitTrust(JwtMetadata configuration, JwtValidationOptions parameters, TrustEvidence token)
-        => ReferenceEquals(parameters.SigningKey, token.SigningKey) && parameters.AcceptsIssuer(token.Issuer, configuration);
+    private static bool HasExplicitTrust(JwtMetadata configuration, JwtValidationOptions parameters, TrustEvidence token) =>
+        ReferenceEquals(parameters.SigningKey, token.SigningKey) && parameters.AcceptsIssuer(token.Issuer, configuration);
 
     private static bool Matches(JwtMetadata configuration, TrustEvidence token, JwtValidationOptions parameters) =>
         ContainsKey(configuration, token.SigningKey) && parameters.AcceptsIssuer(token.Issuer, configuration);

@@ -15,6 +15,5 @@ internal readonly record struct LeaderRoute(string NodeId, ulong Term)
     /// <param name="nodeId">The node that claims the term.</param>
     /// <param name="term">The claimed term.</param>
     /// <returns><see langword="true" /> when a leader is known for <paramref name="term" /> and it is not <paramref name="nodeId" />.</returns>
-    internal bool LeadsTermInstead(string nodeId, ulong term) =>
-        !string.IsNullOrEmpty(NodeId) && Term == term && !string.Equals(NodeId, nodeId, StringComparison.Ordinal);
+    internal bool LeadsTermInstead(string nodeId, ulong term) => !string.IsNullOrEmpty(NodeId) && Term == term && !string.Equals(NodeId, nodeId, StringComparison.Ordinal);
 }

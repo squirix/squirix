@@ -13,6 +13,54 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class ReplicaEligibilityTests
 {
+    /// <summary>A ready participant that did not acknowledge an entry past its verified progress is demoted and loses its progress.</summary>
+    [Test]
+    public async Task DemoteLeavesReadyPastProgress()
+    {
+        var eligibility = new ReplicaEligibility(1);
+        var target = Progress(5, 4, 4, 1, 7);
+        _ = await Assert.That(eligibility.TryMarkReady(0, in target)).IsTrue();
+
+        _ = await Assert.That(eligibility.TryDemote(0, 5)).IsTrue();
+
+        _ = await Assert.That(eligibility.StateFor(0)).IsEqualTo(ReplicaParticipantState.CatchingUp);
+        _ = await Assert.That(eligibility.ReadSlot(0).Progress).IsEqualTo(default);
+        _ = await Assert.That(eligibility.TryDemote(0, 6)).IsFalse();
+    }
+
+    /// <summary>Forgetting a catching-up participant clears its floor and keeps it catching up.</summary>
+    [Test]
+    public async Task ForgetClearsFloor()
+    {
+        var eligibility = new ReplicaEligibility(1);
+        var target = Progress(5, 4, 4, 1, 7);
+        _ = await Assert.That(eligibility.TryMarkCatchingUp(0, in target)).IsTrue();
+
+        eligibility.Forget(0);
+
+        _ = await Assert.That(eligibility.StateFor(0)).IsEqualTo(ReplicaParticipantState.CatchingUp);
+        _ = await Assert.That(eligibility.ReadSlot(0).Progress).IsEqualTo(default);
+    }
+
+    /// <summary>Forgetting a ready participant drops its progress and its place in the quorum, and a later lower report is accepted as ready.</summary>
+    [Test]
+    public async Task ForgetDropsProgressAndQuorumPlace()
+    {
+        var eligibility = new ReplicaEligibility(1);
+        var high = Progress(9, 8, 8, 1, 7);
+        _ = await Assert.That(eligibility.TryMarkReady(0, in high)).IsTrue();
+
+        eligibility.Forget(0);
+
+        _ = await Assert.That(eligibility.StateFor(0)).IsEqualTo(ReplicaParticipantState.CatchingUp);
+        _ = await Assert.That(eligibility.ReadSlot(0).Progress).IsEqualTo(default);
+        _ = await Assert.That(eligibility.CanCountInWriteQuorum(0)).IsFalse();
+
+        var low = Progress(3, 2, 2, 1, 7);
+        _ = await Assert.That(eligibility.TryMarkReady(0, in low)).IsTrue();
+        _ = await Assert.That(eligibility.CanCountInWriteQuorum(0)).IsTrue();
+    }
+
     /// <summary>An invalid catch-up report demotes a ready participant and revokes authority.</summary>
     [Test]
     public async Task InvalidCatchUpDemotesReadyParticipant()
@@ -45,67 +93,50 @@ public sealed class ReplicaEligibilityTests
         _ = await Assert.That(eligibility.CanCountInWriteQuorum(0)).IsFalse();
     }
 
-    /// <summary>A ready participant that did not acknowledge an entry past its verified progress is demoted and loses its progress.</summary>
+    /// <summary>A structurally invalid report never makes a participant ready.</summary>
     [Test]
-    public async Task DemoteLeavesReadyPastProgress()
+    public async Task InvalidReportIsNeverReady()
     {
-        var eligibility = new ReplicaEligibility(1);
-        var target = Progress(5, 4, 4, 1, 7);
-        _ = await Assert.That(eligibility.TryMarkReady(0, in target)).IsTrue();
+        var valid = Progress(5, 4, 4, 1, 3);
+        ReplicaProgress[] invalid =
+        [
+            valid with { NextIndex = 4 },
+            valid with { CommitIndex = 5 },
+            valid with { TopologyFingerprint = default },
+            valid with { ConfigurationGeneration = 0 },
+            valid with { MatchIndex = ulong.MaxValue, NextIndex = 0 },
+        ];
 
-        _ = await Assert.That(eligibility.TryDemote(0, 5)).IsTrue();
-
-        _ = await Assert.That(eligibility.StateFor(0)).IsEqualTo(ReplicaParticipantState.CatchingUp);
-        _ = await Assert.That(eligibility.ReadSlot(0).Progress).IsEqualTo(default);
-        _ = await Assert.That(eligibility.TryDemote(0, 6)).IsFalse();
+        foreach (var report in invalid)
+        {
+            var eligibility = new ReplicaEligibility(1);
+            _ = await Assert.That(eligibility.TryMarkReady(0, in report)).IsFalse();
+            _ = await Assert.That(eligibility.CanCountInWriteQuorum(0)).IsFalse();
+        }
     }
 
-    /// <summary>A failure for an index the participant was verified to hold, or for a participant that is not ready, changes nothing.</summary>
+    /// <summary>A report with one field below the recorded floor of a catching-up participant keeps it catching up.</summary>
+    /// <param name="nextIndex">Next index of the lower report.</param>
+    /// <param name="matchIndex">Match index of the lower report.</param>
+    /// <param name="commitIndex">Commit index of the lower report.</param>
+    /// <param name="lastTerm">Last term of the lower report.</param>
     [Test]
-    public async Task StaleOrNotReadyIsNotDemoted()
-    {
-        var eligibility = new ReplicaEligibility(2);
-        var target = Progress(5, 4, 4, 1, 7);
-        _ = await Assert.That(eligibility.TryMarkReady(0, in target)).IsTrue();
-
-        _ = await Assert.That(eligibility.TryDemote(0, 4)).IsFalse();
-        _ = await Assert.That(eligibility.TryDemote(1, 9)).IsFalse();
-
-        _ = await Assert.That(eligibility.StateFor(0)).IsEqualTo(ReplicaParticipantState.Ready);
-        _ = await Assert.That(eligibility.StateFor(1)).IsEqualTo(ReplicaParticipantState.Recovering);
-    }
-
-    /// <summary>Forgetting a ready participant drops its progress and its place in the quorum, and a later lower report is accepted as ready.</summary>
-    [Test]
-    public async Task ForgetDropsProgressAndQuorumPlace()
+    [Arguments(4UL, 3UL, 2UL, 3UL)]
+    [Arguments(5UL, 4UL, 1UL, 3UL)]
+    [Arguments(5UL, 4UL, 2UL, 2UL)]
+    public async Task LowerReadinessStaysCatchingUp(ulong nextIndex, ulong matchIndex, ulong commitIndex, ulong lastTerm)
     {
         var eligibility = new ReplicaEligibility(1);
-        var high = Progress(9, 8, 8, 1, 7);
-        _ = await Assert.That(eligibility.TryMarkReady(0, in high)).IsTrue();
+        var floor = Progress(5, 4, 2, 3, 1);
+        _ = await Assert.That(eligibility.TryMarkCatchingUp(0, in floor)).IsTrue();
 
-        eligibility.Forget(0);
-
+        var lower = Progress(nextIndex, matchIndex, commitIndex, lastTerm, 1);
+        _ = await Assert.That(eligibility.TryMarkReady(0, in lower)).IsFalse();
         _ = await Assert.That(eligibility.StateFor(0)).IsEqualTo(ReplicaParticipantState.CatchingUp);
-        _ = await Assert.That(eligibility.ReadSlot(0).Progress).IsEqualTo(default);
         _ = await Assert.That(eligibility.CanCountInWriteQuorum(0)).IsFalse();
 
-        var low = Progress(3, 2, 2, 1, 7);
-        _ = await Assert.That(eligibility.TryMarkReady(0, in low)).IsTrue();
+        _ = await Assert.That(eligibility.TryMarkReady(0, in floor)).IsTrue();
         _ = await Assert.That(eligibility.CanCountInWriteQuorum(0)).IsTrue();
-    }
-
-    /// <summary>Forgetting a catching-up participant clears its floor and keeps it catching up.</summary>
-    [Test]
-    public async Task ForgetClearsFloor()
-    {
-        var eligibility = new ReplicaEligibility(1);
-        var target = Progress(5, 4, 4, 1, 7);
-        _ = await Assert.That(eligibility.TryMarkCatchingUp(0, in target)).IsTrue();
-
-        eligibility.Forget(0);
-
-        _ = await Assert.That(eligibility.StateFor(0)).IsEqualTo(ReplicaParticipantState.CatchingUp);
-        _ = await Assert.That(eligibility.ReadSlot(0).Progress).IsEqualTo(default);
     }
 
     /// <summary>Every participant begins recovering with no retained progress.</summary>
@@ -157,50 +188,19 @@ public sealed class ReplicaEligibilityTests
         _ = await Assert.That(quorum.FindCommitIndex(0, 1)).IsEqualTo(0UL);
     }
 
-    /// <summary>A structurally invalid report never makes a participant ready.</summary>
+    /// <summary>A failure for an index the participant was verified to hold, or for a participant that is not ready, changes nothing.</summary>
     [Test]
-    public async Task InvalidReportIsNeverReady()
+    public async Task StaleOrNotReadyIsNotDemoted()
     {
-        var valid = Progress(5, 4, 4, 1, 3);
-        ReplicaProgress[] invalid =
-        [
-            valid with { NextIndex = 4 },
-            valid with { CommitIndex = 5 },
-            valid with { TopologyFingerprint = default },
-            valid with { ConfigurationGeneration = 0 },
-            valid with { MatchIndex = ulong.MaxValue, NextIndex = 0 },
-        ];
+        var eligibility = new ReplicaEligibility(2);
+        var target = Progress(5, 4, 4, 1, 7);
+        _ = await Assert.That(eligibility.TryMarkReady(0, in target)).IsTrue();
 
-        foreach (var report in invalid)
-        {
-            var eligibility = new ReplicaEligibility(1);
-            _ = await Assert.That(eligibility.TryMarkReady(0, in report)).IsFalse();
-            _ = await Assert.That(eligibility.CanCountInWriteQuorum(0)).IsFalse();
-        }
-    }
+        _ = await Assert.That(eligibility.TryDemote(0, 4)).IsFalse();
+        _ = await Assert.That(eligibility.TryDemote(1, 9)).IsFalse();
 
-    /// <summary>A report with one field below the recorded floor of a catching-up participant keeps it catching up.</summary>
-    /// <param name="nextIndex">Next index of the lower report.</param>
-    /// <param name="matchIndex">Match index of the lower report.</param>
-    /// <param name="commitIndex">Commit index of the lower report.</param>
-    /// <param name="lastTerm">Last term of the lower report.</param>
-    [Test]
-    [Arguments(4UL, 3UL, 2UL, 3UL)]
-    [Arguments(5UL, 4UL, 1UL, 3UL)]
-    [Arguments(5UL, 4UL, 2UL, 2UL)]
-    public async Task LowerReadinessStaysCatchingUp(ulong nextIndex, ulong matchIndex, ulong commitIndex, ulong lastTerm)
-    {
-        var eligibility = new ReplicaEligibility(1);
-        var floor = Progress(5, 4, 2, 3, 1);
-        _ = await Assert.That(eligibility.TryMarkCatchingUp(0, in floor)).IsTrue();
-
-        var lower = Progress(nextIndex, matchIndex, commitIndex, lastTerm, 1);
-        _ = await Assert.That(eligibility.TryMarkReady(0, in lower)).IsFalse();
-        _ = await Assert.That(eligibility.StateFor(0)).IsEqualTo(ReplicaParticipantState.CatchingUp);
-        _ = await Assert.That(eligibility.CanCountInWriteQuorum(0)).IsFalse();
-
-        _ = await Assert.That(eligibility.TryMarkReady(0, in floor)).IsTrue();
-        _ = await Assert.That(eligibility.CanCountInWriteQuorum(0)).IsTrue();
+        _ = await Assert.That(eligibility.StateFor(0)).IsEqualTo(ReplicaParticipantState.Ready);
+        _ = await Assert.That(eligibility.StateFor(1)).IsEqualTo(ReplicaParticipantState.Recovering);
     }
 
     /// <summary>A stale participant cannot exercise authority or contribute a durable copy before catch-up verification.</summary>

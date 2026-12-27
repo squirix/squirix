@@ -66,7 +66,11 @@ public sealed class JournalDrainOwnershipTests : IsolatedStorageTestBase
         var reason = new InvalidOperationException("pipeline failed");
         _ = state.DurabilityAcks.TakeAll(reason, out _);
 
-        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(pipeline.EnqueueFlushAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            pipeline.EnqueueFlushAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(thrown).IsSameReferenceAs(reason);
     }
 

@@ -3,6 +3,15 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>Test seam for deterministic crash/fault injection at durability boundaries.</summary>
 internal interface IFollowerLogFaultHooks
 {
+    /// <summary>Invoked before committed entries are returned to a caller (memory-apply boundary).</summary>
+    void OnBeforeMemoryApply();
+
+    /// <summary>Invoked after a durable commit-index advance.</summary>
+    void OnCommitAdvanced();
+
+    /// <summary>Invoked after a durable flush of log or metadata bytes.</summary>
+    void OnFlushed();
+
     /// <summary>Invoked after frame bytes are written to the log stream, before they are flushed.</summary>
     void OnFrameWritten();
 
@@ -14,13 +23,4 @@ internal interface IFollowerLogFaultHooks
 
     /// <summary>Invoked once per snapshot slot write, after the slot is encoded and before any byte of the slot file changes; a fault leaves that slot as it was.</summary>
     void OnSnapshotPublishing();
-
-    /// <summary>Invoked after a durable flush of log or metadata bytes.</summary>
-    void OnFlushed();
-
-    /// <summary>Invoked after a durable commit-index advance.</summary>
-    void OnCommitAdvanced();
-
-    /// <summary>Invoked before committed entries are returned to a caller (memory-apply boundary).</summary>
-    void OnBeforeMemoryApply();
 }

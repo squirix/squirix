@@ -16,14 +16,6 @@ internal interface IFollowerLogContext : IFollowerLogState, IFollowerLogDurabili
     bool Refuses { get; }
 
     /// <summary>
-    /// Installs the snapshot baseline without pruning the retained indexes; reserved for paths whose index
-    /// lifecycle is owned separately (snapshot publication retains the covered prefix until the applied
-    /// watermark releases it, while recovery and installation rebuild both indexes afterward).
-    /// </summary>
-    /// <param name="baseline">The restored snapshot baseline.</param>
-    void RestoreBaseline(SnapshotBaseline baseline);
-
-    /// <summary>
     /// Latches the log failed after an append whose frames may have reached the disk, and logs it. The log refuses every further append until
     /// the node restarts.
     /// </summary>
@@ -36,4 +28,12 @@ internal interface IFollowerLogContext : IFollowerLogState, IFollowerLogDurabili
     /// </summary>
     /// <param name="cause">The failure of the truncate.</param>
     void LatchTruncateUnconfirmed(Exception cause);
+
+    /// <summary>
+    /// Installs the snapshot baseline without pruning the retained indexes; reserved for paths whose index
+    /// lifecycle is owned separately (snapshot publication retains the covered prefix until the applied
+    /// watermark releases it, while recovery and installation rebuild both indexes afterward).
+    /// </summary>
+    /// <param name="baseline">The restored snapshot baseline.</param>
+    void RestoreBaseline(SnapshotBaseline baseline);
 }

@@ -23,6 +23,24 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
 
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>An add after a completed put is skipped in both modes.</summary>
+    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AddAfterCompletedPutIsSkipped(bool groupCommit, CancellationToken cancellationToken)
+    {
+        await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
+        var memory = new AppliedKeys();
+        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+
+        _ = await memory.PutAsync(executor, journal.Journal, "k", cancellationToken);
+        var added = await memory.AddIfAbsentAsync(executor, journal.Journal, "k", cancellationToken);
+
+        _ = await Assert.That(added).IsEqualTo(0);
+    }
+
     /// <summary>A same-key mutation waits for the earlier one, including its durability wait, and its precondition then sees the earlier mutation applied.</summary>
     /// <param name="groupCommit">Whether journal group commit is enabled.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -63,58 +81,6 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
         _ = await Assert.That(put).IsEqualTo(1);
         _ = await Assert.That(added).IsEqualTo(0);
         _ = await Assert.That(memory.Snapshot).IsEqualTo(KeyK);
-        _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyK, KeyW]));
-    }
-
-    /// <summary>An add after a completed put is skipped in both modes.</summary>
-    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task AddAfterCompletedPutIsSkipped(bool groupCommit, CancellationToken cancellationToken)
-    {
-        await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
-        var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
-
-        _ = await memory.PutAsync(executor, journal.Journal, "k", cancellationToken);
-        var added = await memory.AddIfAbsentAsync(executor, journal.Journal, "k", cancellationToken);
-
-        _ = await Assert.That(added).IsEqualTo(0);
-    }
-
-    /// <summary>A remove queued behind a put of the same key is journaled and applied after it, so the key ends absent and replays absent.</summary>
-    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task RemoveAfterPutEndsAbsent(bool groupCommit, CancellationToken cancellationToken)
-    {
-        await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
-        var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
-        journal.Writer.Flush.Arm();
-        try
-        {
-            var first = memory.PutAsync(executor, journal.Journal, "k", cancellationToken);
-            await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            var second = memory.RemoveAsync(executor, journal.Journal, "k", cancellationToken);
-            journal.Writer.Flush.Release();
-            _ = await first.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            _ = await second.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            journal.Writer.ReleaseAll();
-        }
-
-        await journal.ShutdownAsync();
-        var replayed = journal.Recover(string.Empty, 0, cancellationToken);
-
-        _ = await Assert.That(memory.Snapshot).IsEmpty();
-        _ = await Assert.That(replayed).IsEqualTo(KeyW);
         _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyK, KeyW]));
     }
 
@@ -195,6 +161,40 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
         _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyK, KeyK, KeyW]));
         _ = await Assert.That(memory.Snapshot).IsEqualTo(KeyK);
         _ = await Assert.That(journal.Journal.InFlightApplyGate.HasPending).IsFalse();
+    }
+
+    /// <summary>A remove queued behind a put of the same key is journaled and applied after it, so the key ends absent and replays absent.</summary>
+    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RemoveAfterPutEndsAbsent(bool groupCommit, CancellationToken cancellationToken)
+    {
+        await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
+        var memory = new AppliedKeys();
+        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        journal.Writer.Flush.Arm();
+        try
+        {
+            var first = memory.PutAsync(executor, journal.Journal, "k", cancellationToken);
+            await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            var second = memory.RemoveAsync(executor, journal.Journal, "k", cancellationToken);
+            journal.Writer.Flush.Release();
+            _ = await first.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            _ = await second.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            journal.Writer.ReleaseAll();
+        }
+
+        await journal.ShutdownAsync();
+        var replayed = journal.Recover(string.Empty, 0, cancellationToken);
+
+        _ = await Assert.That(memory.Snapshot).IsEmpty();
+        _ = await Assert.That(replayed).IsEqualTo(KeyW);
+        _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyK, KeyW]));
     }
 
     /// <summary>Creates a journal whose segment header and a first frame are already durable, so later stalls catch only the frames under test.</summary>

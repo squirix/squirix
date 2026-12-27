@@ -15,32 +15,68 @@ internal static class ScratchDiagnostics
     private static readonly DiagnosticCode ScratchCompactionFailedEvent = new(6008, nameof(ScratchCompactionFailed));
     private static readonly DiagnosticCode BackingFileDeletionDeferredEvent = new(6009, nameof(BackingFileDeletionDeferred));
 
-    internal static void ScratchUnavailableAtStartup(IDiagnosticSink logger, Exception exception) =>
-        Write(logger, DiagnosticSeverity.Warning, ScratchUnavailableAtStartupEvent, "Acorin scratch storage is unavailable at startup; using resident storage", exception);
+    internal static void BackingFileDeletionDeferred(IDiagnosticSink logger, string path) => Write(
+        logger,
+        DiagnosticSeverity.Warning,
+        BackingFileDeletionDeferredEvent,
+        $"Acorin deferred deletion of retired backing file '{path}'",
+        null);
 
-    internal static void ScratchDirectoryCleanupDeferred(IDiagnosticSink logger, string path, Exception exception) =>
-        Write(logger, DiagnosticSeverity.Warning, ScratchDirectoryCleanupDeferredEvent, $"Acorin deferred cleanup of scratch directory '{path}'", exception);
+    internal static void ScratchCompactionDeferred(IDiagnosticSink logger, Exception exception) => Write(
+        logger,
+        DiagnosticSeverity.Warning,
+        ScratchCompactionDeferredEvent,
+        "Acorin deferred scratch compaction",
+        exception);
 
-    internal static void ScratchLeaseDeleteFailed(IDiagnosticSink logger, string path, Exception exception) =>
-        Write(logger, DiagnosticSeverity.Warning, ScratchLeaseDeleteFailedEvent, $"Acorin could not remove the scratch lease for '{path}'", exception);
+    internal static void ScratchCompactionFailed(IDiagnosticSink logger, Exception exception) => Write(
+        logger,
+        DiagnosticSeverity.Error,
+        ScratchCompactionFailedEvent,
+        "Acorin scratch compaction failed",
+        exception);
 
-    internal static void ScratchSegmentCloseFailed(IDiagnosticSink logger, Exception exception) =>
-        Write(logger, DiagnosticSeverity.Error, ScratchSegmentCloseFailedEvent, "Acorin could not close a scratch segment after a failed open", exception);
+    internal static void ScratchDirectoryCleanupDeferred(IDiagnosticSink logger, string path, Exception exception) => Write(
+        logger,
+        DiagnosticSeverity.Warning,
+        ScratchDirectoryCleanupDeferredEvent,
+        $"Acorin deferred cleanup of scratch directory '{path}'",
+        exception);
 
-    internal static void ScratchRecordRetirementDeferred(IDiagnosticSink logger, Exception exception) =>
-        Write(logger, DiagnosticSeverity.Warning, ScratchRecordRetirementDeferredEvent, "Acorin deferred retirement of a scratch record", exception);
+    internal static void ScratchLeaseDeleteFailed(IDiagnosticSink logger, string path, Exception exception) => Write(
+        logger,
+        DiagnosticSeverity.Warning,
+        ScratchLeaseDeleteFailedEvent,
+        $"Acorin could not remove the scratch lease for '{path}'",
+        exception);
 
-    internal static void ScratchRetirementsDeferred(IDiagnosticSink logger, Exception exception) =>
-        Write(logger, DiagnosticSeverity.Warning, ScratchRetirementsDeferredEvent, "Acorin deferred retirement of scratch records", exception);
+    internal static void ScratchRecordRetirementDeferred(IDiagnosticSink logger, Exception exception) => Write(
+        logger,
+        DiagnosticSeverity.Warning,
+        ScratchRecordRetirementDeferredEvent,
+        "Acorin deferred retirement of a scratch record",
+        exception);
 
-    internal static void ScratchCompactionDeferred(IDiagnosticSink logger, Exception exception) =>
-        Write(logger, DiagnosticSeverity.Warning, ScratchCompactionDeferredEvent, "Acorin deferred scratch compaction", exception);
+    internal static void ScratchRetirementsDeferred(IDiagnosticSink logger, Exception exception) => Write(
+        logger,
+        DiagnosticSeverity.Warning,
+        ScratchRetirementsDeferredEvent,
+        "Acorin deferred retirement of scratch records",
+        exception);
 
-    internal static void ScratchCompactionFailed(IDiagnosticSink logger, Exception exception) =>
-        Write(logger, DiagnosticSeverity.Error, ScratchCompactionFailedEvent, "Acorin scratch compaction failed", exception);
+    internal static void ScratchSegmentCloseFailed(IDiagnosticSink logger, Exception exception) => Write(
+        logger,
+        DiagnosticSeverity.Error,
+        ScratchSegmentCloseFailedEvent,
+        "Acorin could not close a scratch segment after a failed open",
+        exception);
 
-    internal static void BackingFileDeletionDeferred(IDiagnosticSink logger, string path) =>
-        Write(logger, DiagnosticSeverity.Warning, BackingFileDeletionDeferredEvent, $"Acorin deferred deletion of retired backing file '{path}'", null);
+    internal static void ScratchUnavailableAtStartup(IDiagnosticSink logger, Exception exception) => Write(
+        logger,
+        DiagnosticSeverity.Warning,
+        ScratchUnavailableAtStartupEvent,
+        "Acorin scratch storage is unavailable at startup; using resident storage",
+        exception);
 
     private static void Write(IDiagnosticSink logger, DiagnosticSeverity level, DiagnosticCode eventId, string message, Exception? exception)
     {

@@ -51,32 +51,37 @@ internal sealed class TracingJournalCoordinatorDecorator : IJournalCoordinator
 
     public long UsedBytes => _inner.UsedBytes;
 
-    public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, CancellationToken cancellationToken) =>
-        _tracer.IsEnabled
-            ? TracedAsync(
-                JournalOperationKind.Put,
-                JournalCoordinatorTracing.ForKey(_inner, key, entryBytes.Length),
-                (ownership, key, entryBytes, cancellationToken),
-                static (inner, args) => inner.AppendPutAsync(args.ownership, args.key, args.entryBytes, args.cancellationToken))
-            : _inner.AppendPutAsync(ownership, key, entryBytes, cancellationToken);
+    public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, CancellationToken cancellationToken) => _tracer.IsEnabled
+        ? TracedAsync(
+            JournalOperationKind.Put,
+            JournalCoordinatorTracing.ForKey(_inner, key, entryBytes.Length),
+            (ownership, key, entryBytes, cancellationToken),
+            static (inner, args) => inner.AppendPutAsync(args.ownership, args.key, args.entryBytes, args.cancellationToken))
+        : _inner.AppendPutAsync(ownership, key, entryBytes, cancellationToken);
 
-    public ValueTask AppendPutWithEvictionAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, string evictedKey, CancellationToken cancellationToken) =>
-        _tracer.IsEnabled
+    public ValueTask AppendPutWithEvictionAsync(
+        JournalAppendContext ownership,
+        CacheKey key,
+        ReadOnlyMemory<byte> entryBytes,
+        string evictedKey,
+        CancellationToken cancellationToken)
+    {
+        return _tracer.IsEnabled
             ? TracedAsync(
                 JournalOperationKind.Put,
                 JournalCoordinatorTracing.ForKey(_inner, key, entryBytes.Length),
                 (ownership, key, entryBytes, evictedKey, cancellationToken),
                 static (inner, args) => inner.AppendPutWithEvictionAsync(args.ownership, args.key, args.entryBytes, args.evictedKey, args.cancellationToken))
             : _inner.AppendPutWithEvictionAsync(ownership, key, entryBytes, evictedKey, cancellationToken);
+    }
 
-    public ValueTask AppendRemoveAsync(JournalAppendContext ownership, CacheKey key, CancellationToken cancellationToken) =>
-        _tracer.IsEnabled
-            ? TracedAsync(
-                JournalOperationKind.Remove,
-                JournalCoordinatorTracing.ForKey(_inner, key),
-                (ownership, key, cancellationToken),
-                static (inner, args) => inner.AppendRemoveAsync(args.ownership, args.key, args.cancellationToken))
-            : _inner.AppendRemoveAsync(ownership, key, cancellationToken);
+    public ValueTask AppendRemoveAsync(JournalAppendContext ownership, CacheKey key, CancellationToken cancellationToken) => _tracer.IsEnabled
+        ? TracedAsync(
+            JournalOperationKind.Remove,
+            JournalCoordinatorTracing.ForKey(_inner, key),
+            (ownership, key, cancellationToken),
+            static (inner, args) => inner.AppendRemoveAsync(args.ownership, args.key, args.cancellationToken))
+        : _inner.AppendRemoveAsync(ownership, key, cancellationToken);
 
     public ValueTask AwaitDurabilityCommitAsync(CancellationToken cancellationToken) =>
         _tracer.IsEnabled ? AwaitDurabilityCommitTracedAsync(cancellationToken) : _inner.AwaitDurabilityCommitAsync(cancellationToken);
@@ -93,6 +98,18 @@ internal sealed class TracingJournalCoordinatorDecorator : IJournalCoordinator
         _inner.OnAppended -= _forwardOnAppended;
         return ValueTask.CompletedTask;
     }
+
+    public ValueTask<TResult> ExecuteAppendBarrierAsync<TState, TResult>(
+        TState state,
+        Func<TState, JournalAppendContext, CancellationToken, ValueTask<TResult>> action,
+        CancellationToken cancellationToken) =>
+        _tracer.IsEnabled
+            ? TracedAsync(
+                JournalOperationKind.UnderSnapshotBarrier,
+                null,
+                (state, action, cancellationToken),
+                static (inner, args) => inner.ExecuteAppendBarrierAsync(args.state, args.action, args.cancellationToken))
+            : _inner.ExecuteAppendBarrierAsync(state, action, cancellationToken);
 
     public ValueTask<TResult> ExecuteSnapshotCutAsync<TState, TBarrier, TResult>(
         TState state,
@@ -117,18 +134,6 @@ internal sealed class TracingJournalCoordinatorDecorator : IJournalCoordinator
                 (action, cancellationToken),
                 static (inner, args) => inner.ExecuteUnderSnapshotBarrierAsync(args.action, args.cancellationToken))
             : _inner.ExecuteUnderSnapshotBarrierAsync(action, cancellationToken);
-
-    public ValueTask<TResult> ExecuteAppendBarrierAsync<TState, TResult>(
-        TState state,
-        Func<TState, JournalAppendContext, CancellationToken, ValueTask<TResult>> action,
-        CancellationToken cancellationToken) =>
-        _tracer.IsEnabled
-            ? TracedAsync(
-                JournalOperationKind.UnderSnapshotBarrier,
-                null,
-                (state, action, cancellationToken),
-                static (inner, args) => inner.ExecuteAppendBarrierAsync(args.state, args.action, args.cancellationToken))
-            : _inner.ExecuteAppendBarrierAsync(state, action, cancellationToken);
 
     public ValueTask<TResult> ExecuteUnderSnapshotBarrierAsync<TState, TResult>(
         TState state,
@@ -158,10 +163,9 @@ internal sealed class TracingJournalCoordinatorDecorator : IJournalCoordinator
 
     public Exception? GetJournalThreadFailure() => _inner.GetJournalThreadFailure();
 
-    public ValueTask WaitForStartupAsync(CancellationToken cancellationToken) =>
-        _tracer.IsEnabled
-            ? TracedAsync(JournalOperationKind.WaitForStartup, null, cancellationToken, static (inner, token) => inner.WaitForStartupAsync(token))
-            : _inner.WaitForStartupAsync(cancellationToken);
+    public ValueTask WaitForStartupAsync(CancellationToken cancellationToken) => _tracer.IsEnabled
+        ? TracedAsync(JournalOperationKind.WaitForStartup, null, cancellationToken, static (inner, token) => inner.WaitForStartupAsync(token))
+        : _inner.WaitForStartupAsync(cancellationToken);
 
     /// <summary>Waits for durability inside a span that starts and ends in this async method.</summary>
     /// <param name="cancellationToken">Cancels the wait.</param>
@@ -186,11 +190,7 @@ internal sealed class TracingJournalCoordinatorDecorator : IJournalCoordinator
     /// <param name="state">The operation arguments.</param>
     /// <param name="invoke">Calls the inner journal.</param>
     /// <returns>A task that completes when the inner operation does.</returns>
-    private async ValueTask TracedAsync<TState>(
-        JournalOperationKind kind,
-        JournalOperationTraceContext? context,
-        TState state,
-        Func<IJournalCoordinator, TState, ValueTask> invoke)
+    private async ValueTask TracedAsync<TState>(JournalOperationKind kind, JournalOperationTraceContext? context, TState state, Func<IJournalCoordinator, TState, ValueTask> invoke)
     {
         using var scope = _tracer.Begin(kind, in context);
         await invoke(_inner, state).ConfigureAwait(false);

@@ -18,7 +18,12 @@ namespace Squirix.Server.Node.Hosting;
 
 internal static class CachePipelineRegistration
 {
-    internal static NodeServices AddSquirixCachePipeline(this NodeServices services, bool persistenceEnabled = false, bool metricsEnabled = false, bool admitBeforeCommit = false, string? orderedReadCacheName = null)
+    internal static NodeServices AddSquirixCachePipeline(
+        this NodeServices services,
+        bool persistenceEnabled = false,
+        bool metricsEnabled = false,
+        bool admitBeforeCommit = false,
+        string? orderedReadCacheName = null)
     {
         _ = services.Own(static sp => new RequestCacheAdapter<StoredValue>(sp.Require<ICacheOwner<StoredValue>>()));
 
@@ -33,21 +38,6 @@ internal static class CachePipelineRegistration
             sp.Require<IBackpressureClientIdResolver>()));
 
         return services;
-    }
-
-    /// <summary>Creates the lookup that asks the replica group owning a key whether it recorded an operation's outcome.</summary>
-    /// <param name="registry">The groups this node serves.</param>
-    /// <param name="owners">The ring owner of a key, which names its replica group.</param>
-    /// <returns>The lookup by cache name, key and operation id; a group this node does not serve records nothing.</returns>
-    /// <remarks>
-    /// A key that passed the ownership guard belongs to a group this node leads. Without elections that is always the group this node
-    /// owns, so the lookup asks the same group as before; with elections each led group answers for its own keys.
-    /// </remarks>
-    internal static Func<string, string, string, bool> RecordedOutcomeLookup(ReplicaGroupRegistry registry, INodeLocator owners)
-    {
-        ArgumentNullException.ThrowIfNull(registry);
-        ArgumentNullException.ThrowIfNull(owners);
-        return (cacheName, key, operationId) => registry.HasRecordedOutcome(owners.GetOwner(cacheName, key), cacheName, operationId);
     }
 
     /// <summary>Creates the memory admission decorator over the owner-local cache.</summary>
@@ -78,21 +68,19 @@ internal static class CachePipelineRegistration
             replicated == null ? null : replicated.HasMemberPressure);
     }
 
-    /// <summary>Resolves the owner-local cache: replicated commits on activated hosts, direct pipeline otherwise.</summary>
-    /// <param name="sp">Service provider.</param>
-    /// <returns>The local cache pipeline.</returns>
-    private static IRequestCache<StoredValue> ResolveLocalCache(IServiceProvider sp)
+    /// <summary>Creates the lookup that asks the replica group owning a key whether it recorded an operation's outcome.</summary>
+    /// <param name="registry">The groups this node serves.</param>
+    /// <param name="owners">The ring owner of a key, which names its replica group.</param>
+    /// <returns>The lookup by cache name, key and operation id; a group this node does not serve records nothing.</returns>
+    /// <remarks>
+    /// A key that passed the ownership guard belongs to a group this node leads. Without elections that is always the group this node
+    /// owns, so the lookup asks the same group as before; with elections each led group answers for its own keys.
+    /// </remarks>
+    internal static Func<string, string, string, bool> RecordedOutcomeLookup(ReplicaGroupRegistry registry, INodeLocator owners)
     {
-        var inner = sp.Require<OwnerCache>().Value;
-
-        // FeatureState is the single source of truth: only network-replication-activated hosts commit.
-        // RF=1 and foundation-only hosts keep the direct single-copy path untouched.
-        if (!sp.Require<FeatureState>().NetworkReplicationEnabled)
-            return inner;
-
-        // Reads fence on the elected leader only under quorum reads, as the registry tells its elected leaders; a group led statically
-        // has no read index to confirm.
-        return new ReplicatedCache(inner, sp.Require<ReplicaGroupCommitters>(), sp.Require<ReplicaGroupRegistry>().QuorumReads);
+        ArgumentNullException.ThrowIfNull(registry);
+        ArgumentNullException.ThrowIfNull(owners);
+        return (cacheName, key, operationId) => registry.HasRecordedOutcome(owners.GetOwner(cacheName, key), cacheName, operationId);
     }
 
     /// <summary>
@@ -117,9 +105,7 @@ internal static class CachePipelineRegistration
         if (metricsEnabled)
         {
             _ = services.Own(static sp => new CacheMetrics(sp.Require<Meter>()));
-            _ = services.Own(static sp => new MetricsCacheDecorator<StoredValue>(
-                AfterMemoryAdmission(sp),
-                sp.Require<CacheMetrics>()));
+            _ = services.Own(static sp => new MetricsCacheDecorator<StoredValue>(AfterMemoryAdmission(sp), sp.Require<CacheMetrics>()));
         }
 
         _ = services.Own(static sp => new BackpressureCacheDecorator<StoredValue>(
@@ -134,24 +120,19 @@ internal static class CachePipelineRegistration
                 sp.Require<TopologyOptions>().NodeId,
                 sp.Require<INodeLocator>(),
                 leaders,
-                leaders is not StaticLeaderTable,
+                leaders is not IDirectLeaderTable,
                 sp.Require<BackpressureCacheDecorator<StoredValue>>(),
                 sp.Find<IRoutedKeyContext>());
         });
         _ = services.Own(static sp => new ValidationCacheDecorator<StoredValue>(
-            sp.Require<IGroupLeaderTable>() is StaticLeaderTable { SoleOwner: not null }
+            sp.Require<IGroupLeaderTable>() is IDirectLeaderTable { SoleOwner: not null }
                 ? sp.Require<BackpressureCacheDecorator<StoredValue>>()
                 : sp.Require<OwnershipGuardCacheDecorator<StoredValue>>(),
             EntryLimits.ValueBytes(sp.Require<FeatureState>().NetworkReplicationEnabled),
             sp.Find<IRoutedKeyContext>()));
         _ = services.Own(static sp => new DomainErrorMappingCacheDecorator<StoredValue>(sp.Require<ValidationCacheDecorator<StoredValue>>(), sp.Find<PressureGate>()));
-        _ = services.Own(static sp => new TracingCacheDecorator<StoredValue>(
-            sp.Require<DomainErrorMappingCacheDecorator<StoredValue>>(),
-            sp.Require<TopologyOptions>().NodeId));
+        _ = services.Own(static sp => new TracingCacheDecorator<StoredValue>(sp.Require<DomainErrorMappingCacheDecorator<StoredValue>>(), sp.Require<TopologyOptions>().NodeId));
     }
-
-    private static IRequestCache<StoredValue> AfterMemoryAdmission(IServiceProvider services) =>
-        services.Find<MemoryAdmissionCacheDecorator<StoredValue>>() ?? ResolveLocalCache(services);
 
     private static void AddOwnershipGuardLayer(NodeServices services, bool persistenceEnabled, string? orderedReadCacheName)
     {
@@ -180,14 +161,33 @@ internal static class CachePipelineRegistration
         _ = services.Own(static sp => new OwnerCache(sp.Require<RequestCacheAdapter<StoredValue>>()));
     }
 
-    private static bool UsesJournaledCapacity(IServiceProvider services) =>
-        !services.Require<FeatureState>().NetworkReplicationEnabled && services.Require<ICacheOwner<StoredValue>>().HasCapacity;
+    private static IRequestCache<StoredValue> AfterMemoryAdmission(IServiceProvider services) =>
+        services.Find<MemoryAdmissionCacheDecorator<StoredValue>>() ?? ResolveLocalCache(services);
 
     /// <summary>Returns how memory admission asks whether the replica group of a key recorded an operation's outcome; none on single-copy hosts.</summary>
     /// <param name="sp">The service provider.</param>
     /// <returns>The lookup, or <see langword="null" /> when mutations do not commit through a replica group.</returns>
-    private static Func<string, string, string, bool>? HasRecordedOutcome(IServiceProvider sp) =>
-        sp.Require<FeatureState>().NetworkReplicationEnabled
-            ? RecordedOutcomeLookup(sp.Require<ReplicaGroupRegistry>(), sp.Require<INodeLocator>())
-            : null;
+    private static Func<string, string, string, bool>? HasRecordedOutcome(IServiceProvider sp) => sp.Require<FeatureState>().NetworkReplicationEnabled
+        ? RecordedOutcomeLookup(sp.Require<ReplicaGroupRegistry>(), sp.Require<INodeLocator>())
+        : null;
+
+    /// <summary>Resolves the owner-local cache: replicated commits on activated hosts, direct pipeline otherwise.</summary>
+    /// <param name="sp">Service provider.</param>
+    /// <returns>The local cache pipeline.</returns>
+    private static IRequestCache<StoredValue> ResolveLocalCache(IServiceProvider sp)
+    {
+        var inner = sp.Require<OwnerCache>().Value;
+
+        // FeatureState is the single source of truth: only network-replication-activated hosts commit.
+        // RF=1 and foundation-only hosts keep the direct single-copy path untouched.
+        if (!sp.Require<FeatureState>().NetworkReplicationEnabled)
+            return inner;
+
+        // Reads fence on the elected leader only under quorum reads, as the registry tells its elected leaders; a group led statically
+        // has no read index to confirm.
+        return new ReplicatedCache(inner, sp.Require<ReplicaGroupCommitters>(), sp.Require<ReplicaGroupRegistry>().QuorumReads);
+    }
+
+    private static bool UsesJournaledCapacity(IServiceProvider services) =>
+        !services.Require<FeatureState>().NetworkReplicationEnabled && services.Require<ICacheOwner<StoredValue>>().HasCapacity;
 }

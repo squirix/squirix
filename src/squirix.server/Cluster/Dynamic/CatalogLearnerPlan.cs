@@ -11,8 +11,8 @@ namespace Squirix.Server.Cluster.Dynamic;
 [Immutable]
 internal sealed record CatalogLearnerPlan(Guid OperationId, Guid GroupId, string CandidateNodeId, string ReplacedNodeId)
 {
-    internal bool Matches(CatalogGroupPlan group, CatalogMembership membership) =>
-        OperationId != Guid.Empty && GroupId == group.GroupId &&
-        !string.IsNullOrEmpty(CandidateNodeId) && membership.Contains(CandidateNodeId) &&
-        !group.Voters.AsSpan().Contains(CandidateNodeId) && group.Voters.AsSpan().Contains(ReplacedNodeId);
+    internal bool Matches(CatalogGroupPlan group, CatalogMembership membership) => OperationId != Guid.Empty && GroupId == group.GroupId &&
+                                                                                   !string.IsNullOrEmpty(CandidateNodeId) && membership.Contains(CandidateNodeId) &&
+                                                                                   !group.Voters.AsSpan().Contains(CandidateNodeId) &&
+                                                                                   group.Voters.AsSpan().Contains(ReplacedNodeId);
 }

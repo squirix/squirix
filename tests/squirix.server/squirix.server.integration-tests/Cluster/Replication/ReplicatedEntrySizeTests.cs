@@ -21,9 +21,9 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class ReplicatedEntrySizeTests : NodeIntegrationTestBase
 {
     private const string CacheName = "replicated-entry-size";
-    private const string Owner = "node-a";
-    private const string Ingress = "node-b";
     private const string Follower = "node-c";
+    private const string Ingress = "node-b";
+    private const string Owner = "node-a";
 
     /// <summary>A value at the limit reaches the owner and follower, while an oversized write cannot append.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>

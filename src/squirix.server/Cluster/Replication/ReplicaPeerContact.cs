@@ -21,6 +21,15 @@ internal sealed class ReplicaPeerContact
     private readonly HashSet<string> _senders = [with(StringComparer.Ordinal)];
     private readonly ReplicaApplySignal _signal = new();
 
+    /// <summary>Tells whether a peer called since the last <see cref="Reset" />.</summary>
+    /// <param name="nodeId">The peer.</param>
+    /// <returns><see langword="true" /> when the peer called.</returns>
+    internal bool Contacted(string nodeId)
+    {
+        lock (_gate)
+            return _senders.Contains(nodeId);
+    }
+
     /// <summary>Records a call of a peer and wakes the wait of the first start.</summary>
     /// <param name="senderNodeId">The peer, as the transport verified it.</param>
     internal void Notify(string senderNodeId)
@@ -29,15 +38,6 @@ internal sealed class ReplicaPeerContact
             _ = _senders.Add(senderNodeId);
 
         _signal.Notify();
-    }
-
-    /// <summary>Tells whether a peer called since the last <see cref="Reset" />.</summary>
-    /// <param name="nodeId">The peer.</param>
-    /// <returns><see langword="true" /> when the peer called.</returns>
-    internal bool Contacted(string nodeId)
-    {
-        lock (_gate)
-            return _senders.Contains(nodeId);
     }
 
     /// <summary>Forgets the peers seen so far, as an iteration of the first start begins and reads their state itself.</summary>

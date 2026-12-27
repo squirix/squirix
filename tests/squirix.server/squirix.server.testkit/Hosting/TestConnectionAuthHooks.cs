@@ -15,14 +15,27 @@ public static class TestConnectionAuthHooks
     /// <param name="services">The node service registrations.</param>
     /// <param name="onConnection">Receives the graceful connection close callback.</param>
     /// <param name="onAuthorize">Optional callback awaited during authorization of each cache operation.</param>
-    internal static void Add(
-        TestServiceCollection services,
-        Action<Action> onConnection,
-        Func<CancellationToken, Task>? onAuthorize = null)
+    internal static void Add(TestServiceCollection services, Action<Action> onConnection, Func<CancellationToken, Task>? onAuthorize = null)
     {
         _ = services.AddSingleton<IConnectionTokenObserver>(new HandshakeObserver(onConnection));
         if (onAuthorize != null)
             _ = services.AddSingleton<IBinaryAuthorizationHook>(new AuthorizationObserver(onAuthorize));
+    }
+
+    private sealed class AuthorizationObserver : IBinaryAuthorizationHook
+    {
+        private readonly Func<CancellationToken, Task> _onAuthorize;
+
+        internal AuthorizationObserver(Func<CancellationToken, Task> onAuthorize)
+        {
+            _onAuthorize = onAuthorize;
+        }
+
+        public async ValueTask<FrameStatus> AuthorizeAsync(CacheRequestContext request)
+        {
+            await _onAuthorize(request.RequestAborted).ConfigureAwait(false);
+            return FrameStatus.Ok;
+        }
     }
 
     private sealed class HandshakeObserver : IConnectionTokenObserver
@@ -44,22 +57,6 @@ public static class TestConnectionAuthHooks
             if (connection != null)
                 _onConnection(connection.RequestClose);
             return ValueTask.FromResult<ClaimsPrincipal?>(principal);
-        }
-    }
-
-    private sealed class AuthorizationObserver : IBinaryAuthorizationHook
-    {
-        private readonly Func<CancellationToken, Task> _onAuthorize;
-
-        internal AuthorizationObserver(Func<CancellationToken, Task> onAuthorize)
-        {
-            _onAuthorize = onAuthorize;
-        }
-
-        public async ValueTask<FrameStatus> AuthorizeAsync(CacheRequestContext request)
-        {
-            await _onAuthorize(request.RequestAborted).ConfigureAwait(false);
-            return FrameStatus.Ok;
         }
     }
 }

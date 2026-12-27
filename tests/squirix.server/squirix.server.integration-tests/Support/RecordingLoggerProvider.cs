@@ -35,20 +35,23 @@ internal sealed class RecordingLoggerProvider : IServerLoggerFactory
         return null;
     }
 
-    /// <summary>Waits until the host logger records an entry with <paramref name="eventId" />.</summary>
-    /// <param name="eventId">The event id to wait for.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>The wait task.</returns>
-    internal Task WhenLoggedAsync(int eventId, CancellationToken cancellationToken) =>
-        this.WaitUntilAsync(provider => provider.Find(eventId) != null, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+    /// <summary>Registers this provider with the host logger factory.</summary>
+    /// <param name="services">The host service collection.</param>
+    internal void Register(TestServiceCollection services) => _ = services.AddSingleton<IServerLoggerFactory>(this);
 
     /// <summary>Takes a snapshot of every recorded entry.</summary>
     /// <returns>The entries in recording order.</returns>
     internal IReadOnlyList<RecordedLogEntry> Snapshot() => [.. _entries];
 
-    /// <summary>Registers this provider with the host logger factory.</summary>
-    /// <param name="services">The host service collection.</param>
-    internal void Register(TestServiceCollection services) => _ = services.AddSingleton<IServerLoggerFactory>(this);
+    /// <summary>Waits until the host logger records an entry with <paramref name="eventId" />.</summary>
+    /// <param name="eventId">The event id to wait for.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>The wait task.</returns>
+    internal Task WhenLoggedAsync(int eventId, CancellationToken cancellationToken) => this.WaitUntilAsync(
+        provider => provider.Find(eventId) != null,
+        TimeSpan.FromSeconds(30),
+        TimeProvider.System,
+        cancellationToken);
 
     private void Record(RecordedLogEntry entry) => _entries.Enqueue(entry);
 

@@ -19,8 +19,8 @@ namespace Squirix.Server.UnitTests.Node.Services;
 [Immutable]
 public sealed class ReplicaAnsweringFollowersTests : ServerUnitTestBase
 {
-    private static readonly TimeSpan Interval = TimeSpan.FromSeconds(1);
     private static readonly FollowerLogAppendResult Accepted = new(true, string.Empty, 2UL, 0UL);
+    private static readonly TimeSpan Interval = TimeSpan.FromSeconds(1);
 
     /// <summary>An accepted heartbeat or a log mismatch of a follower out of the quorum queues it at once.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -35,22 +35,6 @@ public sealed class ReplicaAnsweringFollowersTests : ServerUnitTestBase
         var mismatched = await repairs.WaitAsync(TimeSpan.Zero, TimeProvider.System, cancellationToken) == TimedWaitResult.Signaled;
 
         _ = await Assert.That((accepted, mismatched)).IsEqualTo((true, true));
-    }
-
-    /// <summary>A ready follower, and a refusal before the log or by a log not ready, queue nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OtherAnswersQueueNothing(CancellationToken cancellationToken)
-    {
-        var (answering, repairs, eligibility, _) = Create();
-        var ready = new ReplicaProgress(4, 3, 3, 1, ReadOnlyMemory<byte>.Of(9), 1);
-        _ = await Assert.That(eligibility.TryMarkReady(1, in ready)).IsTrue();
-
-        answering.Observe(1, in Accepted);
-        answering.Observe(0, new FollowerLogAppendResult(false, FollowerLogRefusal.NotReady, 2UL, 0UL));
-        answering.Observe(0, new FollowerLogAppendResult(false, RefusalCodes.StaleTerm, 3UL, 0UL));
-
-        _ = await Assert.That(await repairs.WaitAsync(TimeSpan.Zero, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.TimedOut);
     }
 
     /// <summary>An incomplete follower is queued for repair, and so is an unseeded one, which a leader that checked the term ceiling repairs.</summary>
@@ -68,23 +52,20 @@ public sealed class ReplicaAnsweringFollowersTests : ServerUnitTestBase
         _ = await Assert.That((unseeded, incomplete)).IsEqualTo((true, true));
     }
 
-    /// <summary>A follower that keeps answering without becoming ready is queued again only once the interval elapsed.</summary>
+    /// <summary>A ready follower, and a refusal before the log or by a log not ready, queue nothing.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task RepeatedAnswersQueueOncePerInterval(CancellationToken cancellationToken)
+    public async Task OtherAnswersQueueNothing(CancellationToken cancellationToken)
     {
-        var (answering, repairs, _, clock) = Create();
-        answering.Observe(1, in Accepted);
-        _ = await repairs.WaitAsync(TimeSpan.Zero, TimeProvider.System, cancellationToken);
+        var (answering, repairs, eligibility, _) = Create();
+        var ready = new ReplicaProgress(4, 3, 3, 1, ReadOnlyMemory<byte>.Of(9), 1);
+        _ = await Assert.That(eligibility.TryMarkReady(1, in ready)).IsTrue();
 
-        clock.Advance(Interval / 2);
         answering.Observe(1, in Accepted);
-        var early = await repairs.WaitAsync(TimeSpan.Zero, TimeProvider.System, cancellationToken) == TimedWaitResult.Signaled;
-        clock.Advance(Interval / 2);
-        answering.Observe(1, in Accepted);
-        var later = await repairs.WaitAsync(TimeSpan.Zero, TimeProvider.System, cancellationToken) == TimedWaitResult.Signaled;
+        answering.Observe(0, new FollowerLogAppendResult(false, FollowerLogRefusal.NotReady, 2UL, 0UL));
+        answering.Observe(0, new FollowerLogAppendResult(false, RefusalCodes.StaleTerm, 3UL, 0UL));
 
-        _ = await Assert.That((early, later)).IsEqualTo((false, true));
+        _ = await Assert.That(await repairs.WaitAsync(TimeSpan.Zero, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.TimedOut);
     }
 
     /// <summary>
@@ -109,6 +90,25 @@ public sealed class ReplicaAnsweringFollowersTests : ServerUnitTestBase
 
         _ = await Assert.That((eligibility.StateFor(1), eligibility.StateFor(2))).IsEqualTo((ReplicaParticipantState.CatchingUp, ReplicaParticipantState.Ready));
         _ = await Assert.That(queued).IsTrue();
+    }
+
+    /// <summary>A follower that keeps answering without becoming ready is queued again only once the interval elapsed.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RepeatedAnswersQueueOncePerInterval(CancellationToken cancellationToken)
+    {
+        var (answering, repairs, _, clock) = Create();
+        answering.Observe(1, in Accepted);
+        _ = await repairs.WaitAsync(TimeSpan.Zero, TimeProvider.System, cancellationToken);
+
+        clock.Advance(Interval / 2);
+        answering.Observe(1, in Accepted);
+        var early = await repairs.WaitAsync(TimeSpan.Zero, TimeProvider.System, cancellationToken) == TimedWaitResult.Signaled;
+        clock.Advance(Interval / 2);
+        answering.Observe(1, in Accepted);
+        var later = await repairs.WaitAsync(TimeSpan.Zero, TimeProvider.System, cancellationToken) == TimedWaitResult.Signaled;
+
+        _ = await Assert.That((early, later)).IsEqualTo((false, true));
     }
 
     private static (ReplicaAnsweringFollowers Answering, ReplicaRepairQueue Repairs, ReplicaEligibility Eligibility, FakeTimeProvider Clock) Create()

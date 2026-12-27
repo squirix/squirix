@@ -104,7 +104,6 @@ internal static class BlackBoxCluster
             {
                 NodeId = selfNodeId,
                 Uri = canonicalUri,
-                VirtualNodes = 128,
             };
 
             var (mtlsOptions, mtlsMaterial, _) = identity == null

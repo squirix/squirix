@@ -15,7 +15,8 @@ internal static class InvariantDigitStrings
 
     internal static string Format(int value) => value is >= 0 and < CachedNonNegativeCount ? CachedNonNegative[value] : value.ToString(CultureInfo.InvariantCulture);
 
-    internal static string Format(long value) => value is >= 0 and < CachedNonNegativeCount ? CachedNonNegative[Convert.ToInt32(value)] : value.ToString(CultureInfo.InvariantCulture);
+    internal static string Format(long value) =>
+        value is >= 0 and < CachedNonNegativeCount ? CachedNonNegative[Convert.ToInt32(value)] : value.ToString(CultureInfo.InvariantCulture);
 
     internal static string Format(ulong value) => value < CachedNonNegativeCount ? CachedNonNegative[Convert.ToInt32(value)] : value.ToString(CultureInfo.InvariantCulture);
 

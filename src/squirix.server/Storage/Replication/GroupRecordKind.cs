@@ -14,4 +14,7 @@ internal enum GroupRecordKind
 
     /// <summary>The no-op a leader commits at the start of its term; it changes no cache state and answers no client retry.</summary>
     LeaderTerm = 4,
+
+    /// <summary>Internal Raft control entry. Its in-flight pin never becomes a client receipt.</summary>
+    Control = 5,
 }

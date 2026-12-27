@@ -14,27 +14,21 @@ namespace Squirix.Server.UnitTests.Threading;
 [Immutable]
 public sealed class TaskCompletionSourceExtensionsTests
 {
-    /// <summary>A failing operation faults the source without throwing.</summary>
+    /// <summary>Completing a list completes every pending source and leaves faulted ones untouched.</summary>
     [Test]
-    public async Task RunIsolatedFaultsSource()
+    public async Task CompleteAllCompletesPendingSources()
     {
-        var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var failure = new InvalidOperationException("handler failed");
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var faulted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failure = new IOException("earlier");
+        faulted.SetException(failure);
+        List<TaskCompletionSource> sources = [pending, faulted];
 
-        source.RunIsolated(failure, static f => throw f);
+        sources.CompleteAll();
 
-        _ = await Assert.That(source.Task.Exception!.InnerException).IsSameReferenceAs(failure);
-    }
-
-    /// <summary>A successful operation completes the source.</summary>
-    [Test]
-    public async Task RunIsolatedCompletesSource()
-    {
-        var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        source.RunIsolated(0, static _ => { });
-
-        _ = await Assert.That(source.Task.IsCompletedSuccessfully).IsTrue();
+        _ = await Assert.That(pending.Task.IsCompletedSuccessfully).IsTrue();
+        _ = await Assert.That(faulted.Task.IsFaulted).IsTrue();
+        _ = await Assert.That(faulted.Task.Exception?.InnerException).IsSameReferenceAs(failure);
     }
 
     /// <summary>Faulting a list faults every pending source with the same failure and leaves completed ones untouched.</summary>
@@ -72,20 +66,26 @@ public sealed class TaskCompletionSourceExtensionsTests
         _ = await Assert.That(completed.Task.IsCompletedSuccessfully).IsTrue();
     }
 
-    /// <summary>Completing a list completes every pending source and leaves faulted ones untouched.</summary>
+    /// <summary>A successful operation completes the source.</summary>
     [Test]
-    public async Task CompleteAllCompletesPendingSources()
+    public async Task RunIsolatedCompletesSource()
     {
-        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var faulted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var failure = new IOException("earlier");
-        faulted.SetException(failure);
-        List<TaskCompletionSource> sources = [pending, faulted];
+        var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        sources.CompleteAll();
+        source.RunIsolated(0, static _ => { });
 
-        _ = await Assert.That(pending.Task.IsCompletedSuccessfully).IsTrue();
-        _ = await Assert.That(faulted.Task.IsFaulted).IsTrue();
-        _ = await Assert.That(faulted.Task.Exception?.InnerException).IsSameReferenceAs(failure);
+        _ = await Assert.That(source.Task.IsCompletedSuccessfully).IsTrue();
+    }
+
+    /// <summary>A failing operation faults the source without throwing.</summary>
+    [Test]
+    public async Task RunIsolatedFaultsSource()
+    {
+        var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failure = new InvalidOperationException("handler failed");
+
+        source.RunIsolated(failure, static f => throw f);
+
+        _ = await Assert.That(source.Task.Exception!.InnerException).IsSameReferenceAs(failure);
     }
 }

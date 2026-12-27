@@ -6,6 +6,9 @@ namespace Squirix.Server.Storage;
 /// <summary>Hard and default segment capacity limits.</summary>
 internal static class JournalSegmentLimits
 {
+    /// <summary>Default maximum number of journal segments; a write that would exceed it is refused.</summary>
+    internal const int DefaultMaxSegmentCount = 32;
+
     /// <summary>Default maximum size of a single journal segment, in megabytes.</summary>
     internal const int DefaultMaxSegmentMb = 64;
 
@@ -24,6 +27,13 @@ internal static class JournalSegmentLimits
     /// <summary>Soft high-water mark as a percent of <see cref="DefaultMaxTotalBytesMb" /> / configured max (details only).</summary>
     internal const int HighWaterPercent = 80;
 
+    /// <summary>Upper bound on the bytes a journal frame carries besides its largest variable part.</summary>
+    /// <remarks>
+    /// The fixed record prefix, the frame header and checksum, and the four length-prefixed strings a frame may carry (cache name, key,
+    /// operation id and fingerprint, each at most 65 535 bytes) stay below this bound.
+    /// </remarks>
+    internal const int MaxFrameOverheadBytes = 512 * 1024;
+
     /// <summary>Hard upper bound on a single journal frame payload length, in bytes.</summary>
     /// <remarks>
     /// A frame can never exceed its segment. The bound is kept safely below the ~2&#160;GB that would make
@@ -33,16 +43,6 @@ internal static class JournalSegmentLimits
     /// </remarks>
     internal const int MaxFramePayloadBytes = Frames.MaxExtendedBodyBytes + MaxFrameOverheadBytes;
 
-    /// <summary>Default maximum number of journal segments; a write that would exceed it is refused.</summary>
-    internal const int DefaultMaxSegmentCount = 32;
-
-    /// <summary>Upper bound on the bytes a journal frame carries besides its largest variable part.</summary>
-    /// <remarks>
-    /// The fixed record prefix, the frame header and checksum, and the four length-prefixed strings a frame may carry (cache name, key,
-    /// operation id and fingerprint, each at most 65 535 bytes) stay below this bound.
-    /// </remarks>
-    internal const int MaxFrameOverheadBytes = 512 * 1024;
-
     /// <summary>Minimum capacity for a journal opened without server admission settings.</summary>
     internal const int MinSegmentMb = (SegmentFileHeaderBytes + EntryLimits.MaxSendMessageSizeBytes + MaxFrameOverheadBytes + BytesPerMb - 1) / BytesPerMb;
 
@@ -51,6 +51,5 @@ internal static class JournalSegmentLimits
     /// <summary>The magic and version that open every segment file.</summary>
     private const int SegmentFileHeaderBytes = 5;
 
-    internal static int MinimumSegmentMb(int valueLimit) =>
-        (SegmentFileHeaderBytes + valueLimit + Frames.MaxEnvelopeBytes + MaxFrameOverheadBytes + BytesPerMb - 1) / BytesPerMb;
+    internal static int MinimumSegmentMb(int valueLimit) => (SegmentFileHeaderBytes + valueLimit + Frames.MaxEnvelopeBytes + MaxFrameOverheadBytes + BytesPerMb - 1) / BytesPerMb;
 }

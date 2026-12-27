@@ -17,7 +17,6 @@ internal sealed class SnapshotFileWindow : IDisposable
     private int _end;
     private byte[]? _large;
     private bool _largeActive;
-    private long _position;
     private long _readOffset;
     private int _start;
 
@@ -26,12 +25,12 @@ internal sealed class SnapshotFileWindow : IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(windowSize, MinWindowSize);
         _handle = handle;
         _window = ArrayPool<byte>.Shared.Rent(windowSize);
-        _position = position;
+        Position = position;
         _readOffset = position;
     }
 
     /// <summary>Gets the file offset of the next unread byte.</summary>
-    internal long Position => _position;
+    internal long Position { get; private set; }
 
     public void Dispose()
     {
@@ -47,13 +46,13 @@ internal sealed class SnapshotFileWindow : IDisposable
     /// <param name="count">The number of bytes to consume.</param>
     internal void Advance(int count)
     {
-        _position += count;
+        Position += count;
         if (_largeActive)
         {
             _largeActive = false;
             _start = 0;
             _end = 0;
-            _readOffset = _position;
+            _readOffset = Position;
             return;
         }
 

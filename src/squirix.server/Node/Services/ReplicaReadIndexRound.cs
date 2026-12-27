@@ -1,5 +1,5 @@
 using System;
-using System.Numerics;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -13,26 +13,26 @@ namespace Squirix.Server.Node.Services;
 
 /// <summary>The read-index rounds of one leader pipeline: a leader read is served only after a majority answered the leader in its term.</summary>
 /// <remarks>
-/// <para>
-/// A round takes the commit index as its read index, sends a heartbeat to every idle follower, and completes once followers that, with the
-/// leader, form a majority answered from their logs in the pipeline term to a request sent after the round started. A reply to a request
-/// sent before the round started proves nothing about the time the read arrived, so it never counts, even when it arrives later; a busy
-/// follower is counted by its next request, an append or the next heartbeat of the leader.
-/// </para>
-/// <para>
-/// One round is in flight at a time. A reader that arrives while one is in flight waits for it to end and joins the next round, which
-/// takes its read index after the reader arrived. A reply in a higher term fails every round for good: the pipeline term is over. No lease
-/// and no local timer ever completes a round. Cancellation ends the wait of its reader only; the round goes on for the others. Every reader
-/// of a failed round gets a refusal of its own.
-/// </para>
+///     <para>
+///     A round takes the commit index as its read index, sends a heartbeat to every idle follower, and completes once followers that, with the
+///     leader, form a majority answered from their logs in the pipeline term to a request sent after the round started. A reply to a request
+///     sent before the round started proves nothing about the time the read arrived, so it never counts, even when it arrives later; a busy
+///     follower is counted by its next request, an append or the next heartbeat of the leader.
+///     </para>
+///     <para>
+///     One round is in flight at a time. A reader that arrives while one is in flight waits for it to end and joins the next round, which
+///     takes its read index after the reader arrived. A reply in a higher term fails every round for good: the pipeline term is over. No lease
+///     and no local timer ever completes a round. Cancellation ends the wait of its reader only; the round goes on for the others. Every reader
+///     of a failed round gets a refusal of its own.
+///     </para>
 /// </remarks>
 [ThreadSafe]
 internal sealed class ReplicaReadIndexRound
 {
     private readonly int _leaderSlot;
-    private readonly int _majority;
     private readonly Lock _sync = new();
     private readonly ulong _term;
+    private readonly ReplicaVotingConfiguration _voting;
     private Round? _current;
     private Func<ServerCallException>? _failure;
     private TaskCompletionSource? _idle;
@@ -43,16 +43,41 @@ internal sealed class ReplicaReadIndexRound
     /// <param name="replicaCount">The number of replicas of the group, the leader included; at most 64.</param>
     /// <param name="leaderSlot">The slot of the leader, which counts toward every majority without answering.</param>
     internal ReplicaReadIndexRound(ulong term, int replicaCount, int leaderSlot)
+        : this(term, ReplicaVotingConfiguration.Stable(replicaCount), leaderSlot)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="ReplicaReadIndexRound" /> class.</summary>
+    /// <param name="term">The leader term of the pipeline.</param>
+    /// <param name="voting">The voting configuration that must confirm the read.</param>
+    /// <param name="leaderSlot">The lead voter slot.</param>
+    internal ReplicaReadIndexRound(ulong term, in ReplicaVotingConfiguration voting, int leaderSlot)
     {
         ArgumentOutOfRangeException.ThrowIfZero(term);
-        ArgumentOutOfRangeException.ThrowIfLessThan(replicaCount, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(replicaCount, 64);
         ArgumentOutOfRangeException.ThrowIfNegative(leaderSlot);
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(leaderSlot, replicaCount);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(leaderSlot, voting.SlotCount);
+        if (!voting.Contains(leaderSlot))
+            throw new ArgumentException("The read leader must belong to the voting configuration.", nameof(leaderSlot));
+
         _term = term;
-        _majority = (replicaCount / 2) + 1;
+        _voting = voting;
         _leaderSlot = leaderSlot;
     }
+
+    internal ReplicaExpiryQuorum? ExpiryQuorum { private get; init; }
+
+    /// <summary>Gets a value indicating whether a foreground read has waited on this round for at least ten milliseconds.</summary>
+    internal bool HasSlowRead
+    {
+        get
+        {
+            lock (_sync)
+                return _current is { } round && Stopwatch.GetElapsedTime(round.Started) >= TimeSpan.FromMilliseconds(10);
+        }
+    }
+
+    /// <summary>Fails the round in flight and every later one: the pipeline closed, so its reads are unconfirmed.</summary>
+    internal void Close() => Fail(ServerOpContract.ReadQuorumUnconfirmed);
 
     /// <summary>Waits until a round that started after this call confirms the leader term, and returns its read index.</summary>
     /// <typeparam name="TState">The type of the state handed to the callbacks.</typeparam>
@@ -87,21 +112,6 @@ internal sealed class ReplicaReadIndexRound
         }
     }
 
-    /// <summary>Wraps the follower transport of the pipeline senders, so every reply counts toward the rounds started before its request.</summary>
-    /// <param name="inner">The follower transport.</param>
-    /// <param name="members">The group members in slot order.</param>
-    /// <returns>The observing transport.</returns>
-    internal IReplicaRpcGateway Observing(IReplicaRpcGateway inner, string[] members)
-    {
-        ArgumentNullException.ThrowIfNull(inner);
-        ArgumentNullException.ThrowIfNull(members);
-        return new ObservingGateway(this, inner, members);
-    }
-
-    /// <summary>Gets the ticket of a request about to be sent: the sequence number of the last round started.</summary>
-    /// <returns>The ticket; a reply counts only toward rounds whose sequence number is at most the ticket of its request.</returns>
-    internal long Ticket() => Volatile.Read(ref _started);
-
     /// <summary>Counts a follower reply toward the round in flight, or fails every round on a higher term.</summary>
     /// <param name="ticket">The ticket taken before the request was sent.</param>
     /// <param name="slot">The slot of the follower.</param>
@@ -121,15 +131,17 @@ internal sealed class ReplicaReadIndexRound
         if (!IsFollowerContact(slot, in reply))
             return;
 
+        // Publish the clock sample before a quorum can wake a TTL reader on another thread.
+        ExpiryQuorum?.Observe(slot, in reply);
         Round confirmed;
         TaskCompletionSource? idle;
         lock (_sync)
         {
-            if (_current is not { } round || ticket < round.Sequence)
+            if (_current is not { } round || ticket != round.Sequence)
                 return;
 
             round.Acknowledged |= 1UL << slot;
-            if (BitOperations.PopCount(round.Acknowledged) + 1 < _majority)
+            if (!_voting.HasQuorum(round.Acknowledged | (1UL << _leaderSlot)))
                 return;
 
             confirmed = round;
@@ -142,27 +154,63 @@ internal sealed class ReplicaReadIndexRound
         _ = idle?.TrySetResult();
     }
 
-    /// <summary>Fails the round in flight and every later one: the pipeline closed, so its reads are unconfirmed.</summary>
-    internal void Close() => Fail(ServerOpContract.ReadQuorumUnconfirmed);
+    /// <summary>Only the pipeline's own senders can contribute contact to the round active when they sent a request.</summary>
+    /// <param name="inner">The follower transport.</param>
+    /// <param name="members">The group members in slot order.</param>
+    /// <param name="header">The immutable request identity shared by this pipeline's follower senders.</param>
+    /// <returns>The observing transport.</returns>
+    /// <exception cref="ArgumentException">The header or membership does not identify the current pipeline.</exception>
+    internal IReplicaRpcGateway Observing(IReplicaRpcGateway inner, string[] members, in ReplicaRpcHeader header)
+    {
+        ArgumentNullException.ThrowIfNull(inner);
+        ArgumentNullException.ThrowIfNull(members);
+        var invalid = header.Term != _term || members.Length != _voting.SlotCount || !string.Equals(header.LeaderNodeId, members[_leaderSlot], StringComparison.Ordinal) ||
+                      !string.Equals(header.SenderNodeId, header.LeaderNodeId, StringComparison.Ordinal) || string.IsNullOrEmpty(header.GroupId);
+        return invalid
+            ? throw new ArgumentException("Read observer requires the current pipeline identity.", nameof(header))
+            : new ObservingGateway(this, inner, members, in header);
+    }
 
-    private static bool IsContact(in FollowerLogAppendResult reply) =>
-        reply.Success || string.Equals(reply.RefusalCode, FollowerLogRefusal.LogMismatch, StringComparison.Ordinal) ||
-        string.Equals(reply.RefusalCode, FollowerLogRefusal.NotReady, StringComparison.Ordinal);
+    /// <summary>Gets the ticket of a request about to be sent: the sequence number of the last round started.</summary>
+    /// <returns>The ticket; a reply counts only toward the exact round of its request.</returns>
+    internal long Ticket() => Volatile.Read(ref _started);
+
+    private static bool IsContact(in FollowerLogAppendResult reply) => reply.Success ||
+                                                                       string.Equals(reply.RefusalCode, FollowerLogRefusal.LogMismatch, StringComparison.Ordinal) || string.Equals(
+                                                                           reply.RefusalCode,
+                                                                           FollowerLogRefusal.NotReady,
+                                                                           StringComparison.Ordinal);
+
+    /// <summary>Fails the round in flight and every later one.</summary>
+    /// <param name="failure">Creates the refusal of each reader, so no two readers share one exception.</param>
+    private void Fail(Func<ServerCallException> failure)
+    {
+        Round? current;
+        TaskCompletionSource? idle;
+        lock (_sync)
+        {
+            if (_failure != null)
+                return;
+
+            _failure = failure;
+            current = _current;
+            idle = _idle;
+            _current = null;
+            _idle = null;
+        }
+
+        _ = current?.Done.TrySetResult(false);
+
+        // The readers waiting for the round in flight retry and find the failure.
+        _ = idle?.TrySetResult();
+    }
 
     /// <summary>Tells whether a reply in this term is a contact from a follower slot a round can count.</summary>
     /// <param name="slot">The slot of the follower.</param>
     /// <param name="reply">The reply.</param>
     /// <returns><see langword="false" /> for another term, the leader's own slot, a slot out of range, or a reply that is not a contact.</returns>
     private bool IsFollowerContact(int slot, in FollowerLogAppendResult reply) =>
-        reply.CurrentTerm == _term && slot != _leaderSlot && slot is >= 0 and < 64 && IsContact(in reply);
-
-    /// <summary>Creates the refusal of one reader of a failed round.</summary>
-    /// <returns>The refusal.</returns>
-    private ServerCallException Refusal()
-    {
-        lock (_sync)
-            return ThrowHelper.Required(_failure, "Only a failed round refuses its readers.")();
-    }
+        reply.CurrentTerm == _term && slot != _leaderSlot && _voting.Contains(slot) && IsContact(in reply);
 
     /// <summary>Joins a round that started after the reader arrived, starts one when none is in flight, or waits for the one in flight.</summary>
     /// <typeparam name="TState">The type of the state handed to <paramref name="commitIndex" />.</typeparam>
@@ -196,7 +244,7 @@ internal sealed class ReplicaReadIndexRound
             var readIndex = commitIndex(state);
             var sequence = _started + 1;
             Volatile.Write(ref _started, sequence);
-            if (_majority <= 1)
+            if (_voting.HasQuorum(1UL << _leaderSlot))
                 return (Task.FromResult(true), readIndex, null, false);
 
             _current = new Round(sequence, readIndex);
@@ -204,28 +252,45 @@ internal sealed class ReplicaReadIndexRound
         }
     }
 
-    /// <summary>Fails the round in flight and every later one.</summary>
-    /// <param name="failure">Creates the refusal of each reader, so no two readers share one exception.</param>
-    private void Fail(Func<ServerCallException> failure)
+    /// <summary>Creates the refusal of one reader of a failed round.</summary>
+    /// <returns>The refusal.</returns>
+    private ServerCallException Refusal()
     {
-        Round? current;
-        TaskCompletionSource? idle;
         lock (_sync)
-        {
-            if (_failure != null)
-                return;
+            return ThrowHelper.Required(_failure, "Only a failed round refuses its readers.")();
+    }
 
-            _failure = failure;
-            current = _current;
-            idle = _idle;
-            _current = null;
-            _idle = null;
+    /// <summary>Follower transport that hands every reply, with the ticket taken before its request, to the rounds.</summary>
+    [Immutable]
+    private sealed class ObservingGateway : IReplicaRpcGateway
+    {
+        private readonly ReplicaRpcHeader _header;
+        private readonly IReplicaRpcGateway _inner;
+        private readonly string[] _members;
+        private readonly ReplicaReadIndexRound _rounds;
+
+        internal ObservingGateway(ReplicaReadIndexRound rounds, IReplicaRpcGateway inner, string[] members, in ReplicaRpcHeader header)
+        {
+            _header = header;
+            _rounds = rounds;
+            _inner = inner;
+            _members = members;
         }
 
-        _ = current?.Done.TrySetResult(false);
+        public async Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
+        {
+            // A mismatched sender must not solicit a reply for another group on this pipeline's behalf.
+            if (header != _header)
+                return new FollowerLogAppendResult(false, FollowerLogRefusal.TopologyMismatch, 0, 0);
 
-        // The readers waiting for the round in flight retry and find the failure.
-        _ = idle?.TrySetResult();
+            var ticket = _rounds.Ticket();
+            var result = await _inner.AppendEntriesAsync(nodeId, header, batch, cancellationToken).ConfigureAwait(false);
+            var slot = Array.IndexOf(_members, nodeId);
+            if (slot >= 0)
+                _rounds.Observe(ticket, slot, in result);
+
+            return result;
+        }
     }
 
     /// <summary>One read-index round: its sequence number, read index, the follower slots that answered, and its completion.</summary>
@@ -247,32 +312,7 @@ internal sealed class ReplicaReadIndexRound
         internal ulong ReadIndex { get; }
 
         internal long Sequence { get; }
-    }
 
-    /// <summary>Follower transport that hands every reply, with the ticket taken before its request, to the rounds.</summary>
-    [Immutable]
-    private sealed class ObservingGateway : IReplicaRpcGateway
-    {
-        private readonly IReplicaRpcGateway _inner;
-        private readonly string[] _members;
-        private readonly ReplicaReadIndexRound _rounds;
-
-        internal ObservingGateway(ReplicaReadIndexRound rounds, IReplicaRpcGateway inner, string[] members)
-        {
-            _rounds = rounds;
-            _inner = inner;
-            _members = members;
-        }
-
-        public async Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
-        {
-            var ticket = _rounds.Ticket();
-            var result = await _inner.AppendEntriesAsync(nodeId, header, batch, cancellationToken).ConfigureAwait(false);
-            var slot = Array.IndexOf(_members, nodeId);
-            if (slot >= 0)
-                _rounds.Observe(ticket, slot, in result);
-
-            return result;
-        }
+        internal long Started { get; } = Stopwatch.GetTimestamp();
     }
 }

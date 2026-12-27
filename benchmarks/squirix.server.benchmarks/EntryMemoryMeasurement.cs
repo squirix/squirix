@@ -22,6 +22,13 @@ internal static class EntryMemoryMeasurement
 
     private static ReadOnlySpan<bool> DeadlineModes => [false, true];
 
+    /// <summary>Reads the managed heap size after a full blocking collection, so it counts only live objects.</summary>
+    /// <returns>The heap size in bytes.</returns>
+    internal static long HeapAfterFullCollection() =>
+#pragma warning disable S1215 // The measurement is the live heap, which only a full collection isolates from garbage.
+        GC.GetTotalMemory(true);
+#pragma warning restore S1215
+
     /// <summary>Runs a warmup round and a measured round per deadline mode and prints a Markdown table.</summary>
     /// <param name="args">Options: --entries sets the population; --max-retained-percent caps post-removal storage relative to the populated heap.</param>
     internal static void Run(string[] args)
@@ -37,18 +44,8 @@ internal static class EntryMemoryMeasurement
             rows.Add(Measure(entries, withDeadline, limit));
         }
 
-        MeasurementOutput.Table(
-            "Managed heap per stored entry (bytes)",
-            "| deadline | heap growth | estimate | retained after 90% removal (bytes/original entry) |",
-            rows);
+        MeasurementOutput.Table("Managed heap per stored entry (bytes)", "| deadline | heap growth | estimate | retained after 90% removal (bytes/original entry) |", rows);
     }
-
-    /// <summary>Reads the managed heap size after a full blocking collection, so it counts only live objects.</summary>
-    /// <returns>The heap size in bytes.</returns>
-    internal static long HeapAfterFullCollection() =>
-#pragma warning disable S1215 // The measurement is the live heap, which only a full collection isolates from garbage.
-        GC.GetTotalMemory(true);
-#pragma warning restore S1215
 
     private static string Measure(int entries, bool withDeadline, int limit = 0)
     {

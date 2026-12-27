@@ -27,6 +27,59 @@ internal static class LedGroupsTestKit
     /// <summary>The replica groups node n1 serves.</summary>
     internal static readonly string[] Groups = ["n1", "n2", "n3"];
 
+    /// <summary>Creates the committer of a group on node n1 that leads by election, with the commit budget on a clock of its own.</summary>
+    /// <param name="registry">Replica group registry of node n1, serving the group.</param>
+    /// <param name="groupId">The group.</param>
+    /// <param name="gateway">Follower transport double.</param>
+    /// <param name="local">The local cache pipeline and the applier of the group.</param>
+    /// <param name="budgetClock">The time source of the commit budget and of the follower request timeouts.</param>
+    /// <returns>The committer, leading by the election state of the group in <paramref name="registry" />.</returns>
+    internal static ReplicaGroupCommitter CreateElectedBudgetCommitter(
+        ReplicaGroupRegistry registry,
+        string groupId,
+        IReplicaRpcGateway gateway,
+        (IRequestCache<StoredValue> Cache, ReplicaGroupApplier Applier) local,
+        TimeProvider budgetClock) => CreateElectedBudgetCommitter(registry, groupId, gateway, local, budgetClock, NullLogger<ReplicaGroupCommitter>.Instance);
+
+    /// <summary>Creates the committer of a group on node n1 that leads by election and logs to <paramref name="log" />.</summary>
+    /// <param name="registry">Replica group registry of node n1, serving the group.</param>
+    /// <param name="groupId">The group.</param>
+    /// <param name="gateway">Follower transport double.</param>
+    /// <param name="local">The local cache pipeline and the applier of the group.</param>
+    /// <param name="budgetClock">The time source of the commit budget and of the follower request timeouts.</param>
+    /// <param name="log">The committer logger.</param>
+    /// <returns>The committer, leading by the election state of the group in <paramref name="registry" />.</returns>
+    internal static ReplicaGroupCommitter CreateElectedBudgetCommitter(
+        ReplicaGroupRegistry registry,
+        string groupId,
+        IReplicaRpcGateway gateway,
+        (IRequestCache<StoredValue> Cache, ReplicaGroupApplier Applier) local,
+        TimeProvider budgetClock,
+        IServerLogger<ReplicaGroupCommitter> log) =>
+        new(registry, new RotatingLocator(), gateway, local.Cache, (groupId, "n1"), new ReplicaTopologyStamp(ReplicaOwnerTestKit.Fingerprint, 1), log)
+        {
+            Clock = TimeProvider.System,
+            ShutdownTimeProvider = TimeProvider.System,
+            Recovery = ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
+            Applier = local.Applier,
+            Election = registry.StateFor(groupId),
+            BudgetTimeProvider = budgetClock,
+        };
+
+    /// <summary>Creates the committer of a group on node n1 that leads it only in the terms its election state hands it.</summary>
+    /// <param name="registry">Replica group registry of node n1, serving the group.</param>
+    /// <param name="groupId">The group.</param>
+    /// <param name="gateway">Follower transport double.</param>
+    /// <param name="cache">Local cache pipeline.</param>
+    /// <param name="applier">The applier of the group.</param>
+    /// <returns>The committer, leading by the election state of the group in <paramref name="registry" />.</returns>
+    internal static ReplicaGroupCommitter CreateElectedCommitter(
+        ReplicaGroupRegistry registry,
+        string groupId,
+        IReplicaRpcGateway gateway,
+        IRequestCache<StoredValue> cache,
+        ReplicaGroupApplier applier) => CreateElectedBudgetCommitter(registry, groupId, gateway, (cache, applier), TimeProvider.System);
+
     /// <summary>Creates the committer of a group on node n1, which takes the slot a rotating locator gives it: slot 0 of n1, slot 2 of n2.</summary>
     /// <param name="registry">Replica group registry of node n1, serving the group.</param>
     /// <param name="groupId">The led group.</param>
@@ -79,61 +132,6 @@ internal static class LedGroupsTestKit
             CompactionWaitBudget = compactionWait,
         };
 
-    /// <summary>Creates the committer of a group on node n1 that leads it only in the terms its election state hands it.</summary>
-    /// <param name="registry">Replica group registry of node n1, serving the group.</param>
-    /// <param name="groupId">The group.</param>
-    /// <param name="gateway">Follower transport double.</param>
-    /// <param name="cache">Local cache pipeline.</param>
-    /// <param name="applier">The applier of the group.</param>
-    /// <returns>The committer, leading by the election state of the group in <paramref name="registry" />.</returns>
-    internal static ReplicaGroupCommitter CreateElectedCommitter(
-        ReplicaGroupRegistry registry,
-        string groupId,
-        IReplicaRpcGateway gateway,
-        IRequestCache<StoredValue> cache,
-        ReplicaGroupApplier applier) =>
-        CreateElectedBudgetCommitter(registry, groupId, gateway, (cache, applier), TimeProvider.System);
-
-    /// <summary>Creates the committer of a group on node n1 that leads by election, with the commit budget on a clock of its own.</summary>
-    /// <param name="registry">Replica group registry of node n1, serving the group.</param>
-    /// <param name="groupId">The group.</param>
-    /// <param name="gateway">Follower transport double.</param>
-    /// <param name="local">The local cache pipeline and the applier of the group.</param>
-    /// <param name="budgetClock">The time source of the commit budget and of the follower request timeouts.</param>
-    /// <returns>The committer, leading by the election state of the group in <paramref name="registry" />.</returns>
-    internal static ReplicaGroupCommitter CreateElectedBudgetCommitter(
-        ReplicaGroupRegistry registry,
-        string groupId,
-        IReplicaRpcGateway gateway,
-        (IRequestCache<StoredValue> Cache, ReplicaGroupApplier Applier) local,
-        TimeProvider budgetClock) =>
-        CreateElectedBudgetCommitter(registry, groupId, gateway, local, budgetClock, NullLogger<ReplicaGroupCommitter>.Instance);
-
-    /// <summary>Creates the committer of a group on node n1 that leads by election and logs to <paramref name="log" />.</summary>
-    /// <param name="registry">Replica group registry of node n1, serving the group.</param>
-    /// <param name="groupId">The group.</param>
-    /// <param name="gateway">Follower transport double.</param>
-    /// <param name="local">The local cache pipeline and the applier of the group.</param>
-    /// <param name="budgetClock">The time source of the commit budget and of the follower request timeouts.</param>
-    /// <param name="log">The committer logger.</param>
-    /// <returns>The committer, leading by the election state of the group in <paramref name="registry" />.</returns>
-    internal static ReplicaGroupCommitter CreateElectedBudgetCommitter(
-        ReplicaGroupRegistry registry,
-        string groupId,
-        IReplicaRpcGateway gateway,
-        (IRequestCache<StoredValue> Cache, ReplicaGroupApplier Applier) local,
-        TimeProvider budgetClock,
-        IServerLogger<ReplicaGroupCommitter> log) =>
-        new(registry, new RotatingLocator(), gateway, local.Cache, (groupId, "n1"), new ReplicaTopologyStamp(ReplicaOwnerTestKit.Fingerprint, 1), log)
-        {
-            Clock = TimeProvider.System,
-            ShutdownTimeProvider = TimeProvider.System,
-            Recovery = ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            Applier = local.Applier,
-            Election = registry.StateFor(groupId),
-            BudgetTimeProvider = budgetClock,
-        };
-
     /// <summary>Reads the keys of the entries a group log holds, in log order.</summary>
     /// <param name="registry">The registry serving the group.</param>
     /// <param name="groupId">The group.</param>
@@ -159,8 +157,11 @@ internal static class LedGroupsTestKit
     /// <summary>Leads only the group of <paramref name="committer" />, which this node owns, so the key owner lookup is never asked.</summary>
     /// <param name="committer">The committer of the own group.</param>
     /// <returns>The committers of the led groups, on the clock of <paramref name="committer" />.</returns>
-    internal static ReplicaGroupCommitters LeadOwn(ReplicaGroupCommitter committer) =>
-        new([committer], committer.GroupId, INodeLocator.Mock(MockBehavior.Strict).Object, committer.Clock);
+    internal static ReplicaGroupCommitters LeadOwn(ReplicaGroupCommitter committer) => new(
+        [committer],
+        committer.GroupId,
+        INodeLocator.Mock(MockBehavior.Strict).Object,
+        committer.Clock);
 
     /// <summary>Creates the committers of node n1 leading groups n1 and n2, each with its own follower transport.</summary>
     /// <param name="registry">The registry of node n1.</param>

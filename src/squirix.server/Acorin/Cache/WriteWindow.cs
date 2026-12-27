@@ -37,14 +37,6 @@ internal sealed class WriteWindow
 
     internal ref long Waits => ref _waits;
 
-    internal void Drain(Action flush)
-    {
-        var t = Stopwatch.GetTimestamp();
-        flush();
-        _ = Interlocked.Increment(ref Waits);
-        _ = Interlocked.Add(ref WaitTicks, Stopwatch.GetTimestamp() - t);
-    }
-
     internal bool BeginWrite(long bytes, Action flush)
     {
         lock (_gate)
@@ -88,6 +80,14 @@ internal sealed class WriteWindow
             _active++;
             return false;
         }
+    }
+
+    internal void Drain(Action flush)
+    {
+        var t = Stopwatch.GetTimestamp();
+        flush();
+        _ = Interlocked.Increment(ref Waits);
+        _ = Interlocked.Add(ref WaitTicks, Stopwatch.GetTimestamp() - t);
     }
 
     internal void EndWrite(bool exclusive)

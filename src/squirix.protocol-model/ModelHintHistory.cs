@@ -67,11 +67,7 @@ internal static class ModelHintHistory
     /// The evidence including this naming, ordered by member then term; the same list when this naming tells it nothing
     /// new, which is the case for the first successor repeated and for every later naming once a second one is recorded.
     /// </returns>
-    internal static IReadOnlyList<ModelHintEmission> With(
-        IReadOnlyList<ModelHintEmission> previous,
-        int sender,
-        int term,
-        int successor)
+    internal static IReadOnlyList<ModelHintEmission> With(IReadOnlyList<ModelHintEmission> previous, int sender, int term, int successor)
     {
         for (var i = 0; i < previous.Count; i++)
         {

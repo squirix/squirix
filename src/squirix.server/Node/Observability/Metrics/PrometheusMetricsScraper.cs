@@ -71,24 +71,11 @@ internal sealed class PrometheusMetricsScraper : IDisposable
         return sb.ToString();
     }
 
-    private static int GetSuccessfulCacheOperationSlot(ReadOnlySpan<KeyValuePair<string, object?>> tags)
-    {
-        // CacheMetrics supplies these constant keys and values. All other tags use the general label policy.
-        if (tags.Length != 3 || !ReferenceEquals(tags[0].Key, "cache") ||
-            !ReferenceEquals(tags[1].Key, "operation") || !ReferenceEquals(tags[2].Key, "result") ||
-            !ReferenceEquals(tags[2].Value, CacheOperationResults.Ok))
-            return -1;
-
-        var operation = tags[1].Value;
-        return operation switch
-        {
-            _ when ReferenceEquals(operation, CacheOperationNames.Get) => 0,
-            _ when ReferenceEquals(operation, CacheOperationNames.Set) => 1,
-            _ => -1,
-        };
-    }
-
-    private static void AppendExportedMetrics(StringBuilder sb, HashSet<(string Name, string Labels)> emitted, List<(MetricSeries Metric, string Labels, double Sum, double Last)> exported, bool useSum)
+    private static void AppendExportedMetrics(
+        StringBuilder sb,
+        HashSet<(string Name, string Labels)> emitted,
+        List<(MetricSeries Metric, string Labels, double Sum, double Last)> exported,
+        bool useSum)
     {
         foreach (var (metric, labels, sum, last) in CollectionsMarshal.AsSpan(exported))
         {
@@ -118,6 +105,22 @@ internal sealed class PrometheusMetricsScraper : IDisposable
             _ = destination.Append(CultureInfo.InvariantCulture, $"{value}");
     }
 
+    private static int GetSuccessfulCacheOperationSlot(ReadOnlySpan<KeyValuePair<string, object?>> tags)
+    {
+        // CacheMetrics supplies these constant keys and values. All other tags use the general label policy.
+        if (tags.Length != 3 || !ReferenceEquals(tags[0].Key, "cache") || !ReferenceEquals(tags[1].Key, "operation") || !ReferenceEquals(tags[2].Key, "result") ||
+            !ReferenceEquals(tags[2].Value, CacheOperationResults.Ok))
+            return -1;
+
+        var operation = tags[1].Value;
+        return operation switch
+        {
+            _ when ReferenceEquals(operation, CacheOperationNames.Get) => 0,
+            _ when ReferenceEquals(operation, CacheOperationNames.Set) => 1,
+            _ => -1,
+        };
+    }
+
     private MeterListener CreateListener(Meter? meter)
     {
         var listener = new MeterListener
@@ -133,6 +136,20 @@ internal sealed class PrometheusMetricsScraper : IDisposable
         listener.SetMeasurementEventCallback<int>((inst, m, tags, _) => RecordMeasurement(inst.Name, inst.IsObservable, tags, m));
         listener.SetMeasurementEventCallback<double>((inst, m, tags, _) => RecordMeasurement(inst.Name, inst.IsObservable, tags, m));
         return listener;
+    }
+
+    private MetricSeries GetOrAddMetric(string metric)
+    {
+        lock (_creationLock)
+        {
+            if (_metrics.TryGetValue(metric, out var series))
+                return series;
+
+            series = new MetricSeries(metric);
+            _metricsInOrder.Add(series);
+            _metrics[metric] = series;
+            return series;
+        }
     }
 
     private Series RecordWithPublicLabels(string metric, MetricSeries? series, bool isObservable, ReadOnlySpan<KeyValuePair<string, object?>> tags, double value)
@@ -153,20 +170,6 @@ internal sealed class PrometheusMetricsScraper : IDisposable
         finally
         {
             PrometheusScrapeLabelPolicy.LabelBuffer.Return(labels);
-        }
-    }
-
-    private MetricSeries GetOrAddMetric(string metric)
-    {
-        lock (_creationLock)
-        {
-            if (_metrics.TryGetValue(metric, out var series))
-                return series;
-
-            series = new MetricSeries(metric);
-            _metricsInOrder.Add(series);
-            _metrics[metric] = series;
-            return series;
         }
     }
 
@@ -196,6 +199,24 @@ internal sealed class PrometheusMetricsScraper : IDisposable
         private const int MaxStackTags = 16;
 
         private static readonly FrozenSet<string> ExcludedLabelNames = new[] { "cache", "exception_type" }.ToFrozenSet(StringComparer.Ordinal);
+
+        internal static void AppendSanitizedMetricName(StringBuilder sb, string name)
+        {
+            if (name.Length == 0)
+                return;
+
+            if (name[0] >= '0' && name[0] <= '9')
+                _ = sb.Append('_');
+
+            for (var i = 0; i < name.Length; i++)
+            {
+                var ch = name[i];
+                if (ch is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') || ch == '_' || ch == ':')
+                    _ = sb.Append(ch);
+                else
+                    _ = sb.Append('_');
+            }
+        }
 
         /// <summary>Writes the Prometheus label set of the public tags (sorted by key) into <paramref name="buffer" />.</summary>
         /// <param name="tags">Full instrument tags.</param>
@@ -228,24 +249,6 @@ internal sealed class PrometheusMetricsScraper : IDisposable
             {
                 if (rented != null)
                     ArrayPool<LabelOrder>.Shared.Return(rented, true);
-            }
-        }
-
-        internal static void AppendSanitizedMetricName(StringBuilder sb, string name)
-        {
-            if (name.Length == 0)
-                return;
-
-            if (name[0] >= '0' && name[0] <= '9')
-                _ = sb.Append('_');
-
-            for (var i = 0; i < name.Length; i++)
-            {
-                var ch = name[i];
-                if (ch is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') || ch == '_' || ch == ':')
-                    _ = sb.Append(ch);
-                else
-                    _ = sb.Append('_');
             }
         }
 
@@ -323,6 +326,25 @@ internal sealed class PrometheusMetricsScraper : IDisposable
             }
         }
 
+        private static int SortLargeLabelSet(ReadOnlySpan<KeyValuePair<string, object?>> tags, Span<LabelOrder> order)
+        {
+            var count = 0;
+            for (var i = 0; i < tags.Length; i++)
+            {
+                var name = tags[i].Key;
+                if (!ExcludedLabelNames.Contains(name))
+                    order[count++] = new LabelOrder(name, i);
+            }
+
+            order[..count].Sort(static (left, right) =>
+            {
+                var byName = string.CompareOrdinal(left.Name, right.Name);
+                return byName != 0 ? byName : left.Index.CompareTo(right.Index);
+            });
+
+            return count;
+        }
+
         private static int SortSmallLabelSet(ReadOnlySpan<KeyValuePair<string, object?>> tags, Span<int> order)
         {
             var count = 0;
@@ -340,25 +362,6 @@ internal sealed class PrometheusMetricsScraper : IDisposable
 
                 order[j] = i;
             }
-
-            return count;
-        }
-
-        private static int SortLargeLabelSet(ReadOnlySpan<KeyValuePair<string, object?>> tags, Span<LabelOrder> order)
-        {
-            var count = 0;
-            for (var i = 0; i < tags.Length; i++)
-            {
-                var name = tags[i].Key;
-                if (!ExcludedLabelNames.Contains(name))
-                    order[count++] = new LabelOrder(name, i);
-            }
-
-            order[..count].Sort(static (left, right) =>
-            {
-                var byName = string.CompareOrdinal(left.Name, right.Name);
-                return byName != 0 ? byName : left.Index.CompareTo(right.Index);
-            });
 
             return count;
         }
@@ -432,12 +435,12 @@ internal sealed class PrometheusMetricsScraper : IDisposable
 
         internal ConcurrentDictionary<string, Series> ByLabels { get; } = new(StringComparer.Ordinal);
 
-        /// <summary>Gets the canonical series references for successful Get and Set operations.</summary>
-        internal Series?[]? SuccessfulCacheOperations { get; }
-
         internal string ExportName { get; }
 
         internal string LastExportName { get; }
+
+        /// <summary>Gets the canonical series references for successful Get and Set operations.</summary>
+        internal Series?[]? SuccessfulCacheOperations { get; }
 
         internal Series AddOrRecord(ReadOnlySpan<char> labels, double value, bool isObservable, Lock creationLock)
         {

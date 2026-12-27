@@ -78,9 +78,7 @@ internal static class StoreFactory
                 throw new InvalidDataException("Binary snapshot record body exceeds the maximum allowed length.");
 
             var recordLength = SnapshotCodec.ComputeRecordLength(int.CreateChecked(bodyLength));
-            return recordLength <= footerOffset - window.Position
-                ? recordLength
-                : throw new InvalidDataException("Binary snapshot record extends past the file footer.");
+            return recordLength <= footerOffset - window.Position ? recordLength : throw new InvalidDataException("Binary snapshot record extends past the file footer.");
         }
 
         private static void ValidateFooter(SnapshotFileWindow window, long footerOffset, uint crc)

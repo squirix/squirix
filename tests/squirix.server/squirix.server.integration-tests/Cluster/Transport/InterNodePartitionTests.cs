@@ -33,7 +33,11 @@ public sealed class InterNodePartitionTests : NodeIntegrationTestBase
 
         var cache = nodeA.GetCache<StoredValue>(CacheName);
         var ownedKey = nodeA.FindKeyOwnedBy(CacheName, "node-a");
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, ownedKey), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v") }, cancellationToken);
+        await cache.SetEntryAsync(
+            Guid.NewGuid().ToString("N"),
+            new CacheKey(CacheName, ownedKey),
+            new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v") },
+            cancellationToken);
 
         var toC = fabric["node-a", "node-c"];
         var fromC = fabric["node-c", "node-a"];
@@ -53,7 +57,11 @@ public sealed class InterNodePartitionTests : NodeIntegrationTestBase
         while (toC.RefusedConnections == refusedBefore)
             await ExpectUnavailableAsync(client, request, cancellationToken);
 
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, ownedKey), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("majority") }, cancellationToken);
+        await cache.SetEntryAsync(
+            Guid.NewGuid().ToString("N"),
+            new CacheKey(CacheName, ownedKey),
+            new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("majority") },
+            cancellationToken);
         var majorityRead = await cache.GetValueAsync(new CacheKey(CacheName, ownedKey), cancellationToken);
         _ = await Assert.That(majorityRead.Found).IsTrue();
 
@@ -87,7 +95,13 @@ public sealed class InterNodePartitionTests : NodeIntegrationTestBase
         // The node's own outbound links open on its first call to each peer.
         var nodeC = cluster["node-c"];
         foreach (var peer in new[] { "node-a", "node-b" })
-            _ = await nodeC.GetRequiredService<IServerClientPool>().ForNode(peer).SendAsync(PeerOperation.GetValue, new GetValueAsyncRequest { CacheName = CacheName, Key = nodeA.FindKeyOwnedBy(CacheName, peer) }, GetValueAsyncResponse.Parser, cancellationToken);
+        {
+            _ = await nodeC.GetRequiredService<IServerClientPool>().ForNode(peer).SendAsync(
+                PeerOperation.GetValue,
+                new GetValueAsyncRequest { CacheName = CacheName, Key = nodeA.FindKeyOwnedBy(CacheName, peer) },
+                GetValueAsyncResponse.Parser,
+                cancellationToken);
+        }
 
         _ = await Assert.That(fabric["node-c", "node-a"].ActiveConnections).IsGreaterThan(0);
         _ = await Assert.That(fabric["node-c", "node-b"].ActiveConnections).IsGreaterThan(0);
@@ -107,8 +121,22 @@ public sealed class InterNodePartitionTests : NodeIntegrationTestBase
         await GetValueWhenServedAsync(client, request, cancellationToken);
 
         var fromRestarted = restarted.GetRequiredService<IServerClientPool>().ForNode("node-a");
-        _ = await fromRestarted.SendAsync(PeerOperation.GetValue, new GetValueAsyncRequest { CacheName = CacheName, Key = nodeA.FindKeyOwnedBy(CacheName, "node-a") }, GetValueAsyncResponse.Parser, cancellationToken);
+        _ = await fromRestarted.SendAsync(
+            PeerOperation.GetValue,
+            new GetValueAsyncRequest { CacheName = CacheName, Key = nodeA.FindKeyOwnedBy(CacheName, "node-a") },
+            GetValueAsyncResponse.Parser,
+            cancellationToken);
         _ = await Assert.That(fromC.AcceptedConnections).IsGreaterThan(acceptedBefore);
+    }
+
+    private static async Task ExpectUnavailableAsync(IPeerClient client, GetValueAsyncRequest request, CancellationToken cancellationToken)
+    {
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            client.SendAsync(PeerOperation.GetValue, request, GetValueAsyncResponse.Parser, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await Assert.That(refused.StatusCode).IsEqualTo(FrameStatus.Unavailable);
     }
 
     private static async Task GetValueWhenServedAsync(IPeerClient client, GetValueAsyncRequest request, CancellationToken cancellationToken)
@@ -126,11 +154,5 @@ public sealed class InterNodePartitionTests : NodeIntegrationTestBase
                 // Retry: the link is healed, so a later dial is bridged.
             }
         }
-    }
-
-    private static async Task ExpectUnavailableAsync(IPeerClient client, GetValueAsyncRequest request, CancellationToken cancellationToken)
-    {
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(client.SendAsync(PeerOperation.GetValue, request, GetValueAsyncResponse.Parser, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(refused.StatusCode).IsEqualTo(FrameStatus.Unavailable);
     }
 }

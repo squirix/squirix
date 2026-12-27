@@ -19,13 +19,11 @@ internal sealed record HandoffBoundary(string Namespace, string Key)
         return order == 0 ? string.CompareOrdinal(left.Key, right.Key) : order;
     }
 
-    internal static HandoffBoundary FromKey(string cache, ReadOnlySpan<byte> key) =>
-        new(Convert.ToHexStringLower(Encoding.UTF8.GetBytes(cache)), Convert.ToHexStringLower(key));
+    internal static HandoffBoundary FromKey(string cache, ReadOnlySpan<byte> key) => new(Convert.ToHexStringLower(Encoding.UTF8.GetBytes(cache)), Convert.ToHexStringLower(key));
 
-    internal static bool IsHex(string? value) =>
-        value?.Length % 2 == 0 && !value.AsSpan().ContainsAnyExcept(Hex);
-
-    internal bool IsValid() => IsHex(Namespace) && IsHex(Key);
+    internal static bool IsHex(string? value) => value?.Length % 2 == 0 && !value.AsSpan().ContainsAnyExcept(Hex);
 
     internal bool IsAfter(HandoffBoundary? previous) => previous == null || Compare(this, previous) > 0;
+
+    internal bool IsValid() => IsHex(Namespace) && IsHex(Key);
 }

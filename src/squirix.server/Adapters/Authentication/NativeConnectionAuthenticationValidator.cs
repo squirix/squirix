@@ -16,8 +16,8 @@ internal sealed class NativeConnectionAuthenticationValidator : IDisposable
     private readonly bool _hasTokenObserver;
     private readonly ConnectionTrustHistory _history = new();
     private readonly Func<JwtValidationOptions> _options;
-    private readonly bool _requiresRequestPrincipal;
     private readonly SemaphoreSlim _pending = new(256, 256);
+    private readonly bool _requiresRequestPrincipal;
     private readonly INodeRequestScopes? _scopes;
 
     internal NativeConnectionAuthenticationValidator(Func<JwtValidationOptions> options, TimeProvider clock, IServiceProvider services)
@@ -27,8 +27,7 @@ internal sealed class NativeConnectionAuthenticationValidator : IDisposable
         _scopes = services.Find<INodeRequestScopes>();
         _hasAuthorizationHook = _scopes?.Contains(typeof(IBinaryAuthorizationHook)) == true;
         _hasTokenObserver = _scopes?.Contains(typeof(IConnectionTokenObserver)) == true;
-        _requiresRequestPrincipal = _hasAuthorizationHook || _hasTokenObserver ||
-                                    services.Find<IBackpressureClientIdResolver>() is not SharedClientIdResolver ||
+        _requiresRequestPrincipal = _hasAuthorizationHook || _hasTokenObserver || services.Find<IBackpressureClientIdResolver>() is not SharedClientIdResolver ||
                                     services.Find<BinaryCallObserver>() != null;
     }
 

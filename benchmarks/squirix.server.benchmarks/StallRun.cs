@@ -55,11 +55,11 @@ internal sealed class StallRun
     /// <summary>Gets when each mutation committed on the server, in milliseconds since the start.</summary>
     internal ConcurrentQueue<double> OkCompletionMs { get; } = new();
 
-    /// <summary>Gets the descriptions of failures other than cancellations.</summary>
-    internal ConcurrentQueue<string> OtherErrors { get; } = new();
-
     /// <summary>Gets the requests the client gave up on that the server still runs.</summary>
     internal int Orphans => Volatile.Read(ref _orphans);
+
+    /// <summary>Gets the descriptions of failures other than cancellations.</summary>
+    internal ConcurrentQueue<string> OtherErrors { get; } = new();
 
     /// <summary>Gets every finished request.</summary>
     internal ConcurrentQueue<StallRequest> Requests { get; } = new();
@@ -111,6 +111,18 @@ internal sealed class StallRun
         }
     }
 
+    private static int Classify(StallOp op, bool gaveUp)
+    {
+        if (gaveUp)
+            return op.Appended ? StallOutcome.TimedOutFrameQueued : StallOutcome.TimedOutNotAppended;
+
+        if (op.Succeeded)
+            return StallOutcome.Ok;
+
+        var canceledOutcome = op.EnteredGate ? StallOutcome.CanceledInAppend : StallOutcome.CanceledAtGate;
+        return op.Failure is OperationCanceledException ? canceledOutcome : StallOutcome.Error;
+    }
+
     private static async Task<bool> CompletesWithinAsync(Task task, TimeSpan window)
     {
         try
@@ -124,32 +136,26 @@ internal sealed class StallRun
         }
     }
 
-    private static int Classify(StallOp op, bool gaveUp)
+    private void AppendReturned(StallOp op, bool groupCommit)
     {
-        if (gaveUp)
-            return op.Appended ? StallOutcome.TimedOutFrameQueued : StallOutcome.TimedOutNotAppended;
-
-        if (op.Succeeded)
-            return StallOutcome.Ok;
-
-        var canceledOutcome = op.EnteredGate ? StallOutcome.CanceledInAppend : StallOutcome.CanceledAtGate;
-        return op.Failure is OperationCanceledException ? canceledOutcome : StallOutcome.Error;
+        op.Appended = true;
+        _ = Interlocked.Increment(ref _appended);
+        if (groupCommit)
+            EndHold(op);
     }
 
-    private int Settle(StallOp op, bool completed)
+    private void EndHold(StallOp op)
     {
-        var gaveUp = false;
         lock (op)
         {
-            op.Request.ClientEndMs = NowMs();
-            if (completed || op.Done)
-                return Classify(op, gaveUp);
-            op.GaveUp = true;
-            gaveUp = true;
-            _ = Interlocked.Increment(ref _orphans);
+            if (!op.EnteredGate || op.HoldEnded)
+                return;
+
+            op.HoldEnded = true;
         }
 
-        return Classify(op, gaveUp);
+        Holds.Enqueue(NowMs() - op.GateEnterMs);
+        _ = Interlocked.Decrement(ref _held);
     }
 
     private async Task ExecuteAsync(StallOp op, CacheKey key, TimeSpan serverDeadline)
@@ -191,42 +197,6 @@ internal sealed class StallRun
         }
     }
 
-    private void GateEntered(StallOp op)
-    {
-        op.EnteredGate = true;
-        op.GateEnterMs = NowMs();
-        _ = Interlocked.Decrement(ref _waiting);
-        _ = Interlocked.Increment(ref _held);
-    }
-
-    private void AppendReturned(StallOp op, bool groupCommit)
-    {
-        op.Appended = true;
-        _ = Interlocked.Increment(ref _appended);
-        if (groupCommit)
-            EndHold(op);
-    }
-
-    private void MemoryApplied(StallOp op, bool groupCommit)
-    {
-        if (!groupCommit)
-            EndHold(op);
-    }
-
-    private void EndHold(StallOp op)
-    {
-        lock (op)
-        {
-            if (!op.EnteredGate || op.HoldEnded)
-                return;
-
-            op.HoldEnded = true;
-        }
-
-        Holds.Enqueue(NowMs() - op.GateEnterMs);
-        _ = Interlocked.Decrement(ref _held);
-    }
-
     private void Finish(StallOp op)
     {
         if (!op.EnteredGate)
@@ -250,5 +220,35 @@ internal sealed class StallRun
         }
 
         _ = Interlocked.Decrement(ref _serverInflight);
+    }
+
+    private void GateEntered(StallOp op)
+    {
+        op.EnteredGate = true;
+        op.GateEnterMs = NowMs();
+        _ = Interlocked.Decrement(ref _waiting);
+        _ = Interlocked.Increment(ref _held);
+    }
+
+    private void MemoryApplied(StallOp op, bool groupCommit)
+    {
+        if (!groupCommit)
+            EndHold(op);
+    }
+
+    private int Settle(StallOp op, bool completed)
+    {
+        var gaveUp = false;
+        lock (op)
+        {
+            op.Request.ClientEndMs = NowMs();
+            if (completed || op.Done)
+                return Classify(op, gaveUp);
+            op.GaveUp = true;
+            gaveUp = true;
+            _ = Interlocked.Increment(ref _orphans);
+        }
+
+        return Classify(op, gaveUp);
     }
 }

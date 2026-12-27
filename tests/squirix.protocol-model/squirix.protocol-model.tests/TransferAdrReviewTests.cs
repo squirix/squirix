@@ -8,15 +8,15 @@ namespace Squirix.ProtocolModel.Tests;
 
 /// <summary>Holds the transfer model to the two cases the review named against the graceful-transfer ADR.</summary>
 /// <remarks>
-/// <para>
-/// The first case is D1: a member that retired on a planned stop has closed its admission for the rest of that process
-/// lifecycle, so dropping the hint it sent must not hand it back the leadership of a later term. The model demoted it to
-/// an ordinary follower, which is a role it can leave again, and nothing recorded that it had stopped.
-/// </para>
-/// <para>
-/// The schedule campaigns, wins term 1, retires and drops the hint. The retired source must then have no
-/// transition that campaigns again in term 2.
-/// </para>
+///     <para>
+///     The first case is D1: a member that retired on a planned stop has closed its admission for the rest of that process
+///     lifecycle, so dropping the hint it sent must not hand it back the leadership of a later term. The model demoted it to
+///     an ordinary follower, which is a role it can leave again, and nothing recorded that it had stopped.
+///     </para>
+///     <para>
+///     The schedule campaigns, wins term 1, retires and drops the hint. The retired source must then have no
+///     transition that campaigns again in term 2.
+///     </para>
 /// </remarks>
 public sealed class TransferAdrReviewTests
 {
@@ -39,10 +39,9 @@ public sealed class TransferAdrReviewTests
         state = Pick(state, profile, static s => s.Messages.Count == 0);
 
         _ = await Assert.That(state.Nodes[0].Role).IsEqualTo(NodeRole.Follower)
-            .Because("the schedule has to have retired the leader before the campaign it forbids can be attempted");
+                        .Because("the schedule has to have retired the leader before the campaign it forbids can be attempted");
 
-        _ = await Assert.That(state.Nodes[0].CurrentTerm).IsEqualTo(FirstTerm)
-            .Because("the source is still in the term it retired in");
+        _ = await Assert.That(state.Nodes[0].CurrentTerm).IsEqualTo(FirstTerm).Because("the source is still in the term it retired in");
 
         var campaigns = 0;
         var successors = ExploreRunner.NextStates(state, profile, BrokenMode.None);
@@ -52,8 +51,30 @@ public sealed class TransferAdrReviewTests
                 campaigns++;
         }
 
-        _ = await Assert.That(campaigns).IsEqualTo(0)
-            .Because("the source already retired and no restart occurred, so its admission is closed");
+        _ = await Assert.That(campaigns).IsEqualTo(0).Because("the source already retired and no restart occurred, so its admission is closed");
+    }
+
+    private static bool HasHint(ClusterState state)
+    {
+        for (var i = 0; i < state.Messages.Count; i++)
+        {
+            if (state.Messages[i].Kind == MsgKind.TransferHint)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasReply(ClusterState state, int from, int to)
+    {
+        for (var i = 0; i < state.Messages.Count; i++)
+        {
+            var message = state.Messages[i];
+            if (message.Kind == MsgKind.VoteResponse && message.From == from && message.To == to && message.Success)
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>Walks one step of the sound profile to the first successor matching the predicate.</summary>
@@ -72,28 +93,5 @@ public sealed class TransferAdrReviewTests
         }
 
         throw new InvalidOperationException("The sound transfer profile does not offer the required transition from " + before.Fingerprint(false));
-    }
-
-    private static bool HasReply(ClusterState state, int from, int to)
-    {
-        for (var i = 0; i < state.Messages.Count; i++)
-        {
-            var message = state.Messages[i];
-            if (message.Kind == MsgKind.VoteResponse && message.From == from && message.To == to && message.Success)
-                return true;
-        }
-
-        return false;
-    }
-
-    private static bool HasHint(ClusterState state)
-    {
-        for (var i = 0; i < state.Messages.Count; i++)
-        {
-            if (state.Messages[i].Kind == MsgKind.TransferHint)
-                return true;
-        }
-
-        return false;
     }
 }

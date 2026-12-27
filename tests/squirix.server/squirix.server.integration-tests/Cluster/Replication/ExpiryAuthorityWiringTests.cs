@@ -21,7 +21,11 @@ public sealed class ExpiryAuthorityWiringTests : NodeIntegrationTestBase
     [Test]
     public async Task FoundationKeepsLocalClock(CancellationToken cancellationToken)
     {
-        await using var cluster = await StartClusterAsync("node-a", "node-b", new IntegrationStartOptions { FoundationOnly = true, ExpirationSweepInterval = TimeSpan.FromMilliseconds(250) }, cancellationToken);
+        await using var cluster = await StartClusterAsync(
+            "node-a",
+            "node-b",
+            new IntegrationStartOptions { FoundationOnly = true, ExpirationSweepInterval = TimeSpan.FromMilliseconds(250) },
+            cancellationToken);
 
         await AssertWiringAsync(cluster["node-a"], CacheExpiryAuthority.LocalClock, false);
     }
@@ -34,7 +38,10 @@ public sealed class ExpiryAuthorityWiringTests : NodeIntegrationTestBase
     [Arguments(true)]
     public async Task RfOneKeepsLocalClock(bool enabled, CancellationToken cancellationToken)
     {
-        await using var cluster = await StartClusterAsync("n1", new IntegrationStartOptions { EnableReplication = false, ExpirationSweepInterval = enabled ? TimeSpan.FromMilliseconds(250) : null }, cancellationToken);
+        await using var cluster = await StartClusterAsync(
+            "n1",
+            new IntegrationStartOptions { EnableReplication = false, ExpirationSweepInterval = enabled ? TimeSpan.FromMilliseconds(250) : null },
+            cancellationToken);
 
         await AssertWiringAsync(cluster["n1"], CacheExpiryAuthority.LocalClock, false, enabled);
     }
@@ -48,7 +55,14 @@ public sealed class ExpiryAuthorityWiringTests : NodeIntegrationTestBase
     public async Task RfTwoUsesCommittedRecords(bool enabled, CancellationToken cancellationToken)
     {
         await using var cluster = CreateCluster([new ClusterNode("n1", GetNextHttpUri()), new ClusterNode("n2", GetNextHttpUri())]);
-        var options = new IntegrationStartOptions { ReplicaCount = 2, UsePersistence = true, EnableReplication = true, ExpirationSweepInterval = enabled ? TimeSpan.FromMilliseconds(250) : null, ExtraScope = "rf2-expiry-authority" };
+        var options = new IntegrationStartOptions
+        {
+            ReplicaCount = 2,
+            UsePersistence = true,
+            EnableReplication = true,
+            ExpirationSweepInterval = enabled ? TimeSpan.FromMilliseconds(250) : null,
+            ExtraScope = "rf2-expiry-authority",
+        };
         var host = await cluster.StartNodeAsync("n1", options, cancellationToken);
 
         await AssertWiringAsync(host, CacheExpiryAuthority.CommittedRecords, true, enabled);

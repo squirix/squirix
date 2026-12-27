@@ -14,17 +14,20 @@ namespace Squirix.Server.UnitTests.Persistence.Replication;
 [Immutable]
 public sealed class FollowerLogAckRegistryTests : ServerUnitTestBase
 {
-    /// <summary>A drained registry refuses a later ack with the recorded reason instead of parking its caller.</summary>
+    /// <summary>The late outcome of an op the drain already faulted neither throws nor replaces the shutdown fault.</summary>
     [Test]
-    public async Task TrackAfterFaultAllFailsFast()
+    public async Task CompleteAfterFaultIsNoOp()
     {
         var registry = new FollowerLogAckRegistry();
-        var reason = new ObjectDisposedException(nameof(FollowerLog));
-        _ = registry.FaultAll(reason);
+        var ack = NewAck();
+        registry.Track(ack);
+        _ = registry.FaultAll(new ObjectDisposedException(nameof(FollowerLog)));
 
-        var thrown = NodeExceptionAssert.For<ObjectDisposedException>().Throws(registry, NewAck(), static (acks, ack) => acks.Track(ack));
+        var lateOutcome = ack.TrySetResult();
+        registry.Complete(ack);
 
-        _ = await Assert.That(thrown).IsSameReferenceAs(reason);
+        _ = await Assert.That(lateOutcome).IsFalse();
+        _ = await Assert.That(ack.Task.Exception?.InnerException).IsTypeOf<ObjectDisposedException>();
     }
 
     /// <summary>The drain faults every ack still in flight, skips the ones whose outcome was written, and counts only the ones it faulted.</summary>
@@ -53,20 +56,17 @@ public sealed class FollowerLogAckRegistryTests : ServerUnitTestBase
         _ = await Assert.That(registry.FaultAll(new ObjectDisposedException(nameof(FollowerLog)))).IsEqualTo(0);
     }
 
-    /// <summary>The late outcome of an op the drain already faulted neither throws nor replaces the shutdown fault.</summary>
+    /// <summary>A drained registry refuses a later ack with the recorded reason instead of parking its caller.</summary>
     [Test]
-    public async Task CompleteAfterFaultIsNoOp()
+    public async Task TrackAfterFaultAllFailsFast()
     {
         var registry = new FollowerLogAckRegistry();
-        var ack = NewAck();
-        registry.Track(ack);
-        _ = registry.FaultAll(new ObjectDisposedException(nameof(FollowerLog)));
+        var reason = new ObjectDisposedException(nameof(FollowerLog));
+        _ = registry.FaultAll(reason);
 
-        var lateOutcome = ack.TrySetResult();
-        registry.Complete(ack);
+        var thrown = NodeExceptionAssert.For<ObjectDisposedException>().Throws(registry, NewAck(), static (acks, ack) => acks.Track(ack));
 
-        _ = await Assert.That(lateOutcome).IsFalse();
-        _ = await Assert.That(ack.Task.Exception?.InnerException).IsTypeOf<ObjectDisposedException>();
+        _ = await Assert.That(thrown).IsSameReferenceAs(reason);
     }
 
     private static TaskCompletionSource NewAck() => new(TaskCreationOptions.RunContinuationsAsynchronously);

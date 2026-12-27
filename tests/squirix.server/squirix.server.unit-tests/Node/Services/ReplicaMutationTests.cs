@@ -70,6 +70,21 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
         _ = await Assert.That(ReplicaOutcomeCodec.TryDecode(new byte[] { 1, 9, 0, 0, 0 }, out _, out _)).IsFalse();
     }
 
+    /// <summary>Expiration removal is a client mutation: it is scoped to its cache and recorded as a user mutation, not as a tombstone.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RemoveExpirationIsUserMutation(CancellationToken cancellationToken)
+    {
+        var factory = new ReplicaMutationFactory(new MemoryCache(), "g1", 1UL, TimeProvider.System, NullLogger.Instance);
+
+        var prepared = await factory.PrepareRemoveExpirationAsync("op-1", "cache", "k", 1UL, cancellationToken);
+        var record = await DecodeRecordAsync(prepared);
+
+        _ = await Assert.That(prepared.OperationScope).IsEqualTo("cache");
+        _ = await Assert.That(record.OperationScope).IsEqualTo("cache");
+        _ = await Assert.That(record.RecordKind).IsEqualTo("user-mutation");
+    }
+
     /// <summary>Expiration removal reports whether an expiration was present.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -95,21 +110,6 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
         var present = await factory.PrepareRemoveExpirationAsync("op-4", "cache", "timed", 4UL, cancellationToken);
         await ReplicaCacheApplier.ApplyAsync(cache, await DecodeRecordAsync(present), cancellationToken);
         _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(present.OutcomePayload)).IsTrue();
-    }
-
-    /// <summary>Expiration removal is a client mutation: it is scoped to its cache and recorded as a user mutation, not as a tombstone.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RemoveExpirationIsUserMutation(CancellationToken cancellationToken)
-    {
-        var factory = new ReplicaMutationFactory(new MemoryCache(), "g1", 1UL, TimeProvider.System, NullLogger.Instance);
-
-        var prepared = await factory.PrepareRemoveExpirationAsync("op-1", "cache", "k", 1UL, cancellationToken);
-        var record = await DecodeRecordAsync(prepared);
-
-        _ = await Assert.That(prepared.OperationScope).IsEqualTo("cache");
-        _ = await Assert.That(record.OperationScope).IsEqualTo("cache");
-        _ = await Assert.That(record.RecordKind).IsEqualTo("user-mutation");
     }
 
     /// <summary>Remove records only whether a live entry was removed, then reports missing.</summary>
@@ -201,8 +201,7 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
     private static async Task<ReplicaLogRecord> DecodeRecordAsync(PreparedReplicaMutation mutation)
     {
         var decoded = ReplicaLogCodec.DecodeBorrowed(mutation.CanonicalPayload);
-        _ = await Assert.That(decoded).IsNotNull();
-        return decoded.Value;
+        return await Assert.That(decoded).IsNotNull();
     }
 
     /// <summary>In-memory logical cache for prepare/apply round-trips.</summary>

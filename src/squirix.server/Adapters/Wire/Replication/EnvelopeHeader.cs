@@ -9,24 +9,24 @@ internal sealed class EnvelopeHeader : WireMessage
 {
     internal static WireParser<EnvelopeHeader> Parser { get; } = new(Read);
 
-    internal uint SchemaVersion { get; set; }
+    internal ulong ConfigurationGeneration { get; set; }
 
     internal string GroupId { get; set; } = string.Empty;
 
-    internal ReadOnlyMemory<byte> TopologyFingerprint { get; set; }
+    internal string LeaderNodeId { get; set; } = string.Empty;
 
-    internal ulong ConfigurationGeneration { get; set; }
+    internal uint SchemaVersion { get; set; }
+
+    internal string SenderNodeId { get; set; } = string.Empty;
 
     internal ulong Term { get; set; }
 
-    internal string LeaderNodeId { get; set; } = string.Empty;
-
-    internal string SenderNodeId { get; set; } = string.Empty;
+    internal ReadOnlyMemory<byte> TopologyFingerprint { get; set; }
 
     internal static EnvelopeHeader Read(ref WireReader reader)
     {
         var packed = reader.Unsigned();
-        if ((packed >> 1) > uint.MaxValue)
+        if (packed >> 1 > uint.MaxValue)
             throw new InvalidDataException("Invalid replication schema version.");
 
         var header = new EnvelopeHeader

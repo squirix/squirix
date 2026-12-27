@@ -19,14 +19,6 @@ public class JournalRingBusyBenchmarks
     [Params(1, 32)]
     public int Burst { get; set; }
 
-    /// <summary>Releases the ring after all invocations complete.</summary>
-    [GlobalCleanup]
-    public void Cleanup() => _ring?.Dispose();
-
-    /// <summary>Creates a ring large enough for every burst without waiting for capacity.</summary>
-    [GlobalSetup]
-    public void Setup() => _ring = new BoundedJournalRing(Burst, false);
-
     /// <summary>Measures enqueue and dequeue pairs without a parked consumer or blocking capacity wait.</summary>
     /// <returns>The completion of every pair.</returns>
     /// <exception cref="InvalidOperationException">The ring lost an enqueued item.</exception>
@@ -45,4 +37,12 @@ public class JournalRingBusyBenchmarks
             }
         }
     }
+
+    /// <summary>Releases the ring after all invocations complete.</summary>
+    [GlobalCleanup]
+    public void Cleanup() => _ring?.Dispose();
+
+    /// <summary>Creates a ring large enough for every burst without waiting for capacity.</summary>
+    [GlobalSetup]
+    public void Setup() => _ring = new BoundedJournalRing(Burst, false);
 }

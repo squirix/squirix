@@ -12,6 +12,21 @@ namespace Squirix.E2ETests.Cache.MultiNode.Failover;
 /// <summary>The fault schedule repeats for a seed, never touches its anchor, and keeps a majority of the replicas alive and connected.</summary>
 public sealed class FaultScheduleModelTests
 {
+    /// <summary>The first fault of a schedule strikes the leader whenever the leader is not the anchor.</summary>
+    /// <returns>A task that represents the asynchronous test.</returns>
+    [Test]
+    public async Task FirstFaultStrikesTheLeader()
+    {
+        var misses = 0;
+        for (var seed = 0UL; seed < 50UL; seed++)
+        {
+            var step = new FaultSchedule(FailoverSteps.FiveNodes, "nodeE", 5, seed).Next("nodeB");
+            misses += step.HitsLeader && string.Equals(step.NodeId, "nodeB", StringComparison.Ordinal) ? 0 : 1;
+        }
+
+        _ = await Assert.That(misses).IsEqualTo(0);
+    }
+
     /// <summary>Two schedules with the same seed and leaders hand out the same steps, and another seed gives other steps.</summary>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
@@ -49,21 +64,6 @@ public sealed class FaultScheduleModelTests
         _ = await Assert.That(leaderFaults).IsGreaterThan(0);
     }
 
-    /// <summary>The first fault of a schedule strikes the leader whenever the leader is not the anchor.</summary>
-    /// <returns>A task that represents the asynchronous test.</returns>
-    [Test]
-    public async Task FirstFaultStrikesTheLeader()
-    {
-        var misses = 0;
-        for (var seed = 0UL; seed < 50UL; seed++)
-        {
-            var step = new FaultSchedule(FailoverSteps.FiveNodes, "nodeE", 5, seed).Next("nodeB");
-            misses += step.HitsLeader && string.Equals(step.NodeId, "nodeB", StringComparison.Ordinal) ? 0 : 1;
-        }
-
-        _ = await Assert.That(misses).IsEqualTo(0);
-    }
-
     /// <summary>A schedule needs at least three replicas, where a minority can fail.</summary>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
@@ -74,28 +74,21 @@ public sealed class FaultScheduleModelTests
         _ = await Assert.That(failure.ParamName).IsEqualTo("replicaCount");
     }
 
-    private static int ReplaySeed(string[] nodes, int replicas, ulong seed, HashSet<FaultKind> kinds, List<string> violations)
+    private static bool AgreesOnNodesUp(FaultSchedule schedule, string[] nodes, (HashSet<string> Stopped, HashSet<string> Isolated) down)
     {
-        var anchor = nodes[^1];
-        var leaderFaults = 0;
-        var schedule = new FaultSchedule(nodes, anchor, replicas, seed);
-        var down = (Stopped: new HashSet<string>(StringComparer.Ordinal), Isolated: new HashSet<string>(StringComparer.Ordinal));
-        for (var i = 0; i < 100; i++)
+        var running = new List<string>();
+        var healthy = new List<string>();
+        foreach (var node in nodes)
         {
-            var leader = i % 3 == 0 ? string.Empty : nodes[i % (nodes.Length - 1)];
-            var step = schedule.Next(leader);
-            _ = kinds.Add(step.Kind);
-            leaderFaults += step.HitsLeader ? 1 : 0;
-            var problem = Replay(step, anchor, down, leader, (replicas - 1) / 2);
-            if (problem == null && !AgreesOnNodesUp(schedule, nodes, down))
-                problem = "the schedule disagrees about which nodes are up";
+            if (down.Stopped.Contains(node))
+                continue;
 
-            if (problem != null)
-                violations.Add($"seed {seed} step {i}: {step}: {problem}");
+            running.Add(node);
+            if (!down.Isolated.Contains(node))
+                healthy.Add(node);
         }
 
-        AssertDrained(schedule, nodes, down, seed, violations);
-        return leaderFaults;
+        return Same(running, [.. schedule.Running()]) && Same(healthy, [.. schedule.Healthy()]);
     }
 
     private static void AssertDrained(FaultSchedule schedule, string[] nodes, (HashSet<string> Stopped, HashSet<string> Isolated) down, ulong seed, List<string> violations)
@@ -135,21 +128,38 @@ public sealed class FaultScheduleModelTests
         return problem ?? (down.Stopped.Count + down.Isolated.Count > minority ? "more than a minority is down" : null);
     }
 
-    private static bool AgreesOnNodesUp(FaultSchedule schedule, string[] nodes, (HashSet<string> Stopped, HashSet<string> Isolated) down)
+    private static int ReplaySeed(string[] nodes, int replicas, ulong seed, HashSet<FaultKind> kinds, List<string> violations)
     {
-        var running = new List<string>();
-        var healthy = new List<string>();
-        foreach (var node in nodes)
+        var anchor = nodes[^1];
+        var leaderFaults = 0;
+        var schedule = new FaultSchedule(nodes, anchor, replicas, seed);
+        var down = (Stopped: new HashSet<string>(StringComparer.Ordinal), Isolated: new HashSet<string>(StringComparer.Ordinal));
+        for (var i = 0; i < 100; i++)
         {
-            if (down.Stopped.Contains(node))
-                continue;
+            var leader = i % 3 == 0 ? string.Empty : nodes[i % (nodes.Length - 1)];
+            var step = schedule.Next(leader);
+            _ = kinds.Add(step.Kind);
+            leaderFaults += step.HitsLeader ? 1 : 0;
+            var problem = Replay(step, anchor, down, leader, (replicas - 1) / 2);
+            if (problem == null && !AgreesOnNodesUp(schedule, nodes, down))
+                problem = "the schedule disagrees about which nodes are up";
 
-            running.Add(node);
-            if (!down.Isolated.Contains(node))
-                healthy.Add(node);
+            if (problem != null)
+                violations.Add($"seed {seed} step {i}: {step}: {problem}");
         }
 
-        return Same(running, [.. schedule.Running()]) && Same(healthy, [.. schedule.Healthy()]);
+        AssertDrained(schedule, nodes, down, seed, violations);
+        return leaderFaults;
+    }
+
+    private static List<FaultStep> Run(string[] nodes, int replicas, ulong seed, int count)
+    {
+        var schedule = new FaultSchedule(nodes, nodes[^1], replicas, seed);
+        var steps = new List<FaultStep>(count);
+        for (var i = 0; i < count; i++)
+            steps.Add(schedule.Next(nodes[i % nodes.Length]));
+
+        return steps;
     }
 
     private static bool Same<T>(List<T> left, List<T> right)
@@ -165,15 +175,5 @@ public sealed class FaultScheduleModelTests
         }
 
         return true;
-    }
-
-    private static List<FaultStep> Run(string[] nodes, int replicas, ulong seed, int count)
-    {
-        var schedule = new FaultSchedule(nodes, nodes[^1], replicas, seed);
-        var steps = new List<FaultStep>(count);
-        for (var i = 0; i < count; i++)
-            steps.Add(schedule.Next(nodes[i % nodes.Length]));
-
-        return steps;
     }
 }

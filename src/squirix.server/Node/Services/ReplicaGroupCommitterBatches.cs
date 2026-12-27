@@ -38,7 +38,7 @@ internal static class ReplicaGroupCommitterBatches
         /// <param name="refusal">The failure of a write with no retained entry.</param>
         internal void Refuse(ReplicaCommitRequestBase request, Exception refusal)
         {
-            if (!committer.TryReplayRetained(request))
+            if (committer.Registry.EntryPolicy.RangeCluster is not null || !committer.TryReplayRetained(request))
                 request.Fail(refusal);
         }
 
@@ -84,17 +84,51 @@ internal static class ReplicaGroupCommitterBatches
 
         /// <summary>Completes a request from a retained outcome, mismatch or unresolved identity.</summary>
         /// <param name="request">The request whose identity is being checked.</param>
+        /// <param name="afterAppend">A lost authority after submission cannot prove rejection.</param>
         /// <returns>Whether the request was completed.</returns>
         /// <exception cref="ArgumentOutOfRangeException">The lookup returned an unnamed result, recorded as the request's failure.</exception>
-        internal bool TryReplayRetained(ReplicaCommitRequestBase request)
+        /// <exception cref="ServerCallException">An unavailable range is reported to the request as a transfer refusal.</exception>
+        internal bool TryReplayRetained(ReplicaCommitRequestBase request, bool afterAppend = false)
         {
             try
             {
                 var log = committer.Registry.TryGetLog(committer.GroupId, out var open) ? open : null;
-                switch (request.LookupRetained(log, out var record))
+                GroupIdempotencyRecord record;
+                GroupIdempotencyLookup lookup;
+                if (committer.Registry.EntryPolicy.RangeCluster is not null)
+                {
+                    var pipeline = committer.RunningPipeline;
+                    var prefix = committer.Applier.RangePrefix;
+                    if (log == null || pipeline == null || prefix == null || !request.HasRangeAuthority(committer))
+                        throw ServerOpContract.SlotTransferInProgress();
+
+                    lookup = request.LookupRange(prefix.Image, committer.Clock.GetUtcNow(), out record, out var outsideWindow);
+
+                    // Only a SET denied before preparation on a fully applied log can report a definite refusal.
+                    var refused = outsideWindow && request.ReportWindowRefusal && !afterAppend && pipeline.NextLogIndex == prefix.Image.Applied.Index + 1 &&
+                                  log.Idempotency.Lookup(request.Scope, request.OperationId, [], out _) == GroupIdempotencyLookup.Miss;
+                    if (!request.HasRangeAuthority(committer) || !ReferenceEquals(prefix, committer.Applier.RangePrefix) || !ReferenceEquals(pipeline, committer.RunningPipeline))
+                        throw ServerOpContract.SlotTransferInProgress();
+
+                    if (refused)
+                    {
+                        request.Fail(
+                            new ServerCallException(FrameStatus.FailedPrecondition, ClusterNativeRedirect.WindowRefused)
+                            {
+                                RefusedBeforeAppend = true,
+                            });
+                        return true;
+                    }
+                }
+                else
+                {
+                    lookup = request.LookupRetained(log, out record);
+                }
+
+                switch (lookup)
                 {
                     case GroupIdempotencyLookup.Found:
-                        request.Succeed(record.OutcomePayload);
+                        request.Replay(record.OutcomePayload);
                         break;
                     case GroupIdempotencyLookup.Mismatch:
                         request.Fail(new ServerOpIdMismatchException());
@@ -110,7 +144,7 @@ internal static class ReplicaGroupCommitterBatches
             }
             catch (Exception error)
             {
-                request.Fail(error);
+                request.Fail(ReplayFailure(error, afterAppend));
             }
 
             return true;
@@ -137,6 +171,8 @@ internal static class ReplicaGroupCommitterBatches
                 }
 
                 var (coordinator, factory) = await starting.ConfigureAwait(false);
+                if (committer.Registry.EntryPolicy.RangeCluster is not null && committer.Applier.RangeParticipant is RangeParticipant participant)
+                    await RangeParticipant.Retry.CollectRetriesAsync(participant, committer, coordinator, factory).ConfigureAwait(false);
                 former = new ReplicaCommitBatchFormer(committer, factory);
                 await former.FormAsync(self, budget.Token).ConfigureAwait(false);
                 if (former.Entries.Count > 0)
@@ -145,21 +181,7 @@ internal static class ReplicaGroupCommitterBatches
             catch (Exception error)
             {
                 // Nothing escapes the steps above on purpose; this keeps a fault of this code from leaving a caller waiting for ever.
-                var failed = false;
-                if (!self.IsCompleted)
-                {
-                    self.Fail(error);
-                    failed = true;
-                }
-
-                for (var i = 0; former != null && i < former.TakenRequests.Count; i++)
-                {
-                    if (former.TakenRequests[i].IsCompleted)
-                        continue;
-
-                    former.TakenRequests[i].Fail(failed ? FreshFailure(error) : error);
-                    failed = true;
-                }
+                FailOutstanding(self, former, error);
             }
         }
 
@@ -167,8 +189,17 @@ internal static class ReplicaGroupCommitterBatches
         /// <param name="coordinator">The running coordinator.</param>
         /// <param name="entries">The writes of the batch with their prepared mutations.</param>
         /// <returns>An asynchronous operation; every write of the batch is decided when it completes.</returns>
+        /// <exception cref="ServerCallException">An unsubmitted request lost its range authority.</exception>
         private async Task CommitEntriesAsync(ReplicaCommitCoordinator coordinator, List<(ReplicaCommitRequestBase Request, PreparedReplicaMutation Mutation)> entries)
         {
+            // Preparing a later entry can span an election or publication. Reject the entire unsubmitted run
+            // on a changed proof, since removing one prepared item would leave a hole in the log indices.
+            foreach (var (candidate, _) in entries)
+            {
+                if (candidate.DirectHint?.Range != null && !candidate.HasRangeAuthority(committer))
+                    throw ServerOpContract.SlotTransferInProgress();
+            }
+
             committer.CountCommitRound(entries.Count);
             if (entries.Count == 1)
             {
@@ -247,15 +278,20 @@ internal static class ReplicaGroupCommitterBatches
             for (var i = 0; i < entries.Count; i++)
             {
                 var (request, mutation) = entries[i];
-                if (log != null && log.Idempotency.Lookup(mutation.OperationScope, mutation.OperationId, mutation.OperationFingerprint.Span, out var record) ==
-                    GroupIdempotencyLookup.Found)
+                if (committer.Registry.EntryPolicy.RangeCluster is not null)
                 {
-                    request.Succeed(record.OutcomePayload);
+                    if (committer.TryReplayRetained(request, true))
+                        continue;
+                }
+                else if (log != null && log.Idempotency.Lookup(mutation.OperationScope, mutation.OperationId, mutation.OperationFingerprint.Span, out var record) ==
+                         GroupIdempotencyLookup.Found)
+                {
+                    request.Replay(record.OutcomePayload);
                     continue;
                 }
 
                 // A durable majority may hold the entry: the reservation stays, and a retry of the operation is told the same until a commit resolves it.
-                committer.Metrics?.ReportUnknownCommit(GroupRecordKinds.FromScope(mutation.OperationScope));
+                committer.Metrics?.ReportUnknownCommit(GroupRecordKinds.Of(mutation));
                 request.Fail(ServerOpContract.CommitOutcomeUnknown());
             }
         }
@@ -330,6 +366,25 @@ internal static class ReplicaGroupCommitterBatches
         }
     }
 
+    private static void FailOutstanding(ReplicaCommitRequestBase self, ReplicaCommitBatchFormer? former, Exception error)
+    {
+        var failed = false;
+        if (!self.IsCompleted)
+        {
+            self.Fail(error);
+            failed = true;
+        }
+
+        for (var i = 0; former != null && i < former.TakenRequests.Count; i++)
+        {
+            if (former.TakenRequests[i].IsCompleted)
+                continue;
+
+            former.TakenRequests[i].Fail(failed ? FreshFailure(error) : error);
+            failed = true;
+        }
+    }
+
     /// <summary>Gives another write of the batch its own copy of a contract failure, so no exception instance is thrown by several callers.</summary>
     /// <param name="shared">The failure of the batch.</param>
     /// <returns>A new exception of the same contract, or <paramref name="shared" /> itself when it has no cheap copy.</returns>
@@ -340,6 +395,8 @@ internal static class ReplicaGroupCommitterBatches
         ServerOpIdMismatchException => new ServerOpIdMismatchException(),
         _ => shared,
     };
+
+    private static Exception ReplayFailure(Exception error, bool afterAppend) => afterAppend ? ServerOpContract.CommitOutcomeUnknown() : error;
 
     private static List<object>? ScopesOf(List<(ReplicaCommitRequestBase Request, PreparedReplicaMutation Mutation)> entries)
     {

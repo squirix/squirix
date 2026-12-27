@@ -32,7 +32,9 @@ public sealed class FailoverRetryTests
             static (nodeId, state, _, _) =>
             {
                 state.Observed.Add((nodeId, state.OperationId));
-                return string.Equals(nodeId, "endpoint-0", StringComparison.Ordinal) ? throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "down")) : new ValueTask<int>(42);
+                return string.Equals(nodeId, "endpoint-0", StringComparison.Ordinal)
+                    ? throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "down"))
+                    : new ValueTask<int>(42);
             },
             observer,
             cancellationToken);
@@ -71,31 +73,6 @@ public sealed class FailoverRetryTests
 
         _ = await Assert.That(error.StatusCode).IsEqualTo(CacheTransportStatusCode.DeadlineExceeded);
         _ = await Assert.That(observer.Observed).IsEmpty();
-    }
-
-    /// <summary>HTTP and I/O transport failures reroute to the next endpoint.</summary>
-    /// <param name="httpFailure">Whether to inject an HTTP failure instead of an I/O failure.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task TransportFailureSwitchesEndpoint(bool httpFailure, CancellationToken cancellationToken)
-    {
-        var failover = new EndpointFailover(BootstrapEndpoints, "endpoint-0", TimeSpan.FromSeconds(30), TimeProvider.System);
-        var observer = new OperationObserver("operation-transport-1");
-        Exception error = httpFailure ? new HttpRequestException("down") : new IOException("down");
-
-        var value = await failover.ExecuteAsync(
-            static (nodeId, state, _, _) =>
-            {
-                state.Observer.Observed.Add((nodeId, state.Observer.OperationId));
-                return string.Equals(nodeId, "endpoint-0", StringComparison.Ordinal) ? throw state.Error : new ValueTask<int>(42);
-            },
-            (Observer: observer, Error: error),
-            cancellationToken);
-
-        _ = await Assert.That(value).IsEqualTo(42);
-        _ = await Assert.That(observer.Observed.Count).IsEqualTo(2);
     }
 
     /// <summary>A second stale term propagates instead of bouncing between endpoints.</summary>
@@ -148,10 +125,48 @@ public sealed class FailoverRetryTests
         _ = await Assert.That(observer.Observed[1].OperationId).IsEqualTo(observer.OperationId);
     }
 
+    /// <summary>HTTP and I/O transport failures reroute to the next endpoint.</summary>
+    /// <param name="httpFailure">Whether to inject an HTTP failure instead of an I/O failure.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task TransportFailureSwitchesEndpoint(bool httpFailure, CancellationToken cancellationToken)
+    {
+        var failover = new EndpointFailover(BootstrapEndpoints, "endpoint-0", TimeSpan.FromSeconds(30), TimeProvider.System);
+        var observer = new OperationObserver("operation-transport-1");
+        Exception error = httpFailure ? new HttpRequestException("down") : new IOException("down");
+
+        var value = await failover.ExecuteAsync(
+            static (nodeId, state, _, _) =>
+            {
+                state.Observer.Observed.Add((nodeId, state.Observer.OperationId));
+                return string.Equals(nodeId, "endpoint-0", StringComparison.Ordinal) ? throw state.Error : new ValueTask<int>(42);
+            },
+            (Observer: observer, Error: error),
+            cancellationToken);
+
+        _ = await Assert.That(value).IsEqualTo(42);
+        _ = await Assert.That(observer.Observed.Count).IsEqualTo(2);
+    }
+
     /// <summary>An unknown bootstrap primary is a configuration error.</summary>
     [Test]
-    public void UnknownPrimaryThrows() =>
-        _ = ExceptionAssert.For<InvalidOperationException>().Throws(BootstrapEndpoints, static endpoints => _ = new EndpointFailover(endpoints, "unknown", TimeSpan.FromSeconds(30), TimeProvider.System));
+    public void UnknownPrimaryThrows() => _ = ExceptionAssert.For<InvalidOperationException>().Throws(
+        BootstrapEndpoints,
+        static endpoints => _ = new EndpointFailover(endpoints, "unknown", TimeSpan.FromSeconds(30), TimeProvider.System));
+
+    private sealed class OperationObserver
+    {
+        internal OperationObserver(string operationId)
+        {
+            OperationId = operationId;
+        }
+
+        internal List<(string NodeId, string OperationId)> Observed { get; } = [];
+
+        internal string OperationId { get; }
+    }
 
     private sealed class SteppingTimeProvider : TimeProvider
     {
@@ -169,17 +184,5 @@ public sealed class FailoverRetryTests
             _now += _step;
             return current;
         }
-    }
-
-    private sealed class OperationObserver
-    {
-        internal OperationObserver(string operationId)
-        {
-            OperationId = operationId;
-        }
-
-        internal List<(string NodeId, string OperationId)> Observed { get; } = [];
-
-        internal string OperationId { get; }
     }
 }

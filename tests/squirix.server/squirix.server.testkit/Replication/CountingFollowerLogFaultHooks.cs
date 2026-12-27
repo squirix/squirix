@@ -19,8 +19,7 @@ public sealed class CountingFollowerLogFaultHooks : IFollowerLogFaultHooks
 
     /// <summary>Returns the counts observed so far.</summary>
     /// <returns>A point-in-time copy of the counters.</returns>
-    public FollowerLogDurabilityCounts Snapshot() =>
-        new(Interlocked.Read(ref _metaWrites), Interlocked.Read(ref _frameWrites), Interlocked.Read(ref _flushes));
+    public FollowerLogDurabilityCounts Snapshot() => new(Interlocked.Read(ref _metaWrites), Interlocked.Read(ref _frameWrites), Interlocked.Read(ref _flushes));
 
     /// <inheritdoc />
     public void OnBeforeMemoryApply()

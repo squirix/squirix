@@ -5,8 +5,8 @@ namespace Squirix.Server.Networking.Resp;
 
 internal sealed class ReplyBatch : IBufferWriter<byte>, IDisposable
 {
-    internal const int ReplyLimit = 16;
     internal const int FlushThreshold = 64 * 1024;
+    internal const int ReplyLimit = 16;
     private byte[] _buffer;
 
     internal ReplyBatch()
@@ -32,6 +32,8 @@ internal sealed class ReplyBatch : IBufferWriter<byte>, IDisposable
         WrittenCount += count;
     }
 
+    public void Dispose() => ArrayPool<byte>.Shared.Return(_buffer);
+
     public Memory<byte> GetMemory(int sizeHint = 0)
     {
         EnsureCapacity(sizeHint);
@@ -43,8 +45,6 @@ internal sealed class ReplyBatch : IBufferWriter<byte>, IDisposable
         EnsureCapacity(sizeHint);
         return _buffer.AsSpan(WrittenCount);
     }
-
-    public void Dispose() => ArrayPool<byte>.Shared.Return(_buffer);
 
     internal void Clear() => WrittenCount = 0;
 

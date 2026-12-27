@@ -32,7 +32,8 @@ public sealed class ReplicaFollowerFanOutTests : ServerUnitTestBase
 
     private sealed class SharedTaskPipeline : IReplicaCommitPipeline
     {
-        private readonly Task<ReplicaDurableAcknowledgement> _shared = new TaskCompletionSource<ReplicaDurableAcknowledgement>(TaskCreationOptions.RunContinuationsAsynchronously).Task;
+        private readonly Task<ReplicaDurableAcknowledgement> _shared = new TaskCompletionSource<ReplicaDurableAcknowledgement>(TaskCreationOptions.RunContinuationsAsynchronously)
+           .Task;
 
         internal List<(int ReplicaIndex, ulong LogIndex)> Lagging { get; } = [];
 

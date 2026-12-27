@@ -10,7 +10,7 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Cluster.Replication.ReplicaSenderTestKit;
+using static Squirix.Server.UnitTests.Support.ReplicaSenderTestKit;
 
 namespace Squirix.Server.UnitTests.Cluster.Replication;
 
@@ -18,32 +18,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class ReplicaFollowerSenderHeartbeatTests : ServerUnitTestBase
 {
-    /// <summary>An idle slot sends an empty append at its last entry with the leader commit, and the reply reaches the observer with the slot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task IdleSlotHeartbeatsAtLastEntry(CancellationToken cancellationToken)
-    {
-        var gateway = new ParkingFollowerGateway();
-        var observer = new ReplyLog(1);
-        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 5, 1, HangGuard) { TimeProvider = TimeProvider.System, ReplicaIndex = 2, ReplyObserver = (slot, reply) => observer.Record(slot, reply.Success) };
-        try
-        {
-            var sent = sender.TryEnqueueHeartbeat(4UL);
-            var heartbeat = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-            heartbeat.Accept();
-            var replies = await BoundedAsync(observer.Completed, cancellationToken);
-
-            _ = await Assert.That(sent).IsTrue();
-            _ = await Assert.That((heartbeat.Count, heartbeat.PrevLogIndex, heartbeat.CommitIndex)).IsEqualTo((0, 5UL, 4UL));
-            _ = await Assert.That(replies).IsEqualTo("2:True");
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
-    }
-
     /// <summary>
     /// A slot with a request in flight takes no heartbeat; an entry enqueued behind a heartbeat goes out after it, and both replies are
     /// observed.
@@ -70,6 +44,32 @@ public sealed class ReplicaFollowerSenderHeartbeatTests : ServerUnitTestBase
             _ = await Assert.That((idle, busy)).IsEqualTo((true, false));
             _ = await Assert.That((heartbeat.Count, append.FirstIndex)).IsEqualTo((0, 1UL));
             _ = await Assert.That(replies).IsEqualTo("1:True,1:True");
+        }
+        finally
+        {
+            gateway.ReleaseAll();
+            await sender.DisposeAsync();
+        }
+    }
+
+    /// <summary>An idle slot sends an empty append at its last entry with the leader commit, and the reply reaches the observer with the slot.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task IdleSlotHeartbeatsAtLastEntry(CancellationToken cancellationToken)
+    {
+        var gateway = new ParkingFollowerGateway();
+        var observer = new ReplyLog(1);
+        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 5, 1, HangGuard) { TimeProvider = TimeProvider.System, ReplicaIndex = 2, ReplyObserver = (slot, reply) => observer.Record(slot, reply.Success) };
+        try
+        {
+            var sent = sender.TryEnqueueHeartbeat(4UL);
+            var heartbeat = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+            heartbeat.Accept();
+            var replies = await BoundedAsync(observer.Completed, cancellationToken);
+
+            _ = await Assert.That(sent).IsTrue();
+            _ = await Assert.That((heartbeat.Count, heartbeat.PrevLogIndex, heartbeat.CommitIndex)).IsEqualTo((0, 5UL, 4UL));
+            _ = await Assert.That(replies).IsEqualTo("2:True");
         }
         finally
         {

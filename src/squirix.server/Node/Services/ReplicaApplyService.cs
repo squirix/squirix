@@ -20,7 +20,8 @@ namespace Squirix.Server.Node.Services;
 /// index, then waits until the follower path signals new entries, or until a fallback interval elapses. Nothing is applied before local
 /// recovery has replayed the cache journal into memory. A committed record that cannot be applied stops only its group: it is logged as
 /// an error and every later entry of that group stays unapplied until a state transfer reseeds it, while the other groups go on. Storage and journal faults, a full
-/// journal, and memory that refuses the write are logged when they change and retried on the next pass; anything else faults the service. The service runs on the host lifetime and stops
+/// journal, and memory that refuses the write are logged when they change and retried on the next pass; anything else faults the service. The service runs on the host lifetime and
+/// stops
 /// with it; a restart applies again what memory lacks. While committed entries are pending and such a fault repeats, or a committed
 /// record stopped the group, the group is reported blocked to the election driver, see <see cref="ReplicaApplyBlock" />.
 /// </remarks>
@@ -84,6 +85,12 @@ internal sealed class ReplicaApplyService : NodeWorkerBase
         }
 
         using var stopping = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        if (_registry.ExplicitMetadataGenesis)
+        {
+            await ReplicaGroupLoops.RunDynamicAsync(_registry, ApplyLoopAsync, stopping).ConfigureAwait(false);
+            return;
+        }
+
         var groupIds = _appliers.GroupIds;
         var loops = new List<Task>(groupIds.Count);
         for (var i = 0; i < groupIds.Count; i++)
@@ -172,25 +179,6 @@ internal sealed class ReplicaApplyService : NodeWorkerBase
         }
     }
 
-    /// <summary>Runs one apply pass the caller entered, and tells whether it stopped the group.</summary>
-    /// <param name="groupId">Replica group identifier.</param>
-    /// <param name="group">The group applier, the group log, and the flag that tells the election driver whether the apply is blocked.</param>
-    /// <param name="reported">The fault last logged, if any.</param>
-    /// <param name="stoppingToken">The host stopping token.</param>
-    /// <returns>The number of reseeds when a committed record stopped the group, otherwise <see langword="null" />; and the fault logged last.</returns>
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<(long? StoppedAt, (Type Type, ulong AppliedIndex)? Reported)> RunPassAsync(
-        string groupId,
-        (ReplicaGroupApplier Applier, IFollowerLog Log, ReplicaApplyBlock Block) group,
-        (Type Type, ulong AppliedIndex)? reported,
-        CancellationToken stoppingToken)
-    {
-        // Read under the lease: a reseed runs under it too, so none is missed between the pass and this read.
-        var seen = group.Applier.Reseeds;
-        var (stopped, last) = await ApplyPassAsync(groupId, group, reported, stoppingToken).ConfigureAwait(false);
-        return (stopped ? seen : null, last);
-    }
-
     /// <summary>Runs one apply pass the caller entered, and ends it.</summary>
     /// <param name="groupId">Replica group identifier.</param>
     /// <param name="group">The group applier, the group log, and the flag that tells the election driver whether the apply is blocked.</param>
@@ -262,7 +250,7 @@ internal sealed class ReplicaApplyService : NodeWorkerBase
         {
             if (!log.Idempotency.OutcomesRebuilt)
             {
-                var restored = await ReplicaOutcomeRecovery.RestoreAsync(log, _timeProvider, stoppingToken).ConfigureAwait(false);
+                var restored = await ReplicaOutcomeRecovery.RestoreAsync(log, _timeProvider, stoppingToken, _registry.EntryPolicy.IsDynamic).ConfigureAwait(false);
                 ReplicaCommitLog.ReplicaOutcomesRestored(_log, groupId, restored);
             }
         }
@@ -288,5 +276,24 @@ internal sealed class ReplicaApplyService : NodeWorkerBase
         }
 
         block.Clear();
+    }
+
+    /// <summary>Runs one apply pass the caller entered, and tells whether it stopped the group.</summary>
+    /// <param name="groupId">Replica group identifier.</param>
+    /// <param name="group">The group applier, the group log, and the flag that tells the election driver whether the apply is blocked.</param>
+    /// <param name="reported">The fault last logged, if any.</param>
+    /// <param name="stoppingToken">The host stopping token.</param>
+    /// <returns>The number of reseeds when a committed record stopped the group, otherwise <see langword="null" />; and the fault logged last.</returns>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<(long? StoppedAt, (Type Type, ulong AppliedIndex)? Reported)> RunPassAsync(
+        string groupId,
+        (ReplicaGroupApplier Applier, IFollowerLog Log, ReplicaApplyBlock Block) group,
+        (Type Type, ulong AppliedIndex)? reported,
+        CancellationToken stoppingToken)
+    {
+        // Read under the lease: a reseed runs under it too, so none is missed between the pass and this read.
+        var seen = group.Applier.Reseeds;
+        var (stopped, last) = await ApplyPassAsync(groupId, group, reported, stoppingToken).ConfigureAwait(false);
+        return (stopped ? seen : null, last);
     }
 }

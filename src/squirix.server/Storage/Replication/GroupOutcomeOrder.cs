@@ -66,10 +66,6 @@ internal sealed class GroupOutcomeOrder<TKey>
     /// <summary>Gets the number of entries, live and stale.</summary>
     internal int EntryCount => _heap.Count;
 
-    /// <summary>Takes a sequence for a record that is about to start aging.</summary>
-    /// <returns>A sequence no earlier record generation has.</returns>
-    internal long NextSequence() => ++_lastSequence;
-
     /// <summary>Registers a resolved record, which makes any earlier entry of the same key stale.</summary>
     /// <param name="key">The identity of the record.</param>
     /// <param name="sequence">The sequence of the record, from <see cref="NextSequence" />.</param>
@@ -82,6 +78,29 @@ internal sealed class GroupOutcomeOrder<TKey>
 
         _heap.Enqueue(new Entry(key, sequence), (_clock.GetElapsedTime(0L, anchorTimestamp).Ticks - ageAtAnchor.Ticks, sequence));
     }
+
+    /// <summary>Drops the stale entries when the heap holds more than twice <paramref name="liveRecordCount" /> entries.</summary>
+    /// <param name="liveRecordCount">The number of records in the store.</param>
+    internal void Compact(int liveRecordCount)
+    {
+        if (_heap.Count <= (liveRecordCount * 2) + MinCompactionEntries)
+            return;
+
+        var survivors = new List<(Entry Element, (long Birth, long Sequence) Priority)>(liveRecordCount);
+        foreach (var (entry, birth) in _heap.UnorderedItems)
+        {
+            if (_lookup(entry.Key, entry.Sequence, out _))
+                survivors.Add((entry, birth));
+        }
+
+        _heap.Clear();
+        _heap.EnqueueRange(survivors);
+        _heap.TrimExcess();
+    }
+
+    /// <summary>Takes a sequence for a record that is about to start aging.</summary>
+    /// <returns>A sequence no earlier record generation has.</returns>
+    internal long NextSequence() => ++_lastSequence;
 
     /// <summary>Rebuilds the order from the final resolved records in linear time.</summary>
     /// <param name="records">The keys, generations and age anchors to track.</param>
@@ -120,25 +139,6 @@ internal sealed class GroupOutcomeOrder<TKey>
 
         key = default;
         return false;
-    }
-
-    /// <summary>Drops the stale entries when the heap holds more than twice <paramref name="liveRecordCount" /> entries.</summary>
-    /// <param name="liveRecordCount">The number of records in the store.</param>
-    internal void Compact(int liveRecordCount)
-    {
-        if (_heap.Count <= (liveRecordCount * 2) + MinCompactionEntries)
-            return;
-
-        var survivors = new List<(Entry Element, (long Birth, long Sequence) Priority)>(liveRecordCount);
-        foreach (var (entry, birth) in _heap.UnorderedItems)
-        {
-            if (_lookup(entry.Key, entry.Sequence, out _))
-                survivors.Add((entry, birth));
-        }
-
-        _heap.Clear();
-        _heap.EnqueueRange(survivors);
-        _heap.TrimExcess();
     }
 
     private IEnumerable<(Entry Element, (long Birth, long Sequence) Priority)> Priorities(IEnumerable<(TKey Key, long Sequence, long Anchor, TimeSpan Age)> records)

@@ -57,7 +57,10 @@ public sealed class JournalGroupCommitFlushFailureTests : IsolatedStorageTestBas
         _ = await Assert.That(writer.FlushCount).IsEqualTo(1);
     }
 
-    /// <summary>An append too large for the write batch takes the unbatched path; its write ack completes and a failed group flush still latches the pipeline before the commit wait faults.</summary>
+    /// <summary>
+    /// An append too large for the write batch takes the unbatched path; its write ack completes and a failed group flush still latches the pipeline before the commit wait
+    /// faults.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OversizedAppendFlushFailureLatches(CancellationToken cancellationToken)
@@ -102,9 +105,9 @@ public sealed class JournalGroupCommitFlushFailureTests : IsolatedStorageTestBas
 
         long IJournalSegmentWriter.Length => 0;
 
-        internal int FlushCount => Volatile.Read(ref _flushCount);
-
         internal IOException Failure { get; } = new("simulated fsync failure");
+
+        internal int FlushCount => Volatile.Read(ref _flushCount);
 
         /// <summary>Releases test resources.</summary>
         public void Dispose()

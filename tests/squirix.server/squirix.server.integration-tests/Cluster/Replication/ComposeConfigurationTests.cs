@@ -3,6 +3,9 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Replication;
 using Squirix.Server.TestKit.IO;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -13,6 +16,67 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <summary>Validates the RF=3 compose demos: three nodes with persistence and mTLS.</summary>
 public sealed class ComposeConfigurationTests
 {
+    /// <summary>Development compose matches the RF=3 layout with mTLS.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DevComposeMatchesRfThreeLayout(CancellationToken cancellationToken)
+    {
+        var root = RepositoryRootFinder.Find();
+        _ = await AssertComposeFileAsync(root, "docker-compose.yml", "SQUIRIX_CLUSTER_MTLS_CERT_PFX_PASSWORD=", "dev-docker-mtls", true, cancellationToken);
+    }
+
+    /// <summary>The mounted manifest admits the three demo groups. Expansion uses only the join path.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RangeManifestMatchesExpansion(CancellationToken cancellationToken)
+    {
+        var docker = Path.Join(RepositoryRootFinder.Find(), "docker");
+        var manifest = await CatalogGenesisStore.ReadExplicitManifestAsync(Path.Join(docker, "dynamic-genesis.json"), cancellationToken);
+        _ = await Assert.That(manifest.Version).IsEqualTo(GenesisManifest.RangeVersion);
+        _ = await Assert.That(manifest.DataReplicaCount).IsEqualTo(3);
+        _ = await Assert.That(manifest.PlacementBudget!.Hosts.Length).IsEqualTo(3);
+        var plans = RangeGroupAdmission.Initial(manifest);
+        _ = await Assert.That(plans.Length).IsEqualTo(3);
+        foreach (var voter in manifest.Voters)
+        {
+            var folder = string.Create(
+                voter.NodeId.Length,
+                voter.NodeId,
+                static (chars, id) =>
+                {
+                    for (var i = 0; i < id.Length; i++)
+                        chars[i] = char.ToLowerInvariant(id[i]);
+                });
+            var path = Path.Join(docker, "node-" + folder, "appsettings.json");
+            var node = await Configurator.LoadAsync(path, cancellationToken);
+            _ = await Assert.That(Guid.Parse(node.ClusterId)).IsEqualTo(manifest.ClusterId);
+            _ = await Assert.That(node.NodeId).IsEqualTo(voter.NodeId);
+            _ = await Assert.That(node.Uri).IsEqualTo(voter.NativeAddress);
+            _ = await Assert.That(node.Join).IsNull();
+            using var volume = new TempDirectory("compose-bootstrap");
+            CatalogGenesisFile initial;
+            using (var opened = await RangeVolume.OpenAsync(volume, manifest.ClusterId, cancellationToken))
+                initial = await new CatalogGenesisStore(opened.DataDirectory).AuthorizeAsync(node.NodeId, manifest, cancellationToken);
+            using var reopened = await RangeVolume.OpenAsync(volume, manifest.ClusterId, cancellationToken);
+            var recovered = await new CatalogGenesisStore(reopened.DataDirectory).AuthorizeAsync(node.NodeId, null, cancellationToken);
+            _ = await Assert.That(recovered.Digest).IsEqualTo(initial.Digest);
+            _ = await Assert.That(recovered.LocalIncarnation).IsEqualTo(voter.Incarnation);
+            _ = await Assert.That(recovered.Manifest.PlacementBudget!.SameAs(manifest.PlacementBudget)).IsTrue();
+        }
+
+        var expansion = await Configurator.LoadAsync(Path.Join(docker, "node-d", "dynamic-appsettings.json"), cancellationToken);
+        _ = await Assert.That(Guid.Parse(expansion.ClusterId)).IsEqualTo(manifest.ClusterId);
+        _ = await Assert.That(expansion.NodeId).IsEqualTo("D");
+        _ = await Assert.That(expansion.GenesisManifestPath).IsNull();
+        _ = await Assert.That(manifest.IsVoter(expansion.NodeId)).IsFalse();
+        CatalogHosting.RequireRangeJoinPolicy(Configurator.ToClusterConfig(expansion));
+        var join = expansion.Join!;
+        _ = await Assert.That(join.NativeAddress).IsEqualTo(expansion.Uri);
+        _ = await Assert.That(join.Seeds.Count).IsEqualTo(2);
+        foreach (var seed in join.Seeds)
+            _ = await Assert.That(seed.Uri).IsEqualTo(manifest.RequireMember(seed.NodeId).PeerAddress);
+    }
+
     /// <summary>Release compose matches the RF=3 layout with homogeneous images.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -21,15 +85,6 @@ public sealed class ComposeConfigurationTests
         var root = RepositoryRootFinder.Find();
         var releaseCompose = await AssertComposeFileAsync(root, "docker-compose.release.yml", "SQUIRIX_CLUSTER_MTLS_CERT_PFX_PASSWORD=", "${", false, cancellationToken);
         await AssertHomogeneousImageVersionAsync(releaseCompose);
-    }
-
-    /// <summary>Development compose matches the RF=3 layout with mTLS.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DevComposeMatchesRfThreeLayout(CancellationToken cancellationToken)
-    {
-        var root = RepositoryRootFinder.Find();
-        _ = await AssertComposeFileAsync(root, "docker-compose.yml", "SQUIRIX_CLUSTER_MTLS_CERT_PFX_PASSWORD=", "dev-docker-mtls", true, cancellationToken);
     }
 
     /// <summary>All compose node settings enable persistence and agree on the RF=3 topology.</summary>
@@ -92,8 +147,12 @@ public sealed class ComposeConfigurationTests
         }
 
         _ = await Assert.That(count).IsEqualTo(3);
+        _ = await Assert.That(Version.Parse(VersionAt(compose, starts[0], lengths[0])) >= new Version(0, 3, 0)).IsTrue();
         for (var i = 1; i < count; i++)
-            _ = await Assert.That(string.Equals(VersionAt(compose, starts[i], lengths[i]), VersionAt(compose, starts[0], lengths[0]), StringComparison.Ordinal)).IsTrue().Because("All three nodes must build the same image version.");
+        {
+            _ = await Assert.That(string.Equals(VersionAt(compose, starts[i], lengths[i]), VersionAt(compose, starts[0], lengths[0]), StringComparison.Ordinal)).IsTrue()
+                            .Because("All three nodes must build the same image version.");
+        }
     }
 
     private static async Task AssertPfxValueAsync(string compose, int start, int end, string service, string pfxKey, string expectedValue, bool exactValue)
@@ -130,6 +189,7 @@ public sealed class ComposeConfigurationTests
         await AssertContainsInBlockAsync(compose, start, end, port, service);
         await AssertContainsInBlockAsync(compose, start, end, cert, service);
         await AssertContainsInBlockAsync(compose, start, end, volume + ":/data", service);
+        await AssertContainsInBlockAsync(compose, start, end, "./dynamic-genesis.json:/app/genesis.json:ro", service);
         await AssertContainsInBlockAsync(compose, start, end, "SQUIRIX_CLUSTER_MTLS_CA_PATH=/mtls/cluster-ca.crt", service);
         await AssertPfxValueAsync(compose, start, end, service, pfx.Key, pfx.Expected, pfx.Exact);
         await AssertContainsInBlockAsync(compose, start, end, "SQUIRIX_CLUSTER_MTLS_INTERNAL_PORT=5100", service);
@@ -149,21 +209,11 @@ public sealed class ComposeConfigurationTests
 
         var uri = cluster.GetProperty("Uri").GetString();
         _ = await Assert.That(string.IsNullOrWhiteSpace(uri)).IsFalse();
-        var peers = cluster.GetProperty("Peers");
-        _ = await Assert.That(peers.GetArrayLength()).IsEqualTo(3);
-
-        var localMatch = false;
-        for (var i = 0; i < peers.GetArrayLength(); i++)
-        {
-            var peerId = peers[i].GetProperty("NodeId").GetString();
-            var peerUri = peers[i].GetProperty("Uri").GetString();
-            _ = await Assert.That(string.IsNullOrWhiteSpace(peerId)).IsFalse();
-            _ = await Assert.That(string.IsNullOrWhiteSpace(peerUri)).IsFalse();
-            if (string.Equals(peerId, nodeId, StringComparison.Ordinal) && string.Equals(peerUri, uri, StringComparison.Ordinal))
-                localMatch = true;
-        }
-
-        _ = await Assert.That(localMatch).IsTrue().Because($"Cluster.Uri must match the local peer entry in '{path}'.");
+        _ = await Assert.That(cluster.GetProperty("AutomaticFailoverEnabled").GetBoolean()).IsTrue();
+        _ = await Assert.That(cluster.GetProperty("QuorumReadsEnabled").GetBoolean()).IsTrue();
+        _ = await Assert.That(cluster.GetProperty("GenesisManifestPath").GetString()).IsEqualTo("genesis.json");
+        var (valid, error) = await Configurator.ValidateSettingsFileAsync(path, false, cancellationToken);
+        _ = await Assert.That(valid).IsTrue().Because(error ?? "The example must validate without a cluster mode flag.");
     }
 
     private static string VersionAt(string compose, int start, int length) => compose.AsSpan(start, length).Trim().ToString();

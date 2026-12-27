@@ -18,26 +18,24 @@ public class CacheUpdateEstimateBenchmarks
 {
     private const int PropertyCount = 40;
     private const int PropertyValueLength = 40;
-    private static readonly StoredValue SmallText = StoredValue.FromText("v");
     private static readonly CacheKey LargeKey = CacheKey.Default("large");
     private static readonly CacheKey SmallKey = CacheKey.Default("small");
+    private static readonly StoredValue SmallText = StoredValue.FromText("v");
     private ICacheOwner<StoredValue>? _cache;
     private StoredValue _large;
-    private Thread? _updater;
     private volatile bool _stopRequested;
+    private Thread? _updater;
 
     /// <summary>Gets or sets a value indicating whether another thread keeps updating the large value while the set is measured.</summary>
     [Params(false, true)]
     public bool ConcurrentUpdater { get; set; }
 
-    /// <summary>Updates the large value from this thread.</summary>
-    /// <returns>Whether the entry was updated.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the benchmark was not initialized.</exception>
-    [Benchmark]
-    public bool UpdateLarge()
+    /// <summary>Stops the updating thread.</summary>
+    [GlobalCleanup]
+    public void Cleanup()
     {
-        var cache = ThrowHelper.Required(_cache, "Benchmark cache was not initialized.");
-        return cache.Update(LargeKey, _large, CancellationToken.None);
+        _stopRequested = true;
+        _updater?.Join();
     }
 
     /// <summary>Stores a small value under another key, waiting for the cache lock the updater may hold.</summary>
@@ -74,12 +72,14 @@ public class CacheUpdateEstimateBenchmarks
         _updater.Start();
     }
 
-    /// <summary>Stops the updating thread.</summary>
-    [GlobalCleanup]
-    public void Cleanup()
+    /// <summary>Updates the large value from this thread.</summary>
+    /// <returns>Whether the entry was updated.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the benchmark was not initialized.</exception>
+    [Benchmark]
+    public bool UpdateLarge()
     {
-        _stopRequested = true;
-        _updater?.Join();
+        var cache = ThrowHelper.Required(_cache, "Benchmark cache was not initialized.");
+        return cache.Update(LargeKey, _large, CancellationToken.None);
     }
 
     private void UpdateUntilStopped()

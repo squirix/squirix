@@ -24,15 +24,6 @@ public class OwnerLookupBenchmarks
     [Params(1, 4, 7)]
     public int Lookups { get; set; }
 
-    /// <summary>Builds the ring and distinct request keys.</summary>
-    [GlobalSetup]
-    public void Setup()
-    {
-        _locator = RuntimeServiceRegistration.CreateHashLocator(["n1", "n2", "n3"]);
-        for (var i = 0; i < _keys.Length; i++)
-            _keys[i] = i.ToString("D4", CultureInfo.InvariantCulture) + new string('x', KeyLength - 4);
-    }
-
     /// <summary>Resolves one request through several synchronous layers.</summary>
     /// <returns>The selected owner.</returns>
     [Benchmark]
@@ -45,5 +36,14 @@ public class OwnerLookupBenchmarks
             owner = locator.GetOwner("cache", key);
 
         return owner;
+    }
+
+    /// <summary>Builds the range map and distinct request keys.</summary>
+    [GlobalSetup]
+    public void Setup()
+    {
+        _locator = new BenchmarkRangeCatalog(false);
+        for (var i = 0; i < _keys.Length; i++)
+            _keys[i] = i.ToString("D4", CultureInfo.InvariantCulture) + new string('x', KeyLength - 4);
     }
 }

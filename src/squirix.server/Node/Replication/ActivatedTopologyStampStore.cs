@@ -138,9 +138,7 @@ internal sealed class ActivatedTopologyStampStore
                     read += received;
                 }
 
-                return read != count
-                    ? throw new InvalidDataException("Activated topology stamp length is invalid.")
-                    : Decode(bytes.AsSpan(0, count));
+                return read != count ? throw new InvalidDataException("Activated topology stamp length is invalid.") : Decode(bytes.AsSpan(0, count));
             }
             finally
             {

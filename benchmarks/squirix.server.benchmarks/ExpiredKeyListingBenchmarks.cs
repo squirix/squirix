@@ -2,13 +2,14 @@ using System;
 using System.Globalization;
 using System.Threading;
 using BenchmarkDotNet.Attributes;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Core;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
 
 /// <summary>
-/// Cost of listing the expired keys from the deadline index under <see cref="CacheExpiryAuthority.CommittedRecords" /> (#1031): the work and
+/// Cost of listing the expired keys from the deadline index under <see cref="DeadlineAuthority.CommittedRecords" /> (#1031): the work and
 /// the allocations follow the due keys, not the stored entries, so the cost stays flat as <see cref="Stored" /> grows.
 /// </summary>
 [MemoryDiagnoser]

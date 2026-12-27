@@ -18,9 +18,20 @@ namespace Squirix.Server.Node.Services;
 /// </remarks>
 internal static class ReplicaOperationFingerprints
 {
+    private const string FingerprintDomain = "squirix-mutation-v2";
+
     /// <summary>The largest canonical request hashed from a stack buffer; larger requests are hashed in chunks.</summary>
     private const int StackBufferBytes = 512;
-    private const string FingerprintDomain = "squirix-mutation-v2";
+
+    internal static byte[] AddIfAbsent(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry) =>
+        Compute(operationId, cacheName, key, ReplicaMutationKinds.TryAdd, entry.MapToWire());
+
+    internal static byte[] DistributedAccess(string operationId, string cacheName, string key, bool refresh) => Compute(
+        operationId,
+        cacheName,
+        key,
+        refresh ? ReplicaMutationKinds.DistributedRefresh : ReplicaMutationKinds.DistributedGet,
+        []);
 
     /// <summary>Computes the fingerprint of an expiration tombstone from the expired entry it removes.</summary>
     /// <param name="cacheName">Target cache name.</param>
@@ -37,13 +48,21 @@ internal static class ReplicaOperationFingerprints
         return Compute(string.Empty, cacheName, key, ReplicaMutationKinds.Expire, expired);
     }
 
-    internal static byte[] DistributedAccess(string operationId, string cacheName, string key, bool refresh) =>
-        Compute(operationId, cacheName, key, refresh ? ReplicaMutationKinds.DistributedRefresh : ReplicaMutationKinds.DistributedGet, []);
-
     internal static byte[] Remove(string operationId, string cacheName, string key) => Compute(operationId, cacheName, key, ReplicaMutationKinds.Remove, []);
 
-    internal static byte[] RemoveExpiration(string operationId, string cacheName, string key) =>
-        Compute(operationId, cacheName, key, ReplicaMutationKinds.RemoveExpiration, []);
+    internal static byte[] RemoveExpiration(string operationId, string cacheName, string key) => Compute(operationId, cacheName, key, ReplicaMutationKinds.RemoveExpiration, []);
+
+    internal static byte[] RemoveMany(string operationId, string cacheName, string[] keys, ReadOnlySpan<byte> encoded) =>
+        Compute(operationId, cacheName, keys[0], ReplicaAtomicRemove.Kind, encoded);
+
+    internal static byte[] ReplaceEntry(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry) => entry.ExpectedVersion is { } expected
+        ? Compute(
+            operationId,
+            cacheName,
+            key,
+            "compare-update/" + EntryVersionWire.ToToken(ServerCacheVersion.Encode(expected.Origin).GetValueOrDefault()),
+            ServerWireMapping.CacheValueToWire(entry.Value))
+        : Compute(operationId, cacheName, key, "replace-entry", entry.MapToWire());
 
     internal static byte[] Set(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry)
     {
@@ -61,14 +80,36 @@ internal static class ReplicaOperationFingerprints
         return Compute(operationId, cacheName, key, ReplicaMutationKinds.Touch, requested);
     }
 
-    internal static byte[] AddIfAbsent(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry) =>
-        Compute(operationId, cacheName, key, ReplicaMutationKinds.TryAdd, entry.MapToWire());
+    internal static byte[] Update(string operationId, string cacheName, string key, in StoredValue value) => Compute(
+        operationId,
+        cacheName,
+        key,
+        ReplicaMutationKinds.Update,
+        ServerWireMapping.CacheValueToWire(value));
 
-    internal static byte[] ReplaceEntry(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry) =>
-        Compute(operationId, cacheName, key, "replace-entry", entry.MapToWire());
+    private static void AppendField(IncrementalHashBufferWriter writer, string value)
+    {
+        var destination = writer.GetSpan();
+        var byteCount = Encoding.UTF8.GetByteCount(value);
+        if (byteCount <= destination.Length - sizeof(int))
+        {
+            writer.Advance(WriteField(destination, value));
+            return;
+        }
 
-    internal static byte[] Update(string operationId, string cacheName, string key, in StoredValue value) =>
-        Compute(operationId, cacheName, key, ReplicaMutationKinds.Update, ServerWireMapping.CacheValueToWire(value));
+        BinaryPrimitives.WriteInt32LittleEndian(destination, byteCount);
+        writer.Advance(sizeof(int));
+        var encoder = Encoding.UTF8.GetEncoder();
+        var remaining = value.AsSpan();
+        bool completed;
+        do
+        {
+            encoder.Convert(remaining, writer.GetSpan(), true, out var charsUsed, out var bytesUsed, out completed);
+            writer.Advance(bytesUsed);
+            remaining = remaining[charsUsed..];
+        }
+        while (!completed);
+    }
 
     /// <summary>Computes the canonical operation fingerprint of a client mutation, scoped to its cache.</summary>
     /// <param name="operationId">Client operation identifier.</param>
@@ -82,8 +123,14 @@ internal static class ReplicaOperationFingerprints
     /// themselves, in field order, so concatenations that only differ at field boundaries hash
     /// differently.
     /// </remarks>
-    private static byte[] Compute(string operationId, string cacheName, string key, string mutationKind, ReadOnlySpan<byte> mutationPayload) =>
-        Compute(operationId, cacheName, key, mutationKind, mutationPayload, default(CacheEntryWire), false);
+    private static byte[] Compute(string operationId, string cacheName, string key, string mutationKind, ReadOnlySpan<byte> mutationPayload) => Compute(
+        operationId,
+        cacheName,
+        key,
+        mutationKind,
+        mutationPayload,
+        default(CacheEntryWire),
+        false);
 
     private static byte[] Compute<T>(string operationId, string cacheName, string key, string mutationKind, ReadOnlySpan<byte> mutationPayload, T message, bool encodeMessage)
         where T : IWireBody
@@ -139,31 +186,15 @@ internal static class ReplicaOperationFingerprints
     /// <param name="mutationPayload">The message whose serialized bytes are the cache mutation bytes.</param>
     /// <returns>The SHA-256 fingerprint bytes, equal to those of the serialized message passed to the span overload.</returns>
     private static byte[] Compute<T>(string operationId, string cacheName, string key, string mutationKind, T mutationPayload)
-        where T : IWireBody =>
-        Compute(operationId, cacheName, key, mutationKind, [], mutationPayload, true);
+        where T : IWireBody => Compute(operationId, cacheName, key, mutationKind, [], mutationPayload, true);
 
-    private static void AppendField(IncrementalHashBufferWriter writer, string value)
+    private static int FieldBytes(string value) => checked(sizeof(int) + Encoding.UTF8.GetByteCount(value));
+
+    private static int WriteField(Span<byte> buffer, string value)
     {
-        var destination = writer.GetSpan();
-        var byteCount = Encoding.UTF8.GetByteCount(value);
-        if (byteCount <= destination.Length - sizeof(int))
-        {
-            writer.Advance(WriteField(destination, value));
-            return;
-        }
-
-        BinaryPrimitives.WriteInt32LittleEndian(destination, byteCount);
-        writer.Advance(sizeof(int));
-        var encoder = Encoding.UTF8.GetEncoder();
-        var remaining = value.AsSpan();
-        bool completed;
-        do
-        {
-            encoder.Convert(remaining, writer.GetSpan(), true, out var charsUsed, out var bytesUsed, out completed);
-            writer.Advance(bytesUsed);
-            remaining = remaining[charsUsed..];
-        }
-        while (!completed);
+        var written = Encoding.UTF8.GetBytes(value, buffer[sizeof(int)..]);
+        BinaryPrimitives.WriteInt32LittleEndian(buffer, written);
+        return sizeof(int) + written;
     }
 
     private static int WriteRequestFields(Span<byte> buffer, string operationId, string cacheName, string key, string mutationKind)
@@ -174,14 +205,5 @@ internal static class ReplicaOperationFingerprints
         written += WriteField(buffer[written..], key);
         written += WriteField(buffer[written..], mutationKind);
         return written;
-    }
-
-    private static int FieldBytes(string value) => checked(sizeof(int) + Encoding.UTF8.GetByteCount(value));
-
-    private static int WriteField(Span<byte> buffer, string value)
-    {
-        var written = Encoding.UTF8.GetBytes(value, buffer[sizeof(int)..]);
-        BinaryPrimitives.WriteInt32LittleEndian(buffer, written);
-        return sizeof(int) + written;
     }
 }

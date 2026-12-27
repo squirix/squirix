@@ -41,7 +41,11 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
         _ = await Assert.That(await harness.Sink.WriteAsync(GroupId, entries, cancellationToken)).IsEqualTo(0);
         _ = await Assert.That(await GroupKeysAsync(harness, cancellationToken)).IsEqualTo(0);
         harness.Pressure.AtHighWater = false;
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(harness.Sink.WriteAsync(GroupId, entries, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            harness.Sink.WriteAsync(GroupId, entries, cancellationToken).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(await GroupKeysAsync(harness, cancellationToken)).IsEqualTo(0);
         _ = await Assert.That(await OtherKeysAsync(harness, cancellationToken)).IsEqualTo(0);
         harness.Sink.Leave(GroupId);
@@ -104,7 +108,11 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
         _ = await Assert.That(await harness.Sink.EnterAsync(GroupId, cancellationToken)).IsTrue();
         var broken = new ReplicaStateEntry(CacheName, Encoding.UTF8.GetBytes("k"), new byte[] { 255, 255, 255 }, 0L);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(harness.Sink.WriteAsync(GroupId, new[] { broken }, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            harness.Sink.WriteAsync(GroupId, new[] { broken }, cancellationToken).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         harness.Sink.ResetAppliedTo(GroupId, 7UL);
 
         _ = await Assert.That(harness.Appliers.For(GroupId).AppliedIndex).IsEqualTo(7UL);
@@ -287,8 +295,14 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
             var rock = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
             _ = rock.RemoveAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                     .ReturnsAsync((operationId, cacheName, key, token) => Next() ? throw Refusal() : inner.RemoveAsync(operationId, cacheName, key, token));
-            _ = rock.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-                    .ReturnsAsync((operationId, cacheName, key, entry, length, token) => Next() ? throw Refusal() : inner.SetEntryAsync(operationId, cacheName, key, entry, length, token));
+            _ = rock.SetEntryAsync(
+                Arg.Any<string>(),
+                Arg.Any<CacheKey>(),
+                Arg.Any<NodeCacheEntry<StoredValue>>(),
+                Arg.Any<int?>(),
+                Arg.Any<CancellationToken>(),
+                Arg.Any<ICacheRequestContext?>()).ReturnsAsync((operationId, cacheName, key, entry, length, token) =>
+                Next() ? throw Refusal() : inner.SetEntryAsync(operationId, cacheName, key, entry, length, token));
             return rock.Object;
         }
 

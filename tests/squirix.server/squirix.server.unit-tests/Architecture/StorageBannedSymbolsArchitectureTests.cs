@@ -13,7 +13,7 @@ namespace Squirix.Server.UnitTests.Architecture;
 
 /// <summary>
 /// Enforces the storage-only bans for <c language="csharp">src/squirix.server/Storage</c>; the scanning rules and their known limits
-/// are described on <see cref="StorageBanScanner"/>.
+/// are described on <see cref="StorageBanScanner" />.
 /// </summary>
 [Immutable]
 public sealed class StorageBannedSymbolsArchitectureTests : ServerUnitTestBase

@@ -195,11 +195,7 @@ internal sealed class ClientPool : IClientPool
 
     private static class BinaryConnectWarmup
     {
-        internal static async ValueTask ConnectWithRetryAsync(
-            BinaryCacheClient channel,
-            BootstrapConnectOptions options,
-            TimeProvider time,
-            CancellationToken cancellationToken)
+        internal static async ValueTask ConnectWithRetryAsync(BinaryCacheClient channel, BootstrapConnectOptions options, TimeProvider time, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(channel);
 

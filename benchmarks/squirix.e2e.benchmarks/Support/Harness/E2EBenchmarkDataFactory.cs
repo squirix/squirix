@@ -41,9 +41,9 @@ internal static class E2EBenchmarkDataFactory
     private static class UserProfileData
     {
         internal static readonly IReadOnlyList<string> Roles = ["reader", "writer"];
+        private const int AddressCount = 100;
 
         private const int PostalCodeStart = 98000;
-        private const int AddressCount = 100;
 
         private static readonly BenchmarkAddress[] Addresses = CreateAddresses();
 
@@ -53,8 +53,7 @@ internal static class E2EBenchmarkDataFactory
             return offset >= 0 ? Addresses[offset] : CreateAddress(offset);
         }
 
-        private static BenchmarkAddress CreateAddress(int offset) =>
-            new("Seattle", "Pine Street", NodeInvariantIndexStrings.Format(PostalCodeStart + offset));
+        private static BenchmarkAddress CreateAddress(int offset) => new("Seattle", "Pine Street", NodeInvariantIndexStrings.Format(PostalCodeStart + offset));
 
         private static BenchmarkAddress[] CreateAddresses()
         {

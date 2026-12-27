@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Server.TestKit.IO;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -19,26 +20,81 @@ namespace Squirix.E2ETests.Smoke;
 [Property("Suite", "Smoke")]
 public sealed class ServerProcessTests
 {
-    /// <summary>Verifies startup, public CRUD operations and health against a separate server process.</summary>
+    /// <summary>Verifies that the process requires JWT for cache access while its health probes remain public.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
-    public async Task ServerServesCacheAndOperationalEndpoints(CancellationToken cancellationToken)
+    public async Task AuthenticatedServerRequiresJwt(CancellationToken cancellationToken)
     {
-        await using var server = await ServerProcess.StartAsync(false, cancellationToken);
-        await using var client = await SquirixClient.ConnectAsync(server.Uri, cancellationToken);
-        var cache = await client.GetCacheAsync<string>("process-smoke", cancellationToken);
-        await cache.SetAsync("key", "value", cancellationToken: cancellationToken);
-        var value = await cache.GetValueAsync("key", cancellationToken);
-        _ = await Assert.That(value.Found).IsTrue();
-        _ = await Assert.That(value.Value).IsEqualTo("value");
-        _ = await Assert.That(await cache.RemoveAsync("key", cancellationToken)).IsTrue();
-        _ = await Assert.That((await cache.GetValueAsync("key", cancellationToken)).Found).IsFalse();
+        await using var server = await ServerProcess.StartAsync(true, cancellationToken);
+        _ = await Assert.That(await ProbeAnonymousAsync(server.Uri, cancellationToken)).IsEqualTo(CacheTransportStatusCode.Unauthenticated);
 
+        await using var client = await SquirixClient.ConnectAsync(
+            options =>
+            {
+                options.Endpoints.Add(server.Uri);
+                options.BearerTokenProvider = _ => ValueTask.FromResult(server.BearerToken!);
+            },
+            cancellationToken);
+        var cache = await client.GetCacheAsync<string>("authenticated-smoke", cancellationToken);
+        await cache.SetAsync("key", "authenticated", cancellationToken: cancellationToken);
+        _ = await Assert.That((await cache.GetValueAsync("key", cancellationToken)).Value).IsEqualTo("authenticated");
         using var live = await server.HttpClient.GetAsync(new Uri(server.ManagementUri, "/health/live"), cancellationToken);
         _ = await Assert.That(live.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        using var ready = await server.HttpClient.GetAsync(new Uri(server.ManagementUri, "/health/ready"), cancellationToken);
-        _ = await Assert.That(ready.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    /// <summary>Verifies that journal replay keeps the same keys after a capacity eviction.</summary>
+    /// <param name="tryAdd">Whether the insertion uses the SDK conditional add.</param>
+    /// <param name="removeEvictedKey">Whether to remove the already evicted key through the SDK.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Timeout(60_000)]
+    public async Task CapacityEvictionSurvivesCrash(bool tryAdd, bool removeEvictedKey, CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("capacity");
+        await using (var server = await ServerProcess.StartAsync(false, cancellationToken, ConfigurePersistenceAsync))
+        {
+            await using var client = await SquirixClient.ConnectAsync(server.Uri, cancellationToken);
+            var cache = await client.GetCacheAsync<string>("limited", cancellationToken);
+            await cache.SetAsync("alpha", "first", cancellationToken: cancellationToken);
+            await cache.SetAsync("beta", "second", cancellationToken: cancellationToken);
+            _ = await Assert.That((await cache.GetValueAsync("alpha", cancellationToken)).Value).IsEqualTo("first");
+            if (tryAdd)
+                _ = await Assert.That(await cache.TryAddAsync("gamma", "third", cancellationToken: cancellationToken)).IsTrue();
+            else
+                await cache.SetAsync("gamma", "third", cancellationToken: cancellationToken);
+
+            _ = await Assert.That((await cache.GetValueAsync("beta", cancellationToken)).Found).IsFalse();
+            if (removeEvictedKey)
+                _ = await Assert.That(await cache.RemoveAsync("beta", cancellationToken)).IsFalse();
+
+            await server.StopAsync(cancellationToken);
+        }
+
+        await using var restarted = await ServerProcess.StartAsync(false, cancellationToken, ConfigurePersistenceAsync);
+        await using var restartedClient = await SquirixClient.ConnectAsync(restarted.Uri, cancellationToken);
+        var recovered = await restartedClient.GetCacheAsync<string>("limited", cancellationToken);
+        _ = await Assert.That((await recovered.GetValueAsync("beta", cancellationToken)).Found).IsFalse();
+        _ = await Assert.That((await recovered.GetValueAsync("alpha", cancellationToken)).Value).IsEqualTo("first");
+        _ = await Assert.That((await recovered.GetValueAsync("gamma", cancellationToken)).Value).IsEqualTo("third");
+
+        return;
+
+        Task ConfigurePersistenceAsync(ProcessStartInfo start, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            start.ArgumentList.Add("--persist");
+            start.ArgumentList.Add("--data-dir");
+            start.ArgumentList.Add(directory);
+            start.ArgumentList.Add("--cache-eviction");
+            start.ArgumentList.Add("keyCount");
+            start.ArgumentList.Add("--max-keys");
+            start.ArgumentList.Add("2");
+            return Task.CompletedTask;
+        }
     }
 
     /// <summary>Verifies that a server started with no Prometheus opt-in does not expose the scrape endpoint.</summary>
@@ -101,88 +157,42 @@ public sealed class ServerProcessTests
         _ = await Assert.That(defaultMetrics.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
     }
 
-    /// <summary>Verifies that the process requires JWT for cache access while its health probes remain public.</summary>
+    /// <summary>Verifies startup, public CRUD operations and health against a separate server process.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
-    public async Task AuthenticatedServerRequiresJwt(CancellationToken cancellationToken)
+    public async Task ServerServesCacheAndOperationalEndpoints(CancellationToken cancellationToken)
     {
-        await using var server = await ServerProcess.StartAsync(true, cancellationToken);
-        _ = await Assert.That(await ProbeAnonymousAsync(server.Uri, cancellationToken)).IsEqualTo(CacheTransportStatusCode.Unauthenticated);
+        await using var server = await ServerProcess.StartAsync(false, cancellationToken);
+        await using var client = await SquirixClient.ConnectAsync(server.Uri, cancellationToken);
+        var cache = await client.GetCacheAsync<string>("process-smoke", cancellationToken);
+        await cache.SetAsync("key", "value", cancellationToken: cancellationToken);
+        var value = await cache.GetValueAsync("key", cancellationToken);
+        _ = await Assert.That(value.Found).IsTrue();
+        _ = await Assert.That(value.Value).IsEqualTo("value");
+        _ = await Assert.That(await cache.RemoveAsync("key", cancellationToken)).IsTrue();
+        _ = await Assert.That((await cache.GetValueAsync("key", cancellationToken)).Found).IsFalse();
 
-        await using var client = await SquirixClient.ConnectAsync(
-            options =>
-            {
-                options.Endpoints.Add(server.Uri);
-                options.BearerTokenProvider = _ => ValueTask.FromResult(server.BearerToken!);
-            },
-            cancellationToken);
-        var cache = await client.GetCacheAsync<string>("authenticated-smoke", cancellationToken);
-        await cache.SetAsync("key", "authenticated", cancellationToken: cancellationToken);
-        _ = await Assert.That((await cache.GetValueAsync("key", cancellationToken)).Value).IsEqualTo("authenticated");
         using var live = await server.HttpClient.GetAsync(new Uri(server.ManagementUri, "/health/live"), cancellationToken);
         _ = await Assert.That(live.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        using var ready = await server.HttpClient.GetAsync(new Uri(server.ManagementUri, "/health/ready"), cancellationToken);
+        _ = await Assert.That(ready.StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
-    /// <summary>Verifies that journal replay keeps the same keys after a capacity eviction.</summary>
-    /// <param name="tryAdd">Whether the insertion uses the SDK conditional add.</param>
-    /// <param name="removeEvictedKey">Whether to remove the already evicted key through the SDK.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false, false)]
-    [Arguments(false, true)]
-    [Arguments(true, false)]
-    [Timeout(60_000)]
-    public async Task CapacityEvictionSurvivesCrash(bool tryAdd, bool removeEvictedKey, CancellationToken cancellationToken)
+    private static bool ContainsSuccessfulSet(string body)
     {
-        var directory = Directory.CreateTempSubdirectory("squirix-capacity-recovery-");
-        try
+        foreach (var line in body.AsSpan().EnumerateLines())
         {
-            await using (var server = await ServerProcess.StartAsync(false, cancellationToken, ConfigurePersistenceAsync))
-            {
-                await using var client = await SquirixClient.ConnectAsync(server.Uri, cancellationToken);
-                var cache = await client.GetCacheAsync<string>("limited", cancellationToken);
-                await cache.SetAsync("alpha", "first", cancellationToken: cancellationToken);
-                await cache.SetAsync("beta", "second", cancellationToken: cancellationToken);
-                _ = await Assert.That((await cache.GetValueAsync("alpha", cancellationToken)).Value).IsEqualTo("first");
-                if (tryAdd)
-                    _ = await Assert.That(await cache.TryAddAsync("gamma", "third", cancellationToken: cancellationToken)).IsTrue();
-                else
-                    await cache.SetAsync("gamma", "third", cancellationToken: cancellationToken);
+            if (!line.StartsWith("squirix_ops_total{", StringComparison.Ordinal) || !line.Contains("operation=\"set\"", StringComparison.Ordinal) ||
+                !line.Contains("result=\"ok\"", StringComparison.Ordinal))
+                continue;
 
-                _ = await Assert.That((await cache.GetValueAsync("beta", cancellationToken)).Found).IsFalse();
-                if (removeEvictedKey)
-                    _ = await Assert.That(await cache.RemoveAsync("beta", cancellationToken)).IsFalse();
-
-                await server.StopAsync(cancellationToken);
-            }
-
-            await using var restarted = await ServerProcess.StartAsync(false, cancellationToken, ConfigurePersistenceAsync);
-            await using var restartedClient = await SquirixClient.ConnectAsync(restarted.Uri, cancellationToken);
-            var recovered = await restartedClient.GetCacheAsync<string>("limited", cancellationToken);
-            _ = await Assert.That((await recovered.GetValueAsync("beta", cancellationToken)).Found).IsFalse();
-            _ = await Assert.That((await recovered.GetValueAsync("alpha", cancellationToken)).Value).IsEqualTo("first");
-            _ = await Assert.That((await recovered.GetValueAsync("gamma", cancellationToken)).Value).IsEqualTo("third");
-        }
-        finally
-        {
-            directory.Delete(true);
+            var separator = line.LastIndexOf(' ');
+            if (separator >= 0 && double.TryParse(line[(separator + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && value > 0)
+                return true;
         }
 
-        return;
-
-        Task ConfigurePersistenceAsync(ProcessStartInfo start, CancellationToken token)
-        {
-            token.ThrowIfCancellationRequested();
-            start.ArgumentList.Add("--persist");
-            start.ArgumentList.Add("--data-dir");
-            start.ArgumentList.Add(directory.FullName);
-            start.ArgumentList.Add("--cache-eviction");
-            start.ArgumentList.Add("keyCount");
-            start.ArgumentList.Add("--max-keys");
-            start.ArgumentList.Add("2");
-            return Task.CompletedTask;
-        }
+        return false;
     }
 
     private static async Task<CacheTransportStatusCode> ProbeAnonymousAsync(Uri uri, CancellationToken cancellationToken)
@@ -198,22 +208,5 @@ public sealed class ServerProcessTests
         {
             return ex.StatusCode;
         }
-    }
-
-    private static bool ContainsSuccessfulSet(string body)
-    {
-        foreach (var line in body.AsSpan().EnumerateLines())
-        {
-            if (!line.StartsWith("squirix_ops_total{", StringComparison.Ordinal) ||
-                !line.Contains("operation=\"set\"", StringComparison.Ordinal) ||
-                !line.Contains("result=\"ok\"", StringComparison.Ordinal))
-                continue;
-
-            var separator = line.LastIndexOf(' ');
-            if (separator >= 0 && double.TryParse(line[(separator + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && value > 0)
-                return true;
-        }
-
-        return false;
     }
 }

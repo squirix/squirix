@@ -5,6 +5,7 @@ using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -15,11 +16,11 @@ internal sealed class ServerStartupProbe
 {
     private readonly HttpClient _client;
     private readonly Uri _endpoint;
-    private readonly Process _process;
     private readonly TimeSpan _interval;
+    private readonly Process _process;
+    private int _attempts;
     private string? _lastResponse;
     private string? _lastTransport;
-    private int _attempts;
 
     internal ServerStartupProbe(HttpClient client, Uri endpoint, Process process, TimeSpan interval)
     {
@@ -29,19 +30,16 @@ internal sealed class ServerStartupProbe
         _interval = interval;
     }
 
-    internal async Task WaitAsync(CancellationToken token)
+    internal static bool ConfigureDiagnostics(ProcessStartInfo start)
     {
-        while (true)
+        var clustered = start.Environment.ContainsKey("SQUIRIX_CLUSTER_MTLS_INTERNAL_PORT");
+        if (clustered && OperatingSystem.IsMacOS())
         {
-            token.ThrowIfCancellationRequested();
-            if (_process.HasExited)
-                throw new InvalidOperationException($"Server exited with {_process.ExitCode} before answering {_endpoint}.");
-
-            if (await CheckAsync(token).ConfigureAwait(false))
-                return;
-
-            await Task.Delay(_interval, TimeProvider.System, token).ConfigureAwait(false);
+            start.Environment["Logging__LogLevel__Squirix.Server.Node.Services.ReplicaElectionService"] = "Information";
+            start.Environment["Logging__LogLevel__Squirix.Server.Node.Services.CatalogBootstrapService"] = "Information";
         }
+
+        return clustered;
     }
 
     internal async Task<string> DescribeAsync(string? bearerToken, CancellationToken token)
@@ -74,6 +72,49 @@ internal sealed class ServerStartupProbe
         }
     }
 
+    internal async Task<string> DescribeReplicationAsync(CancellationToken token)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            var metrics = await _client.GetStringAsync(new Uri(_endpoint, "/metrics"), budget.Token).ConfigureAwait(false);
+            return ReplicationDetails(metrics);
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException || (error is OperationCanceledException && !token.IsCancellationRequested))
+        {
+            return $" Replica observations unavailable: {error.Message}";
+        }
+    }
+
+    internal async Task WaitAsync(CancellationToken token)
+    {
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_process.HasExited)
+                throw new InvalidOperationException($"Server exited with {_process.ExitCode} before answering {_endpoint}.");
+
+            if (await CheckAsync(token).ConfigureAwait(false))
+                return;
+
+            await Task.Delay(_interval, TimeProvider.System, token).ConfigureAwait(false);
+        }
+    }
+
+    private static string ReplicationDetails(string metrics)
+    {
+        var result = new StringBuilder();
+        foreach (var line in metrics.AsSpan().EnumerateLines())
+        {
+            if (line.StartsWith("squirix_replication_role{") || line.StartsWith("squirix_replication_term{") || line.StartsWith("squirix_replication_commit_index{") ||
+                line.StartsWith("squirix_replication_applied_index{") || line.StartsWith("squirix_replication_ready{") || line.StartsWith("squirix_replication_quorum_available{"))
+                _ = result.AppendLine().Append(line);
+        }
+
+        return result.Length == 0 ? " No replica observations." : result.ToString();
+    }
+
     private async Task<bool> CheckAsync(CancellationToken token)
     {
         _attempts++;
@@ -85,8 +126,12 @@ internal sealed class ServerStartupProbe
             _lastResponse = $"HTTP {response.StatusCode:D}";
             return response.IsSuccessStatusCode;
         }
-        catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.ConnectionError ||
-            (error.HttpRequestError == HttpRequestError.SecureConnectionError && error.GetBaseException() is SocketException { SocketErrorCode: SocketError.ConnectionReset or SocketError.ConnectionAborted }))
+        catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.ConnectionError || (error.HttpRequestError == HttpRequestError.SecureConnectionError &&
+                                                                                                                error.GetBaseException() is SocketException
+                                                                                                                {
+                                                                                                                    SocketErrorCode: SocketError.ConnectionReset
+                                                                                                                    or SocketError.ConnectionAborted,
+                                                                                                                }))
         {
             _lastTransport = $"{error.HttpRequestError}: {error.GetBaseException().Message}";
             return false;
@@ -100,13 +145,16 @@ internal sealed class ServerStartupProbe
 
     private string DescribeResources()
     {
-        var summary = $"Health attempts {_attempts}, last response {_lastResponse ?? "none"}, last transport error {_lastTransport ?? "none"}, runner logical CPU count {Environment.ProcessorCount}.";
+        var summary =
+            $"Health attempts {_attempts}, last response {_lastResponse ?? "none"}, last transport error {_lastTransport ?? "none"}, runner logical CPU count {Environment.ProcessorCount}.";
         try
         {
             _process.Refresh();
             return _process.HasExited
                 ? $"{summary} Child exit code {_process.ExitCode}."
-                : string.Create(CultureInfo.InvariantCulture, $"{summary} Child CPU {_process.TotalProcessorTime.TotalSeconds:F2}s, working set {_process.WorkingSet64 / (1024 * 1024)} MiB.");
+                : string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{summary} Child CPU {_process.TotalProcessorTime.TotalSeconds:F2}s, working set {_process.WorkingSet64 / (1024 * 1024)} MiB.");
         }
         catch (InvalidOperationException)
         {

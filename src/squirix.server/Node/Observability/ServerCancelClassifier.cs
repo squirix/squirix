@@ -23,13 +23,6 @@ internal static class ServerCancelClassifier
         operationEffectiveToken.IsCancellationRequested,
         perAttemptCompositeToken.IsCancellationRequested);
 
-    /// <summary>Returns true when a gRPC <see cref="FrameStatus.Cancelled" /> fault should be surfaced as caller cancellation.</summary>
-    /// <param name="ex">The transport exception.</param>
-    /// <param name="cancellationToken">The logical caller token for the operation.</param>
-    /// <returns><see langword="true" /> when <paramref name="ex" /> is canceled and <paramref name="cancellationToken" /> is canceled; otherwise <see langword="false" />.</returns>
-    internal static bool IsCallerCancellation(ServerCallException ex, CancellationToken cancellationToken) =>
-        ex.StatusCode is FrameStatus.Cancelled && cancellationToken.IsCancellationRequested;
-
     /// <summary>
     /// Returns true while the linked operation effective token (caller plus optional RPC deadline budget) is not canceled,
     /// so per-attempt retry loops and transport-level retries may continue.
@@ -37,6 +30,13 @@ internal static class ServerCancelClassifier
     /// <param name="operationEffectiveToken">Token linked from the caller and optional ambient deadline budget.</param>
     /// <returns><see langword="true" /> when <paramref name="operationEffectiveToken" /> is not canceled; otherwise <see langword="false" />.</returns>
     internal static bool EffectiveTokenAllowsRetryAttempt(CancellationToken operationEffectiveToken) => !operationEffectiveToken.IsCancellationRequested;
+
+    /// <summary>Returns true when a gRPC <see cref="FrameStatus.Cancelled" /> fault should be surfaced as caller cancellation.</summary>
+    /// <param name="ex">The transport exception.</param>
+    /// <param name="cancellationToken">The logical caller token for the operation.</param>
+    /// <returns><see langword="true" /> when <paramref name="ex" /> is canceled and <paramref name="cancellationToken" /> is canceled; otherwise <see langword="false" />.</returns>
+    internal static bool IsCallerCancellation(ServerCallException ex, CancellationToken cancellationToken) =>
+        ex.StatusCode is FrameStatus.Cancelled && cancellationToken.IsCancellationRequested;
 
     /// <summary>Classifies linked cancellation sources using explicit token state.</summary>
     /// <param name="callerCanceled">True when the outer caller token is canceled.</param>

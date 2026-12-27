@@ -14,6 +14,7 @@ internal interface ICacheSnapshotReader<T>
 
     /// <summary>Enumerates the keys of the same live entries without building entry objects.</summary>
     /// <param name="cancellationToken">A token to observe while enumerating.</param>
-    /// <returns>An asynchronous sequence of live keys.</returns>
-    IAsyncEnumerable<CacheKey> EnumerateLiveKeysAsync(CancellationToken cancellationToken);
+    /// <param name="includeExpired">Include resident expired entries for physical retirement.</param>
+    /// <returns>An asynchronous sequence of keys.</returns>
+    IAsyncEnumerable<CacheKey> EnumerateLiveKeysAsync(CancellationToken cancellationToken, bool includeExpired = false);
 }

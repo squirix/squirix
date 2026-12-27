@@ -14,9 +14,9 @@ namespace Squirix.Server.Storage.Journaling;
 internal sealed class DurabilityAckRegistry
 {
     private readonly Lock _sync = new();
-    private HashSet<TaskCompletionSource> _pending = [];
-    private List<TaskCompletionSource> _inFlight = [];
     private Exception? _failure;
+    private List<TaskCompletionSource> _inFlight = [];
+    private HashSet<TaskCompletionSource> _pending = [];
 
     internal void Add(TaskCompletionSource ack)
     {

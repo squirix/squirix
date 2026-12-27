@@ -20,15 +20,142 @@ namespace Squirix.Server.UnitTests.Node.Services;
 [Immutable]
 public sealed class DurableVisibilityTests : IsolatedStorageTestBase
 {
+    private static readonly string KeyA = CacheKey.Default("a").ToString();
+
+    private static readonly string KeyW = CacheKey.Default("w").ToString();
     private static readonly TimeSpan ShouldCompleteTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     private static readonly TimeSpan UnreachedBatchDeadline = TimeSpan.FromHours(1);
 
-    private static readonly string KeyA = CacheKey.Default("a").ToString();
+    /// <summary>A snapshot cut waits for a write stalled in its flush and then captures it, with a watermark that covers its frame.</summary>
+    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CutDuringStalledApplyCoversWrite(bool groupCommit, CancellationToken cancellationToken)
+    {
+        await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
+        var target = new Target(journal);
+        journal.Writer.Flush.Arm();
+        var captureRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        (ulong Watermark, string Memory) captured;
+        TryAddAsyncResponse response;
+        bool capturedDuringStall;
+        try
+        {
+            var put = target.PutAsync("a", cancellationToken);
+            await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            var cut = journal.Journal.ExecuteSnapshotCutAsync(
+                (target.Memory, captureRan),
+                static (s, watermark, _) => CaptureAsync(s.Memory, s.captureRan, watermark),
+                static (_, _, barrier, _) => new ValueTask<(ulong Watermark, string Memory)>(barrier),
+                cancellationToken).AsTask();
+            capturedDuringStall = !await PendingProbe.StaysPendingAsync(captureRan.Task);
+            journal.Writer.Flush.Release();
+            response = await put.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            captured = await cut.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            journal.Writer.ReleaseAll();
+        }
 
-    private static readonly string KeyW = CacheKey.Default("w").ToString();
+        await journal.ShutdownAsync();
+        var sequences = journal.ReadPutSequences(cancellationToken);
+
+        _ = await Assert.That(capturedDuringStall).IsFalse();
+        _ = await Assert.That(response.Added).IsTrue();
+        _ = await Assert.That(captured.Memory).IsEqualTo(KeyA);
+        _ = await Assert.That(captured.Watermark).IsGreaterThanOrEqualTo(sequences[KeyA]);
+    }
+
+    /// <summary>A write of another key is admitted while a write is stalled in its flush, so distinct keys share flushes instead of queueing behind the mutation gate.</summary>
+    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DistinctKeyAdmittedDuringStalledFlush(bool groupCommit, CancellationToken cancellationToken)
+    {
+        await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
+        var target = new Target(journal);
+        var preconditionRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        journal.Writer.Flush.Arm();
+        TryAddAsyncResponse response;
+        int other;
+        try
+        {
+            var put = target.PutAsync("a", cancellationToken);
+            await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            var otherPut = target.PutObservingPreconditionAsync("b", preconditionRan, cancellationToken);
+            await preconditionRan.Task.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            journal.Writer.Flush.Release();
+            response = await put.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            other = await otherPut.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            journal.Writer.ReleaseAll();
+        }
+
+        _ = await Assert.That(response.Added).IsTrue();
+        _ = await Assert.That(other).IsEqualTo(1);
+        _ = await Assert.That(target.Memory.Snapshot).IsEqualTo(KeyA);
+    }
+
+    /// <summary>A flush that fails never exposes the write: the writer gets the unknown outcome, memory stays empty, and the pipeline is latched.</summary>
+    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task FailedFlushNeverExposesWrite(bool groupCommit, CancellationToken cancellationToken)
+    {
+        await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
+        var target = new Target(journal);
+        journal.Writer.Flush.Arm();
+        SquirixException originalError;
+        try
+        {
+            var put = target.PutAsync("a", cancellationToken);
+            await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            journal.Writer.Flush.ReleaseWithFailure(new IOException("device lost"));
+            originalError = await NodeAsyncAssert.ThrowsAsync<SquirixException>(put, StallTimeout, TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            journal.Writer.ReleaseAll();
+        }
+
+        _ = await Assert.That(originalError.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+        _ = await Assert.That(target.Memory.Snapshot).IsEmpty();
+        _ = await Assert.That(journal.Journal.GetJournalThreadFailure()).IsNotNull();
+        _ = await Assert.That(journal.Journal.InFlightApplyGate.HasPending).IsFalse();
+    }
+
+    /// <summary>
+    /// A write parked in the durability wait that precedes its apply when the journal stops gracefully is made durable by the final seal and
+    /// applied, and the caller receives a successful response.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task GracefulStopDuringPreApplyWait(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, UnreachedBatchDeadline, 64, cancellationToken);
+        var target = new Target(journal);
+        var put = target.PutAsync("a", cancellationToken);
+
+        // The idle journal thread waits without a timeout until a waiter registers in the batch, so this pins the parked path.
+        await journal.Journal.WaitUntilAsync(static j => j.GroupCommit!.GetJournalThreadWaitTimeoutMs() != Timeout.Infinite, StallTimeout, TimeProvider.System, cancellationToken);
+        await journal.ShutdownAsync();
+
+        _ = await Assert.That((await put.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken)).Added).IsTrue();
+        _ = await Assert.That(target.Memory.Snapshot).IsEqualTo(KeyA);
+        _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(KeyA);
+    }
 
     /// <summary>While the flush that covers the frame is stalled, the frame is in the file but memory does not hold the value yet.</summary>
     /// <param name="groupCommit">Whether journal group commit is enabled.</param>
@@ -66,67 +193,31 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
         _ = await Assert.That(target.Memory.Snapshot).IsEqualTo(KeyA);
     }
 
-    /// <summary>A flush that fails never exposes the write: the writer gets the unknown outcome, memory stays empty, and the pipeline is latched.</summary>
+    /// <summary>A replicated apply, whose durable source is the group log, does not wait for the cache journal flush.</summary>
     /// <param name="groupCommit">Whether journal group commit is enabled.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task FailedFlushNeverExposesWrite(bool groupCommit, CancellationToken cancellationToken)
+    public async Task ReplicatedApplyDoesNotWaitForFlush(bool groupCommit, CancellationToken cancellationToken)
     {
         await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
         var target = new Target(journal);
         journal.Writer.Flush.Arm();
-        SquirixException originalError;
+        int applied;
+        bool flushEntered;
         try
         {
-            var put = target.PutAsync("a", cancellationToken);
-            await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            journal.Writer.Flush.ReleaseWithFailure(new IOException("device lost"));
-            originalError = await NodeAsyncAssert.ThrowsAsync<SquirixException>(put, StallTimeout, TimeProvider.System, cancellationToken);
+            applied = await ReplicatedPutAsync(target, "a", cancellationToken).WaitAsync(ShouldCompleteTimeout, TimeProvider.System, cancellationToken);
+            flushEntered = journal.Writer.Flush.Entered.IsCompleted;
         }
         finally
         {
             journal.Writer.ReleaseAll();
         }
 
-        _ = await Assert.That(originalError.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
-        _ = await Assert.That(target.Memory.Snapshot).IsEmpty();
-        _ = await Assert.That(journal.Journal.GetJournalThreadFailure()).IsNotNull();
-        _ = await Assert.That(journal.Journal.InFlightApplyGate.HasPending).IsFalse();
-    }
-
-    /// <summary>A write of another key is admitted while a write is stalled in its flush, so distinct keys share flushes instead of queueing behind the mutation gate.</summary>
-    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task DistinctKeyAdmittedDuringStalledFlush(bool groupCommit, CancellationToken cancellationToken)
-    {
-        await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
-        var target = new Target(journal);
-        var preconditionRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        journal.Writer.Flush.Arm();
-        TryAddAsyncResponse response;
-        int other;
-        try
-        {
-            var put = target.PutAsync("a", cancellationToken);
-            await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            var otherPut = target.PutObservingPreconditionAsync("b", preconditionRan, cancellationToken);
-            await preconditionRan.Task.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            journal.Writer.Flush.Release();
-            response = await put.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            other = await otherPut.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            journal.Writer.ReleaseAll();
-        }
-
-        _ = await Assert.That(response.Added).IsTrue();
-        _ = await Assert.That(other).IsEqualTo(1);
+        _ = await Assert.That(applied).IsEqualTo(1);
+        _ = await Assert.That(flushEntered).IsFalse();
         _ = await Assert.That(target.Memory.Snapshot).IsEqualTo(KeyA);
     }
 
@@ -172,98 +263,6 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
         _ = await Assert.That(first.Added).IsTrue();
         _ = await Assert.That(second.Added).IsFalse();
         _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyA, KeyW]));
-    }
-
-    /// <summary>A replicated apply, whose durable source is the group log, does not wait for the cache journal flush.</summary>
-    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task ReplicatedApplyDoesNotWaitForFlush(bool groupCommit, CancellationToken cancellationToken)
-    {
-        await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
-        var target = new Target(journal);
-        journal.Writer.Flush.Arm();
-        int applied;
-        bool flushEntered;
-        try
-        {
-            applied = await ReplicatedPutAsync(target, "a", cancellationToken).WaitAsync(ShouldCompleteTimeout, TimeProvider.System, cancellationToken);
-            flushEntered = journal.Writer.Flush.Entered.IsCompleted;
-        }
-        finally
-        {
-            journal.Writer.ReleaseAll();
-        }
-
-        _ = await Assert.That(applied).IsEqualTo(1);
-        _ = await Assert.That(flushEntered).IsFalse();
-        _ = await Assert.That(target.Memory.Snapshot).IsEqualTo(KeyA);
-    }
-
-    /// <summary>A snapshot cut waits for a write stalled in its flush and then captures it, with a watermark that covers its frame.</summary>
-    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task CutDuringStalledApplyCoversWrite(bool groupCommit, CancellationToken cancellationToken)
-    {
-        await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
-        var target = new Target(journal);
-        journal.Writer.Flush.Arm();
-        var captureRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        (ulong Watermark, string Memory) captured;
-        TryAddAsyncResponse response;
-        bool capturedDuringStall;
-        try
-        {
-            var put = target.PutAsync("a", cancellationToken);
-            await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            var cut = journal.Journal.ExecuteSnapshotCutAsync(
-                (target.Memory, captureRan),
-                static (s, watermark, _) => CaptureAsync(s.Memory, s.captureRan, watermark),
-                static (_, _, barrier, _) => new ValueTask<(ulong Watermark, string Memory)>(barrier),
-                cancellationToken).AsTask();
-            capturedDuringStall = !await PendingProbe.StaysPendingAsync(captureRan.Task);
-            journal.Writer.Flush.Release();
-            response = await put.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            captured = await cut.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            journal.Writer.ReleaseAll();
-        }
-
-        await journal.ShutdownAsync();
-        var sequences = journal.ReadPutSequences(cancellationToken);
-
-        _ = await Assert.That(capturedDuringStall).IsFalse();
-        _ = await Assert.That(response.Added).IsTrue();
-        _ = await Assert.That(captured.Memory).IsEqualTo(KeyA);
-        _ = await Assert.That(captured.Watermark).IsGreaterThanOrEqualTo(sequences[KeyA]);
-    }
-
-    /// <summary>
-    /// A write parked in the durability wait that precedes its apply when the journal stops gracefully is made durable by the final seal and
-    /// applied, and the caller receives a successful response.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task GracefulStopDuringPreApplyWait(CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, UnreachedBatchDeadline, 64, cancellationToken);
-        var target = new Target(journal);
-        var put = target.PutAsync("a", cancellationToken);
-
-        // The idle journal thread waits without a timeout until a waiter registers in the batch, so this pins the parked path.
-        await journal.Journal.WaitUntilAsync(static j => j.GroupCommit!.GetJournalThreadWaitTimeoutMs() != Timeout.Infinite, StallTimeout, TimeProvider.System, cancellationToken);
-        await journal.ShutdownAsync();
-
-        _ = await Assert.That((await put.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken)).Added).IsTrue();
-        _ = await Assert.That(target.Memory.Snapshot).IsEqualTo(KeyA);
-        _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(KeyA);
     }
 
     private static ValueTask<(ulong Watermark, string Memory)> CaptureAsync(AppliedKeys memory, TaskCompletionSource captureRan, ulong watermark)

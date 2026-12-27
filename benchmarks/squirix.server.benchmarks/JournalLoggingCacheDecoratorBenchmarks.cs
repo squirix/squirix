@@ -161,17 +161,28 @@ public class JournalLoggingCacheDecoratorBenchmarks
         public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             throw new NotSupportedException();
 
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            throw new NotSupportedException();
 
-        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<string> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
-            ValueTask.CompletedTask;
+        public ValueTask SetEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<string> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null) => ValueTask.CompletedTask;
 
         public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             throw new NotSupportedException();
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<string> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) => new(true);
+        public ValueTask<bool> TryAddEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<string> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null) => new(true);
 
-        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, string? value, CancellationToken cancellationToken, ICacheRequestContext? request = null) => new(true);
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, string? value, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            new(true);
 
         private static NodeCacheEntry<string> CreateSized(int valueBytes) => new() { Value = new string('x', valueBytes), ExpiresUtc = DateTime.UtcNow.AddDays(1) };
     }

@@ -71,12 +71,11 @@ public sealed class StoredValueRecoverySizeTests
     private static SlotEntry<SlotValue> ToSlotEntry(NodeCacheEntry<StoredValue> entry) =>
         new(ToSlotValue(entry.Value), entry.Version, entry.ExpiresUtc, entry.Expiration, entry.Tags);
 
-    private static SlotValue ToSlotValue(StoredValue value) =>
-        (value.IsReference, value.Kind) switch
-        {
-            (true, var kind) => SlotValue.FromReference(value.ReferenceValue, Unsafe.BitCast<long, SlotValueKind>(Unsafe.BitCast<StoredValueKind, long>(kind))),
-            (false, StoredValueKind.Integer) => SlotValue.FromInteger(value.Integer),
-            (false, StoredValueKind.Double) => SlotValue.FromDouble(value.Double),
-            _ => SlotValue.FromRaw(value.RawBits().Payload, value.RawBits().Integer),
-        };
+    private static SlotValue ToSlotValue(StoredValue value) => (value.IsReference, value.Kind) switch
+    {
+        (true, var kind) => SlotValue.FromReference(value.ReferenceValue, Unsafe.BitCast<long, SlotValueKind>(Unsafe.BitCast<StoredValueKind, long>(kind))),
+        (false, StoredValueKind.Integer) => SlotValue.FromInteger(value.Integer),
+        (false, StoredValueKind.Double) => SlotValue.FromDouble(value.Double),
+        _ => SlotValue.FromRaw(value.RawBits().Payload, value.RawBits().Integer),
+    };
 }

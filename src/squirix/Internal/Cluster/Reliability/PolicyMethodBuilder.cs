@@ -11,8 +11,8 @@ namespace Squirix.Internal.Cluster.Reliability;
 /// <typeparam name="T">The result delivered by the policy.</typeparam>
 internal struct PolicyMethodBuilder<T>
 {
-    private AsyncValueTaskMethodBuilder<T> _immediate;
     private Completion? _completion;
+    private AsyncValueTaskMethodBuilder<T> _immediate;
 
 #pragma warning disable SA1415 // The C# compiler requires these members to be public even for an internal async method builder.
     public ValueTask<T> Task => _completion?.Operation ?? _immediate.Task;
@@ -20,8 +20,7 @@ internal struct PolicyMethodBuilder<T>
     public static PolicyMethodBuilder<T> Create() => new() { _immediate = AsyncValueTaskMethodBuilder<T>.Create() };
 
     public void Start<TState>(ref TState machine)
-        where TState : IAsyncStateMachine =>
-        _immediate.Start(ref machine);
+        where TState : IAsyncStateMachine => _immediate.Start(ref machine);
 
     public void SetStateMachine(IAsyncStateMachine machine) => _immediate.SetStateMachine(machine);
 
@@ -46,15 +45,11 @@ internal struct PolicyMethodBuilder<T>
 
     public void AwaitOnCompleted<TAwaiter, TState>(ref TAwaiter awaiter, ref TState machine)
         where TAwaiter : INotifyCompletion
-        where TState : IAsyncStateMachine =>
-        awaiter.OnCompleted(Capture(ref machine));
+        where TState : IAsyncStateMachine => awaiter.OnCompleted(Capture(ref machine));
 
     public void AwaitUnsafeOnCompleted<TAwaiter, TState>(ref TAwaiter awaiter, ref TState machine)
         where TAwaiter : ICriticalNotifyCompletion
-        where TState : IAsyncStateMachine =>
-        awaiter.UnsafeOnCompleted(Capture(ref machine));
-
-#pragma warning restore SA1415
+        where TState : IAsyncStateMachine => awaiter.UnsafeOnCompleted(Capture(ref machine));
 
     private Action Capture<TState>(ref TState machine)
         where TState : IAsyncStateMachine
@@ -70,16 +65,13 @@ internal struct PolicyMethodBuilder<T>
         return box.Resume;
     }
 
+#pragma warning restore SA1415
+
     private abstract class Completion : IValueTaskSource<T>
     {
         private ManualResetValueTaskSourceCore<T> _result = new() { RunContinuationsAsynchronously = false };
 
         internal ValueTask<T> Operation => new(this, _result.Version);
-
-        public ValueTaskSourceStatus GetStatus(short token) => _result.GetStatus(token);
-
-        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
-            _result.OnCompleted(continuation, state, token, flags);
 
         public T GetResult(short token)
         {
@@ -96,9 +88,14 @@ internal struct PolicyMethodBuilder<T>
             }
         }
 
-        internal void SetResult(T value) => _result.SetResult(value);
+        public ValueTaskSourceStatus GetStatus(short token) => _result.GetStatus(token);
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
+            _result.OnCompleted(continuation, state, token, flags);
 
         internal void SetException(Exception error) => _result.SetException(error);
+
+        internal void SetResult(T value) => _result.SetResult(value);
 
         protected abstract void Recycle();
     }
@@ -115,9 +112,9 @@ internal struct PolicyMethodBuilder<T>
             Resume = MoveNext;
         }
 
-        internal Action Resume { get; }
-
         internal ExecutionContext? Context { get; set; }
+
+        internal Action Resume { get; }
 
 #pragma warning disable S2743 // Each closed compiler state-machine type requires its own pool of strongly typed boxes.
         private static Pool Available { get; } = new();

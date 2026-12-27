@@ -17,7 +17,7 @@ using TUnit.Core;
 using TUnit.Mocks;
 using TUnit.Mocks.Arguments;
 using TUnit.Mocks.Generated;
-using static Squirix.Server.UnitTests.Cluster.Replication.ElectionTestDoubles;
+using static Squirix.Server.UnitTests.Support.ElectionTestDoubles;
 
 namespace Squirix.Server.UnitTests.Cluster.Replication;
 
@@ -150,36 +150,6 @@ public sealed class ElectionSafetyTests : ServerUnitTestBase
     }
 
     /// <summary>
-    /// A vote compares the term of the last entries before the length of the logs: a longer log that ends in an older term is refused, a
-    /// shorter log that ends in a newer term is granted.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task VoteComparesLastTermBeforeLength(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-election-safety-log-order");
-        await using var log = OpenLog(dir);
-        await log.OpenSeededAsync(cancellationToken);
-        _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-        _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
-        var third = new FollowerLogAppendRequest(
-            "leader-2",
-            2UL,
-            2UL,
-            1UL,
-            0UL,
-            ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(3UL, 2UL, Encoding.UTF8.GetBytes("c"))));
-        _ = await Assert.That((await log.AppendAsync(third, cancellationToken)).Success).IsTrue();
-
-        var longerOlder = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", 3UL, 5UL, 1UL), cancellationToken);
-        _ = await Assert.That(longerOlder.Granted).IsFalse();
-        _ = await Assert.That(longerOlder.RefusalCode).IsEqualTo(FollowerLogRefusal.StaleLog);
-
-        var shorterNewer = await log.RequestVoteAsync(new ElectionVoteRequest("node-c", 4UL, 1UL, 3UL), cancellationToken);
-        _ = await Assert.That(shorterNewer.Granted).IsTrue();
-    }
-
-    /// <summary>
     /// The counterexample of the protocol model, replayed on a real election: a candidate whose log is longer but ends in an older term wins no
     /// vote from voters that hold a shorter log ending in a newer, committed term, and the election ends at the pre-vote without a leader.
     /// </summary>
@@ -257,6 +227,30 @@ public sealed class ElectionSafetyTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync(before, metaBytes);
     }
 
+    /// <summary>
+    /// A vote compares the term of the last entries before the length of the logs: a longer log that ends in an older term is refused, a
+    /// shorter log that ends in a newer term is granted.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task VoteComparesLastTermBeforeLength(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-election-safety-log-order");
+        await using var log = OpenLog(dir);
+        await log.OpenSeededAsync(cancellationToken);
+        _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
+        _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
+        var third = new FollowerLogAppendRequest("leader-2", 2UL, 2UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(3UL, 2UL, Encoding.UTF8.GetBytes("c"))));
+        _ = await Assert.That((await log.AppendAsync(third, cancellationToken)).Success).IsTrue();
+
+        var longerOlder = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", 3UL, 5UL, 1UL), cancellationToken);
+        _ = await Assert.That(longerOlder.Granted).IsFalse();
+        _ = await Assert.That(longerOlder.RefusalCode).IsEqualTo(FollowerLogRefusal.StaleLog);
+
+        var shorterNewer = await log.RequestVoteAsync(new ElectionVoteRequest("node-c", 4UL, 1UL, 3UL), cancellationToken);
+        _ = await Assert.That(shorterNewer.Granted).IsTrue();
+    }
+
     /// <summary>A zero-term request is refused on both paths and persists no vote.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -284,60 +278,18 @@ public sealed class ElectionSafetyTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync(before, metaBytes);
     }
 
-    /// <summary>Opens a voter log whose only entry is committed and ends in term three.</summary>
-    /// <param name="dir">The persistence root for the voter.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>The opened voter log.</returns>
-    private static async Task<FollowerLog> OpenCommittedVoterAsync(TempDirectory dir, CancellationToken cancellationToken)
-    {
-        var log = OpenLog(dir);
-        try
-        {
-            await log.OpenSeededAsync(cancellationToken);
-            var committed = new FollowerLogAppendRequest(
-                "leader-3",
-                3UL,
-                0UL,
-                0UL,
-                1UL,
-                ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(1UL, 3UL, Encoding.UTF8.GetBytes("c"))));
-            _ = await Assert.That((await log.AppendAsync(committed, cancellationToken)).Success).IsTrue();
-            return log;
-        }
-        catch
-        {
-            await log.DisposeAsync();
-            throw;
-        }
-    }
-
-    /// <summary>Opens the election scope of a candidate whose log is [1@1, 2@2] with the durable term three.</summary>
-    /// <param name="votes">The voters of the candidate.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>The opened scope.</returns>
-    private static async Task<ElectionScope> OpenStaleCandidateAsync(IReplicaVoteGateway votes, CancellationToken cancellationToken)
-    {
-        var scope = await OpenAsync(GroupId, 3, votes);
-        try
-        {
-            _ = await scope.Log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-            var second = new FollowerLogAppendRequest(
-                "leader-2",
-                2UL,
-                1UL,
-                1UL,
-                0UL,
-                ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, 2UL, Encoding.UTF8.GetBytes("b"))));
-            _ = await Assert.That((await scope.Log.AppendAsync(second, cancellationToken)).Success).IsTrue();
-            _ = await scope.Log.ObserveTermAsync(3UL, cancellationToken);
-            return scope;
-        }
-        catch
-        {
-            await scope.DisposeAsync();
-            throw;
-        }
-    }
+    /// <summary>Builds an append request for a single entry.</summary>
+    /// <param name="index">The entry log index.</param>
+    /// <param name="term">The entry term.</param>
+    /// <param name="payload">The entry payload.</param>
+    /// <returns>The append request.</returns>
+    private static FollowerLogAppendRequest Append(ulong index, ulong term, string payload) => new(
+        "leader-1",
+        term,
+        index - 1,
+        index == 1UL ? 0UL : term,
+        0UL,
+        ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(index, term, Encoding.UTF8.GetBytes(payload))));
 
     /// <summary>Asserts that both voters refused the stale log, kept their state, and that the candidate holds no authority.</summary>
     /// <param name="scope">The candidate scope.</param>
@@ -370,56 +322,102 @@ public sealed class ElectionSafetyTests : ServerUnitTestBase
         }
     }
 
+    /// <summary>Opens a voter log whose only entry is committed and ends in term three.</summary>
+    /// <param name="dir">The persistence root for the voter.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>The opened voter log.</returns>
+    private static async Task<FollowerLog> OpenCommittedVoterAsync(TempDirectory dir, CancellationToken cancellationToken)
+    {
+        var log = OpenLog(dir);
+        try
+        {
+            await log.OpenSeededAsync(cancellationToken);
+            var committed = new FollowerLogAppendRequest(
+                "leader-3",
+                3UL,
+                0UL,
+                0UL,
+                1UL,
+                ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(1UL, 3UL, Encoding.UTF8.GetBytes("c"))));
+            _ = await Assert.That((await log.AppendAsync(committed, cancellationToken)).Success).IsTrue();
+            return log;
+        }
+        catch
+        {
+            await log.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>Opens a follower log for the election group without materializing storage yet.</summary>
+    /// <param name="dir">The persistence root for the test.</param>
+    /// <returns>A follower log for the election group.</returns>
+    private static FollowerLog OpenLog(TempDirectory dir) => new(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+
+    /// <summary>Opens the election scope of a candidate whose log is [1@1, 2@2] with the durable term three.</summary>
+    /// <param name="votes">The voters of the candidate.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>The opened scope.</returns>
+    private static async Task<ElectionScope> OpenStaleCandidateAsync(IReplicaVoteGateway votes, CancellationToken cancellationToken)
+    {
+        var scope = await OpenAsync(GroupId, 3, votes);
+        try
+        {
+            _ = await scope.Log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
+            var second = new FollowerLogAppendRequest(
+                "leader-2",
+                2UL,
+                1UL,
+                1UL,
+                0UL,
+                ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, 2UL, Encoding.UTF8.GetBytes("b"))));
+            _ = await Assert.That((await scope.Log.AppendAsync(second, cancellationToken)).Success).IsTrue();
+            _ = await scope.Log.ObserveTermAsync(3UL, cancellationToken);
+            return scope;
+        }
+        catch
+        {
+            await scope.DisposeAsync();
+            throw;
+        }
+    }
+
     /// <summary>Builds a vote gateway that forwards the calls of nodes n2 and n3 to the given voter logs.</summary>
     /// <param name="voterOne">The log of node n2.</param>
     /// <param name="voterTwo">The log of node n3.</param>
     /// <param name="answers">Receives the answer of each voter: the pre-vote answer, or the vote answer when the pre-vote is granted.</param>
     /// <param name="preVoteGranted">Whether every pre-vote is granted without reaching the voter, as one answered before the committed entry arrived.</param>
     /// <returns>The gateway.</returns>
-    private static ReplicaVoteGatewayWithDefaults VoteGateway(FollowerLog voterOne, FollowerLog voterTwo, ConcurrentDictionary<string, FollowerLogVoteResult> answers, bool preVoteGranted)
+    private static ReplicaVoteGatewayWithDefaults VoteGateway(
+        FollowerLog voterOne,
+        FollowerLog voterTwo,
+        ConcurrentDictionary<string, FollowerLogVoteResult> answers,
+        bool preVoteGranted)
     {
         var expectations = IReplicaVoteGateway.Mock(MockBehavior.Strict);
         _ = expectations.PreVoteAsync(Arg.Any<string>(), Arg.Any<ReplicaRpcHeader>(), Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
                         .ReturnsAsync(async (nodeId, header, lastIndex, lastTerm, token) =>
-                        {
-                            if (preVoteGranted)
-                                return new FollowerLogVoteResult(true, string.Empty, 3UL);
+                         {
+                             if (preVoteGranted)
+                                 return new FollowerLogVoteResult(true, string.Empty, 3UL);
 
-                            var voter = string.Equals(nodeId, "n2", StringComparison.Ordinal) ? voterOne : voterTwo;
-                            var answer = await voter.CheckPreVoteAsync(new ElectionVoteRequest(header.SenderNodeId, header.Term, lastIndex, lastTerm), token);
-                            answers[nodeId] = answer;
-                            return answer;
-                        });
+                             var voter = string.Equals(nodeId, "n2", StringComparison.Ordinal) ? voterOne : voterTwo;
+                             var answer = await voter.CheckPreVoteAsync(new ElectionVoteRequest(header.SenderNodeId, header.Term, lastIndex, lastTerm), token);
+                             answers[nodeId] = answer;
+                             return answer;
+                         });
         if (preVoteGranted)
         {
             _ = expectations.RequestVoteAsync(Arg.Any<string>(), Arg.Any<ReplicaRpcHeader>(), Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
                             .ReturnsAsync(async (nodeId, header, lastIndex, lastTerm, token) =>
-                            {
-                                var voter = string.Equals(nodeId, "n2", StringComparison.Ordinal) ? voterOne : voterTwo;
-                                var answer = await voter.RequestVoteAsync(new ElectionVoteRequest(header.SenderNodeId, header.Term, lastIndex, lastTerm), token);
-                                answers[nodeId] = answer;
-                                return answer;
-                            });
+                             {
+                                 var voter = string.Equals(nodeId, "n2", StringComparison.Ordinal) ? voterOne : voterTwo;
+                                 var answer = await voter.RequestVoteAsync(new ElectionVoteRequest(header.SenderNodeId, header.Term, lastIndex, lastTerm), token);
+                                 answers[nodeId] = answer;
+                                 return answer;
+                             });
         }
 
         return new ReplicaVoteGatewayWithDefaults(expectations.Object);
     }
-
-    /// <summary>Builds an append request for a single entry.</summary>
-    /// <param name="index">The entry log index.</param>
-    /// <param name="term">The entry term.</param>
-    /// <param name="payload">The entry payload.</param>
-    /// <returns>The append request.</returns>
-    private static FollowerLogAppendRequest Append(ulong index, ulong term, string payload) => new(
-        "leader-1",
-        term,
-        index - 1,
-        index == 1UL ? 0UL : term,
-        0UL,
-        ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(index, term, Encoding.UTF8.GetBytes(payload))));
-
-    /// <summary>Opens a follower log for the election group without materializing storage yet.</summary>
-    /// <param name="dir">The persistence root for the test.</param>
-    /// <returns>A follower log for the election group.</returns>
-    private static FollowerLog OpenLog(TempDirectory dir) => new(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
 }

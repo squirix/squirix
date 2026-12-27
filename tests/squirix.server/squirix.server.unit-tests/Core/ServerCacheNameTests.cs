@@ -13,6 +13,21 @@ namespace Squirix.Server.UnitTests.Core;
 [Immutable]
 public sealed class ServerCacheNameTests
 {
+    /// <summary>The maximum length is accepted unchanged and the next length is rejected.</summary>
+    [Test]
+    public async Task ParsingEnforcesLengthLimit()
+    {
+        var limit = new string('a', 128);
+        var overLimit = new string('a', 129);
+
+        _ = await Assert.That(ServerCacheName.TryParsePublic(limit, out var canonical)).IsTrue();
+        _ = await Assert.That(canonical).IsSameReferenceAs(limit);
+        _ = await Assert.That(ServerCacheName.ParsePublic(limit).Canonical).IsSameReferenceAs(limit);
+        _ = await Assert.That(ServerCacheName.TryParsePublic(overLimit, out var rejected)).IsFalse();
+        _ = await Assert.That(rejected).IsNull();
+        _ = NodeExceptionAssert.For<ArgumentException>().Throws(overLimit, static value => _ = ServerCacheName.ParsePublic(value));
+    }
+
     /// <summary>Both parsing paths preserve the exact validated string.</summary>
     /// <param name="name">A valid public cache name.</param>
     [Test]
@@ -47,20 +62,5 @@ public sealed class ServerCacheNameTests
         _ = await Assert.That(accepted).IsFalse();
         _ = await Assert.That(canonical).IsNull();
         _ = await Assert.That(failure.ParamName).IsEqualTo(nameof(name));
-    }
-
-    /// <summary>The maximum length is accepted unchanged and the next length is rejected.</summary>
-    [Test]
-    public async Task ParsingEnforcesLengthLimit()
-    {
-        var limit = new string('a', 128);
-        var overLimit = new string('a', 129);
-
-        _ = await Assert.That(ServerCacheName.TryParsePublic(limit, out var canonical)).IsTrue();
-        _ = await Assert.That(canonical).IsSameReferenceAs(limit);
-        _ = await Assert.That(ServerCacheName.ParsePublic(limit).Canonical).IsSameReferenceAs(limit);
-        _ = await Assert.That(ServerCacheName.TryParsePublic(overLimit, out var rejected)).IsFalse();
-        _ = await Assert.That(rejected).IsNull();
-        _ = NodeExceptionAssert.For<ArgumentException>().Throws(overLimit, static value => _ = ServerCacheName.ParsePublic(value));
     }
 }

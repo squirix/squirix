@@ -8,16 +8,16 @@ namespace Squirix.Server.Networking.Scurry;
 /// <summary>Schedules independent request cancellations with a single alarm on a bounded connection.</summary>
 internal sealed class RequestDeadlines : IDisposable
 {
+    private readonly ITimer _alarm;
     private readonly TimeProvider _clock;
-    private readonly long _origin;
     private readonly CancellationToken _closed;
     private readonly Lock _gate = new();
-    private readonly ITimer _alarm;
+    private readonly long _origin;
     private readonly CancellationTokenRegistration _shutdown;
-    private int _disposed;
     private Lease?[] _active = new Lease?[4];
-    private int _count;
     private long _armed = long.MaxValue;
+    private int _count;
+    private int _disposed;
 
     internal RequestDeadlines(TimeProvider clock, CancellationToken closed)
     {
@@ -63,16 +63,26 @@ internal sealed class RequestDeadlines : IDisposable
         return lease;
     }
 
+    private static void OnAlarm(object? state)
+    {
+        if (state is RequestDeadlines clock)
+            clock.Expire();
+    }
+
     private static void OnConnectionClosed(object? state)
     {
         if (state is RequestDeadlines deadlines)
             deadlines.CloseRequests();
     }
 
-    private static void OnAlarm(object? state)
+    private void Arm(long due)
     {
-        if (state is RequestDeadlines clock)
-            clock.Expire();
+        _armed = due;
+
+        // System timers round delays down to milliseconds. Round up so a submillisecond remainder does not spin.
+        var ticks = Math.Max(0, due - _clock.GetElapsedTime(_origin).Ticks);
+        var ms = (ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond;
+        _ = _alarm.Change(TimeSpan.FromMilliseconds(ms), Timeout.InfiniteTimeSpan);
     }
 
     private void CloseRequests()
@@ -106,16 +116,6 @@ internal sealed class RequestDeadlines : IDisposable
 
         if (errors != null)
             throw new AggregateException(errors);
-    }
-
-    private void Arm(long due)
-    {
-        _armed = due;
-
-        // System timers round delays down to milliseconds. Round up so a submillisecond remainder does not spin.
-        var ticks = Math.Max(0, due - _clock.GetElapsedTime(_origin).Ticks);
-        var ms = (ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond;
-        _ = _alarm.Change(TimeSpan.FromMilliseconds(ms), Timeout.InfiniteTimeSpan);
     }
 
     private void Expire()
@@ -158,9 +158,9 @@ internal sealed class RequestDeadlines : IDisposable
     internal sealed class Lease : CancellationTokenSource
     {
         private readonly RequestDeadlines _owner;
+        private int _disposed;
         private bool _expiring;
         private bool _finished;
-        private int _disposed;
 
         internal Lease(RequestDeadlines owner, long due)
         {
@@ -169,6 +169,7 @@ internal sealed class RequestDeadlines : IDisposable
         }
 
         internal long Due { get; }
+
         internal int Index { get; set; } = -1;
 
         internal void BeginCancellation() => _expiring = true;

@@ -16,23 +16,31 @@ var suites = new Dictionary<string, (string Project, string Filter, bool Https)>
     ["server-unit"] = ("tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj", "/*/*/*/*[Suite!=Stress]", true),
     ["server-integration"] = ("tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj", string.Empty, true),
     ["smoke"] = (e2e, "/*/*/*/*[Suite=Smoke]", true),
+    ["dynamic-process"] = (e2e, "/*/*/*/*[Suite=DynamicProcess]", true),
+    ["dynamic-metadata"] = (e2e, "/*/*/DynamicMetadataReplacementTests/*", true),
+    ["dynamic-hosting"] = (
+        "tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj",
+        "/*/*/(CatalogElectionHostingTests)|(CatalogHandoffElectionHostingTests)|(CatalogHandoffRecoveryHostingTests)|(CatalogHandoffTrafficHostingTests)|(CatalogHandoffRaceHostingTests)|(CatalogLearnerHostingTests)|(CatalogPreferredLeaderHostingTests)|(CatalogMetadataJointHostingTests)|(CatalogMetadataReplacementHostingTests)|(CatalogRespDiscoveryHostingTests)|(CatalogSnapshotHostingTests)|(CatalogSourceHandoffHostingTests)|(DynamicPartitionHostingTests)/*",
+        true),
     ["e2e-single-node"] = (e2e, "/*/Squirix.E2ETests.Cache.SingleNode*/*/*[Suite!=Stress]", true),
-    ["e2e-multi-node"] = (e2e, "/*/(*)&(!Squirix.E2ETests.Cache.SingleNode*)&(!Squirix.E2ETests.Cache.MultiNode.Failover*)&(!Squirix.E2ETests.Smoke*)/*/*[Suite!=Stress]", true),
+    ["e2e-multi-node"] = (e2e, "/*/(*)&(!Squirix.E2ETests.Cache.SingleNode*)&(!Squirix.E2ETests.Cache.MultiNode.Failover*)&(!Squirix.E2ETests.Smoke*)/(!DynamicProcessTests)/*[Suite!=Stress]", true),
     ["e2e-failover"] = (e2e, "/*/Squirix.E2ETests.Cache.MultiNode.Failover*/(!ProcessChaosTests)/*[Suite!=Stress]", true),
     ["protocol-model"] = ("tests/squirix.protocol-model/squirix.protocol-model.tests/Squirix.ProtocolModel.Tests.csproj", string.Empty, false),
 };
 
-string[] light = ["unit", "caching-unit", "client-integration", "protocol-model", "smoke", "e2e-single-node"];
+// Explicit tests require a separate host even when all suites share a runner.
+string[] client = ["unit", "caching-unit", "client-integration"];
+string[] cluster = ["e2e-multi-node", "dynamic-process", "e2e-failover"];
+string[] server = ["server-unit", "server-integration"];
+string[] correctness = ["dynamic-process", "dynamic-metadata"];
 var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
 {
-    ["light"] = light,
-    ["light-e2e"] = [.. light, "e2e-multi-node"],
-    ["server-unit-failover"] = ["server-unit", "e2e-failover"],
-    ["server-unit-e2e"] = ["server-unit", "e2e-multi-node", "e2e-failover"],
-    ["e2e-cluster"] = ["e2e-multi-node", "e2e-failover"],
-    ["desktop-integration"] = ["unit", "caching-unit", "client-integration", "e2e-single-node", "server-integration"],
-    ["arm-client"] = ["unit", "caching-unit", "client-integration", "protocol-model", "e2e-single-node", "e2e-multi-node", "e2e-failover"],
-    ["arm-server"] = ["server-unit", "server-integration"],
+    ["ubuntu"] = [.. client, "protocol-model", "smoke", "e2e-single-node", .. cluster, .. server],
+    ["arm"] = [.. client, "protocol-model", "e2e-single-node", .. cluster, .. server],
+    ["desktop"] = [.. client, "e2e-single-node", .. cluster, .. server],
+    ["dynamic-correctness"] = correctness,
+    ["dynamic-cluster"] = [.. correctness, "dynamic-hosting"],
+    ["e2e-multi-node"] = ["e2e-multi-node", "dynamic-process"],
 };
 
 var suite = args.Length == 0 ? string.Empty : args[0];

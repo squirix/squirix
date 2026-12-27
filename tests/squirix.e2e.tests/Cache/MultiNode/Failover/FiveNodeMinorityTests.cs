@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.E2ETests.Fixtures;
+using Squirix.RegisterTestKit;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
@@ -49,13 +50,16 @@ public sealed class FiveNodeMinorityTests
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(180_000)]
-    [ParallelLimiter<FailoverLimit>]
     [ExecutionPriority(Priority.Critical)]
     public async Task TwoNodeMinorityFailsClosed(CancellationToken cancellationToken)
     {
         const string testName = nameof(TwoNodeMinorityFailsClosed);
         await using var fabric = new PartitionFabric();
-        await using var cluster = await HostedCluster.StartFiveNodeAsync(testName, FailoverSteps.Options(testName, fabric: fabric, replicaCount: 5, timing: FailoverTiming.ForRefusal(testName)), true, cancellationToken);
+        await using var cluster = await HostedCluster.StartFiveNodeAsync(
+            testName,
+            FailoverSteps.Options(testName, fabric: fabric, replicaCount: 5, timing: FailoverTiming.ForRefusal(testName)),
+            true,
+            cancellationToken);
         var probe = new ClusterLeaderProbe<ClusterStartOptions>(cluster.Cluster);
         var (former, formerTerm) = await probe.WaitForStableLeaderAsync(Group, FailoverSteps.FiveNodes, FailoverSteps.Bound, cancellationToken);
         var others = FailoverSteps.Except(FailoverSteps.FiveNodes, former);
@@ -66,8 +70,7 @@ public sealed class FiveNodeMinorityTests
         var writer = await cluster.GetCacheAsync<long>(CacheName, majority[0], cancellationToken);
         var reader = await cluster.GetCacheAsync<long>(CacheName, majority[1], cancellationToken);
         var keys = FailoverSteps.KeysOf(KeyOwnerHelper.FiveNode, CacheName, Group, "register", 4);
-        var singles = (
-            Stale: FailoverSteps.KeysOf(KeyOwnerHelper.FiveNode, CacheName, Group, "stale", 1)[0],
+        var singles = (Stale: FailoverSteps.KeysOf(KeyOwnerHelper.FiveNode, CacheName, Group, "stale", 1)[0],
             LostByLeader: FailoverSteps.KeysOf(KeyOwnerHelper.FiveNode, CacheName, Group, "lost-leader", 1)[0],
             LostByFollower: FailoverSteps.KeysOf(KeyOwnerHelper.FiveNode, CacheName, Group, "lost-follower", 1)[0],
             Probe: FailoverSteps.KeysOf(KeyOwnerHelper.FiveNode, CacheName, Group, "probe", 1)[0]);
@@ -87,7 +90,13 @@ public sealed class FiveNodeMinorityTests
                 "the workload makes progress",
                 cancellationToken);
 
-            var split = await SplitAsync((fabric, probe, (former, formerTerm), minority, majority), (cutLeader, cutFollower, writer), (leaderWire, followerWire), singles, recovered, cancellationToken);
+            var split = await SplitAsync(
+                (fabric, probe, (former, formerTerm), minority, majority),
+                (cutLeader, cutFollower, writer),
+                (leaderWire, followerWire),
+                singles,
+                recovered,
+                cancellationToken);
             await running;
             await safety;
 
@@ -113,15 +122,23 @@ public sealed class FiveNodeMinorityTests
         var (split, healed) = outcome;
         var (majority, formerTerm) = expected;
         var dump = Eventually.Dump(split.Attempts);
-        _ = await Assert.That(FailoverSteps.IsPartitionRefusal(split.LeaderWrite)).IsTrue().Because($"the cut-off leader must refuse the write, got {FailoverSteps.DescribeRefusal(split.LeaderWrite)}");
-        _ = await Assert.That(FailoverSteps.IsPartitionRefusal(split.FollowerWrite)).IsTrue().Because($"the cut-off follower must refuse the write, got {FailoverSteps.DescribeRefusal(split.FollowerWrite)}");
+        _ = await Assert.That(FailoverSteps.IsPartitionRefusal(split.LeaderWrite)).IsTrue()
+                        .Because($"the cut-off leader must refuse the write, got {FailoverSteps.DescribeRefusal(split.LeaderWrite)}");
+        _ = await Assert.That(FailoverSteps.IsPartitionRefusal(split.FollowerWrite)).IsTrue()
+                        .Because($"the cut-off follower must refuse the write, got {FailoverSteps.DescribeRefusal(split.FollowerWrite)}");
         _ = await Assert.That(split.HeldAuthority).IsTrue().Because("the cut-off leader must still believe it leads when the calls are issued, or they do not cover that window");
-        _ = await Assert.That(FailoverSteps.IsPartitionRefusal(split.LeaderRead)).IsTrue().Because($"the cut-off leader must refuse the read, got {FailoverSteps.DescribeRefusal(split.LeaderRead)}");
-        _ = await Assert.That(FailoverSteps.IsPartitionRefusal(split.FollowerRead)).IsTrue().Because($"the cut-off follower must refuse the read, got {FailoverSteps.DescribeRefusal(split.FollowerRead)}");
-        _ = await Assert.That(FailoverSteps.IsPartitionRefusal(split.DeposedLeaderRead)).IsTrue().Because($"the deposed leader must refuse the read, got {FailoverSteps.DescribeRefusal(split.DeposedLeaderRead)}");
-        _ = await Assert.That(FailoverSteps.IsPartitionRefusal(split.DeposedFollowerRead)).IsTrue().Because($"the cut-off follower must refuse the read, got {FailoverSteps.DescribeRefusal(split.DeposedFollowerRead)}");
-        _ = await Assert.That(split.DeposedLeaderRead is WireCallException { StatusCode: not WireStatus.DeadlineExceeded }).IsTrue().Because($"the deposed leader must refuse by itself before the call deadline, got {FailoverSteps.DescribeRefusal(split.DeposedLeaderRead)}");
-        _ = await Assert.That(split.DeposedFollowerRead is WireCallException { StatusCode: not WireStatus.DeadlineExceeded }).IsTrue().Because($"the cut-off follower must refuse by itself before the call deadline, got {FailoverSteps.DescribeRefusal(split.DeposedFollowerRead)}");
+        _ = await Assert.That(FailoverSteps.IsPartitionRefusal(split.LeaderRead)).IsTrue()
+                        .Because($"the cut-off leader must refuse the read, got {FailoverSteps.DescribeRefusal(split.LeaderRead)}");
+        _ = await Assert.That(FailoverSteps.IsPartitionRefusal(split.FollowerRead)).IsTrue()
+                        .Because($"the cut-off follower must refuse the read, got {FailoverSteps.DescribeRefusal(split.FollowerRead)}");
+        _ = await Assert.That(FailoverSteps.IsPartitionRefusal(split.DeposedLeaderRead)).IsTrue()
+                        .Because($"the deposed leader must refuse the read, got {FailoverSteps.DescribeRefusal(split.DeposedLeaderRead)}");
+        _ = await Assert.That(FailoverSteps.IsPartitionRefusal(split.DeposedFollowerRead)).IsTrue()
+                        .Because($"the cut-off follower must refuse the read, got {FailoverSteps.DescribeRefusal(split.DeposedFollowerRead)}");
+        _ = await Assert.That(split.DeposedLeaderRead is WireCallException { StatusCode: not WireStatus.DeadlineExceeded }).IsTrue().Because(
+            $"the deposed leader must refuse by itself before the call deadline, got {FailoverSteps.DescribeRefusal(split.DeposedLeaderRead)}");
+        _ = await Assert.That(split.DeposedFollowerRead is WireCallException { StatusCode: not WireStatus.DeadlineExceeded }).IsTrue().Because(
+            $"the cut-off follower must refuse by itself before the call deadline, got {FailoverSteps.DescribeRefusal(split.DeposedFollowerRead)}");
         _ = await Assert.That(split.ProbeRead).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
         _ = await Assert.That(split.Elapsed).IsLessThanOrEqualTo(FailoverSteps.RecoveryBound).Because(dump);
         _ = await Assert.That(majority).Contains(split.Leader.NodeId);
@@ -129,8 +146,10 @@ public sealed class FiveNodeMinorityTests
         _ = await Assert.That(majority).Contains(healed.Leader.NodeId);
         _ = await Assert.That(healed.Leader.Term).IsGreaterThanOrEqualTo(split.Leader.Term);
         _ = await Assert.That(history.Check(CancellationToken.None)).IsEmpty().Because(history.Summary());
-        _ = await Assert.That(healed.Lost.ByLeader).IsEqualTo(new CacheValueResult<long>(false, 0L)).Because("a write the cut-off leader refused must not surface after the links heal");
-        _ = await Assert.That(healed.Lost.ByFollower).IsEqualTo(new CacheValueResult<long>(false, 0L)).Because("a write the cut-off follower refused must not surface after the links heal");
+        _ = await Assert.That(healed.Lost.ByLeader).IsEqualTo(new CacheValueResult<long>(false, 0L))
+                        .Because("a write the cut-off leader refused must not surface after the links heal");
+        _ = await Assert.That(healed.Lost.ByFollower).IsEqualTo(new CacheValueResult<long>(false, 0L))
+                        .Because("a write the cut-off follower refused must not surface after the links heal");
         _ = await Assert.That(healed.Stale.ByLeader).IsEqualTo(new CacheValueResult<long>(true, 2L)).Because(dump);
         _ = await Assert.That(healed.Stale.ByFollower).IsEqualTo(new CacheValueResult<long>(true, 2L)).Because(dump);
         _ = await Assert.That(healed.ClientEntries).IsGreaterThan(0);
@@ -158,10 +177,30 @@ public sealed class FiveNodeMinorityTests
         infrastructure.Fabric.HealAll();
         var leader = await infrastructure.Probe.WaitForStableLeaderAsync(Group, FailoverSteps.FiveNodes, FailoverSteps.Bound, cancellationToken);
         await FailoverSteps.ReadFinalAsync(checks.History, caches.Leader, checks.Keys, cancellationToken);
-        var lostByLeader = await Eventually.SucceedsAsync((Cache: caches.Leader, Key: checks.Singles.LostByLeader), static (s, token) => s.Cache.GetValueAsync(s.Key, token), FailoverSteps.Bound, attempts, cancellationToken);
-        var lostByFollower = await Eventually.SucceedsAsync((Cache: caches.Follower, Key: checks.Singles.LostByFollower), static (s, token) => s.Cache.GetValueAsync(s.Key, token), FailoverSteps.Bound, attempts, cancellationToken);
-        var staleByLeader = await Eventually.SucceedsAsync((Cache: caches.Leader, Key: checks.Singles.Stale), static (s, token) => s.Cache.GetValueAsync(s.Key, token), FailoverSteps.Bound, attempts, cancellationToken);
-        var staleByFollower = await Eventually.SucceedsAsync((Cache: caches.Follower, Key: checks.Singles.Stale), static (s, token) => s.Cache.GetValueAsync(s.Key, token), FailoverSteps.Bound, attempts, cancellationToken);
+        var lostByLeader = await Eventually.SucceedsAsync(
+            (Cache: caches.Leader, Key: checks.Singles.LostByLeader),
+            static (s, token) => s.Cache.GetValueAsync(s.Key, token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
+        var lostByFollower = await Eventually.SucceedsAsync(
+            (Cache: caches.Follower, Key: checks.Singles.LostByFollower),
+            static (s, token) => s.Cache.GetValueAsync(s.Key, token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
+        var staleByLeader = await Eventually.SucceedsAsync(
+            (Cache: caches.Leader, Key: checks.Singles.Stale),
+            static (s, token) => s.Cache.GetValueAsync(s.Key, token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
+        var staleByFollower = await Eventually.SucceedsAsync(
+            (Cache: caches.Follower, Key: checks.Singles.Stale),
+            static (s, token) => s.Cache.GetValueAsync(s.Key, token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
         var report = await GroupLogAudit.RunAsync(cluster.Cluster, Group, FailoverSteps.FiveNodes, FailoverSteps.Bound, cancellationToken);
         return new Healed(leader, (lostByLeader, lostByFollower), (staleByLeader, staleByFollower), report.ClientEntries);
     }
@@ -288,37 +327,37 @@ public sealed class FiveNodeMinorityTests
             Attempts = attempts;
         }
 
-        /// <summary>Gets how the cut-off leader refused the write.</summary>
-        internal Exception LeaderWrite { get; }
-
-        /// <summary>Gets how the cut-off follower refused the write.</summary>
-        internal Exception FollowerWrite { get; }
-
-        /// <summary>Gets how the cut-off leader refused the read right after the cut.</summary>
-        internal Exception LeaderRead { get; }
-
-        /// <summary>Gets how the cut-off follower refused the read right after the cut.</summary>
-        internal Exception FollowerRead { get; }
-
-        /// <summary>Gets how the deposed leader refused a read once the majority led.</summary>
-        internal Exception DeposedLeaderRead { get; }
+        /// <summary>Gets the attempts of the probe and of the later waits.</summary>
+        internal List<EventualAttempt> Attempts { get; }
 
         /// <summary>Gets how the cut-off follower refused a read once the majority led.</summary>
         internal Exception DeposedFollowerRead { get; }
 
-        /// <summary>Gets a value indicating whether the cut-off leader still held authority when the calls were issued.</summary>
-        internal bool HeldAuthority { get; }
-
-        /// <summary>Gets the value the recovery probe read back through the majority.</summary>
-        internal CacheValueResult<long> ProbeRead { get; }
+        /// <summary>Gets how the deposed leader refused a read once the majority led.</summary>
+        internal Exception DeposedLeaderRead { get; }
 
         /// <summary>Gets the time from the cut until the probe read its value back.</summary>
         internal TimeSpan Elapsed { get; }
 
+        /// <summary>Gets how the cut-off follower refused the read right after the cut.</summary>
+        internal Exception FollowerRead { get; }
+
+        /// <summary>Gets how the cut-off follower refused the write.</summary>
+        internal Exception FollowerWrite { get; }
+
+        /// <summary>Gets a value indicating whether the cut-off leader still held authority when the calls were issued.</summary>
+        internal bool HeldAuthority { get; }
+
         /// <summary>Gets the leader the majority elected, and its term.</summary>
         internal (string NodeId, ulong Term) Leader { get; }
 
-        /// <summary>Gets the attempts of the probe and of the later waits.</summary>
-        internal List<EventualAttempt> Attempts { get; }
+        /// <summary>Gets how the cut-off leader refused the read right after the cut.</summary>
+        internal Exception LeaderRead { get; }
+
+        /// <summary>Gets how the cut-off leader refused the write.</summary>
+        internal Exception LeaderWrite { get; }
+
+        /// <summary>Gets the value the recovery probe read back through the majority.</summary>
+        internal CacheValueResult<long> ProbeRead { get; }
     }
 }

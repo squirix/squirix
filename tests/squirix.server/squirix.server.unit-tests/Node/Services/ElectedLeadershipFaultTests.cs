@@ -28,55 +28,14 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// </summary>
 public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
 {
-    private const int OlderTermTailEventId = 4010;
-
-    private const int StorageRetryEventId = 4048;
-
     private const int AppendUnconfirmedEventId = 4077;
+    private const int OlderTermTailEventId = 4010;
 
     private const int RepeatedPromotions = 3;
 
+    private const int StorageRetryEventId = 4048;
+
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
-
-    /// <summary>
-    /// A leadership whose leader-term entry append failed leaves a tail of an older term: verification reports it blocked with a warning
-    /// once per blocked state, and warns again when the blocked tail grows.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FailedNoopLeavesOlderTermTail(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-elected-failed-noop");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var log = await TermAsync(registry, "n2", 1UL, cancellationToken);
-        var clock = new FakeTimeProvider();
-        _ = await log.AppendAsync(new FollowerLogAppendRequest("n2", 1UL, 0UL, 0UL, 0UL, OlderEntry(1UL, clock)), cancellationToken);
-        _ = await log.ObserveTermAsync(2UL, cancellationToken);
-        var events = new EventRecordingLogger();
-        var cache = new StubCache();
-        var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, "n2", "n1");
-        await using var committer = CreateElectedBudgetCommitter(registry, "n2", new HoldingGateway(), (cache, applier), clock, events);
-
-        // A promotion canceled before the leader-term entry is scheduled is a definite failure that does not latch the log, so the
-        // older-term tail stays reachable by the verification; a storage failure after the frame was handed to the storage latches the log
-        // and is covered by FailedNoopAppendLatchesLog.
-        using var canceled = new CancellationTokenSource();
-        await canceled.CancelAsync();
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(committer.PromoteAsync(2UL, canceled.Token), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That((committer.Tenure?.Term, committer.Tenure?.NoopIndex)).IsEqualTo((2UL, 0UL));
-        _ = await Assert.That(await committer.VerifyReplicasAsync(cancellationToken)).IsEqualTo(ReplicaVerification.Blocked);
-        _ = await Assert.That(await committer.VerifyReplicasAsync(cancellationToken)).IsEqualTo(ReplicaVerification.Blocked);
-        _ = await Assert.That(events.Count(OlderTermTailEventId)).IsEqualTo(1);
-        _ = await Assert.That(events.Find(OlderTermTailEventId)?.Level).IsEqualTo(ServerLogLevel.Warning);
-
-        _ = await log.AppendAsync(new FollowerLogAppendRequest("n1", 2UL, 1UL, 1UL, 0UL, OlderEntry(2UL, clock)), cancellationToken);
-        _ = await Assert.That(await committer.VerifyReplicasAsync(cancellationToken)).IsEqualTo(ReplicaVerification.Blocked);
-
-        _ = await Assert.That(events.Count(OlderTermTailEventId)).IsEqualTo(2);
-        var status = await log.GetStatusAsync(cancellationToken);
-        _ = await Assert.That((status.CurrentTerm, status.LastLogIndex, status.LastLogTerm, status.CommitIndex)).IsEqualTo((2UL, 2UL, 1UL, 0UL));
-    }
 
     /// <summary>
     /// A leader-term entry whose append fails after its frame was written latches the log: the promotion is not authorized, no pipeline
@@ -112,6 +71,50 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
         _ = await Assert.That(hooks.Failures).IsEqualTo(1);
     }
 
+    /// <summary>
+    /// A leadership whose leader-term entry append failed leaves a tail of an older term: verification reports it blocked with a warning
+    /// once per blocked state, and warns again when the blocked tail grows.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FailedNoopLeavesOlderTermTail(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-elected-failed-noop");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var log = await TermAsync(registry, "n2", 1UL, cancellationToken);
+        var clock = new FakeTimeProvider();
+        _ = await log.AppendAsync(new FollowerLogAppendRequest("n2", 1UL, 0UL, 0UL, 0UL, OlderEntry(1UL, clock)), cancellationToken);
+        _ = await log.ObserveTermAsync(2UL, cancellationToken);
+        var events = new EventRecordingLogger();
+        var cache = new StubCache();
+        var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, "n2", "n1");
+        await using var committer = CreateElectedBudgetCommitter(registry, "n2", new HoldingGateway(), (cache, applier), clock, events);
+
+        // A promotion canceled before the leader-term entry is scheduled is a definite failure that does not latch the log, so the
+        // older-term tail stays reachable by the verification; a storage failure after the frame was handed to the storage latches the log
+        // and is covered by FailedNoopAppendLatchesLog.
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync();
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(
+            committer.PromoteAsync(2UL, canceled.Token),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That((committer.Tenure?.Term, committer.Tenure?.NoopIndex)).IsEqualTo((2UL, 0UL));
+        _ = await Assert.That(await committer.VerifyReplicasAsync(cancellationToken)).IsEqualTo(ReplicaVerification.Blocked);
+        _ = await Assert.That(await committer.VerifyReplicasAsync(cancellationToken)).IsEqualTo(ReplicaVerification.Blocked);
+        _ = await Assert.That(events.Count(OlderTermTailEventId)).IsEqualTo(1);
+        _ = await Assert.That(events.Find(OlderTermTailEventId)?.Level).IsEqualTo(ServerLogLevel.Warning);
+
+        _ = await log.AppendAsync(new FollowerLogAppendRequest("n1", 2UL, 1UL, 1UL, 0UL, OlderEntry(2UL, clock)), cancellationToken);
+        _ = await Assert.That(await committer.VerifyReplicasAsync(cancellationToken)).IsEqualTo(ReplicaVerification.Blocked);
+
+        _ = await Assert.That(events.Count(OlderTermTailEventId)).IsEqualTo(2);
+        var status = await log.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((status.CurrentTerm, status.LastLogIndex, status.LastLogTerm, status.CommitIndex)).IsEqualTo((2UL, 2UL, 1UL, 0UL));
+    }
+
     /// <summary>A start that fails after it appended the leader-term entry is retried without a second entry: the promotion keeps its index.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -123,7 +126,11 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
         var gateway = new HoldingGateway { FailProbes = true };
         await using var committer = Elected(registry, gateway);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<NotSupportedException>(committer.PromoteAsync(2UL, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<NotSupportedException>(
+            committer.PromoteAsync(2UL, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         var noopIndex = committer.Tenure?.NoopIndex ?? 0UL;
         gateway.FailProbes = false;
         _ = await committer.PromoteAsync(2UL, cancellationToken);
@@ -325,7 +332,11 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
             Owners(),
             TimeProvider.System);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<NotSupportedException>(committers.PromoteAsync("n2", 2UL, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<NotSupportedException>(
+            committers.PromoteAsync("n2", 2UL, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         var led = committers.Leads("n2");
         var queued = committers.Promotions!.TryRead(out var promotion);
         gateway.FailProbes = false;
@@ -382,7 +393,11 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
         _ = await committer.PromoteAsync(3UL, cancellationToken);
         var appended = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), "cache", "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(appended);

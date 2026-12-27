@@ -105,12 +105,18 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         // The read sees the expired entry, then a write of a new live value commits before the read asks the leader to expire it.
         var inner = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
         _ = inner.GetValueWithDeadlineAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(
-            Bind.To<(RequestCacheAdapter<StoredValue> Local, ReplicaGroupCommitter Committer), Func<CacheKey, CancellationToken, ICacheRequestContext?, ValueTask<NodeCacheValueRead<StoredValue>>>>(
+            Bind.To<(RequestCacheAdapter<StoredValue> Local, ReplicaGroupCommitter Committer),
+                Func<CacheKey, CancellationToken, ICacheRequestContext?, ValueTask<NodeCacheValueRead<StoredValue>>>>(
                 (local, committer),
                 static s => async (cacheKey, token, request) =>
                 {
                     var stale = await s.Local.GetValueWithDeadlineAsync(cacheKey, token, request);
-                    await s.Committer.CommitSetAsync(NewOperationId(), cacheKey.Namespace, cacheKey.Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("w"), 1, null, Ttl), token);
+                    await s.Committer.CommitSetAsync(
+                        NewOperationId(),
+                        cacheKey.Namespace,
+                        cacheKey.Key,
+                        new NodeCacheEntry<StoredValue>(StoredValue.FromText("w"), 1, null, Ttl),
+                        token);
                     return stale;
                 }));
         var cache = new ReplicatedCache(inner.Object, LeadOwn(committer));
@@ -121,6 +127,35 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
 
         _ = await Assert.That(StoredValueProbe.Text(read.Value)).IsEqualTo("w");
         _ = await Assert.That(await LastKindAsync(registry, cancellationToken)).IsEqualTo(ReplicaMutationKinds.Set);
+    }
+
+    /// <summary>
+    /// A read whose expiry the leader answers with an entry the reader's clock already finds past its deadline is refused retryably instead
+    /// of returning the stale entry.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LiveAnswerPastDeadlineIsPending(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-value-read-late-live");
+        var decisionClock = new FakeTimeProvider(Start);
+        var readerClock = new FakeTimeProvider(Start + Ttl);
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        var physical = TestCache.CreateStoredValue(decisionClock, committedRecords: true);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, decisionClock);
+        await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
+        await using var readers = new ReplicaGroupCommitters([committer], committer.GroupId, INodeLocator.Mock(MockBehavior.Strict).Object, readerClock);
+        var cache = new ReplicatedCache(local, readers);
+
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(
+            cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ExpirationPendingDetail));
+        _ = await Assert.That(StoredValueProbe.Text(physical.RawReader.GetEntryRaw(new CacheKey(CacheName, Key), cancellationToken)?.Value)).IsEqualTo("v");
     }
 
     /// <summary>A hit on a live entry completes synchronously with the value; its allocations are measured by ReplicatedCacheValueReadBenchmarks.</summary>
@@ -145,31 +180,6 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         var result = await read;
         _ = await Assert.That(result.Found).IsTrue();
         _ = await Assert.That(StoredValueProbe.Text(result.Value)).IsEqualTo("v");
-    }
-
-    /// <summary>
-    /// A read whose expiry the leader answers with an entry the reader's clock already finds past its deadline is refused retryably instead
-    /// of returning the stale entry.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LiveAnswerPastDeadlineIsPending(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-value-read-late-live");
-        var decisionClock = new FakeTimeProvider(Start);
-        var readerClock = new FakeTimeProvider(Start + Ttl);
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = TestCache.CreateStoredValue(decisionClock, committedRecords: true);
-        var local = new RequestCacheAdapter<StoredValue>(physical);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, decisionClock);
-        await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
-        await using var readers = new ReplicaGroupCommitters([committer], committer.GroupId, INodeLocator.Mock(MockBehavior.Strict).Object, readerClock);
-        var cache = new ReplicatedCache(local, readers);
-
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ExpirationPendingDetail));
-        _ = await Assert.That(StoredValueProbe.Text(physical.RawReader.GetEntryRaw(new CacheKey(CacheName, Key), cancellationToken)?.Value)).IsEqualTo("v");
     }
 
     /// <summary>A start the committer refuses fails every queued expired read with the expiration-pending refusal, and the entries stay in memory.</summary>
@@ -213,6 +223,7 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
 
         var status = await log.GetStatusAsync(cancellationToken);
         var read = await log.ReadEntriesAsync(status.LastLogIndex, 1, cancellationToken);
-        return (ReplicaLogCodec.DecodeBorrowed(read.Entries[0].Payload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The log entry must decode."))).MutationKind;
+        return (ReplicaLogCodec.DecodeBorrowed(read.Entries[0].Payload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The log entry must decode.")))
+           .MutationKind;
     }
 }

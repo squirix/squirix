@@ -1,0 +1,12 @@
+using System.Text.Json.Serialization;
+
+namespace Squirix.Server.Cluster.Dynamic;
+
+/// <summary>Defines the strict JSON format for range checkpoint metadata.</summary>
+[JsonSourceGenerationOptions(
+    AllowDuplicateProperties = false,
+    RespectNullableAnnotations = true,
+    RespectRequiredConstructorParameters = true,
+    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
+[JsonSerializable(typeof(RangeCatalogMetadata), TypeInfoPropertyName = "Metadata")]
+internal sealed partial class RangeCatalogJsonContext : JsonSerializerContext;

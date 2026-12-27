@@ -6,6 +6,7 @@
   exported v0.1 client surface in isolation.
 -->
 <NsDepCopConfig IsEnabled="true"
+                InheritanceDepth="2"
                 ChildCanDependOnParentImplicitly="true"
                 CheckAssemblyDependencies="true">
 

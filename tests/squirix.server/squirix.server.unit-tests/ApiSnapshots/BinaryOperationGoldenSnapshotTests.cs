@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,7 +23,7 @@ public sealed class BinaryOperationGoldenSnapshotTests : ServerUnitTestBase
     {
         var actual = new HashSet<string>(StringComparer.Ordinal);
         foreach (var operation in Enum.GetValues<BinaryOperation>())
-            _ = actual.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{Unsafe.BitCast<BinaryOperation, int>(operation)} {operation}"));
+            _ = actual.Add(string.Create(CultureInfo.InvariantCulture, $"{Unsafe.BitCast<BinaryOperation, int>(operation)} {operation}"));
 
         var path = PathKit.Combine(AppContext.BaseDirectory, "ApiSnapshots", "SquirixBinaryOperations.golden.txt");
         return GoldenSnapshotAssert.MatchesAsync(actual, path, cancellationToken);

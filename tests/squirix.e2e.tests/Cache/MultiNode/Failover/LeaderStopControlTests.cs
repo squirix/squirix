@@ -26,11 +26,11 @@ public sealed class LeaderStopControlTests
     /// <summary>The group under test, named after its owner, which leads it statically without failover.</summary>
     private const string Group = "nodeA";
 
-    /// <summary>The value the probe key holds before the fault, written through a survivor while the owner runs.</summary>
-    private const long SeedValue = 1L;
-
     /// <summary>The value the probe tries to write after the fault, above the seed.</summary>
     private const long ProbeValue = 2L;
+
+    /// <summary>The value the probe key holds before the fault, written through a survivor while the owner runs.</summary>
+    private const long SeedValue = 1L;
 
     /// <summary>The term a ring owner leads its group in when no election runs.</summary>
     private const ulong StaticTerm = 1UL;
@@ -49,7 +49,6 @@ public sealed class LeaderStopControlTests
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     [ExecutionPriority(Priority.Critical)]
     public async Task LeaderStopWithoutFailoverMissesBound(CancellationToken cancellationToken)
     {
@@ -87,6 +86,23 @@ public sealed class LeaderStopControlTests
         _ = await Assert.That(probe.Ledger(Group).Terms).IsEqualTo(TermsWithoutElection).Because(dump);
         _ = await Assert.That(survivorRead).IsEqualTo(new CacheValueResult<long>(true, SeedValue));
     }
+
+    /// <summary>Names a failed call by its status code, or by its exception type when it is not a gRPC failure.</summary>
+    /// <param name="exception">The failure.</param>
+    /// <returns>The name.</returns>
+    private static string Describe(Exception exception) =>
+        exception is SquirixTransportException rpc ? $"{nameof(SquirixTransportException)} {rpc.StatusCode}" : exception.GetType().Name;
+
+    /// <summary>
+    /// Tells whether a failure is one the cluster gives while the group has no leader, or the bound cutting a call short: the same failures
+    /// the recovery probe of the leader stop tests retries.
+    /// </summary>
+    /// <param name="exception">The failure.</param>
+    /// <param name="limit">The source canceled at the bound.</param>
+    /// <returns><see langword="true" /> when the failure counts as a refused attempt.</returns>
+    private static bool IsRefusal(Exception exception, CancellationTokenSource limit) =>
+        exception is SquirixTransportException { StatusCode: CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded } or CommitOutcomeUnknownException ||
+        (exception is OperationCanceledException && limit.IsCancellationRequested);
 
     /// <summary>
     /// Writes the probe value and, independently, reads the key through a survivor, again and again until the recovery bound is spent. A
@@ -139,20 +155,4 @@ public sealed class LeaderStopControlTests
         cancellationToken.ThrowIfCancellationRequested();
         return (writesAcked, readsServed);
     }
-
-    /// <summary>
-    /// Tells whether a failure is one the cluster gives while the group has no leader, or the bound cutting a call short: the same failures
-    /// the recovery probe of the leader stop tests retries.
-    /// </summary>
-    /// <param name="exception">The failure.</param>
-    /// <param name="limit">The source canceled at the bound.</param>
-    /// <returns><see langword="true" /> when the failure counts as a refused attempt.</returns>
-    private static bool IsRefusal(Exception exception, CancellationTokenSource limit) =>
-        exception is SquirixTransportException { StatusCode: CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded } or CommitOutcomeUnknownException
-        || (exception is OperationCanceledException && limit.IsCancellationRequested);
-
-    /// <summary>Names a failed call by its status code, or by its exception type when it is not a gRPC failure.</summary>
-    /// <param name="exception">The failure.</param>
-    /// <returns>The name.</returns>
-    private static string Describe(Exception exception) => exception is SquirixTransportException rpc ? $"{nameof(SquirixTransportException)} {rpc.StatusCode}" : exception.GetType().Name;
 }

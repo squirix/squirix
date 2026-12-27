@@ -7,21 +7,21 @@ namespace Squirix.ProtocolModel.Tests;
 
 public sealed class ProtocolModelTraceTests
 {
-    private const int FirstTerm = 1;
-    private const int SecondTerm = 2;
-    private const int FirstSlot = 0;
-    private const int SecondSlot = 1;
-    private const int Everyone = 3;
-    private const int Majority = 2;
     private const int Alone = 1;
+    private const int Everyone = 3;
     private const int FirstIndex = 1;
-    private const int SecondIndex = 2;
-    private const int RecoveredTailMaxInFlight = 1;
-    private const int RecoveredTailStateBudget = 300_000;
+    private const int FirstSlot = 0;
+    private const int FirstTerm = 1;
+    private const int Majority = 2;
+    private const int NotObserved = ModelCommitTracePoint.NotObserved;
     private const int NothingApplied = 0;
     private const int NothingCommitted = 0;
+    private const int RecoveredTailMaxInFlight = 1;
+    private const int RecoveredTailStateBudget = 300_000;
+    private const int SecondIndex = 2;
+    private const int SecondSlot = 1;
+    private const int SecondTerm = 2;
     private const int WrongReadIndex = 2;
-    private const int NotObserved = ModelCommitTracePoint.NotObserved;
 
     [Test]
     public async Task ModelAcceptsMajorityCommitTrace()
@@ -31,8 +31,7 @@ public sealed class ProtocolModelTraceTests
     }
 
     [Test]
-    public async Task ModelAcceptsMajorityReadTrace()
-        => _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(ReadTrace(FirstIndex, Majority))).IsTrue();
+    public async Task ModelAcceptsMajorityReadTrace() => _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(ReadTrace(FirstIndex, Majority))).IsTrue();
 
     [Test]
     public async Task ModelAcceptsOldShapeCommitTrace()
@@ -48,6 +47,30 @@ public sealed class ProtocolModelTraceTests
     }
 
     [Test]
+    public async Task ModelAcceptsTailCommitInOwnTerm()
+    {
+        ModelCommitTracePoint[] trace =
+        [
+            new(FirstTerm, FirstIndex, NothingCommitted, NotObserved, FirstSlot, FirstTerm),
+            new(FirstTerm, FirstIndex, FirstIndex, NotObserved, FirstSlot, FirstTerm, NotObserved, Majority),
+        ];
+
+        _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(trace, RecoveredTailProfile())).IsTrue();
+    }
+
+    [Test]
+    public async Task ModelAcceptsTailCommitWithOwnTermEntry()
+    {
+        ModelCommitTracePoint[] trace =
+        [
+            new(SecondTerm, SecondIndex, NothingCommitted, NotObserved, FirstSlot, SecondTerm),
+            new(SecondTerm, SecondIndex, SecondIndex, NotObserved, FirstSlot, SecondTerm, NotObserved, Majority),
+        ];
+
+        _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(trace, RecoveredTailProfile())).IsTrue();
+    }
+
+    [Test]
     public async Task ModelAcceptsTraceWithoutAppliedIndex()
     {
         ModelCommitTracePoint[] trace =
@@ -60,36 +83,20 @@ public sealed class ProtocolModelTraceTests
     }
 
     [Test]
-    public async Task ModelRejectsWrongReadIndexTrace()
-        => _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(ReadTrace(WrongReadIndex, Majority))).IsFalse();
+    public async Task ModelRejectsEarlierTermCommitTrace() =>
+        _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(CommitTrace(SecondTerm, SecondSlot, FirstTerm, Everyone, Majority))).IsFalse();
 
     [Test]
-    public async Task ModelRejectsReadAcksWithoutReadTrace()
+    public async Task ModelRejectsEarlierTermTailTrace()
     {
         ModelCommitTracePoint[] trace =
         [
-            new(FirstTerm, FirstIndex, NothingCommitted, NothingApplied, FirstSlot, FirstTerm, Everyone, NotObserved, NotObserved, Everyone),
+            new(SecondTerm, FirstIndex, NothingCommitted, NotObserved, FirstSlot, FirstTerm),
+            new(SecondTerm, FirstIndex, FirstIndex, NotObserved, FirstSlot, FirstTerm, NotObserved, Majority),
         ];
 
-        _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(trace)).IsFalse();
+        _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(trace, RecoveredTailProfile())).IsFalse();
     }
-
-    [Test]
-    public async Task ModelRejectsTwoAcksPointsOneCommit()
-    {
-        ModelCommitTracePoint[] trace =
-        [
-            new(FirstTerm, FirstIndex, NothingCommitted, NothingApplied, FirstSlot, FirstTerm, Everyone),
-            new(FirstTerm, FirstIndex, FirstIndex, NothingApplied, FirstSlot, FirstTerm, Everyone, Majority),
-            new(FirstTerm, FirstIndex, FirstIndex, NothingApplied, FirstSlot, FirstTerm, Everyone, Majority),
-        ];
-
-        _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(trace)).IsFalse();
-    }
-
-    [Test]
-    public async Task ModelRejectsEarlierTermCommitTrace()
-        => _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(CommitTrace(SecondTerm, SecondSlot, FirstTerm, Everyone, Majority))).IsFalse();
 
     [Test]
     public async Task ModelRejectsLeaderSwitchTrace()
@@ -104,23 +111,22 @@ public sealed class ProtocolModelTraceTests
     }
 
     [Test]
-    public async Task ModelRejectsMinorityCommitTrace()
-        => _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(CommitTrace(FirstTerm, FirstSlot, FirstTerm, Everyone, Alone))).IsFalse();
+    public async Task ModelRejectsMinorityCommitTrace() =>
+        _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(CommitTrace(FirstTerm, FirstSlot, FirstTerm, Everyone, Alone))).IsFalse();
 
     [Test]
-    public async Task ModelRejectsMinorityLeaderTrace()
-        => _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(CommitTrace(FirstTerm, FirstSlot, FirstTerm, Alone, Majority))).IsFalse();
+    public async Task ModelRejectsMinorityLeaderTrace() =>
+        _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(CommitTrace(FirstTerm, FirstSlot, FirstTerm, Alone, Majority))).IsFalse();
 
     [Test]
-    public async Task ModelRejectsMinorityReadTrace()
-        => _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(ReadTrace(FirstIndex, Alone))).IsFalse();
+    public async Task ModelRejectsMinorityReadTrace() => _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(ReadTrace(FirstIndex, Alone))).IsFalse();
 
     [Test]
-    public async Task ModelRejectsUnappliedReadTrace()
+    public async Task ModelRejectsReadAcksWithoutReadTrace()
     {
         ModelCommitTracePoint[] trace =
         [
-            new(FirstTerm, FirstIndex, FirstIndex, NothingApplied, FirstSlot, FirstTerm, Everyone, NotObserved, FirstIndex, Everyone),
+            new(FirstTerm, FirstIndex, NothingCommitted, NothingApplied, FirstSlot, FirstTerm, Everyone, NotObserved, NotObserved, Everyone),
         ];
 
         _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(trace)).IsFalse();
@@ -140,42 +146,31 @@ public sealed class ProtocolModelTraceTests
     }
 
     [Test]
-    public async Task ModelAcceptsTailCommitWithOwnTermEntry()
+    public async Task ModelRejectsTwoAcksPointsOneCommit()
     {
         ModelCommitTracePoint[] trace =
         [
-            new(SecondTerm, SecondIndex, NothingCommitted, NotObserved, FirstSlot, SecondTerm),
-            new(SecondTerm, SecondIndex, SecondIndex, NotObserved, FirstSlot, SecondTerm, NotObserved, Majority),
+            new(FirstTerm, FirstIndex, NothingCommitted, NothingApplied, FirstSlot, FirstTerm, Everyone),
+            new(FirstTerm, FirstIndex, FirstIndex, NothingApplied, FirstSlot, FirstTerm, Everyone, Majority),
+            new(FirstTerm, FirstIndex, FirstIndex, NothingApplied, FirstSlot, FirstTerm, Everyone, Majority),
         ];
 
-        _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(trace, RecoveredTailProfile())).IsTrue();
+        _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(trace)).IsFalse();
     }
 
     [Test]
-    public async Task ModelAcceptsTailCommitInOwnTerm()
+    public async Task ModelRejectsUnappliedReadTrace()
     {
         ModelCommitTracePoint[] trace =
         [
-            new(FirstTerm, FirstIndex, NothingCommitted, NotObserved, FirstSlot, FirstTerm),
-            new(FirstTerm, FirstIndex, FirstIndex, NotObserved, FirstSlot, FirstTerm, NotObserved, Majority),
+            new(FirstTerm, FirstIndex, FirstIndex, NothingApplied, FirstSlot, FirstTerm, Everyone, NotObserved, FirstIndex, Everyone),
         ];
 
-        _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(trace, RecoveredTailProfile())).IsTrue();
+        _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(trace)).IsFalse();
     }
 
     [Test]
-    public async Task ModelRejectsEarlierTermTailTrace()
-    {
-        ModelCommitTracePoint[] trace =
-        [
-            new(SecondTerm, FirstIndex, NothingCommitted, NotObserved, FirstSlot, FirstTerm),
-            new(SecondTerm, FirstIndex, FirstIndex, NotObserved, FirstSlot, FirstTerm, NotObserved, Majority),
-        ];
-
-        _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(trace, RecoveredTailProfile())).IsFalse();
-    }
-
-    private static ExploreProfile RecoveredTailProfile() => ExploreProfile.ForLogRules(SecondTerm, SecondIndex, RecoveredTailMaxInFlight, RecoveredTailStateBudget);
+    public async Task ModelRejectsWrongReadIndexTrace() => _ = await Assert.That(ExploreRunner.AcceptsCommitTrace(ReadTrace(WrongReadIndex, Majority))).IsFalse();
 
     private static ModelCommitTracePoint[] CommitTrace(int term, int leader, int lastLogTerm, int votes, int acks) =>
     [
@@ -191,4 +186,6 @@ public sealed class ProtocolModelTraceTests
         new(FirstTerm, FirstIndex, FirstIndex, FirstIndex, FirstSlot, FirstTerm, Everyone),
         new(FirstTerm, FirstIndex, FirstIndex, FirstIndex, FirstSlot, FirstTerm, Everyone, NotObserved, readIndex, readAcks),
     ];
+
+    private static ExploreProfile RecoveredTailProfile() => ExploreProfile.ForLogRules(SecondTerm, SecondIndex, RecoveredTailMaxInFlight, RecoveredTailStateBudget);
 }

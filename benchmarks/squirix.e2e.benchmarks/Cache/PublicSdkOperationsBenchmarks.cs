@@ -27,9 +27,9 @@ public class PublicSdkOperationsBenchmarks
     private readonly string[] _expiringKeys = new string[KeyCount];
     private readonly string[] _missingKeys = new string[KeyCount];
     private E2EBenchmarkClientLease? _client;
+    private TestCluster<ClusterStartOptions>? _cluster;
     private int _getOrAddMissingOffset;
     private int _mixedWriteOffset;
-    private TestCluster<ClusterStartOptions>? _cluster;
     private ICache<string>? _squirix;
     private int _writeOffset;
 

@@ -46,12 +46,7 @@ public sealed class CoordinatorConcurrencyTests : IsolatedStorageTestBase
         var coordinator = new Coordinator(
             opt,
             journal,
-            new CoordinatorDependencies(
-                captureExpectations.Object,
-                writerExpectations.Object,
-                store,
-                "test-node",
-                NoOpSnapshotTelemetry.Instance),
+            new CoordinatorDependencies(captureExpectations.Object, writerExpectations.Object, store, "test-node", NoOpSnapshotTelemetry.Instance),
             TimeProvider.System);
 
         // A start gate releases every caller at once so all of them evaluate the shared trigger
@@ -73,7 +68,12 @@ public sealed class CoordinatorConcurrencyTests : IsolatedStorageTestBase
         return await coordinator.SnapshotAsync(journal, cancellationToken).ConfigureAwait(false);
     }
 
-    private static Task<bool>[] StartSnapshotCallers(Coordinator coordinator, IJournalCoordinator journal, ManualResetEventSlim gate, int count, CancellationToken cancellationToken)
+    private static Task<bool>[] StartSnapshotCallers(
+        Coordinator coordinator,
+        IJournalCoordinator journal,
+        ManualResetEventSlim gate,
+        int count,
+        CancellationToken cancellationToken)
     {
         var tasks = new Task<bool>[count];
         for (var i = 0; i < tasks.Length; i++)

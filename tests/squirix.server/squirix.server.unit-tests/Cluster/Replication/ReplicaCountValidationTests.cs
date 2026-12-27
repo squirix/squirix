@@ -49,16 +49,25 @@ public sealed class ReplicaCountValidationTests : IsolatedStorageTestBase
         _ = await Assert.That(TopologyValidator.TryValidate(topology, out _)).IsTrue();
     }
 
+    /// <summary>RF&gt;1 requires persistence before activation refusal.</summary>
+    [Test]
+    public async Task CatalogRequiresPersistence()
+    {
+        var options = CreateServerOptions(3);
+        _ = await Assert.That(options.TryValidate(out var errors)).IsFalse();
+        _ = await Assert.That(errors[0]).Contains("requires persistence", StringComparison.Ordinal);
+    }
+
     /// <summary>Configurator copies replica placement fields.</summary>
     [Test]
-    public async Task ConfiguratorCopiesCountAndGeneration()
+    public async Task ConfiguratorCopiesCountAndGenesis()
     {
         var source = CreateServerOptions(3);
-        source.ConfigurationGeneration = 9;
+        source.GenesisManifestPath = "genesis.json";
         var target = new SquirixServerOptions();
         Configurator.CopyOptions(source, target);
         _ = await Assert.That(target.ReplicaCount).IsEqualTo(3);
-        _ = await Assert.That(target.ConfigurationGeneration).IsEqualTo(9u);
+        _ = await Assert.That(target.GenesisManifestPath).IsEqualTo("genesis.json");
     }
 
     /// <summary>Default ReplicaCount is one.</summary>
@@ -144,28 +153,16 @@ public sealed class ReplicaCountValidationTests : IsolatedStorageTestBase
         _ = await Assert.That(failures).Contains(ReplicationActivationGuard.MtlsRequired, StringComparer.Ordinal);
     }
 
-    /// <summary>RF&gt;1 requires persistence before activation refusal.</summary>
+    /// <summary>Settings with an obsolete generation cannot silently become standalone.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
-    public async Task RfTwoRequiresPersistence()
-    {
-        var options = CreateServerOptions(2);
-        _ = await Assert.That(options.TryValidate(out var errors)).IsFalse();
-        _ = await Assert.That(errors).Contains(ReplicationActivationGuard.PersistenceRequired, StringComparer.Ordinal);
-    }
-
-    /// <summary>JSON settings load ReplicaCount and ConfigurationGeneration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SettingsJsonLoadsCountAndGeneration(CancellationToken cancellationToken)
+    public async Task SettingsRejectGeneration(CancellationToken cancellationToken)
     {
         var path = Path.Join(Dir, "appsettings.json");
-        const string json =
-            "{\"Squirix\":{\"Cluster\":{\"ClusterId\":\"c1\",\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":1,\"ConfigurationGeneration\":4,\"Peers\":[{\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\"},{\"NodeId\":\"n2\",\"Uri\":\"https://localhost:6002\"}]}}}";
-        await File.WriteAllTextAsync(path, json, cancellationToken);
-
-        var options = await Configurator.LoadAsync(path, cancellationToken);
-        _ = await Assert.That(options.ReplicaCount).IsEqualTo(1);
-        _ = await Assert.That(options.ConfigurationGeneration).IsEqualTo(4u);
+        await File.WriteAllTextAsync(path, """{"Squirix":{"Cluster":{"ConfigurationGeneration":4}}}""", cancellationToken);
+        var (success, _, error) = await Configurator.LoadFromFileAsync(path, cancellationToken);
+        _ = await Assert.That(success).IsFalse();
+        _ = await Assert.That(error).Contains("ConfigurationGeneration", StringComparison.Ordinal);
     }
 
     private static ServerPeer[] CreatePeers(int count)
@@ -179,23 +176,14 @@ public sealed class ReplicaCountValidationTests : IsolatedStorageTestBase
 
     private static SquirixServerOptions CreateServerOptions(int replicaCount)
     {
-        var peers = new SquirixServerPeerOptions[Math.Max(replicaCount, 1)];
-        for (var i = 0; i < peers.Length; i++)
-        {
-            peers[i] = new SquirixServerPeerOptions
-            {
-                NodeId = "n" + (i + 1).ToString(CultureInfo.InvariantCulture),
-                Uri = PeerUri(i + 1),
-            };
-        }
-
         return new SquirixServerOptions
         {
-            ClusterId = "c1",
             NodeId = "n1",
-            Uri = peers[0].Uri,
+            Uri = PeerUri(1),
             ReplicaCount = replicaCount,
-            Peers = peers,
+            ReplicationEnabled = true,
+            AutomaticFailoverEnabled = true,
+            QuorumReadsEnabled = true,
         };
     }
 

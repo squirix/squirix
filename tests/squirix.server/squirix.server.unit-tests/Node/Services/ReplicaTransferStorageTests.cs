@@ -69,13 +69,18 @@ public sealed class ReplicaTransferStorageTests : ServerUnitTestBase
         internal IRequestCache<StoredValue> Wrap(IRequestCache<StoredValue> inner)
         {
             var rock = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
-            _ = rock.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-                .ReturnsAsync(async (operation, cache, key, entry, length, token) =>
-                {
-                    _ = _reached.TrySetResult();
-                    await _release.Task.ConfigureAwait(false);
-                    await inner.SetEntryAsync(operation, cache, key, entry, length, token).ConfigureAwait(false);
-                });
+            _ = rock.SetEntryAsync(
+                Arg.Any<string>(),
+                Arg.Any<CacheKey>(),
+                Arg.Any<NodeCacheEntry<StoredValue>>(),
+                Arg.Any<int?>(),
+                Arg.Any<CancellationToken>(),
+                Arg.Any<ICacheRequestContext?>()).ReturnsAsync(async (operation, cache, key, entry, length, token) =>
+            {
+                _ = _reached.TrySetResult();
+                await _release.Task.ConfigureAwait(false);
+                await inner.SetEntryAsync(operation, cache, key, entry, length, token).ConfigureAwait(false);
+            });
             return rock.Object;
         }
     }

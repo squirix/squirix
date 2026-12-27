@@ -14,12 +14,12 @@ namespace Squirix.Server.UnitTests.Utils;
 public sealed class Crc32CTests : ServerUnitTestBase
 {
     private const int ExhaustiveLength = 64;
-    private const int LargeLength = 65537;
-    private const uint ReferencePolynomial = 0x82F63B78u;
-    private const uint GeneratorMultiplier = 1664525u;
     private const uint GeneratorIncrement = 1013904223u;
+    private const uint GeneratorMultiplier = 1664525u;
     private const uint GeneratorSeed = 0x1234_5678u;
     private const int GeneratorShift = 24;
+    private const int LargeLength = 65537;
+    private const uint ReferencePolynomial = 0x82F63B78u;
     private static readonly uint[] ReferenceTable = CreateReferenceTable();
 
     private static ReadOnlySpan<int> LargeLengths => [255, 4096, LargeLength];
@@ -41,22 +41,6 @@ public sealed class Crc32CTests : ServerUnitTestBase
         }
     }
 
-    /// <summary>Appending split chunks equals the one-shot checksum for every split point.</summary>
-    [Test]
-    public async Task IncrementalAppendMatchesCompute() => _ = await Assert.That(CountSplitMismatches()).IsEqualTo(0);
-
-    /// <summary>Single-byte append matches appending a one-byte span.</summary>
-    [Test]
-    public async Task SingleByteAppendMatchesSpanAppend() => _ = await Assert.That(CountSingleByteMismatches()).IsEqualTo(0);
-
-    /// <summary>Hardware-assisted results equal a byte-at-a-time table reference for lengths 0..64 and larger sizes.</summary>
-    [Test]
-    public async Task MatchesReferenceForAllLengths() => _ = await Assert.That(CountLengthMismatches()).IsEqualTo(0);
-
-    /// <summary>Slices starting at offsets 1..7 match the reference.</summary>
-    [Test]
-    public async Task MatchesReferenceForUnalignedSlices() => _ = await Assert.That(CountUnalignedMismatches()).IsEqualTo(0);
-
     /// <summary>Canonical check value for the ASCII string 123456789 (RFC 3720, Appendix B.4).</summary>
     [Test]
     public async Task CheckValueForDigits() => _ = await Assert.That(Crc32C.Compute("123456789"u8)).IsEqualTo(0xE3069283u);
@@ -68,6 +52,22 @@ public sealed class Crc32CTests : ServerUnitTestBase
     /// <summary>Empty input yields the canonical zero checksum.</summary>
     [Test]
     public async Task EmptyInputYieldsZero() => _ = await Assert.That(Crc32C.Compute([])).IsEqualTo(0u);
+
+    /// <summary>Appending split chunks equals the one-shot checksum for every split point.</summary>
+    [Test]
+    public async Task IncrementalAppendMatchesCompute() => _ = await Assert.That(CountSplitMismatches()).IsEqualTo(0);
+
+    /// <summary>Hardware-assisted results equal a byte-at-a-time table reference for lengths 0..64 and larger sizes.</summary>
+    [Test]
+    public async Task MatchesReferenceForAllLengths() => _ = await Assert.That(CountLengthMismatches()).IsEqualTo(0);
+
+    /// <summary>Slices starting at offsets 1..7 match the reference.</summary>
+    [Test]
+    public async Task MatchesReferenceForUnalignedSlices() => _ = await Assert.That(CountUnalignedMismatches()).IsEqualTo(0);
+
+    /// <summary>Single-byte append matches appending a one-byte span.</summary>
+    [Test]
+    public async Task SingleByteAppendMatchesSpanAppend() => _ = await Assert.That(CountSingleByteMismatches()).IsEqualTo(0);
 
     private static int CountLengthMismatches()
     {
@@ -135,8 +135,6 @@ public sealed class Crc32CTests : ServerUnitTestBase
         return mismatches;
     }
 
-    private static bool MatchesReference(ReadOnlySpan<byte> data) => Crc32C.Compute(data) == ReferenceCompute(data);
-
     private static byte[] CreateBuffer(int length)
     {
         var buffer = new byte[length];
@@ -163,6 +161,8 @@ public sealed class Crc32CTests : ServerUnitTestBase
 
         return table;
     }
+
+    private static bool MatchesReference(ReadOnlySpan<byte> data) => Crc32C.Compute(data) == ReferenceCompute(data);
 
     private static uint ReferenceCompute(ReadOnlySpan<byte> data)
     {

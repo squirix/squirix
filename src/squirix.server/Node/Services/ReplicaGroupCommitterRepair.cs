@@ -69,7 +69,10 @@ internal static class ReplicaGroupCommitterRepair
 
         /// <summary>Runs one catch-up session per follower the last verification found answering, repairing by state transfer a follower the log cannot catch up.</summary>
         /// <param name="reporter">Logs and counts the sessions.</param>
-        /// <param name="transfers">Sends the state of the group to a follower the leader no longer retains the entries for, or whose earlier transfer was interrupted; none are sent when <see langword="null" />.</param>
+        /// <param name="transfers">
+        /// Sends the state of the group to a follower the leader no longer retains the entries for, or whose earlier transfer was interrupted; none are sent when
+        /// <see langword="null" />.
+        /// </param>
         /// <param name="cancellationToken">Cancellation token; its cancellation ends the running session by throwing.</param>
         /// <returns><see langword="true" /> when a follower was admitted to the write quorum, so the caller verifies again at once.</returns>
         /// <remarks>
@@ -187,12 +190,16 @@ internal static class ReplicaGroupCommitterRepair
             var catchUpToken = linked.Token;
             AsyncLockHolder guard = default;
             ReplicaFollowerCatchUp? lease = null;
+            var work = (committer.Applier.RangeParticipant as RangeParticipant)?.Work;
+            using var repair = work?.AcquireCatchUp(false);
+            if (work != null && repair == null)
+                return (new ReplicaCatchUpResult(ReplicaCatchUpOutcome.Yielded, 0, 0, 0, 0, 0), false, false);
             try
             {
                 (lease, guard) = await committer.AcquireCatchUpAsync(target.Sender, catchUpToken).ConfigureAwait(false);
                 if (lease == null)
                     return (new ReplicaCatchUpResult(ReplicaCatchUpOutcome.Yielded, 0, 0, 0, 0, 0), false, false);
-                var session = new ReplicaEntryCatchUpSession(target.Log, committer.Probe.SelfId, target.Term);
+                var session = RangeHostWork.CatchUp(committer, target.Log, target.Term);
 
                 var result = await session.FinalizeAsync(lease, (ReplicaVerificationProbe.ProbeTimeout, committer.BudgetTimeProvider), catchUpToken).ConfigureAwait(false);
                 if (result.Outcome == ReplicaCatchUpOutcome.CaughtUp)

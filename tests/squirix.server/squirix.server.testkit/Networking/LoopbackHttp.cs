@@ -40,17 +40,6 @@ public static class LoopbackHttp
         return options;
     }
 
-    private static SocketsHttpHandler CreateHandler(bool allowNameMismatch) =>
-        new()
-        {
-            UseProxy = false,
-            EnableMultipleHttp2Connections = true,
-            KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
-            KeepAlivePingDelay = KeepAlivePingDelay,
-            KeepAlivePingTimeout = KeepAlivePingTimeout,
-            SslOptions = CreateTlsOptions(allowNameMismatch),
-        };
-
     private static bool AcceptsAspNetCoreDevCertificate(X509Certificate? certificate, SslPolicyErrors errors, bool allowNameMismatch)
     {
         if (errors is SslPolicyErrors.None)
@@ -71,6 +60,16 @@ public static class LoopbackHttp
 
         return (errors & ~tolerated) == SslPolicyErrors.None && IsAspNetCoreHttpsDevelopmentCertificate(certificate);
     }
+
+    private static SocketsHttpHandler CreateHandler(bool allowNameMismatch) => new()
+    {
+        UseProxy = false,
+        EnableMultipleHttp2Connections = true,
+        KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
+        KeepAlivePingDelay = KeepAlivePingDelay,
+        KeepAlivePingTimeout = KeepAlivePingTimeout,
+        SslOptions = CreateTlsOptions(allowNameMismatch),
+    };
 
     private static bool IsAspNetCoreHttpsDevelopmentCertificate(X509Certificate certificate) => certificate.Subject.Equals("CN=localhost", StringComparison.OrdinalIgnoreCase);
 }

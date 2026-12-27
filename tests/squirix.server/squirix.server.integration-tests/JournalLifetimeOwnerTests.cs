@@ -63,7 +63,11 @@ public sealed class JournalLifetimeOwnerTests : NodeIntegrationTestBase
 
         // node-b still runs, so every dispose so far is node-a's: its journal was disposed once, by its owner.
         _ = await Assert.That(disposals.Count).IsEqualTo(1);
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(ledger.ReadCurrentOrDefaultAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
+            ledger.ReadCurrentOrDefaultAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         // The replica group registry disposed every follower log it serves, and each log released its file.
         _ = await Assert.That(AllGroupLogsReleased(dataDir)).IsTrue();
@@ -109,6 +113,33 @@ public sealed class JournalLifetimeOwnerTests : NodeIntegrationTestBase
         catch (IOException)
         {
             return false;
+        }
+    }
+
+    /// <summary>Resolves the production journal host and hands it the throwing journal over the journal it owns.</summary>
+    [Immutable]
+    private sealed class ThrowingHostFactory
+    {
+        private readonly Func<IServiceProvider, object?> _inner;
+        private readonly ThrowingJournalRegistration _registration;
+
+        internal ThrowingHostFactory(Func<IServiceProvider, object?> inner, ThrowingJournalRegistration registration)
+        {
+            _inner = inner;
+            _registration = registration;
+        }
+
+        /// <summary>Resolves the production journal host and hands it the throwing journal.</summary>
+        /// <param name="services">The node service provider.</param>
+        /// <returns>The journal host, owning the throwing journal.</returns>
+        /// <exception cref="InvalidOperationException">The wrapped factory does not create a journal host.</exception>
+        internal JournalCoordinatorHost Create(IServiceProvider services)
+        {
+            if (_inner(services) is not JournalCoordinatorHost host)
+                throw new InvalidOperationException("the journal host factory returned another service.");
+
+            host.Attach(_registration.CreateJournal(host.Coordinator));
+            return host;
         }
     }
 
@@ -163,8 +194,7 @@ public sealed class JournalLifetimeOwnerTests : NodeIntegrationTestBase
             _ = expectations.UsedBytes.Returns(() => journal.UsedBytes);
             _ = expectations.AppendPutAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>())
                             .ReturnsAsync(journal.AppendPutAsync);
-            _ = expectations.AppendRemoveAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>())
-                            .ReturnsAsync(journal.AppendRemoveAsync);
+            _ = expectations.AppendRemoveAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>()).ReturnsAsync(journal.AppendRemoveAsync);
             _ = expectations.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(journal.AwaitDurabilityCommitAsync);
             _ = expectations.FailJournalPipeline(Arg.Any<Exception>()).Callback(journal.FailJournalPipeline);
             _ = expectations.GetJournalThreadFailure().Returns(journal.GetJournalThreadFailure);
@@ -177,33 +207,6 @@ public sealed class JournalLifetimeOwnerTests : NodeIntegrationTestBase
             });
 
             return expectations.Object;
-        }
-    }
-
-    /// <summary>Resolves the production journal host and hands it the throwing journal over the journal it owns.</summary>
-    [Immutable]
-    private sealed class ThrowingHostFactory
-    {
-        private readonly Func<IServiceProvider, object?> _inner;
-        private readonly ThrowingJournalRegistration _registration;
-
-        internal ThrowingHostFactory(Func<IServiceProvider, object?> inner, ThrowingJournalRegistration registration)
-        {
-            _inner = inner;
-            _registration = registration;
-        }
-
-        /// <summary>Resolves the production journal host and hands it the throwing journal.</summary>
-        /// <param name="services">The node service provider.</param>
-        /// <returns>The journal host, owning the throwing journal.</returns>
-        /// <exception cref="InvalidOperationException">The wrapped factory does not create a journal host.</exception>
-        internal JournalCoordinatorHost Create(IServiceProvider services)
-        {
-            if (_inner(services) is not JournalCoordinatorHost host)
-                throw new InvalidOperationException("the journal host factory returned another service.");
-
-            host.Attach(_registration.CreateJournal(host.Coordinator));
-            return host;
         }
     }
 }

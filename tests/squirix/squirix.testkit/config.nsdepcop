@@ -6,6 +6,7 @@
   reused by server-side tests without dragging the client package along.
 -->
 <NsDepCopConfig IsEnabled="true"
+                InheritanceDepth="2"
                 ChildCanDependOnParentImplicitly="true"
                 CheckAssemblyDependencies="true">
 

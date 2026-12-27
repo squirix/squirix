@@ -14,16 +14,15 @@ internal sealed class GetValueAsyncResponse : WireMessage
 
     internal CacheValue? Value { get; set; }
 
-    internal static bool HasBinaryPayload(byte flags) => (flags & ~FoundFlag) == PresentKind(CacheValue.KindOneofCase.BinaryValue);
-
-    internal static bool HasRawPayload(byte flags) =>
-        HasBinaryPayload(flags) || (flags & ~FoundFlag) == PresentKind(CacheValue.KindOneofCase.JsonUtf8);
-
     internal static GetValueAsyncResponse FromOwnedRawPayload(byte flags, byte[] payload) => new()
     {
         Found = (flags & FoundFlag) != 0,
         Value = HasBinaryPayload(flags) ? CacheValue.FromOwnedBinary(payload) : CacheValueWire.FromJson(payload),
     };
+
+    internal static bool HasBinaryPayload(byte flags) => (flags & ~FoundFlag) == PresentKind(CacheValue.KindOneofCase.BinaryValue);
+
+    internal static bool HasRawPayload(byte flags) => HasBinaryPayload(flags) || (flags & ~FoundFlag) == PresentKind(CacheValue.KindOneofCase.JsonUtf8);
 
     internal override void Encode(ref WireWriter writer)
     {
@@ -39,8 +38,7 @@ internal sealed class GetValueAsyncResponse : WireMessage
         value?.EncodePayload(ref writer, true);
     }
 
-    private static int PresentKind(CacheValue.KindOneofCase kind) =>
-        ValueFlag | (Unsafe.BitCast<CacheValue.KindOneofCase, byte>(kind) << 2);
+    private static int PresentKind(CacheValue.KindOneofCase kind) => ValueFlag | (Unsafe.BitCast<CacheValue.KindOneofCase, byte>(kind) << 2);
 
     private static GetValueAsyncResponse Read(ref WireReader reader)
     {

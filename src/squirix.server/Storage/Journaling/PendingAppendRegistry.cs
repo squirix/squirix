@@ -43,15 +43,6 @@ internal sealed class PendingAppendRegistry
     /// <summary>Gets the number of appends tracked and not yet released. Same update and read rules as <see cref="PendingBytes" />.</summary>
     internal int PendingCount => Volatile.Read(ref _pendingCount);
 
-    /// <summary>Checks whether a total failure drain has closed the registry.</summary>
-    /// <returns>Whether a drain has run, including one that found no pending append.</returns>
-    /// <remarks>Staged items are completed only by the journal thread; an external drain takes them all and latches the failure.</remarks>
-    internal bool WasDrained()
-    {
-        lock (_sync)
-            return _failure != null;
-    }
-
     /// <summary>
     /// Faults every tracked waiter and closes the registry for appends.
     /// Drained appends also release their queued-append slots here: the winning drain owns the
@@ -222,6 +213,15 @@ internal sealed class PendingAppendRegistry
             Volatile.Write(ref _pendingBytes, _pendingBytes - bytes);
             Volatile.Write(ref _pendingCount, _pendingCount - entries.Count);
         }
+    }
+
+    /// <summary>Checks whether a total failure drain has closed the registry.</summary>
+    /// <returns>Whether a drain has run, including one that found no pending append.</returns>
+    /// <remarks>Staged items are completed only by the journal thread; an external drain takes them all and latches the failure.</remarks>
+    internal bool WasDrained()
+    {
+        lock (_sync)
+            return _failure != null;
     }
 
     /// <summary>

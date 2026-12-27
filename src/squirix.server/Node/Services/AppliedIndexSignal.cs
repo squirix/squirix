@@ -28,6 +28,21 @@ internal sealed class AppliedIndexSignal
         }
     }
 
+    /// <summary>Publishes the current applied index, including a reset to a lower index.</summary>
+    /// <param name="index">The newly applied or installed position.</param>
+    internal void Notify(ulong index)
+    {
+        lock (_gate)
+        {
+            Volatile.Write(ref _index, index);
+            while (_first is { } group && group.Index <= index)
+            {
+                Remove(group);
+                _ = group.Completion.TrySetResult();
+            }
+        }
+    }
+
     /// <summary>Waits for the requested applied index, sharing a completion with readers of the same target.</summary>
     /// <param name="index">The requested index.</param>
     /// <param name="cancellationToken">Cancellation of this reader only.</param>
@@ -62,21 +77,6 @@ internal sealed class AppliedIndexSignal
                 group.Readers--;
                 if (group.Readers == 0 && _groups.TryGetValue(index, out var current) && ReferenceEquals(current, group))
                     Remove(group);
-            }
-        }
-    }
-
-    /// <summary>Publishes the current applied index, including a reset to a lower index.</summary>
-    /// <param name="index">The newly applied or installed position.</param>
-    internal void Notify(ulong index)
-    {
-        lock (_gate)
-        {
-            Volatile.Write(ref _index, index);
-            while (_first is { } group && group.Index <= index)
-            {
-                Remove(group);
-                _ = group.Completion.TrySetResult();
             }
         }
     }

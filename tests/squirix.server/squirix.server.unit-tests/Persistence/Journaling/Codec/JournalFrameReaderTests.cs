@@ -195,12 +195,6 @@ public sealed class JournalFrameReaderTests : ServerUnitTestBase
             });
     }
 
-    private static void WriteFrame(Span<byte> frame, ReadOnlySpan<byte> body)
-    {
-        body.CopyTo(frame[JournalFraming.FrameHeaderSize..]);
-        JournalFraming.SealFrame(frame);
-    }
-
     private static byte[] BuildPayload(ulong sequence, string key)
     {
         var record = new JournalRecord
@@ -232,6 +226,12 @@ public sealed class JournalFrameReaderTests : ServerUnitTestBase
         {
             File.Delete(path);
         }
+    }
+
+    private static void WriteFrame(Span<byte> frame, ReadOnlySpan<byte> body)
+    {
+        body.CopyTo(frame[JournalFraming.FrameHeaderSize..]);
+        JournalFraming.SealFrame(frame);
     }
 
     private sealed class OrderedFramesCapture

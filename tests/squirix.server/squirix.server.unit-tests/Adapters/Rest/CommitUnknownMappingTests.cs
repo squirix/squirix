@@ -17,6 +17,20 @@ public sealed class CommitUnknownMappingTests : ServerUnitTestBase
 {
     private const string StableCode = "COMMIT_OUTCOME_UNKNOWN";
 
+    /// <summary>Checks the status, error code trailer and detail received by a binary client.</summary>
+    [Test]
+    public async Task BinaryPayloadUsesStableFields()
+    {
+        var contract = ServerOpContract.CommitOutcomeUnknown();
+        var response = BinaryResponse.FromError(contract);
+        var error = await Assert.That(response.Payload).IsTypeOf<BinaryCallError>();
+        _ = await Assert.That(response.Status).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(error!.Detail).IsEqualTo(contract.Detail);
+        _ = await Assert.That(error.Trailers.Count).IsEqualTo(1);
+        _ = await Assert.That(error.Trailers[0].Key).IsEqualTo(StaleOwnerMarkers.ErrorCodeMetadataKey);
+        _ = await Assert.That(error.Trailers[0].Text).IsEqualTo(StableCode);
+    }
+
     /// <summary>Guards every pre-existing numeric value while appending the new code.</summary>
     [Test]
     public async Task ExistingErrorCodeNumbersDoNotChange()
@@ -41,20 +55,6 @@ public sealed class CommitUnknownMappingTests : ServerUnitTestBase
     {
         _ = await Assert.That(SquirixErrorMapper.ToFrameStatus(SquirixErrorCode.CommitOutcomeUnknown)).IsEqualTo(FrameStatus.Unavailable);
         _ = await Assert.That(SquirixErrorMapper.ToPublicCode(SquirixErrorCode.CommitOutcomeUnknown)).IsEqualTo(StableCode);
-    }
-
-    /// <summary>Checks the status, error code trailer and detail received by a binary client.</summary>
-    [Test]
-    public async Task BinaryPayloadUsesStableFields()
-    {
-        var contract = ServerOpContract.CommitOutcomeUnknown();
-        var response = BinaryResponse.FromError(contract);
-        var error = await Assert.That(response.Payload).IsTypeOf<BinaryCallError>();
-        _ = await Assert.That(response.Status).IsEqualTo(FrameStatus.Unavailable);
-        _ = await Assert.That(error!.Detail).IsEqualTo(contract.Detail);
-        _ = await Assert.That(error.Trailers.Count).IsEqualTo(1);
-        _ = await Assert.That(error.Trailers[0].Key).IsEqualTo(StaleOwnerMarkers.ErrorCodeMetadataKey);
-        _ = await Assert.That(error.Trailers[0].Text).IsEqualTo(StableCode);
     }
 
     private static async Task AssertNumericValueAsync(int expected, SquirixErrorCode code) => _ = await Assert.That(Unsafe.As<SquirixErrorCode, int>(ref code)).IsEqualTo(expected);

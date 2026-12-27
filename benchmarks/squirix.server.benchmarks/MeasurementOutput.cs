@@ -8,24 +8,24 @@ namespace Squirix.Server.Benchmarks;
 /// <summary>Console and Markdown output helpers shared by the measurement runners.</summary>
 internal static class MeasurementOutput
 {
-    /// <summary>Formats a number with two decimals and the invariant culture.</summary>
-    /// <param name="value">The value.</param>
-    /// <returns>The text.</returns>
-    internal static string Fixed2(double value) => value.ToString("F2", CultureInfo.InvariantCulture);
-
     /// <summary>Formats a number without decimals and with the invariant culture.</summary>
     /// <param name="value">The value.</param>
     /// <returns>The text.</returns>
     internal static string Fixed0(double value) => value.ToString("F0", CultureInfo.InvariantCulture);
 
-    /// <summary>Formats milliseconds as seconds with two decimals, or n/a for NaN.</summary>
-    /// <param name="milliseconds">The duration in milliseconds.</param>
+    /// <summary>Formats a number with two decimals and the invariant culture.</summary>
+    /// <param name="value">The value.</param>
     /// <returns>The text.</returns>
-    internal static string Seconds(double milliseconds) => double.IsNaN(milliseconds) ? "n/a" : Fixed2(milliseconds / 1000.0);
+    internal static string Fixed2(double value) => value.ToString("F2", CultureInfo.InvariantCulture);
 
     /// <summary>Writes one line to the console.</summary>
     /// <param name="row">The line.</param>
     internal static void Line(string row) => Console.Out.WriteLine(row);
+
+    /// <summary>Formats milliseconds as seconds with two decimals, or n/a for NaN.</summary>
+    /// <param name="milliseconds">The duration in milliseconds.</param>
+    /// <returns>The text.</returns>
+    internal static string Seconds(double milliseconds) => double.IsNaN(milliseconds) ? "n/a" : Fixed2(milliseconds / 1000.0);
 
     /// <summary>Writes a Markdown table.</summary>
     /// <param name="title">The heading text.</param>

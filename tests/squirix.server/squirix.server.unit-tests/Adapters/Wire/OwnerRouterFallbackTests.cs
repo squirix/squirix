@@ -14,6 +14,7 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
+using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -39,23 +40,71 @@ public sealed class OwnerRouterFallbackTests
 
     private static readonly byte[] Fingerprint = [1];
 
-    private static readonly string[] Nodes = [Self, Owner, Next, Leader, "node-e"];
+    private static readonly string[] Voters = [Owner, Next, Leader];
 
-    /// <summary>A forward that could not connect to the owner takes the reroute to the next member with the same request; that member is learned.</summary>
+    /// <summary>
+    /// The fallback is the single reroute: when the member it reached names the leader, the leader is learned and the call ends as leader-changed
+    /// after two attempts, so the next attempt of the client goes straight to the leader.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task UnreachableOwnerFallsBackToMember(CancellationToken cancellationToken)
+    public async Task FallbackConsumesTheReroute(CancellationToken cancellationToken)
     {
         await using var registry = CreateRegistry();
         var table = CreateTable(registry);
-        var attempts = new Attempts(Unreachable());
+        var attempts = new Attempts(Unreachable(), StaleOwner(Leader, 5));
 
-        var answer = await attempts.RunAsync(CreateRouter(table), cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            attempts.RunAsync(CreateRouter(table), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
-        _ = await Assert.That(answer).IsEqualTo(Next);
+        _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.LeaderChangedDetail);
         _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo($"{Owner},{Next}");
         _ = await Assert.That(attempts.SameRequest).IsTrue();
-        _ = await Assert.That((table.TryGetLearnedLeader(Owner, out var learned), learned)).IsEqualTo((true, new LeaderRoute(Next, 0)));
+        _ = await Assert.That((table.TryGetLearnedLeader(Owner, out var learned), learned)).IsEqualTo((true, new LeaderRoute(Leader, 5)));
+    }
+
+    /// <summary>Without elections nothing is learned, and an unreachable owner ends the call after its one attempt, as before leader routing.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FlagOffIgnoresLearnedRoutes(CancellationToken cancellationToken)
+    {
+        var table = new StaticLeaderTable(Self);
+        IGroupLeaderTable leaderTable = table;
+        leaderTable.Learn(Owner, new LeaderRoute(Leader, 4));
+        var unreachable = Unreachable();
+        var attempts = new Attempts(unreachable);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            attempts.RunAsync(CreateRouter(table), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(table.TryGetLearnedLeader(Owner, out _)).IsFalse();
+        _ = await Assert.That(failure).IsSameReferenceAs(unreachable);
+        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo(Owner);
+    }
+
+    /// <summary>The leader a member names is learned, so the next call of the group goes to it in one attempt.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LearnedHintRoutesNextCall(CancellationToken cancellationToken)
+    {
+        await using var registry = CreateRegistry();
+        var table = CreateTable(registry);
+        var router = CreateRouter(table);
+        var first = new Attempts(StaleOwner(Leader, 4));
+        _ = await first.RunAsync(router, cancellationToken);
+
+        var next = new Attempts();
+        _ = await next.RunAsync(router, cancellationToken);
+
+        _ = await Assert.That(string.Join(',', first.Targets)).IsEqualTo($"{Owner},{Leader}");
+        _ = await Assert.That(string.Join(',', next.Targets)).IsEqualTo(Leader);
+        _ = await Assert.That((table.TryGetLearnedLeader(Owner, out var learned), learned)).IsEqualTo((true, new LeaderRoute(Leader, 4)));
     }
 
     /// <summary>
@@ -91,84 +140,58 @@ public sealed class OwnerRouterFallbackTests
         var second = ServerOpContract.NoLeaderAuthority();
         var attempts = new Attempts(ServerOpContract.NoLeaderAuthority(), second);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(CreateRouter(table), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            attempts.RunAsync(CreateRouter(table), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(failure).IsSameReferenceAs(second);
         _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo($"{Owner},{Next}");
         _ = await Assert.That(table.TryGetLearnedLeader(Owner, out _)).IsFalse();
     }
 
-    /// <summary>The leader a member names is learned, so the next call of the group goes to it in one attempt.</summary>
+    /// <summary>A group this node serves follows its election state alone: an unreachable leader is not rerouted and no hint is learned for it.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task LearnedHintRoutesNextCall(CancellationToken cancellationToken)
+    public async Task ServedGroupDoesNotFallBack(CancellationToken cancellationToken)
     {
-        await using var registry = CreateRegistry();
-        var table = CreateTable(registry);
-        var router = CreateRouter(table);
-        var first = new Attempts(StaleOwner(Leader, 4));
-        _ = await first.RunAsync(router, cancellationToken);
-
-        var next = new Attempts();
-        _ = await next.RunAsync(router, cancellationToken);
-
-        _ = await Assert.That(string.Join(',', first.Targets)).IsEqualTo($"{Owner},{Leader}");
-        _ = await Assert.That(string.Join(',', next.Targets)).IsEqualTo(Leader);
-        _ = await Assert.That((table.TryGetLearnedLeader(Owner, out var learned), learned)).IsEqualTo((true, new LeaderRoute(Leader, 4)));
-    }
-
-    /// <summary>
-    /// The fallback is the single reroute: when the member it reached names the leader, the leader is learned and the call ends as leader-changed
-    /// after two attempts, so the next attempt of the client goes straight to the leader.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FallbackConsumesTheReroute(CancellationToken cancellationToken)
-    {
-        await using var registry = CreateRegistry();
-        var table = CreateTable(registry);
-        var attempts = new Attempts(Unreachable(), StaleOwner(Leader, 5));
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(CreateRouter(table), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.LeaderChangedDetail);
-        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo($"{Owner},{Next}");
-        _ = await Assert.That(attempts.SameRequest).IsTrue();
-        _ = await Assert.That((table.TryGetLearnedLeader(Owner, out var learned), learned)).IsEqualTo((true, new LeaderRoute(Leader, 5)));
-    }
-
-    /// <summary>A leader learned from a hint that turns out unreachable after the reroute is forgotten, and no third attempt runs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task UnreachableHintIsForgotten(CancellationToken cancellationToken)
-    {
-        await using var registry = CreateRegistry();
-        var table = CreateTable(registry);
-        var unreachable = Unreachable();
-        var attempts = new Attempts(StaleOwner(Leader, 5), unreachable);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(CreateRouter(table), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure).IsSameReferenceAs(unreachable);
-        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo($"{Owner},{Leader}");
-        _ = await Assert.That(table.TryGetLearnedLeader(Owner, out _)).IsFalse();
-    }
-
-    /// <summary>Without elections nothing is learned, and an unreachable owner ends the call after its one attempt, as before leader routing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FlagOffIgnoresLearnedRoutes(CancellationToken cancellationToken)
-    {
-        var table = new StaticLeaderTable(Self);
-        IGroupLeaderTable leaderTable = table;
-        leaderTable.Learn(Owner, new LeaderRoute(Leader, 4));
+        var table = new FakeLeaderTable(Self, new LeaderRoute(Owner, 2));
         var unreachable = Unreachable();
         var attempts = new Attempts(unreachable);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(CreateRouter(table), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            attempts.RunAsync(CreateRouter(table), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
-        _ = await Assert.That(table.TryGetLearnedLeader(Owner, out _)).IsFalse();
         _ = await Assert.That(failure).IsSameReferenceAs(unreachable);
+        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo(Owner);
+        _ = await Assert.That(table.Refuted.Count + table.Learned.Count).IsEqualTo(0);
+    }
+
+    /// <summary>
+    /// A forward that timed out, as when the host of the owner does not answer or its connect outlasts the per-attempt timeout, may have reached
+    /// the owner: it never falls back, and the client gets the timeout.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task TimedOutForwardDoesNotFallBack(CancellationToken cancellationToken)
+    {
+        await using var registry = CreateRegistry();
+        var table = CreateTable(registry);
+        var timedOut = new ServerCallException(FrameStatus.DeadlineExceeded, "All attempts Canceled by per-attempt timeout.");
+        var attempts = new Attempts(timedOut);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            attempts.RunAsync(CreateRouter(table), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(failure).IsSameReferenceAs(timedOut);
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
         _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo(Owner);
     }
 
@@ -194,61 +217,59 @@ public sealed class OwnerRouterFallbackTests
         var table = CreateTable(registry);
         var attempts = new Attempts(failures[kind]);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(CreateRouter(table), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            attempts.RunAsync(CreateRouter(table), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(failure).IsSameReferenceAs(failures[kind]);
         _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo(Owner);
         _ = await Assert.That(table.TryGetLearnedLeader(Owner, out _)).IsFalse();
     }
 
-    /// <summary>
-    /// A forward that timed out, as when the host of the owner does not answer or its connect outlasts the per-attempt timeout, may have reached
-    /// the owner: it never falls back, and the client gets the timeout.
-    /// </summary>
+    /// <summary>A leader learned from a hint that turns out unreachable after the reroute is forgotten, and no third attempt runs.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task TimedOutForwardDoesNotFallBack(CancellationToken cancellationToken)
+    public async Task UnreachableHintIsForgotten(CancellationToken cancellationToken)
     {
         await using var registry = CreateRegistry();
         var table = CreateTable(registry);
-        var timedOut = new ServerCallException(FrameStatus.DeadlineExceeded, "All attempts Canceled by per-attempt timeout.");
-        var attempts = new Attempts(timedOut);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(CreateRouter(table), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure).IsSameReferenceAs(timedOut);
-        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
-        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo(Owner);
-    }
-
-    /// <summary>A group this node serves follows its election state alone: an unreachable leader is not rerouted and no hint is learned for it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ServedGroupDoesNotFallBack(CancellationToken cancellationToken)
-    {
-        var table = new FakeLeaderTable(Self, new LeaderRoute(Owner, 2));
         var unreachable = Unreachable();
-        var attempts = new Attempts(unreachable);
+        var attempts = new Attempts(StaleOwner(Leader, 5), unreachable);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(CreateRouter(table), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            attempts.RunAsync(CreateRouter(table), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(failure).IsSameReferenceAs(unreachable);
-        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo(Owner);
-        _ = await Assert.That(table.Refuted.Count + table.Learned.Count).IsEqualTo(0);
+        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo($"{Owner},{Leader}");
+        _ = await Assert.That(table.TryGetLearnedLeader(Owner, out _)).IsFalse();
     }
 
-    private static ServerCallException Unreachable() => OwnerUnreachableFailure.Create(new HttpRequestException(HttpRequestError.ConnectionError, "connection refused"));
+    /// <summary>A forward that could not connect to the owner takes the reroute to the next member with the same request; that member is learned.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task UnreachableOwnerFallsBackToMember(CancellationToken cancellationToken)
+    {
+        await using var registry = CreateRegistry();
+        var table = CreateTable(registry);
+        var attempts = new Attempts(Unreachable());
 
-    private static ServerCallException StaleOwner(string leader, ulong term) => StaleOwnerFailure.Create(leader, Owner, term);
+        var answer = await attempts.RunAsync(CreateRouter(table), cancellationToken);
+
+        _ = await Assert.That(answer).IsEqualTo(Next);
+        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo($"{Owner},{Next}");
+        _ = await Assert.That(attempts.SameRequest).IsTrue();
+        _ = await Assert.That((table.TryGetLearnedLeader(Owner, out var learned), learned)).IsEqualTo((true, new LeaderRoute(Next, 0)));
+    }
 
     /// <summary>Creates the registry of this node without opening it: the table reads no election state, so no group of the test is served.</summary>
     /// <returns>The registry.</returns>
     private static ReplicaGroupRegistry CreateRegistry() =>
         new(Path.Join(Path.GetTempPath(), "squirix-fallback-unopened"), [Self, Leader, "node-e"], 3, Fingerprint, 1UL, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }) { ElectionClock = TimeProvider.System };
-
-    private static ReplicaLeaderTable CreateTable(ReplicaGroupRegistry registry) => new(registry, Self, Locator());
-
-    private static ReplicaGroupLocator Locator() => new(new PhysicalNodeRing(Nodes), 3);
 
     private static OwnerRouter CreateRouter(IGroupLeaderTable table)
     {
@@ -259,6 +280,14 @@ public sealed class OwnerRouterFallbackTests
         _ = invocation.IsInternalOwnerInvocation.Returns(false);
         return new OwnerRouter(ownership.Object, invocation.Object, RingAgreements.Create(), table, OwnerRouters.LeaderWait, TimeProvider.System, Locator());
     }
+
+    private static ReplicaLeaderTable CreateTable(ReplicaGroupRegistry registry) => new(registry, Self, Locator());
+
+    private static ReplicaGroupLocator Locator() => new(new ReplicaAssignments(Voters), 3);
+
+    private static ServerCallException StaleOwner(string leader, ulong term) => StaleOwnerFailure.Create(leader, Owner, term);
+
+    private static ServerCallException Unreachable() => OwnerUnreachableFailure.Create(new HttpRequestException(HttpRequestError.ConnectionError, "connection refused"));
 
     /// <summary>Records each attempt with the request it carried, and fails the attempts in order with the configured failures; later attempts answer with their target.</summary>
     [Mutable]

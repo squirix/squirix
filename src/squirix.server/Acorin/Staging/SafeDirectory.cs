@@ -54,24 +54,6 @@ internal static class SafeDirectory
         return EnsureDirectoryReady(full, forbidSymlinks);
     }
 
-    /// <summary>Safely creates a directory with strict validation and returns its normalized absolute path.</summary>
-    /// <param name="path">The target directory path.</param>
-    /// <param name="baseDir">Optional base directory used to resolve a relative <paramref name="path" />.</param>
-    /// <param name="ensureEmpty">When <see langword="true" />, deletes existing contents of an already-present directory.</param>
-    /// <param name="forbidSymlinks">When <see langword="true" />, forbids symbolic links/junctions in the path chain.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The normalized absolute path of the created (or already existing) directory.</returns>
-    internal static Task<string> CreateDirectoryAsync(
-        string path,
-        string? baseDir = null,
-        bool ensureEmpty = false,
-        bool forbidSymlinks = true,
-        CancellationToken cancellationToken = default) => EnsureDirectoryReadyAsync(
-        ScratchDirectoryPathValidator.ResolveValidatedDirectoryPath(path, baseDir, forbidSymlinks),
-        ensureEmpty,
-        forbidSymlinks,
-        cancellationToken);
-
     /// <summary>Creates a missing directory and, when asked, flushes the parent entry of every directory level that was created.</summary>
     /// <param name="full">The absolute directory path.</param>
     /// <param name="flush"><see langword="true" /> to make the entries of the created levels durable before returning.</param>
@@ -102,24 +84,23 @@ internal static class SafeDirectory
             ScratchFile.FlushDirectoryEntry(missing[i]);
     }
 
-    /// <summary>Creates a directory and every missing parent, restricted to the owner on Unix.</summary>
-    /// <param name="full">The absolute directory path.</param>
-    /// <returns>The information of the created, or already existing, directory.</returns>
-    /// <remarks>
-    /// Windows has no create mode and keeps the inherited access rules.
-    /// On Unix the create mode applies only to the last level, so every missing level is created on its own, topmost first.
-    /// </remarks>
-    private static DirectoryInfo CreatePrivate(string full)
-    {
-        if (OperatingSystem.IsWindows())
-            return Directory.CreateDirectory(full);
-
-        var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(full));
-        if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
-            _ = CreatePrivate(parent);
-
-        return Directory.CreateDirectory(full, PrivateDirectoryMode);
-    }
+    /// <summary>Safely creates a directory with strict validation and returns its normalized absolute path.</summary>
+    /// <param name="path">The target directory path.</param>
+    /// <param name="baseDir">Optional base directory used to resolve a relative <paramref name="path" />.</param>
+    /// <param name="ensureEmpty">When <see langword="true" />, deletes existing contents of an already-present directory.</param>
+    /// <param name="forbidSymlinks">When <see langword="true" />, forbids symbolic links/junctions in the path chain.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The normalized absolute path of the created (or already existing) directory.</returns>
+    internal static Task<string> CreateDirectoryAsync(
+        string path,
+        string? baseDir = null,
+        bool ensureEmpty = false,
+        bool forbidSymlinks = true,
+        CancellationToken cancellationToken = default) => EnsureDirectoryReadyAsync(
+        ScratchDirectoryPathValidator.ResolveValidatedDirectoryPath(path, baseDir, forbidSymlinks),
+        ensureEmpty,
+        forbidSymlinks,
+        cancellationToken);
 
     private static async Task CleanDirectoryContentsAsync(string dir, bool forbidSymlinks, CancellationToken cancellationToken)
     {
@@ -176,6 +157,25 @@ internal static class SafeDirectory
         {
             // Best-effort cleanup: the delete or retry that follows surfaces any real failure.
         }
+    }
+
+    /// <summary>Creates a directory and every missing parent, restricted to the owner on Unix.</summary>
+    /// <param name="full">The absolute directory path.</param>
+    /// <returns>The information of the created, or already existing, directory.</returns>
+    /// <remarks>
+    /// Windows has no create mode and keeps the inherited access rules.
+    /// On Unix the create mode applies only to the last level, so every missing level is created on its own, topmost first.
+    /// </remarks>
+    private static DirectoryInfo CreatePrivate(string full)
+    {
+        if (OperatingSystem.IsWindows())
+            return Directory.CreateDirectory(full);
+
+        var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(full));
+        if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+            _ = CreatePrivate(parent);
+
+        return Directory.CreateDirectory(full, PrivateDirectoryMode);
     }
 
     private static void EnsureDirectoryExistsAndIsRegular(string full, bool forbidSymlinks)

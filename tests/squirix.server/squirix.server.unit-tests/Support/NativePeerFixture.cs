@@ -20,26 +20,26 @@ namespace Squirix.Server.UnitTests.Support;
 /// <summary>A loopback mTLS peer that reads the same frames the production pool sends.</summary>
 internal sealed class NativePeerFixture : IDisposable
 {
-    internal const string Node = "node-b";
     internal const string Fingerprint = "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF";
+    internal const string Node = "node-b";
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly Meter _meter = new("Squirix");
     private readonly X509Certificate2 _server;
     private readonly PeerHandshakeVerifier _verifier;
 
-    internal NativePeerFixture()
+    internal NativePeerFixture(string node = Node)
     {
-        _server = SharedClusterCertificates.CreateNodeCertificate(Node);
+        _server = SharedClusterCertificates.CreateNodeCertificate(node);
         Material = CreateMaterial();
         _verifier = new PeerHandshakeVerifier(Material.PeerChains!, TimeProvider.System, NullLogger.Instance);
         _listener.Start();
     }
 
+    internal SslClientAuthenticationOptions ClientTls => NativePeerClient.CreateTlsOptions("127.0.0.1", Node, Material, _verifier);
+
     internal IPEndPoint Endpoint => ThrowHelper.Required(_listener.LocalEndpoint as IPEndPoint, "A loopback endpoint is required.");
 
     internal MtlsCertificate Material { get; }
-
-    internal SslClientAuthenticationOptions ClientTls => NativePeerClient.CreateTlsOptions("127.0.0.1", Node, Material, _verifier);
 
     public void Dispose()
     {
@@ -50,8 +50,11 @@ internal sealed class NativePeerFixture : IDisposable
         _meter.Dispose();
     }
 
-    internal static Task<SetAsyncResponse> PingAsync(IPeerClient client, CancellationToken cancellationToken) =>
-        client.SendAsync(PeerOperation.Ping, new SetAsyncResponse(), SetAsyncResponse.Parser, cancellationToken);
+    internal static Task<SetAsyncResponse> PingAsync(IPeerClient client, CancellationToken cancellationToken) => client.SendAsync(
+        PeerOperation.Ping,
+        new SetAsyncResponse(),
+        SetAsyncResponse.Parser,
+        cancellationToken);
 
     internal static async Task<(PeerOperation Operation, string Fingerprint, int Length)> ReadAsync(SslStream stream, CancellationToken cancellationToken)
     {
@@ -66,14 +69,11 @@ internal sealed class NativePeerFixture : IDisposable
         var frame = PeerFrames.ReadRequest(header);
         var payload = new byte[frame.Metadata + frame.Body];
         await stream.ReadExactlyAsync(payload, cancellationToken);
-        var transmitted = frame.FingerprintIsDigest
-            ? Convert.ToHexString(payload.AsSpan(0, frame.Fingerprint))
-            : PeerFrames.Text.GetString(payload, 0, frame.Fingerprint);
+        var transmitted = frame.FingerprintIsDigest ? Convert.ToHexString(payload.AsSpan(0, frame.Fingerprint)) : PeerFrames.Text.GetString(payload, 0, frame.Fingerprint);
         return (frame.Operation, transmitted, frame.Body, frame.Id);
     }
 
-    internal static Task ReplyAsync(SslStream stream, CancellationToken cancellationToken) =>
-        ReplyAsync(stream, ReadOnlyMemory<byte>.Empty, cancellationToken);
+    internal static Task ReplyAsync(SslStream stream, CancellationToken cancellationToken) => ReplyAsync(stream, ReadOnlyMemory<byte>.Empty, cancellationToken);
 
     internal static async Task ReplyAsync(SslStream stream, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken, long id = 1)
     {
@@ -84,6 +84,50 @@ internal sealed class NativePeerFixture : IDisposable
             await stream.WriteAsync(payload, cancellationToken);
     }
 
+    internal Task<SslStream> AcceptCatalogTlsAsync(CancellationToken cancellationToken) => AcceptTlsAsync(null, CatalogJoinWire.Protocol, cancellationToken);
+
+    internal Task<TcpClient> AcceptTcpAsync(CancellationToken cancellationToken) => _listener.AcceptTcpClientAsync(cancellationToken).AsTask();
+
+    internal Task<SslStream> AcceptTlsAsync(CancellationToken cancellationToken) => AcceptTlsAsync(null, cancellationToken);
+
+    internal Task<SslStream> AcceptTlsAsync(Action? beforeAuthenticate, CancellationToken cancellationToken) =>
+        AcceptTlsAsync(beforeAuthenticate, PeerFrames.Protocol, cancellationToken);
+
+    internal ServerClientPool CreatePool(
+        TimeSpan? dial = null,
+        Func<CancellationToken, ValueTask<EndPoint>>? resolve = null,
+        SslClientAuthenticationOptions? tls = null,
+        Uri? target = null) => CreateTimedPool(TimeProvider.System, dial, resolve, tls, target);
+
+    internal ServerClientPool CreateTimedPool(
+        TimeProvider dialClock,
+        TimeSpan? dial = null,
+        Func<CancellationToken, ValueTask<EndPoint>>? resolve = null,
+        SslClientAuthenticationOptions? tls = null,
+        Uri? target = null)
+    {
+        var address = target ?? new UriBuilder("https", "127.0.0.1", Endpoint.Port).Uri;
+        var peer = new ServerPeer { NodeId = Node, Uri = address, InterNodeUri = address };
+        var args = new ServerClientPoolArgs
+        {
+            PolicyFactory = id => ForwardingCallPolicyDefaults.Create(
+                new ServerCallPolicyInstrumentation(new ServerCallPolicyMetrics(_meter), new ServerRpcTimeoutMetrics(_meter)),
+                id,
+                64,
+                dialClock),
+            TimeProvider = dialClock,
+            ForwardConnectTimeout = dial,
+            RingFingerprint = Fingerprint,
+            Certificate = Material,
+            InterNodeMtlsEnabled = true,
+            MtlsOptions = new MtlsOptions { InternalListenPort = Endpoint.Port },
+            SocketOptions = resolve == null && tls == null
+                ? null
+                : _ => new PeerSocketOptions(tls ?? NativePeerClient.CreateTlsOptions(address.Host, Node, Material, _verifier), resolve),
+        };
+        return new ServerClientPool([peer], args, new ServerClientPoolMetrics(_meter), NullLogger<ServerClientPool>.Instance, NullLogger.Instance);
+    }
+
     internal async Task<(PeerOperation Operation, string Fingerprint, int Length)> ExchangePingAsync(IPeerClient client, CancellationToken cancellationToken)
     {
         var call = PingAsync(client, cancellationToken);
@@ -92,52 +136,6 @@ internal sealed class NativePeerFixture : IDisposable
         await ReplyAsync(stream, cancellationToken);
         _ = await call;
         return frame;
-    }
-
-    internal ServerClientPool CreatePool(TimeSpan? dial = null, Func<CancellationToken, ValueTask<EndPoint>>? resolve = null, SslClientAuthenticationOptions? tls = null, Uri? target = null)
-    {
-        var address = target ?? new UriBuilder("https", "127.0.0.1", Endpoint.Port).Uri;
-        var peer = new ServerPeer { NodeId = Node, Uri = address, InterNodeUri = address };
-        var args = new ServerClientPoolArgs
-        {
-            PolicyFactory = id => ForwardingCallPolicyDefaults.Create(new ServerCallPolicyInstrumentation(new ServerCallPolicyMetrics(_meter), new ServerRpcTimeoutMetrics(_meter)), id, 64, TimeProvider.System),
-            TimeProvider = TimeProvider.System,
-            ForwardConnectTimeout = dial,
-            RingFingerprint = Fingerprint,
-            Certificate = Material,
-            InterNodeMtlsEnabled = true,
-            MtlsOptions = new MtlsOptions { InternalListenPort = Endpoint.Port },
-            SocketOptions = resolve == null && tls == null ? null : _ => new PeerSocketOptions(tls ?? NativePeerClient.CreateTlsOptions(address.Host, Node, Material, _verifier), resolve),
-        };
-        return new ServerClientPool([peer], args, new ServerClientPoolMetrics(_meter), NullLogger<ServerClientPool>.Instance, NullLogger.Instance);
-    }
-
-    internal Task<TcpClient> AcceptTcpAsync(CancellationToken cancellationToken) => _listener.AcceptTcpClientAsync(cancellationToken).AsTask();
-
-    internal Task<SslStream> AcceptTlsAsync(CancellationToken cancellationToken) => AcceptTlsAsync(null, cancellationToken);
-
-    internal async Task<SslStream> AcceptTlsAsync(Action? beforeAuthenticate, CancellationToken cancellationToken)
-    {
-        var socket = await _listener.AcceptSocketAsync(cancellationToken);
-        var stream = new SslStream(new NetworkStream(socket, true));
-        try
-        {
-            var options = new SslServerAuthenticationOptions
-            {
-                ServerCertificate = _server,
-                ClientCertificateRequired = true,
-                ApplicationProtocols = [PeerFrames.Protocol],
-                RemoteCertificateValidationCallback = (_, cert, _, _) => cert is X509Certificate2 presented && _verifier.VerifyExpectedPeer(presented, "node-a"),
-            };
-            beforeAuthenticate?.Invoke();
-            await stream.AuthenticateAsServerAsync(options, cancellationToken);
-            return stream;
-        }
-        catch
-        {
-            await stream.DisposeAsync();
-            throw;
-        }
     }
 
     private static MtlsCertificate CreateMaterial()
@@ -157,6 +155,30 @@ internal sealed class NativePeerFixture : IDisposable
         {
             client?.Dispose();
             authority?.Dispose();
+        }
+    }
+
+    private async Task<SslStream> AcceptTlsAsync(Action? beforeAuthenticate, SslApplicationProtocol protocol, CancellationToken cancellationToken)
+    {
+        var socket = await _listener.AcceptSocketAsync(cancellationToken);
+        var stream = new SslStream(new NetworkStream(socket, true));
+        try
+        {
+            var options = new SslServerAuthenticationOptions
+            {
+                ServerCertificate = _server,
+                ClientCertificateRequired = true,
+                ApplicationProtocols = [protocol],
+                RemoteCertificateValidationCallback = (_, cert, _, _) => cert is X509Certificate2 presented && _verifier.VerifyExpectedPeer(presented, "node-a"),
+            };
+            beforeAuthenticate?.Invoke();
+            await stream.AuthenticateAsServerAsync(options, cancellationToken);
+            return stream;
+        }
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
         }
     }
 }

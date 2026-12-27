@@ -103,6 +103,15 @@
       From="Squirix.Server.Threading.*"
       To="/^(?!(?:System|Microsoft\.Win32\.SafeHandles|Squirix\.Server\.Threading)(?:\.|$)).*$/" />
 
+  <!-- The catalog, peer frames and durable replay share immutable range records through
+       Runtime.Contracts. A record must never call a Raft driver, node service or storage engine.
+       Replication owns log suffix validation. Storage owns the stream and receipt budgets. -->
+  <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Node.*" />
+
+  <!-- The partitioner and hash primitives shared by routing and the index depend only on the BCL. -->
+  <Disallowed From="Squirix.Transport.Wire.Primitives.*" To="/^(?!System(?:\.|$)|Squirix\.Transport\.Wire\.Primitives(?:\.|$)).*$/" />
+  <Disallowed From="Squirix.Server.Acorin.*" To="/^Squirix\.Transport(?:$|\.(?!Wire\.Primitives(?:\.|$)).*)$/" />
+
   <!-- Runtime contracts are the inward-facing port surface. -->
   <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Adapters.*" />
   <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Networking.*" />
@@ -212,7 +221,7 @@
       From="/^Squirix\.Server\.Acorin(?:\.|$)/"
       To="/^Squirix\.Server\.Runtime(?:$|\.(?!Contracts(?:\.|$)).*)$/" />
 
-  <!-- Acorin is autonomous: it depends only on the BCL. The blanket rule below supersedes the
+  <!-- Acorin depends on the BCL and the isolated key hash primitives. The blanket rule below supersedes the
        enumerated rules above; consumers connect the engine from the outside (composition root,
        Node.App adapters, Logging diagnostic sink) and must not be reached from inside. -->
   <Disallowed

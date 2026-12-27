@@ -128,7 +128,37 @@ public sealed class FollowerApplyTests : NodeIntegrationTestBase
         }
     }
 
-    private static string Value(int write) => $"value-{write}";
+    /// <summary>Polls the follower applier of the owner's group until it applied through <paramref name="index" />.</summary>
+    /// <param name="host">The follower node.</param>
+    /// <param name="index">The log index to reach.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>An asynchronous operation.</returns>
+    /// <exception cref="TimeoutException">The follower did not apply through the index within the bound.</exception>
+    private static async Task AwaitAppliedAsync(ITestNodeHost host, ulong index, CancellationToken cancellationToken)
+    {
+        var applier = host.GetRequiredService<ReplicaGroupAppliers>().For(OwnerId);
+        var started = Stopwatch.GetTimestamp();
+        while (applier.AppliedIndex < index)
+        {
+            if (Stopwatch.GetElapsedTime(started) >= Bound)
+            {
+                var status = await GroupLog(host).GetStatusAsync(cancellationToken);
+                throw new TimeoutException(
+                    $"The follower applied through {applier.AppliedIndex}, not {index}; its log ends at {status.LastLogIndex}, commit {status.CommitIndex}.");
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(20), TimeProvider.System, cancellationToken);
+        }
+    }
+
+    private static IFollowerLog GroupLog(ITestNodeHost host) => host.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var log)
+        ? log
+        : throw new InvalidOperationException($"The node does not serve group {OwnerId}.");
+
+    /// <summary>Resolves the node's local cache chain below replication, which the group appliers write to.</summary>
+    /// <param name="host">The node.</param>
+    /// <returns>The local cache chain.</returns>
+    private static IRequestCache<StoredValue> LocalChain(ITestNodeHost host) => host.Services.GetRequiredService<OwnerCache>().Value;
 
     private static IntegrationStartOptions Options(string scope, bool clean) => new()
     {
@@ -139,43 +169,6 @@ public sealed class FollowerApplyTests : NodeIntegrationTestBase
         PersistenceOptions = new PersistenceOptions { JournalMaxSegmentMb = 64 },
         ServicesConfigure = SetManualMaintenance,
     };
-
-    /// <summary>Replaces the group log maintenance schedule, so no pass persists an applied index within a test.</summary>
-    /// <param name="services">The node service collection.</param>
-    private static void SetManualMaintenance(TestServiceCollection services)
-    {
-        for (var i = services.Count - 1; i >= 0; i--)
-        {
-            if (services[i].ServiceType == typeof(ReplicaLogCompactionOptions))
-                services.RemoveAt(i);
-        }
-
-        _ = services.AddSingleton(new ReplicaLogCompactionOptions { Interval = ManualMaintenanceInterval });
-    }
-
-    private static IFollowerLog GroupLog(ITestNodeHost host) =>
-        host.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var log) ? log : throw new InvalidOperationException($"The node does not serve group {OwnerId}.");
-
-    /// <summary>Resolves the node's local cache chain below replication, which the group appliers write to.</summary>
-    /// <param name="host">The node.</param>
-    /// <returns>The local cache chain.</returns>
-    private static IRequestCache<StoredValue> LocalChain(ITestNodeHost host) =>
-        host.Services.GetRequiredService<OwnerCache>().Value;
-
-    /// <summary>Writes distinct keys owned by node-a, one entry each.</summary>
-    /// <param name="owner">The group owner.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>The log index of the first write and the keys, in write order; write number i stores value-i.</returns>
-    private static async Task<(ulong First, string[] Keys)> WriteAsync(ITestNodeHost owner, CancellationToken cancellationToken)
-    {
-        var first = (await GroupLog(owner).GetStatusAsync(cancellationToken)).LastLogIndex + 1;
-        var cache = owner.GetCache<StoredValue>(CacheName);
-        var keys = OwnedKeys(owner);
-        for (var i = 0; i < Writes; i++)
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, keys[i]), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(Value(i + 1)), Version = i + 1 }, cancellationToken);
-
-        return (first, keys);
-    }
 
     /// <summary>Finds distinct keys owned by node-a, one per write.</summary>
     /// <param name="owner">The group owner.</param>
@@ -196,25 +189,39 @@ public sealed class FollowerApplyTests : NodeIntegrationTestBase
         return found == Writes ? keys : throw new InvalidOperationException($"Only {found} keys owned by {OwnerId} were found.");
     }
 
-    /// <summary>Polls the follower applier of the owner's group until it applied through <paramref name="index" />.</summary>
-    /// <param name="host">The follower node.</param>
-    /// <param name="index">The log index to reach.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>An asynchronous operation.</returns>
-    /// <exception cref="TimeoutException">The follower did not apply through the index within the bound.</exception>
-    private static async Task AwaitAppliedAsync(ITestNodeHost host, ulong index, CancellationToken cancellationToken)
+    /// <summary>Replaces the group log maintenance schedule, so no pass persists an applied index within a test.</summary>
+    /// <param name="services">The node service collection.</param>
+    private static void SetManualMaintenance(TestServiceCollection services)
     {
-        var applier = host.GetRequiredService<ReplicaGroupAppliers>().For(OwnerId);
-        var started = Stopwatch.GetTimestamp();
-        while (applier.AppliedIndex < index)
+        for (var i = services.Count - 1; i >= 0; i--)
         {
-            if (Stopwatch.GetElapsedTime(started) >= Bound)
-            {
-                var status = await GroupLog(host).GetStatusAsync(cancellationToken);
-                throw new TimeoutException($"The follower applied through {applier.AppliedIndex}, not {index}; its log ends at {status.LastLogIndex}, commit {status.CommitIndex}.");
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(20), TimeProvider.System, cancellationToken);
+            if (services[i].ServiceType == typeof(ReplicaLogCompactionOptions))
+                services.RemoveAt(i);
         }
+
+        _ = services.AddSingleton(new ReplicaLogCompactionOptions { Interval = ManualMaintenanceInterval });
+    }
+
+    private static string Value(int write) => $"value-{write}";
+
+    /// <summary>Writes distinct keys owned by node-a, one entry each.</summary>
+    /// <param name="owner">The group owner.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>The log index of the first write and the keys, in write order; write number i stores value-i.</returns>
+    private static async Task<(ulong First, string[] Keys)> WriteAsync(ITestNodeHost owner, CancellationToken cancellationToken)
+    {
+        var first = (await GroupLog(owner).GetStatusAsync(cancellationToken)).LastLogIndex + 1;
+        var cache = owner.GetCache<StoredValue>(CacheName);
+        var keys = OwnedKeys(owner);
+        for (var i = 0; i < Writes; i++)
+        {
+            await cache.SetEntryAsync(
+                Guid.NewGuid().ToString("N"),
+                new CacheKey(CacheName, keys[i]),
+                new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(Value(i + 1)), Version = i + 1 },
+                cancellationToken);
+        }
+
+        return (first, keys);
     }
 }

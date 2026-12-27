@@ -2,13 +2,14 @@ using System;
 using System.Globalization;
 using System.Threading;
 using BenchmarkDotNet.Attributes;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Core;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
 
 /// <summary>
-/// Cost of one local expiry sweep pass under <see cref="CacheExpiryAuthority.LocalClock" />: the work follows the due entries, not the
+/// Cost of one local expiry sweep pass under <see cref="DeadlineAuthority.LocalClock" />: the work follows the due entries, not the
 /// stored ones, so the cost stays flat in <see cref="Stored" /> when nothing is due.
 /// </summary>
 [MemoryDiagnoser]
@@ -18,8 +19,8 @@ public class ExpiredEntryRemovalBenchmarks
     private static readonly StoredValue SmallText = StoredValue.FromText("v");
 
     private static readonly DateTimeOffset Start = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
-    private CacheKey[] _keys = [];
     private ICacheOwner<StoredValue>? _cache;
+    private CacheKey[] _keys = [];
 
     /// <summary>Gets or sets the number of entries past their deadline at the time of the pass; -1 means every entry.</summary>
     [Params(0, 1024, -1)]

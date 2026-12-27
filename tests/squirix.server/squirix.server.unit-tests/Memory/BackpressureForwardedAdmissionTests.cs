@@ -22,23 +22,40 @@ public sealed class BackpressureForwardedAdmissionTests : DisposableServerUnitTe
 
     private readonly Meter _testMeter = new("test");
 
-    /// <summary>Verifies a forwarded request takes a free slot and the lease gives it back.</summary>
+    /// <summary>Verifies a forwarded request does not overtake a request already queued, even when it arrives as a slot frees up.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task ForwardedRequestTakesFreeSlot(CancellationToken cancellationToken)
+    public async Task ForwardedRequestDoesNotOvertake(CancellationToken cancellationToken)
     {
         using var gate = CreateGate(CreateOptions());
+        var held = (await gate.AcquireAsync("grpc", "get", "rest:client-0", cancellationToken)).Lease;
+        var queued = StartAcquireAsync(gate, "rest:client-1", cancellationToken);
+        _ = await Assert.That(gate.QueueDepth).IsEqualTo(1);
 
-        var (decision, lease) = await gate.AcquireAsync("grpc", "get", Forwarded, cancellationToken);
-        _ = await Assert.That(decision.IsAccepted).IsTrue();
-        _ = await Assert.That(gate.InFlight).IsEqualTo(1);
+        held.Dispose();
+        var (forwardedDecision, forwardedLease) = await gate.AcquireAsync("grpc", "get", Forwarded, cancellationToken);
+        forwardedLease.Dispose();
+        var (queuedDecision, queuedLease) = await queued.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
 
-        lease.Dispose();
+        _ = await Assert.That(forwardedDecision.RejectReason).IsEqualTo("forwarded_no_slot");
+        _ = await Assert.That(queuedDecision.IsAccepted).IsTrue();
+
+        queuedLease.Dispose();
         _ = await Assert.That(gate.InFlight).IsEqualTo(0);
+        _ = await Assert.That(gate.QueueDepth).IsEqualTo(0);
+    }
 
-        var (again, againLease) = await gate.AcquireAsync("grpc", "get", Forwarded, cancellationToken);
-        againLease.Dispose();
-        _ = await Assert.That(again.IsAccepted).IsTrue();
+    /// <summary>Verifies a forwarded request on a disposed gate fails like any other admission.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ForwardedRequestOnDisposedGateThrows(CancellationToken cancellationToken)
+    {
+        var gate = CreateGate(CreateOptions());
+        gate.Dispose();
+
+        var pending = gate.AcquireAsync("grpc", "get", Forwarded, cancellationToken).AsTask();
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(pending, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
 
     /// <summary>Verifies a forwarded request that finds no free slot is rejected at once without joining the queue.</summary>
@@ -65,53 +82,6 @@ public sealed class BackpressureForwardedAdmissionTests : DisposableServerUnitTe
         held.Dispose();
     }
 
-    /// <summary>Verifies a forwarded request does not overtake a request already queued, even when it arrives as a slot frees up.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ForwardedRequestDoesNotOvertake(CancellationToken cancellationToken)
-    {
-        using var gate = CreateGate(CreateOptions());
-        var held = (await gate.AcquireAsync("grpc", "get", "rest:client-0", cancellationToken)).Lease;
-        var queued = StartAcquireAsync(gate, "rest:client-1", cancellationToken);
-        _ = await Assert.That(gate.QueueDepth).IsEqualTo(1);
-
-        held.Dispose();
-        var (forwardedDecision, forwardedLease) = await gate.AcquireAsync("grpc", "get", Forwarded, cancellationToken);
-        forwardedLease.Dispose();
-        var (queuedDecision, queuedLease) = await queued.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(forwardedDecision.RejectReason).IsEqualTo("forwarded_no_slot");
-        _ = await Assert.That(queuedDecision.IsAccepted).IsTrue();
-
-        queuedLease.Dispose();
-        _ = await Assert.That(gate.InFlight).IsEqualTo(0);
-        _ = await Assert.That(gate.QueueDepth).IsEqualTo(0);
-    }
-
-    /// <summary>Verifies a forwarded request is not slowed down even when the gate is past its slowdown threshold.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ForwardedRequestSkipsSlowdown(CancellationToken cancellationToken)
-    {
-        using var meter = new Meter("Squirix");
-        using var sink = new MeasurementSink(meter);
-        using var gate = new AdmissionGate(
-            CreateOptions(2, TimeSpan.FromSeconds(5)),
-            new BackpressureMetrics(meter),
-            new FakeTimeProvider());
-        var held = (await gate.AcquireAsync("grpc", "get", Forwarded, cancellationToken)).Lease;
-
-        var pending = gate.AcquireAsync("grpc", "get", Forwarded, cancellationToken);
-
-        _ = await Assert.That(pending.IsCompletedSuccessfully).IsTrue();
-        var (decision, lease) = await pending;
-        _ = await Assert.That(decision.IsAccepted).IsTrue();
-        _ = await Assert.That(sink.HasEvent("squirix_backpressure_slowdown_total")).IsFalse();
-
-        lease.Dispose();
-        held.Dispose();
-    }
-
     /// <summary>Verifies a forwarded request still counts against the node rate limit.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -127,6 +97,46 @@ public sealed class BackpressureForwardedAdmissionTests : DisposableServerUnitTe
         _ = await Assert.That(first.IsAccepted).IsTrue();
         _ = await Assert.That(second.RejectReason).IsEqualTo("node_rate_limit");
         _ = await Assert.That(gate.InFlight).IsEqualTo(0);
+    }
+
+    /// <summary>Verifies a forwarded request is not slowed down even when the gate is past its slowdown threshold.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ForwardedRequestSkipsSlowdown(CancellationToken cancellationToken)
+    {
+        using var meter = new Meter("Squirix");
+        using var sink = new MeasurementSink(meter);
+        using var gate = new AdmissionGate(CreateOptions(2, TimeSpan.FromSeconds(5)), new BackpressureMetrics(meter), new FakeTimeProvider());
+        var held = (await gate.AcquireAsync("grpc", "get", Forwarded, cancellationToken)).Lease;
+
+        var pending = gate.AcquireAsync("grpc", "get", Forwarded, cancellationToken);
+
+        _ = await Assert.That(pending.IsCompletedSuccessfully).IsTrue();
+        var (decision, lease) = await pending;
+        _ = await Assert.That(decision.IsAccepted).IsTrue();
+        _ = await Assert.That(sink.HasEvent("squirix_backpressure_slowdown_total")).IsFalse();
+
+        lease.Dispose();
+        held.Dispose();
+    }
+
+    /// <summary>Verifies a forwarded request takes a free slot and the lease gives it back.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ForwardedRequestTakesFreeSlot(CancellationToken cancellationToken)
+    {
+        using var gate = CreateGate(CreateOptions());
+
+        var (decision, lease) = await gate.AcquireAsync("grpc", "get", Forwarded, cancellationToken);
+        _ = await Assert.That(decision.IsAccepted).IsTrue();
+        _ = await Assert.That(gate.InFlight).IsEqualTo(1);
+
+        lease.Dispose();
+        _ = await Assert.That(gate.InFlight).IsEqualTo(0);
+
+        var (again, againLease) = await gate.AcquireAsync("grpc", "get", Forwarded, cancellationToken);
+        againLease.Dispose();
+        _ = await Assert.That(again.IsAccepted).IsTrue();
     }
 
     /// <summary>Verifies forwarded requests keep no per-client state, with per-client limits both off and on.</summary>
@@ -151,27 +161,10 @@ public sealed class BackpressureForwardedAdmissionTests : DisposableServerUnitTe
         _ = await Assert.That(limited.InFlight).IsEqualTo(0);
     }
 
-    /// <summary>Verifies a forwarded request on a disposed gate fails like any other admission.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ForwardedRequestOnDisposedGateThrows(CancellationToken cancellationToken)
-    {
-        var gate = CreateGate(CreateOptions());
-        gate.Dispose();
-
-        var pending = gate.AcquireAsync("grpc", "get", Forwarded, cancellationToken).AsTask();
-
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(pending, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
-
     /// <inheritdoc />
     protected override void DisposeManaged() => _testMeter.Dispose();
 
-    private static AdmissionOptions CreateOptions(
-        int maxInFlight = 1,
-        TimeSpan maxSlowdownDelay = default,
-        int? nodeRateLimit = null,
-        int? perClientMaxInFlight = null)
+    private static AdmissionOptions CreateOptions(int maxInFlight = 1, TimeSpan maxSlowdownDelay = default, int? nodeRateLimit = null, int? perClientMaxInFlight = null)
     {
         return new AdmissionOptions
         {

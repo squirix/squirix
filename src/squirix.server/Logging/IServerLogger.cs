@@ -12,8 +12,8 @@ internal interface IServerLogger
 
     bool IsEnabled(ServerLogLevel logLevel);
 
+    void Log<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter);
+
     void LogWithScope<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter, object? scope) =>
         Log(logLevel, eventId, state, exception, formatter);
-
-    void Log<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter);
 }

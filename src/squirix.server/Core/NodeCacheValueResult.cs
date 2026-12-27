@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using Squirix.Server.Attributes;
 
 namespace Squirix.Server.Core;
@@ -13,8 +15,8 @@ namespace Squirix.Server.Core;
 public readonly record struct NodeCacheValueResult<T>(bool Found, T? Value)
 {
     /// <inheritdoc />
-    public bool Equals(NodeCacheValueResult<T> other) => Found == other.Found && System.Collections.Generic.EqualityComparer<T?>.Default.Equals(Value, other.Value);
+    public override int GetHashCode() => HashCode.Combine(Found, Value);
 
     /// <inheritdoc />
-    public override int GetHashCode() => System.HashCode.Combine(Found, Value);
+    public bool Equals(NodeCacheValueResult<T> other) => Found == other.Found && EqualityComparer<T?>.Default.Equals(Value, other.Value);
 }

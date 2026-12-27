@@ -24,49 +24,47 @@ public sealed class ObserveTermTests : ServerUnitTestBase
 {
     private const string GroupId = "observe-term";
 
-    /// <summary>A higher term is in the metadata file before the call returns, clears the vote, and survives a restart.</summary>
+    /// <summary>
+    /// A cancellation that surfaces during the metadata write is no storage failure: the log stays ready, the term is not adopted in
+    /// memory or on disk, and a later observation adopts it.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task HigherTermPersistsAndClearsVote(CancellationToken cancellationToken)
+    public async Task CancelDuringWriteKeepsLogReady(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-observe-term-higher");
-        await using (var log = OpenLog(dir))
+        using var dir = new TempDirectory("squirix-observe-term-cancel");
+        var armed = false;
+        var faults = IFollowerLogFaultHooks.Mock(MockBehavior.Strict);
+        _ = faults.OnFrameWritten();
+        _ = faults.OnFramesScheduling();
+        _ = faults.OnFlushed();
+        _ = faults.OnCommitAdvanced();
+        _ = faults.OnBeforeMemoryApply();
+        _ = faults.OnMetaPublishing().Callback(() =>
         {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", 2UL, 0UL, 0UL), cancellationToken);
+            if (!armed)
+                return;
 
-            var observed = await log.ObserveTermAsync(3UL, cancellationToken);
+            armed = false;
+            throw new OperationCanceledException("simulated cancellation during the metadata write.");
+        });
 
-            _ = await Assert.That(observed).IsEqualTo(3UL);
-            var meta = await ReadMetaAsync(dir, cancellationToken);
-            _ = await Assert.That((meta.CurrentTerm, meta.VotedFor)).IsEqualTo((3UL, string.Empty));
-        }
-
-        await using var reopened = OpenLog(dir);
-        await reopened.OpenAsync(cancellationToken);
-        var status = await reopened.GetStatusAsync(cancellationToken);
-        _ = await Assert.That((status.CurrentTerm, status.VotedFor)).IsEqualTo((3UL, string.Empty));
-    }
-
-    /// <summary>A term at or below the durable one changes neither the term nor the vote, and no term step touches the log entries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task EqualOrLowerTermChangesNothing(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-observe-term-lower");
-        await using var log = OpenLog(dir);
+        await using var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, faults.Object, TimeProvider.System);
         await log.OpenSeededAsync(cancellationToken);
-        _ = await log.AppendAsync(Append(1UL, 2UL), cancellationToken);
-        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", 2UL, 1UL, 2UL), cancellationToken);
+        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", 2UL, 0UL, 0UL), cancellationToken);
+        armed = true;
 
-        var equal = await log.ObserveTermAsync(2UL, cancellationToken);
-        var lower = await log.ObserveTermAsync(1UL, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(
+            log.ObserveTermAsync(3UL, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
         var status = await log.GetStatusAsync(cancellationToken);
-
-        _ = await Assert.That((equal, lower)).IsEqualTo((2UL, 2UL));
-        _ = await Assert.That((status.CurrentTerm, status.VotedFor, status.LastLogIndex)).IsEqualTo((2UL, "node-b", 1UL));
-        _ = await Assert.That(await log.ObserveTermAsync(5UL, cancellationToken)).IsEqualTo(5UL);
-        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(1UL);
+        _ = await Assert.That((log.Readiness, status.CurrentTerm, status.VotedFor)).IsEqualTo((FollowerLogReadiness.Ready, 2UL, "node-b"));
+        var meta = await ReadMetaAsync(dir, cancellationToken);
+        _ = await Assert.That(meta.CurrentTerm).IsEqualTo(2UL);
+        _ = await Assert.That(await log.ObserveTermAsync(3UL, cancellationToken)).IsEqualTo(3UL);
     }
 
     /// <summary>
@@ -128,43 +126,49 @@ public sealed class ObserveTermTests : ServerUnitTestBase
         _ = await Assert.That((await reopened.GetStatusAsync(cancellationToken)).CurrentTerm).IsEqualTo(2UL);
     }
 
-    /// <summary>
-    /// A cancellation that surfaces during the metadata write is no storage failure: the log stays ready, the term is not adopted in
-    /// memory or on disk, and a later observation adopts it.
-    /// </summary>
+    /// <summary>A term at or below the durable one changes neither the term nor the vote, and no term step touches the log entries.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task CancelDuringWriteKeepsLogReady(CancellationToken cancellationToken)
+    public async Task EqualOrLowerTermChangesNothing(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-observe-term-cancel");
-        var armed = false;
-        var faults = IFollowerLogFaultHooks.Mock(MockBehavior.Strict);
-        _ = faults.OnFrameWritten();
-        _ = faults.OnFramesScheduling();
-        _ = faults.OnFlushed();
-        _ = faults.OnCommitAdvanced();
-        _ = faults.OnBeforeMemoryApply();
-        _ = faults.OnMetaPublishing().Callback(() =>
-        {
-            if (!armed)
-                return;
-
-            armed = false;
-            throw new OperationCanceledException("simulated cancellation during the metadata write.");
-        });
-
-        await using var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, faults.Object, TimeProvider.System);
+        using var dir = new TempDirectory("squirix-observe-term-lower");
+        await using var log = OpenLog(dir);
         await log.OpenSeededAsync(cancellationToken);
-        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", 2UL, 0UL, 0UL), cancellationToken);
-        armed = true;
+        _ = await log.AppendAsync(Append(1UL, 2UL), cancellationToken);
+        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", 2UL, 1UL, 2UL), cancellationToken);
 
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(log.ObserveTermAsync(3UL, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
+        var equal = await log.ObserveTermAsync(2UL, cancellationToken);
+        var lower = await log.ObserveTermAsync(1UL, cancellationToken);
         var status = await log.GetStatusAsync(cancellationToken);
-        _ = await Assert.That((log.Readiness, status.CurrentTerm, status.VotedFor)).IsEqualTo((FollowerLogReadiness.Ready, 2UL, "node-b"));
-        var meta = await ReadMetaAsync(dir, cancellationToken);
-        _ = await Assert.That(meta.CurrentTerm).IsEqualTo(2UL);
-        _ = await Assert.That(await log.ObserveTermAsync(3UL, cancellationToken)).IsEqualTo(3UL);
+
+        _ = await Assert.That((equal, lower)).IsEqualTo((2UL, 2UL));
+        _ = await Assert.That((status.CurrentTerm, status.VotedFor, status.LastLogIndex)).IsEqualTo((2UL, "node-b", 1UL));
+        _ = await Assert.That(await log.ObserveTermAsync(5UL, cancellationToken)).IsEqualTo(5UL);
+        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(1UL);
+    }
+
+    /// <summary>A higher term is in the metadata file before the call returns, clears the vote, and survives a restart.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task HigherTermPersistsAndClearsVote(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-observe-term-higher");
+        await using (var log = OpenLog(dir))
+        {
+            await log.OpenSeededAsync(cancellationToken);
+            _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", 2UL, 0UL, 0UL), cancellationToken);
+
+            var observed = await log.ObserveTermAsync(3UL, cancellationToken);
+
+            _ = await Assert.That(observed).IsEqualTo(3UL);
+            var meta = await ReadMetaAsync(dir, cancellationToken);
+            _ = await Assert.That((meta.CurrentTerm, meta.VotedFor)).IsEqualTo((3UL, string.Empty));
+        }
+
+        await using var reopened = OpenLog(dir);
+        await reopened.OpenAsync(cancellationToken);
+        var status = await reopened.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((status.CurrentTerm, status.VotedFor)).IsEqualTo((3UL, string.Empty));
     }
 
     private static FollowerLogAppendRequest Append(ulong index, ulong term) => new(

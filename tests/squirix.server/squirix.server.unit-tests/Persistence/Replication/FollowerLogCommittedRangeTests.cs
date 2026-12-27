@@ -19,21 +19,6 @@ public sealed class FollowerLogCommittedRangeTests : ServerUnitTestBase
 {
     private const string GroupId = "grp-committed-range";
 
-    /// <summary>The range stops at the commit index and at the requested count, and starts right above the given index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CommittedRangeStopsAtCommitAndCount(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-committed-range");
-        await using var log = await SeedAsync(dir, 5UL, 4UL, cancellationToken);
-
-        var capped = await log.GetCommittedEntriesAsync(1UL, 2, cancellationToken);
-        var toCommit = await log.GetCommittedEntriesAsync(1UL, 100, cancellationToken);
-
-        _ = await Assert.That(Describe(capped)).IsEqualTo("2:p2,3:p3");
-        _ = await Assert.That(Describe(toCommit)).IsEqualTo("2:p2,3:p3,4:p4");
-    }
-
     /// <summary>An index at or above the commit index yields nothing, even when uncommitted entries follow it.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -49,6 +34,21 @@ public sealed class FollowerLogCommittedRangeTests : ServerUnitTestBase
         _ = await Assert.That(atCommit).IsEmpty();
         _ = await Assert.That(aboveCommit).IsEmpty();
         _ = await Assert.That(none).IsEmpty();
+    }
+
+    /// <summary>The range stops at the commit index and at the requested count, and starts right above the given index.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CommittedRangeStopsAtCommitAndCount(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-committed-range");
+        await using var log = await SeedAsync(dir, 5UL, 4UL, cancellationToken);
+
+        var capped = await log.GetCommittedEntriesAsync(1UL, 2, cancellationToken);
+        var toCommit = await log.GetCommittedEntriesAsync(1UL, 100, cancellationToken);
+
+        _ = await Assert.That(Describe(capped)).IsEqualTo("2:p2,3:p3");
+        _ = await Assert.That(Describe(toCommit)).IsEqualTo("2:p2,3:p3,4:p4");
     }
 
     private static string Describe(IReadOnlyList<FollowerLogEntry> entries)

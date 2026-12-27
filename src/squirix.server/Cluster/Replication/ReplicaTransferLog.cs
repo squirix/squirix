@@ -86,30 +86,60 @@ internal static class ReplicaTransferLog
 
     private static class Events
     {
-        internal static readonly LogEvent BeganEvent = new(4064, nameof(Began), "Replica group {GroupId} began receiving a state transfer from {LeaderNodeId} at index {Index} in term {Term}");
+        internal static readonly LogEvent BeganEvent = new(
+            4064,
+            nameof(Began),
+            "Replica group {GroupId} began receiving a state transfer from {LeaderNodeId} at index {Index} in term {Term}");
 
-        internal static readonly LogEvent CeilingReadEvent = new(4072, nameof(CeilingRead), "Replica group {GroupId} read the term ceiling before repairing {NodeId}, which lost its disk, in term {Term}: {Answers} of {Needed} members answered, highest term {Highest}");
+        internal static readonly LogEvent CeilingReadEvent = new(
+            4072,
+            nameof(CeilingRead),
+            "Replica group {GroupId} read the term ceiling before repairing {NodeId}, which lost its disk, in term {Term}: {Answers} of {Needed} members answered, highest term {Highest}");
 
-        internal static readonly LogEvent CompletedEvent = new(4065, nameof(Completed), "Replica group {GroupId} completed the state transfer from {LeaderNodeId} at index {Index}: {Entries} entries in {DurationMs} ms");
+        internal static readonly LogEvent CompletedEvent = new(
+            4065,
+            nameof(Completed),
+            "Replica group {GroupId} completed the state transfer from {LeaderNodeId} at index {Index}: {Entries} entries in {DurationMs} ms");
 
-        internal static readonly LogEvent CoolingDownEvent = new(4087, nameof(CoolingDown), "Replica group {GroupId} pauses state transfers to {NodeId} after {Reason}; next attempt in {Delay}");
+        internal static readonly LogEvent CoolingDownEvent = new(
+            4087,
+            nameof(CoolingDown),
+            "Replica group {GroupId} pauses state transfers to {NodeId} after {Reason}; next attempt in {Delay}");
 
-        internal static readonly LogEvent DeclinedEvent = new(4070, nameof(Declined), "Replica group {GroupId} did not start a state transfer to {NodeId}: {Outcome}; it is retried on the next pass");
+        internal static readonly LogEvent DeclinedEvent = new(
+            4070,
+            nameof(Declined),
+            "Replica group {GroupId} did not start a state transfer to {NodeId}: {Outcome}; it is retried on the next pass");
 
-        internal static readonly LogEvent DroppedEvent = new(4066, nameof(Dropped), "Replica group {GroupId} dropped the state transfer from {LeaderNodeId}: {Reason}; the copy stays as it is");
+        internal static readonly LogEvent DroppedEvent = new(
+            4066,
+            nameof(Dropped),
+            "Replica group {GroupId} dropped the state transfer from {LeaderNodeId}: {Reason}; the copy stays as it is");
 
         internal static readonly LogEvent InvalidEvent = new(4085, nameof(Invalid), "Node {NodeId} refused state transfer {Header} at {Step}: {Reason}");
 
-        internal static readonly LogEvent JournalBusyEvent = new(4084, nameof(JournalBusy), "Replica group {GroupId} refused a state transfer step because the node journal is at the high-water mark");
+        internal static readonly LogEvent JournalBusyEvent = new(
+            4084,
+            nameof(JournalBusy),
+            "Replica group {GroupId} refused a state transfer step because the node journal is at the high-water mark");
 
-        internal static readonly LogEvent PausedEvent = new(4083, nameof(Paused), "Replica group {GroupId} paused the state transfer to {NodeId}: its journal is at the high-water mark; the same step is sent again until the journal frees space");
+        internal static readonly LogEvent PausedEvent = new(
+            4083,
+            nameof(Paused),
+            "Replica group {GroupId} paused the state transfer to {NodeId}: its journal is at the high-water mark; the same step is sent again until the journal frees space");
 
         internal static readonly LogEvent RefusedEvent = new(4067, nameof(Refused), "Replica group {GroupId} refused a state transfer message: {RefusalCode}");
 
         internal static readonly LogEvent SendingEvent = new(4068, nameof(Sending), "Replica group {GroupId} starts a state transfer to {NodeId} at index {Index} in term {Term}");
 
-        internal static readonly LogEvent SentEvent = new(4069, nameof(Sent), "Replica group {GroupId} ended the state transfer to {NodeId} at index {Index} as {Outcome} after {Duration}: (entries, bytes) {Volume}");
+        internal static readonly LogEvent SentEvent = new(
+            4069,
+            nameof(Sent),
+            "Replica group {GroupId} ended the state transfer to {NodeId} at index {Index} as {Outcome} after {Duration}: (entries, bytes) {Volume}");
 
-        internal static readonly LogEvent TotalsMismatchEvent = new(4086, nameof(TotalsMismatch), "Node {NodeId} refused state transfer {Header} at End: expected {Expected}, actual {Actual}");
+        internal static readonly LogEvent TotalsMismatchEvent = new(
+            4086,
+            nameof(TotalsMismatch),
+            "Node {NodeId} refused state transfer {Header} at End: expected {Expected}, actual {Actual}");
     }
 }

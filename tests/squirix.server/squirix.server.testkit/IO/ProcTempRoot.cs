@@ -30,6 +30,45 @@ public static class ProcTempRoot
         return root;
     }
 
+    private static void DeleteQuietly(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            TestLog.Suppressed($"Could not delete the test temp root '{dir}'.", ex);
+        }
+    }
+
+    /// <summary>Tells whether a root may still belong to a running process.</summary>
+    /// <param name="processId">The identifier of the process that made the root.</param>
+    /// <param name="startTicks">The start time of that process, in UTC ticks.</param>
+    /// <returns><see langword="true" /> when the root may belong to a running process or its identity cannot be checked.</returns>
+    private static bool IsRunning(int processId, long startTicks)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+
+            // Unix UTC start times use a process-local boot-time estimate, so exact ticks can disagree across processes.
+            // Retaining a stale root after PID reuse is safer than deleting data belonging to a live test process.
+            return !OperatingSystem.IsWindows() ? !process.HasExited : process.StartTime.ToUniversalTime().Ticks == startTicks;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            // Gone, or a reused identifier: the roots live in the user's temp, so their test process would have a readable start time.
+            return false;
+        }
+        catch (NotSupportedException)
+        {
+            // Start times cannot be compared here, so the root may belong to a running process.
+            return true;
+        }
+    }
+
     private static void SweepExited(string parent, string own)
     {
         foreach (var dir in Directory.EnumerateDirectories(parent))
@@ -49,49 +88,10 @@ public static class ProcTempRoot
 
         var span = name.AsSpan(ProcessIdPrefix.Length);
         var split = span.IndexOf(StartTicksPrefix, StringComparison.Ordinal);
-        return split > 0
-            && int.TryParse(span[..split], NumberStyles.None, CultureInfo.InvariantCulture, out processId)
-            && long.TryParse(span[(split + StartTicksPrefix.Length)..], NumberStyles.None, CultureInfo.InvariantCulture, out startTicks);
-    }
-
-    /// <summary>Tells whether a root may still belong to a running process.</summary>
-    /// <param name="processId">The identifier of the process that made the root.</param>
-    /// <param name="startTicks">The start time of that process, in UTC ticks.</param>
-    /// <returns><see langword="true" /> when the root may belong to a running process or its identity cannot be checked.</returns>
-    private static bool IsRunning(int processId, long startTicks)
-    {
-        try
-        {
-            using var process = Process.GetProcessById(processId);
-
-            // Unix UTC start times use a process-local boot-time estimate, so exact ticks can disagree across processes.
-            // Retaining a stale root after PID reuse is safer than deleting data belonging to a live test process.
-            return !OperatingSystem.IsWindows()
-                ? !process.HasExited
-                : process.StartTime.ToUniversalTime().Ticks == startTicks;
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
-        {
-            // Gone, or a reused identifier: the roots live in the user's temp, so their test process would have a readable start time.
-            return false;
-        }
-        catch (NotSupportedException)
-        {
-            // Start times cannot be compared here, so the root may belong to a running process.
-            return true;
-        }
-    }
-
-    private static void DeleteQuietly(string dir)
-    {
-        try
-        {
-            if (Directory.Exists(dir))
-                Directory.Delete(dir, true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            TestLog.Suppressed($"Could not delete the test temp root '{dir}'.", ex);
-        }
+        return split > 0 && int.TryParse(span[..split], NumberStyles.None, CultureInfo.InvariantCulture, out processId) && long.TryParse(
+            span[(split + StartTicksPrefix.Length)..],
+            NumberStyles.None,
+            CultureInfo.InvariantCulture,
+            out startTicks);
     }
 }

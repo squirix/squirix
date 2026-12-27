@@ -13,10 +13,10 @@ namespace Squirix.Server.Benchmarks;
 [MemoryDiagnoser]
 public class AdmissionGateBenchmarks
 {
-    private const string Transport = "binary";
-    private const string Operation = "get";
     private const string ClientId = "binary:client";
+    private const string Operation = "get";
     private const int OperationsPerInvoke = 10_000;
+    private const string Transport = "binary";
     private AdmissionGate? _gate;
     private Meter? _meter;
 

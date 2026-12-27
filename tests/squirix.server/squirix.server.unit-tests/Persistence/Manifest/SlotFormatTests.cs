@@ -17,9 +17,8 @@ namespace Squirix.Server.UnitTests.Persistence.Manifest;
 [Immutable]
 public sealed class SlotFormatTests
 {
-    private const string FilePath = "man-current";
-
     private const int CrcOffset = SlotFormat.RecordSize - sizeof(uint);
+    private const string FilePath = "man-current";
 
     private static readonly DateTime GoldenCreated = new(638_000_000_000_000_000L, DateTimeKind.Utc);
 
@@ -36,24 +35,6 @@ public sealed class SlotFormatTests
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x45, 0x26, 0xBB, 0xF3,
     ];
-
-    /// <summary>A previous preview manifest cannot hide behind a valid current slot.</summary>
-    /// <param name="inFirst">Whether the previous-format slot comes first.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task SelectRefusesPreviousPreview(bool inFirst)
-    {
-        byte[] previous = [.. GoldenWithoutSnapshot];
-        previous[4] = 3;
-        BinaryPrimitives.WriteUInt32LittleEndian(previous.AsSpan(CrcOffset), Crc32C.Compute(previous.AsSpan(0, CrcOffset)));
-        byte[] unchanged = [.. previous];
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            (Previous: previous, First: inFirst),
-            static state => SlotFormat.Select(state.First ? state.Previous : GoldenWithoutSnapshot, state.First ? GoldenWithoutSnapshot : state.Previous, SlotFormat.FileSize, FilePath));
-        _ = await Assert.That(failure.Message).Contains("earlier build");
-        await SequenceAssert.EqualAsync(unchanged, previous);
-    }
 
     /// <summary>Encode emits the documented golden bytes: magic, version, sequence, manifest fields, padding, then CRC over all of them.</summary>
     [Test]
@@ -72,21 +53,28 @@ public sealed class SlotFormatTests
         await SequenceAssert.EqualAsync(GoldenWithoutSnapshot, withoutSnapshot);
     }
 
-    /// <summary>Select reads the golden bytes back into the manifest, with the creation time exact to the tick.</summary>
+    /// <summary>A manifest or sequence a reader would reject is refused at encode time, so such a record is never written.</summary>
+    /// <param name="journal">The current journal.</param>
+    /// <param name="nextSequence">The next sequence.</param>
+    /// <param name="badSnapshot">Whether the manifest names a snapshot with index zero.</param>
+    /// <param name="sequence">The slot sequence.</param>
     [Test]
-    public async Task SelectReadsGoldenWireBytes()
-    {
-        var selection = SlotFormat.Select(GoldenWithSnapshot, [], SlotFormat.RecordSize, FilePath);
-        var plain = SlotFormat.Select(GoldenWithoutSnapshot, [], SlotFormat.RecordSize, FilePath);
-
-        _ = await Assert.That(selection.Slot).IsEqualTo(0);
-        _ = await Assert.That(selection.Sequence).IsEqualTo(1UL);
-        _ = await Assert.That(selection.State.CurrentJournal).IsEqualTo(3);
-        _ = await Assert.That(selection.State.NextSequence).IsEqualTo(7UL);
-        _ = await Assert.That(selection.State.LastSnapshot).IsEqualTo(new SnapshotRef { Index = 5, LastAppliedSequence = 9UL, ReplayFromJournalSegment = 2, CreatedUtc = GoldenCreated });
-        _ = await Assert.That(selection.State.LastSnapshot?.CreatedUtc.Ticks).IsEqualTo(GoldenCreated.Ticks);
-        _ = await Assert.That(plain.State.LastSnapshot).IsNull();
-    }
+    [Arguments(0, 1UL, false, 1UL)]
+    [Arguments(1, 0UL, false, 1UL)]
+    [Arguments(1, 1UL, false, 0UL)]
+    [Arguments(1, 1UL, true, 1UL)]
+    public void EncodeRefusesRejectedManifest(int journal, ulong nextSequence, bool badSnapshot, ulong sequence) => _ = NodeExceptionAssert.For<ArgumentException>().Throws(
+        (journal, nextSequence, badSnapshot, sequence),
+        static state =>
+        {
+            var manifest = new State
+            {
+                CurrentJournal = state.journal,
+                NextSequence = state.nextSequence,
+                LastSnapshot = state.badSnapshot ? new SnapshotRef { Index = 0 } : null,
+            };
+            SlotFormat.Encode(GC.AllocateArray<byte>(SlotFormat.RecordSize), manifest, state.sequence);
+        });
 
     /// <summary>The newest valid slot wins and a damaged or unwritten slot never hides the other one.</summary>
     /// <param name="first">The shape of the record in slot 0.</param>
@@ -112,43 +100,21 @@ public sealed class SlotFormatTests
         _ = await Assert.That(selection.Slot).IsEqualTo(slot);
     }
 
-    /// <summary>A file without a valid slot that is not entirely unwritten is refused.</summary>
-    /// <param name="first">The shape of the record in slot 0.</param>
-    /// <param name="second">The shape of the record in slot 1.</param>
+    /// <summary>Select reads the golden bytes back into the manifest, with the creation time exact to the tick.</summary>
     [Test]
-    [Arguments("torn", "zero")]
-    [Arguments("zero", "torn")]
-    [Arguments("torn", "torn")]
-    [Arguments("v3:8", "v3:9")]
-    public void SelectThrowsWithoutValidSlot(string first, string second) =>
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((first, second), static state => SlotFormat.Select(Shape(state.first), Shape(state.second), SlotFormat.FileSize, FilePath));
-
-    /// <summary>A record whose checksum holds but whose fields break a manifest rule is torn, so the other slot still wins.</summary>
-    /// <param name="offset">The offset of the byte to change in the damaged record.</param>
-    /// <param name="value">The new value of that byte.</param>
-    /// <param name="snapshot">Whether the damaged record holds a snapshot.</param>
-    [Test]
-    [Arguments(5, 0, false)]
-    [Arguments(13, 0, false)]
-    [Arguments(17, 0, false)]
-    [Arguments(25, 2, false)]
-    [Arguments(26, 1, false)]
-    [Arguments(30, 1, false)]
-    [Arguments(38, 1, false)]
-    [Arguments(42, 1, false)]
-    [Arguments(50, 1, false)]
-    [Arguments(26, 0, true)]
-    [Arguments(49, 0x80, true)]
-    public async Task SelectTreatsRuleViolationAsTorn(int offset, byte value, bool snapshot)
+    public async Task SelectReadsGoldenWireBytes()
     {
-        var damaged = Shape(snapshot ? "s9:7" : "v9:7");
-        damaged[offset] = value;
-        BinaryPrimitives.WriteUInt32LittleEndian(damaged.AsSpan(CrcOffset), Crc32C.Compute(damaged.AsSpan(0, CrcOffset)));
+        var selection = SlotFormat.Select(GoldenWithSnapshot, [], SlotFormat.RecordSize, FilePath);
+        var plain = SlotFormat.Select(GoldenWithoutSnapshot, [], SlotFormat.RecordSize, FilePath);
 
-        var selection = SlotFormat.Select(damaged, Shape("v3:8"), SlotFormat.FileSize, FilePath);
-
-        _ = await Assert.That(selection.Slot).IsEqualTo(1);
-        _ = await Assert.That(selection.State.CurrentJournal).IsEqualTo(8);
+        _ = await Assert.That(selection.Slot).IsEqualTo(0);
+        _ = await Assert.That(selection.Sequence).IsEqualTo(1UL);
+        _ = await Assert.That(selection.State.CurrentJournal).IsEqualTo(3);
+        _ = await Assert.That(selection.State.NextSequence).IsEqualTo(7UL);
+        _ = await Assert.That(selection.State.LastSnapshot)
+                        .IsEqualTo(new SnapshotRef { Index = 5, LastAppliedSequence = 9UL, ReplayFromJournalSegment = 2, CreatedUtc = GoldenCreated });
+        _ = await Assert.That(selection.State.LastSnapshot?.CreatedUtc.Ticks).IsEqualTo(GoldenCreated.Ticks);
+        _ = await Assert.That(plain.State.LastSnapshot).IsNull();
     }
 
     /// <summary>A pointer written by an earlier build is refused with a message that says so.</summary>
@@ -178,6 +144,92 @@ public sealed class SlotFormatTests
         _ = await Assert.That(failure.Message).Contains("earlier build");
     }
 
+    /// <summary>A complete checksum-valid previous slot format is rejected even beside a valid current slot.</summary>
+    /// <param name="inFirst">Whether the earlier record occupies the first slot.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task SelectRefusesPreviousFullSlot(bool inFirst)
+    {
+        var earlier = Shape("v9:7");
+        earlier[4] = 2;
+        BinaryPrimitives.WriteUInt32LittleEndian(earlier.AsSpan(CrcOffset), Crc32C.Compute(earlier.AsSpan(0, CrcOffset)));
+        var valid = Shape("v3:8");
+
+        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (earlier, valid, inFirst),
+            static state => SlotFormat.Select(state.inFirst ? state.earlier : state.valid, state.inFirst ? state.valid : state.earlier, SlotFormat.FileSize, FilePath));
+
+        _ = await Assert.That(failure.Message).Contains("earlier build");
+    }
+
+    /// <summary>A previous preview manifest cannot hide behind a valid current slot.</summary>
+    /// <param name="inFirst">Whether the previous-format slot comes first.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SelectRefusesPreviousPreview(bool inFirst)
+    {
+        byte[] previous = [.. GoldenWithoutSnapshot];
+        previous[4] = 3;
+        BinaryPrimitives.WriteUInt32LittleEndian(previous.AsSpan(CrcOffset), Crc32C.Compute(previous.AsSpan(0, CrcOffset)));
+        byte[] unchanged = [.. previous];
+        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (Previous: previous, First: inFirst),
+            static state => SlotFormat.Select(
+                state.First ? state.Previous : GoldenWithoutSnapshot,
+                state.First ? GoldenWithoutSnapshot : state.Previous,
+                SlotFormat.FileSize,
+                FilePath));
+        _ = await Assert.That(failure.Message).Contains("earlier build");
+        await SequenceAssert.EqualAsync(unchanged, previous);
+    }
+
+    /// <summary>A file longer than the two slots is refused.</summary>
+    [Test]
+    public void SelectThrowsWhenFileIsTooLong() =>
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(0, static _ => SlotFormat.Select([], [], SlotFormat.FileSize + 1, FilePath));
+
+    /// <summary>A file without a valid slot that is not entirely unwritten is refused.</summary>
+    /// <param name="first">The shape of the record in slot 0.</param>
+    /// <param name="second">The shape of the record in slot 1.</param>
+    [Test]
+    [Arguments("torn", "zero")]
+    [Arguments("zero", "torn")]
+    [Arguments("torn", "torn")]
+    [Arguments("v3:8", "v3:9")]
+    public void SelectThrowsWithoutValidSlot(string first, string second) => _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+        (first, second),
+        static state => SlotFormat.Select(Shape(state.first), Shape(state.second), SlotFormat.FileSize, FilePath));
+
+    /// <summary>A record whose checksum holds but whose fields break a manifest rule is torn, so the other slot still wins.</summary>
+    /// <param name="offset">The offset of the byte to change in the damaged record.</param>
+    /// <param name="value">The new value of that byte.</param>
+    /// <param name="snapshot">Whether the damaged record holds a snapshot.</param>
+    [Test]
+    [Arguments(5, 0, false)]
+    [Arguments(13, 0, false)]
+    [Arguments(17, 0, false)]
+    [Arguments(25, 2, false)]
+    [Arguments(26, 1, false)]
+    [Arguments(30, 1, false)]
+    [Arguments(38, 1, false)]
+    [Arguments(42, 1, false)]
+    [Arguments(50, 1, false)]
+    [Arguments(26, 0, true)]
+    [Arguments(49, 0x80, true)]
+    public async Task SelectTreatsRuleViolationAsTorn(int offset, byte value, bool snapshot)
+    {
+        var damaged = Shape(snapshot ? "s9:7" : "v9:7");
+        damaged[offset] = value;
+        BinaryPrimitives.WriteUInt32LittleEndian(damaged.AsSpan(CrcOffset), Crc32C.Compute(damaged.AsSpan(0, CrcOffset)));
+
+        var selection = SlotFormat.Select(damaged, Shape("v3:8"), SlotFormat.FileSize, FilePath);
+
+        _ = await Assert.That(selection.Slot).IsEqualTo(1);
+        _ = await Assert.That(selection.State.CurrentJournal).IsEqualTo(8);
+    }
+
     /// <summary>An interrupted header never hides the other valid slot as an unsupported older format.</summary>
     /// <param name="shape">The damaged header shape.</param>
     /// <param name="inFirst">Whether the damaged record occupies the first slot.</param>
@@ -204,54 +256,6 @@ public sealed class SlotFormatTests
         _ = await Assert.That(selection.Sequence).IsEqualTo(3UL);
         _ = await Assert.That(selection.State.CurrentJournal).IsEqualTo(8);
     }
-
-    /// <summary>A complete checksum-valid previous slot format is rejected even beside a valid current slot.</summary>
-    /// <param name="inFirst">Whether the earlier record occupies the first slot.</param>
-    [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task SelectRefusesPreviousFullSlot(bool inFirst)
-    {
-        var earlier = Shape("v9:7");
-        earlier[4] = 2;
-        BinaryPrimitives.WriteUInt32LittleEndian(earlier.AsSpan(CrcOffset), Crc32C.Compute(earlier.AsSpan(0, CrcOffset)));
-        var valid = Shape("v3:8");
-
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            (earlier, valid, inFirst),
-            static state => SlotFormat.Select(state.inFirst ? state.earlier : state.valid, state.inFirst ? state.valid : state.earlier, SlotFormat.FileSize, FilePath));
-
-        _ = await Assert.That(failure.Message).Contains("earlier build");
-    }
-
-    /// <summary>A file longer than the two slots is refused.</summary>
-    [Test]
-    public void SelectThrowsWhenFileIsTooLong() =>
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(0, static _ => SlotFormat.Select([], [], SlotFormat.FileSize + 1, FilePath));
-
-    /// <summary>A manifest or sequence a reader would reject is refused at encode time, so such a record is never written.</summary>
-    /// <param name="journal">The current journal.</param>
-    /// <param name="nextSequence">The next sequence.</param>
-    /// <param name="badSnapshot">Whether the manifest names a snapshot with index zero.</param>
-    /// <param name="sequence">The slot sequence.</param>
-    [Test]
-    [Arguments(0, 1UL, false, 1UL)]
-    [Arguments(1, 0UL, false, 1UL)]
-    [Arguments(1, 1UL, false, 0UL)]
-    [Arguments(1, 1UL, true, 1UL)]
-    public void EncodeRefusesRejectedManifest(int journal, ulong nextSequence, bool badSnapshot, ulong sequence) =>
-        _ = NodeExceptionAssert.For<ArgumentException>().Throws(
-            (journal, nextSequence, badSnapshot, sequence),
-            static state =>
-            {
-                var manifest = new State
-                {
-                    CurrentJournal = state.journal,
-                    NextSequence = state.nextSequence,
-                    LastSnapshot = state.badSnapshot ? new SnapshotRef { Index = 0 } : null,
-                };
-                SlotFormat.Encode(GC.AllocateArray<byte>(SlotFormat.RecordSize), manifest, state.sequence);
-            });
 
     private static byte[] Shape(string shape)
     {

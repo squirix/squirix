@@ -68,6 +68,20 @@ public static class SequenceAssert
     /// <returns>A task representing the asynchronous assertion.</returns>
     public static Task EqualMemoryAsync<T>(ReadOnlyMemory<T> expected, ReadOnlyMemory<T> actual) => EqualMemoryAsync(expected, actual, EqualityComparer<T>.Default);
 
+    private static async Task AssertEqualAsync(int expectedCount, int actualCount, int mismatch)
+    {
+        _ = await Assert.That(actualCount).IsEqualTo(expectedCount);
+        if (mismatch >= 0)
+            _ = await Assert.That(mismatch).IsEqualTo(-1).Because($"Sequences differ at index {mismatch}.");
+    }
+
+    private static async Task EqualMemoryAsync<T>(ReadOnlyMemory<T> expected, ReadOnlyMemory<T> actual, IEqualityComparer<T> comparer)
+    {
+        _ = await Assert.That(actual.Length).IsEqualTo(expected.Length);
+        var mismatch = FirstMismatch(expected, actual, comparer);
+        _ = await Assert.That(mismatch).IsEqualTo(-1).Because($"Memory blocks differ at index {mismatch}.");
+    }
+
     private static int FirstMismatch<T>(IReadOnlyList<T> expected, IReadOnlyList<T> actual, IEqualityComparer<T> comparer)
     {
         for (var i = 0; i < expected.Count; i++)
@@ -96,13 +110,6 @@ public static class SequenceAssert
         return actualItems.MoveNext() ? index : -1;
     }
 
-    private static async Task AssertEqualAsync(int expectedCount, int actualCount, int mismatch)
-    {
-        _ = await Assert.That(actualCount).IsEqualTo(expectedCount);
-        if (mismatch >= 0)
-            _ = await Assert.That(mismatch).IsEqualTo(-1).Because($"Sequences differ at index {mismatch}.");
-    }
-
     private static int FirstMismatch<T>(ReadOnlySpan<T> expected, IReadOnlyList<T> actual, IEqualityComparer<T> comparer)
     {
         for (var i = 0; i < expected.Length; i++)
@@ -112,13 +119,6 @@ public static class SequenceAssert
         }
 
         return -1;
-    }
-
-    private static async Task EqualMemoryAsync<T>(ReadOnlyMemory<T> expected, ReadOnlyMemory<T> actual, IEqualityComparer<T> comparer)
-    {
-        _ = await Assert.That(actual.Length).IsEqualTo(expected.Length);
-        var mismatch = FirstMismatch(expected, actual, comparer);
-        _ = await Assert.That(mismatch).IsEqualTo(-1).Because($"Memory blocks differ at index {mismatch}.");
     }
 
     private static int FirstMismatch<T>(ReadOnlyMemory<T> expected, ReadOnlyMemory<T> actual, IEqualityComparer<T> comparer)

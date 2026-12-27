@@ -49,6 +49,7 @@ public sealed class GetValuePackingTests
     [Arguments("80")]
     [Arguments("04")]
     [Arguments("0BFF")]
-    public void RejectsMalformedResponse(string hex) =>
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(Convert.FromHexString(hex), static data => _ = GetValueAsyncResponse.Parser.ParseFrom(data));
+    public void RejectsMalformedResponse(string hex) => _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+        Convert.FromHexString(hex),
+        static data => _ = GetValueAsyncResponse.Parser.ParseFrom(data));
 }

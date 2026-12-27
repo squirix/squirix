@@ -2,6 +2,7 @@ using System;
 using System.Threading.Tasks;
 using Squirix.Attributes;
 using Squirix.Internal.Cluster.Transport;
+using Squirix.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -20,9 +21,7 @@ public sealed class BinaryEndpointOptionsTests
     [Arguments("tcp://localhost")]
     public async Task RejectsInvalidEndpoint(string address)
     {
-        var error = TestKit.ExceptionAssert.For<ArgumentException>().Throws(
-            new Uri(address, UriKind.RelativeOrAbsolute),
-            BinaryCacheClient.ValidateEndpoint);
+        var error = ExceptionAssert.For<ArgumentException>().Throws(new Uri(address, UriKind.RelativeOrAbsolute), BinaryCacheClient.ValidateEndpoint);
 
         _ = await Assert.That(error.ParamName).IsEqualTo("uri");
     }

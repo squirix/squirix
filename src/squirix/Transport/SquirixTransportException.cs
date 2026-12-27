@@ -37,5 +37,8 @@ public sealed class SquirixTransportException : Exception
 
     internal bool ConnectAttemptTimedOut { get; init; }
 
+    /// <summary>Gets a value indicating whether the connection failed before request submission.</summary>
+    internal bool FailedBeforeSubmission { get; init; }
+
     internal CallStatus Status { get; }
 }

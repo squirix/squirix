@@ -34,6 +34,18 @@ try
     var path = Path.Join(scratch.FullName, "manifest.json");
     await WriteAsync(path, policy).ConfigureAwait(false);
     var manifest = await PerformanceComparison.LoadManifestAsync(path).ConfigureAwait(false);
+    var sharded = manifest.DeepClone().AsObject();
+    var second = sharded["suites"]![0]!.DeepClone();
+    second["name"] = "client";
+    second["cases"]![0]!["name"] = "Client.Hit";
+    second["cases"]![1]!["name"] = "Client.Zero";
+    sharded["suites"]!.AsArray().Add(second);
+    var expectedShard = sharded.DeepClone().AsObject();
+    expectedShard["suites"]!.AsArray().RemoveAt(0);
+    Check(PerformanceComparison.SelectSuite(sharded, "client") == 1, "Selecting a shard must retain the original suite index.");
+    Check(JsonNode.DeepEquals(sharded, expectedShard), "Selecting a shard must preserve the baseline, policy, and selected suite.");
+    await MustRejectAsync(sharded, static input => Task.FromResult(PerformanceComparison.SelectSuite(input, "missing")), "Unknown performance guard suite").ConfigureAwait(false);
+
     var baseline = Path.Join(scratch.FullName, "baseline");
     var current = Path.Join(scratch.FullName, "current");
     var reference = Report(100, 100);

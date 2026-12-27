@@ -1,3 +1,6 @@
+using System;
+using System.Collections.Frozen;
+using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
@@ -13,6 +16,27 @@ namespace Squirix.Server.UnitTests.Core;
 [Immutable]
 public sealed class NodeCacheEntryTests : ServerUnitTestBase
 {
+    /// <summary>Checks that conditional and inherited versions remain independent.</summary>
+    /// <param name="expectedFirst">Whether the condition is assigned before the inherited version.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task KeepsIndependentVersions(bool expectedFirst)
+    {
+        var origin = new ReplicaEntryOrigin(Guid.NewGuid(), 10);
+        var inherited = new ReplicaEntryVersion(new ReplicaEntryOrigin(Guid.NewGuid(), 7));
+        var expected = new ReplicaEntryVersion(new ReplicaEntryOrigin(Guid.NewGuid(), 9));
+        var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["tenant"] = "north" }.ToFrozenDictionary(StringComparer.Ordinal);
+        var entry = expectedFirst
+            ? new NodeCacheEntry<string>("v", tags: tags) { ExpectedVersion = expected, InheritedVersion = inherited, ReplicaOrigin = origin }
+            : new NodeCacheEntry<string>("v", tags: tags) { ReplicaOrigin = origin, InheritedVersion = inherited, ExpectedVersion = expected };
+
+        _ = await Assert.That(entry.ExpectedVersion).IsEqualTo(expected);
+        _ = await Assert.That(entry.ReplicaOrigin).IsEqualTo(origin);
+        _ = await Assert.That(entry.CurrentVersion).IsEqualTo(inherited.Origin);
+        _ = await Assert.That(entry.Tags!["tenant"]).IsEqualTo("north");
+    }
+
     /// <summary>
     /// <see cref="NodeCacheEntry{T}.Normalize" /> keeps directly encodable values unchanged and
     /// serializes arbitrary objects to a <see cref="JsonUtf8Value" />.

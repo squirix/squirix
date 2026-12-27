@@ -39,20 +39,6 @@ public sealed class PreparedReplicaMutationTests : ServerUnitTestBase
         _ = await Assert.That(mutation.OutcomePayload.Span.SequenceEqual(Outcome)).IsTrue();
     }
 
-    /// <summary>Taking ownership stores the very buffers it is given and validates the identity like the constructor.</summary>
-    [Test]
-    public async Task TakeOwnershipStoresGivenBuffers()
-    {
-        var mutation = PreparedReplicaMutation.TakeOwnership(NewIdentity(), Term, LogIndex, NewPayload());
-
-        _ = await Assert.That(SharesStorage(mutation.CanonicalPayload, Canonical)).IsTrue();
-        _ = await Assert.That(SharesStorage(mutation.OperationFingerprint, Fingerprint)).IsTrue();
-        _ = await Assert.That(SharesStorage(mutation.OutcomePayload, Outcome)).IsTrue();
-        _ = await Assert.That(mutation.PayloadChecksum).IsEqualTo(Checksum);
-        _ = await Assert.That(mutation.Term).IsEqualTo(Term);
-        _ = await Assert.That(mutation.LogIndex).IsEqualTo(LogIndex);
-    }
-
     /// <summary>A mutation built by the leader factory holds the exact-size array the codec produced, not a copy of it.</summary>
     [Test]
     public async Task FactoryBuildKeepsEncodedArray()
@@ -83,10 +69,23 @@ public sealed class PreparedReplicaMutationTests : ServerUnitTestBase
         _ = await Assert.That(rebuilt.OutcomePayload.Span.SequenceEqual(expected.OutcomePayload.Span)).IsTrue();
     }
 
+    /// <summary>Taking ownership stores the very buffers it is given and validates the identity like the constructor.</summary>
+    [Test]
+    public async Task TakeOwnershipStoresGivenBuffers()
+    {
+        var mutation = PreparedReplicaMutation.TakeOwnership(NewIdentity(), Term, LogIndex, NewPayload());
+
+        _ = await Assert.That(SharesStorage(mutation.CanonicalPayload, Canonical)).IsTrue();
+        _ = await Assert.That(SharesStorage(mutation.OperationFingerprint, Fingerprint)).IsTrue();
+        _ = await Assert.That(SharesStorage(mutation.OutcomePayload, Outcome)).IsTrue();
+        _ = await Assert.That(mutation.PayloadChecksum).IsEqualTo(Checksum);
+        _ = await Assert.That(mutation.Term).IsEqualTo(Term);
+        _ = await Assert.That(mutation.LogIndex).IsEqualTo(LogIndex);
+    }
+
     private static ReplicaOperationIdentity NewIdentity() => new("g1", "scope", "op", Fingerprint);
 
     private static ReplicaMutationPayload NewPayload() => new(Canonical, Outcome, Checksum);
 
-    private static bool SharesStorage(ReadOnlyMemory<byte> memory, byte[] array) =>
-        MemoryMarshal.TryGetArray(memory, out var segment) && ReferenceEquals(segment.Array, array);
+    private static bool SharesStorage(ReadOnlyMemory<byte> memory, byte[] array) => MemoryMarshal.TryGetArray(memory, out var segment) && ReferenceEquals(segment.Array, array);
 }

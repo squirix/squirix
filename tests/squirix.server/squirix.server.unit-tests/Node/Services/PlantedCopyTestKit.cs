@@ -18,7 +18,12 @@ internal static class PlantedCopyTestKit
     /// <param name="copy">The member state to plant and whether the planted record holds an offer.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The opened registry.</returns>
-    internal static async Task<ReplicaGroupRegistry> ReopenWithStateAsync(string dir, string[] groupIds, string groupId, (GroupMemberState State, bool Offered) copy, CancellationToken cancellationToken)
+    internal static async Task<ReplicaGroupRegistry> ReopenWithStateAsync(
+        string dir,
+        string[] groupIds,
+        string groupId,
+        (GroupMemberState State, bool Offered) copy,
+        CancellationToken cancellationToken)
     {
         var path = GroupStoragePaths.GetMetadataPath(dir, groupId);
         var planted = await GroupMetadataFile.ReadAsync(path, cancellationToken) with { MemberState = copy.State, BootstrapOffered = copy.Offered };

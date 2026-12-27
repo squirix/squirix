@@ -17,8 +17,8 @@ internal readonly record struct Response
     internal static readonly Response Busy = Encoded([.. "-BUSY server is busy\r\n"u8]);
 
     private readonly ReadOnlyMemory<byte> _data;
-    private readonly long _number;
     private readonly ResponseKind _kind;
+    private readonly long _number;
 
     private Response(ResponseKind kind, ReadOnlyMemory<byte> data = default, long number = 0)
     {
@@ -27,19 +27,24 @@ internal readonly record struct Response
         _number = number;
     }
 
-    internal int SizeHint => _kind switch
-    {
-        ResponseKind.Bulk => _data.Length + 15,
-        ResponseKind.Encoded => _data.Length,
-        ResponseKind.Null => 5,
-        _ => 23,
-    };
+    internal int SizeHint =>
+        _kind switch
+        {
+            ResponseKind.Bulk => _data.Length + 15,
+            ResponseKind.Encoded => _data.Length,
+            ResponseKind.Null => 5,
+            _ => 23,
+        };
 
     internal static Response Bulk(ReadOnlyMemory<byte> value) => new(ResponseKind.Bulk, value);
 
     internal static Response Encoded(byte[] value) => new(ResponseKind.Encoded, value);
 
     internal static Response Integer(long value) => new(ResponseKind.Integer, number: value);
+
+    internal static void WriteArray(IBufferWriter<byte> buffer, int items) => AppendNumber(buffer, "*"u8[0], items);
+
+    internal static void WriteMap(IBufferWriter<byte> buffer, int pairs, bool resp3) => AppendNumber(buffer, resp3 ? "%"u8[0] : "*"u8[0], resp3 ? pairs : checked(pairs * 2));
 
     internal void AppendTo(IBufferWriter<byte> buffer, bool resp3)
     {

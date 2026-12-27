@@ -29,18 +29,30 @@ internal sealed class JournalingCache : IRequestCache<StoredValue>
     public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
         ValueTask.FromResult(false);
 
-    public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
+    public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        ValueTask.FromResult(false);
 
-    public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    public ValueTask SetEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<StoredValue> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
         return _journal.AppendPutUnderGateAsync(new CacheKey(cacheName, key), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
     }
 
-    public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
+    public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        ValueTask.FromResult(false);
 
-    public async ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    public async ValueTask<bool> TryAddEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<StoredValue> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
@@ -48,5 +60,6 @@ internal sealed class JournalingCache : IRequestCache<StoredValue>
         return true;
     }
 
-    public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
+    public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        ValueTask.FromResult(false);
 }

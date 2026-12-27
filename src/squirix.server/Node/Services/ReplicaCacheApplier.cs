@@ -47,16 +47,6 @@ internal static class ReplicaCacheApplier
         return JournalEntryPayload.EncodeOwned(in prepared);
     }
 
-    internal static ValueTask SetReplicaEntryAsync(IRequestCache<StoredValue> cache, string operationId, CacheKey key, NodeCacheEntry<StoredValue> entry, int? encodedLength, CancellationToken cancellationToken) =>
-        cache is IReplicaCacheMutations<StoredValue> replica
-            ? replica.SetEntryAsync(operationId, key, entry, encodedLength, (true, null), cancellationToken)
-            : cache.SetEntryAsync(operationId, key, entry, encodedLength, cancellationToken);
-
-    internal static ValueTask<bool> RemoveReplicaAsync(IRequestCache<StoredValue> cache, string operationId, CacheKey key, CancellationToken cancellationToken) =>
-        cache is IReplicaCacheMutations<StoredValue> replica
-            ? replica.RemoveAsync(operationId, key, true, cancellationToken)
-            : cache.RemoveAsync(operationId, key, cancellationToken);
-
     /// <summary>Executes the effect of a record that <see cref="Resolve" /> accepted.</summary>
     /// <param name="cache">Local cache pipeline.</param>
     /// <param name="record">The validated record.</param>
@@ -100,6 +90,10 @@ internal static class ReplicaCacheApplier
                 // The result reflects the local liveness of the key, not the committed outcome.
                 _ = await RemoveAsync(new CacheKey(record.CacheName, Encoding.UTF8.GetString(record.KeyPayload.Span))).ConfigureAwait(false);
                 break;
+            case ReplicaEffectKind.DeleteMany:
+                foreach (var member in ReplicaAtomicRemove.ReadKeys(in record))
+                    _ = await RemoveAsync(new CacheKey(record.CacheName, member)).ConfigureAwait(false);
+                break;
             case ReplicaEffectKind.Unchanged or ReplicaEffectKind.NoCacheEffect:
                 break;
             default:
@@ -110,11 +104,14 @@ internal static class ReplicaCacheApplier
 
         ValueTask<bool> RemoveAsync(CacheKey key)
         {
-            return replicaApply
-                ? RemoveReplicaAsync(cache, record.OperationId, key, cancellationToken)
-                : cache.RemoveAsync(record.OperationId, key, cancellationToken);
+            return replicaApply ? RemoveReplicaAsync(cache, record.OperationId, key, cancellationToken) : cache.RemoveAsync(record.OperationId, key, cancellationToken);
         }
     }
+
+    internal static ValueTask<bool> RemoveReplicaAsync(IRequestCache<StoredValue> cache, string operationId, CacheKey key, CancellationToken cancellationToken) =>
+        cache is IReplicaCacheMutations<StoredValue> replica
+            ? replica.RemoveAsync(operationId, key, true, cancellationToken)
+            : cache.RemoveAsync(operationId, key, cancellationToken);
 
     /// <summary>Determines the effect of a record, checks it against the outcome, and decodes the entry an upsert writes with its journal-encoded length.</summary>
     /// <param name="record">The record to check.</param>
@@ -158,6 +155,12 @@ internal static class ReplicaCacheApplier
     /// <exception cref="InvalidDataException">The record is inconsistent or out of range.</exception>
     internal static ReplicaEffectKind ResolveShape(in ReplicaLogRecord record)
     {
+        if (string.Equals(record.MutationKind, ReplicaAtomicRemove.Kind, StringComparison.Ordinal))
+        {
+            _ = ReplicaAtomicRemove.ReadKeys(in record);
+            return ReplicaEffectKind.DeleteMany;
+        }
+
         if (!ReplicaOutcomeCodec.TryDecode(record.OutcomePayload, out var applied, out var previous))
             throw Inconsistent(in record, "the outcome payload is undecodable", false);
         if (record.EvictedKey != null && (!applied || record.MutationKind is not (ReplicaMutationKinds.Set or ReplicaMutationKinds.TryAdd)))
@@ -165,6 +168,19 @@ internal static class ReplicaCacheApplier
 
         var range = WireBounds.IsUtcTicks(record.ExpiresUtcTicks);
         return range ? ResolveMutationKind(in record, applied, previous) : throw Inconsistent(in record, "the deadline is out of range", applied);
+    }
+
+    internal static ValueTask SetReplicaEntryAsync(
+        IRequestCache<StoredValue> cache,
+        string operationId,
+        CacheKey key,
+        NodeCacheEntry<StoredValue> entry,
+        int? encodedLength,
+        CancellationToken cancellationToken)
+    {
+        return cache is IReplicaCacheMutations<StoredValue> replica
+            ? replica.SetEntryAsync(operationId, key, entry, encodedLength, (true, null), cancellationToken)
+            : cache.SetEntryAsync(operationId, key, entry, encodedLength, cancellationToken);
     }
 
     private static NodeCacheEntry<StoredValue> DecodeEntry(in ReplicaLogRecord record, out int? encodedLength) =>
@@ -201,13 +217,30 @@ internal static class ReplicaCacheApplier
         var effect = applied ? ReplicaEffectKind.Upsert : ReplicaEffectKind.Unchanged;
         return deadlineFits && appliedFits && previous.IsEmpty && (upserts || unchanged)
             ? effect
-            : throw Inconsistent(in record, "the effect contradicts the outcome: the payload, the deadline or the previous entry does not fit the mutation kind and the applied flag", applied);
+            : throw Inconsistent(
+                in record,
+                "the effect contradicts the outcome: the payload, the deadline or the previous entry does not fit the mutation kind and the applied flag",
+                applied);
     }
 
-    private static ReplicaEffectKind ResolveExpire(in ReplicaLogRecord record, bool applied, ReadOnlyMemory<byte> previous) =>
-        IsExpiryShape(in record, applied, previous)
-            ? ReplicaEffectKind.Delete
-            : throw Inconsistent(in record, "an expiration is applied, carries a payload or a previous entry, or has no deadline", applied);
+    private static ReplicaEffectKind ResolveDistributedAccess(in ReplicaLogRecord record, bool applied, ReadOnlyMemory<byte> value)
+    {
+        if (!value.IsEmpty)
+            throw Inconsistent(in record, "the distributed access outcome carries a value", applied);
+
+        if (IsExpiryShape(in record, applied, value))
+            return ReplicaEffectKind.Delete;
+
+        if (applied && !record.MutationPayload.IsEmpty && record.ExpiresUtcTicks != 0)
+            return ReplicaEffectKind.Upsert;
+
+        var unchanged = !applied && record.MutationPayload.IsEmpty && record.ExpiresUtcTicks == 0;
+        return unchanged ? ReplicaEffectKind.Unchanged : throw Inconsistent(in record, "the distributed access effect is invalid", applied);
+    }
+
+    private static ReplicaEffectKind ResolveExpire(in ReplicaLogRecord record, bool applied, ReadOnlyMemory<byte> previous) => IsExpiryShape(in record, applied, previous)
+        ? ReplicaEffectKind.Delete
+        : throw Inconsistent(in record, "an expiration is applied, carries a payload or a previous entry, or has no deadline", applied);
 
     private static ReplicaEffectKind ResolveLeaderNoop(in ReplicaLogRecord record, bool applied, ReadOnlyMemory<byte> previous)
     {
@@ -227,27 +260,10 @@ internal static class ReplicaCacheApplier
 
         // A conditional mutation that found the key expired folds the expiry into its record and deletes the key; Set and TryAdd write
         // over an expired key instead, so they never carry this shape.
-        ReplicaMutationKinds.Update or ReplicaMutationKinds.Touch or ReplicaMutationKinds.RemoveExpiration when IsExpiryShape(in record, applied, previous) =>
-            ReplicaEffectKind.Delete,
+        ReplicaMutationKinds.Update or ReplicaMutationKinds.Touch or ReplicaMutationKinds.RemoveExpiration when IsExpiryShape(in record, applied, previous) => ReplicaEffectKind
+           .Delete,
         _ => ResolveConditional(in record, applied, previous),
     };
-
-    private static ReplicaEffectKind ResolveDistributedAccess(in ReplicaLogRecord record, bool applied, ReadOnlyMemory<byte> value)
-    {
-        if (!value.IsEmpty)
-            throw Inconsistent(in record, "the distributed access outcome carries a value", applied);
-
-        if (IsExpiryShape(in record, applied, value))
-            return ReplicaEffectKind.Delete;
-
-        if (applied && !record.MutationPayload.IsEmpty && record.ExpiresUtcTicks != 0)
-            return ReplicaEffectKind.Upsert;
-
-        var unchanged = !applied && record.MutationPayload.IsEmpty && record.ExpiresUtcTicks == 0;
-        return unchanged
-            ? ReplicaEffectKind.Unchanged
-            : throw Inconsistent(in record, "the distributed access effect is invalid", applied);
-    }
 
     private static ReplicaEffectKind ResolveRemove(in ReplicaLogRecord record, bool applied, ReadOnlyMemory<byte> previous)
     {

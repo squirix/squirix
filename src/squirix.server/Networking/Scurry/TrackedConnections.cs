@@ -18,11 +18,10 @@ namespace Squirix.Server.Networking.Scurry;
 [Mutable]
 internal sealed class TrackedConnections
 {
+    private readonly HashSet<IDisposable> _connections = [];
     private readonly QuiescenceGate _gate = new();
 
     private readonly Lock _lock = new();
-
-    private readonly HashSet<IDisposable> _connections = [];
 
     private bool _aborted;
 

@@ -15,13 +15,13 @@ public class JournalRegistryBatchBenchmarks
     private readonly PendingAppendRegistry _registry = new();
     private JournalWorkItem[] _items = [];
 
-    /// <summary>Gets or sets the number of frames completed together.</summary>
-    [Params(1, 32, 256)]
-    public int BatchSize { get; set; }
-
     /// <summary>Gets or sets a value indicating whether completion claims the batch together or calls the original per-item API.</summary>
     [Params(false, true)]
     public bool BatchRemoval { get; set; }
+
+    /// <summary>Gets or sets the number of frames completed together.</summary>
+    [Params(1, 32, 256)]
+    public int BatchSize { get; set; }
 
     /// <summary>Creates fixed items and preallocates completion storage.</summary>
     [GlobalSetup]

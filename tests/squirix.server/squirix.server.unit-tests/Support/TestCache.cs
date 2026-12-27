@@ -31,26 +31,23 @@ internal static class TestCache
         int? capacity = null,
         bool evictOnMemoryPressure = false,
         EvictionPolicyType policy = EvictionPolicyType.Lru,
-        bool committedRecords = false) =>
-        new AcorinCacheAdapter<StoredValue>(
-            new NodeCache<SlotValue>(clock, estimator ?? new EntrySizeEstimator<SlotValue>(), Bounds(capacity, evictOnMemoryPressure, policy), Expiry(committedRecords)),
-            clock);
+        bool committedRecords = false) => new AcorinCacheAdapter<StoredValue>(
+        new NodeCache<SlotValue>(clock, estimator ?? new EntrySizeEstimator<SlotValue>(), Bounds(capacity, evictOnMemoryPressure, policy), Expiry(committedRecords)),
+        clock);
 
-    private static AdmissionBounds? Bounds(int? capacity, bool evictOnMemoryPressure, EvictionPolicyType policy) =>
-        capacity == null && !evictOnMemoryPressure
-            ? null
-            : new AdmissionBounds
+    private static AdmissionBounds? Bounds(int? capacity, bool evictOnMemoryPressure, EvictionPolicyType policy) => capacity == null && !evictOnMemoryPressure
+        ? null
+        : new AdmissionBounds
+        {
+            Capacity = capacity,
+            EvictOnMemoryPressure = evictOnMemoryPressure,
+            Policy = policy switch
             {
-                Capacity = capacity,
-                EvictOnMemoryPressure = evictOnMemoryPressure,
-                Policy = policy switch
-                {
-                    EvictionPolicyType.Lru => ReplacementPolicy.Lru,
-                    EvictionPolicyType.Fifo => ReplacementPolicy.Fifo,
-                    _ => ReplacementPolicy.Lfu,
-                },
-            };
+                EvictionPolicyType.Lru => ReplacementPolicy.Lru,
+                EvictionPolicyType.Fifo => ReplacementPolicy.Fifo,
+                _ => ReplacementPolicy.Lfu,
+            },
+        };
 
-    private static DeadlineAuthority Expiry(bool committedRecords) =>
-        committedRecords ? DeadlineAuthority.CommittedRecords : DeadlineAuthority.LocalClock;
+    private static DeadlineAuthority Expiry(bool committedRecords) => committedRecords ? DeadlineAuthority.CommittedRecords : DeadlineAuthority.LocalClock;
 }

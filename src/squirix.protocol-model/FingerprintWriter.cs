@@ -4,7 +4,7 @@ using System.Globalization;
 namespace Squirix.ProtocolModel;
 
 /// <summary>Builds a state fingerprint in a reusable character buffer, so a state already seen can be looked up without allocating its string.</summary>
-/// <remarks>Not thread-safe. The span returned by <see cref="AsSpan"/> is valid until the next write or <see cref="Clear"/>.</remarks>
+/// <remarks>Not thread-safe. The span returned by <see cref="AsSpan" /> is valid until the next write or <see cref="Clear" />.</remarks>
 internal sealed class FingerprintWriter
 {
     private const int MaxIntChars = 11;
@@ -33,14 +33,14 @@ internal sealed class FingerprintWriter
         Advance(written);
     }
 
-    internal void AppendFlag(bool value) => Append(value ? '1' : '0');
-
     internal void Append(ReadOnlySpan<char> value)
     {
         EnsureCapacity(value.Length);
         value.CopyTo(_buffer.AsSpan(_length));
         Advance(value.Length);
     }
+
+    internal void AppendFlag(bool value) => Append(value ? '1' : '0');
 
     internal ReadOnlySpan<char> AsSpan() => new(_buffer, 0, _length);
 

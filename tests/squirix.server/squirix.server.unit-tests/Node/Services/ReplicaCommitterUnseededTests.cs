@@ -36,90 +36,6 @@ public sealed class ReplicaCommitterUnseededTests : ServerUnitTestBase
 
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
-    /// <summary>A write over an unseeded copy is refused as Unavailable, nothing is appended or applied, and the committer does not start.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task UnseededOwnerRefusesWrite(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-unseeded-write");
-        var gateway = new ScriptedGateway();
-        var cache = new StubCache();
-        await using var registry = await OpenUnseededAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, gateway, cache, NullLogger<ReplicaGroupCommitter>.Instance);
-
-        for (var attempt = 0; attempt < 2; attempt++)
-        {
-            var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), CacheName, "k1", Entry("k1"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-            _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
-        }
-
-        var status = await StatusAsync(registry, cancellationToken);
-        _ = await Assert.That((status.MemberState, status.CurrentTerm, status.LastLogIndex)).IsEqualTo((GroupMemberState.Unseeded, 0UL, 0UL));
-        _ = await Assert.That(committer.IsStarted).IsFalse();
-        _ = await Assert.That(gateway.Appends.IsEmpty).IsTrue();
-        _ = await Assert.That(cache.Applied.IsEmpty).IsTrue();
-    }
-
-    /// <summary>Verification over an unseeded copy reports the group as waiting for its first start on every pass and probes no follower.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task UnseededOwnerVerificationWaitsForStart(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-unseeded-verify");
-        var gateway = new ScriptedGateway();
-        await using var registry = await OpenUnseededAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, gateway);
-
-        _ = await Assert.That(await committer.VerifyReplicasAsync(cancellationToken)).IsEqualTo(ReplicaVerification.Unseeded);
-        _ = await Assert.That(await committer.VerifyReplicasAsync(cancellationToken)).IsEqualTo(ReplicaVerification.Unseeded);
-
-        _ = await Assert.That(gateway.Appends.IsEmpty).IsTrue();
-    }
-
-    /// <summary>The readiness loop reports an unseeded owner as waiting for the first start, as information, and logs no blocked warning.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task UnseededOwnerIsReportedWithoutWarning(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-unseeded-report");
-        await using var registry = await OpenUnseededAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway());
-        await using var committers = LedGroupsTestKit.LeadOwn(committer);
-        var events = new EventRecordingLogger();
-        using var service = new ReplicaGroupReadinessService(committers, events, TimeProvider.System);
-
-        await service.StartAsync(cancellationToken);
-        await events.WhenLoggedAsync(UnseededEventId).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-        await service.StopAsync(cancellationToken);
-
-        _ = await Assert.That(events.Find(UnseededEventId)?.Level).IsEqualTo(ServerLogLevel.Information);
-        _ = await Assert.That(events.Count(BlockedEventId)).IsEqualTo(0);
-    }
-
-    /// <summary>A read over an unseeded copy, of the entry or of the value, is refused instead of answering from an empty cache, and is served once the copy is complete.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task UnseededOwnerRefusesRead(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-unseeded-read");
-        var cache = new StubCache();
-        await cache.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "k1"), Entry("k1"), cancellationToken);
-        await using var registry = await OpenUnseededAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway(), cache, NullLogger<ReplicaGroupCommitter>.Instance);
-        await using var committers = LedGroupsTestKit.LeadOwn(committer);
-        var replicated = new ReplicatedCache(cache, committers);
-
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(replicated.GetEntryAsync(new CacheKey(CacheName, "k1"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var valueRefused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheValueResult<StoredValue>>(replicated.GetValueAsync(new CacheKey(CacheName, "k1"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = registry.TryGetLog("n1", out var log);
-        await log!.CompleteBootstrapAsync(cancellationToken);
-        var served = await replicated.GetEntryAsync(new CacheKey(CacheName, "k1"), cancellationToken);
-
-        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
-        _ = await Assert.That(valueRefused.Message).IsEqualTo(ServerOpContract.NoLeaderAuthorityDetail);
-        _ = await Assert.That(StoredValueProbe.Text(served?.Value)).IsEqualTo("k1");
-    }
-
     /// <summary>Once the owner completed its copy, the same committer starts, verifies its followers, and commits a write.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -160,6 +76,58 @@ public sealed class ReplicaCommitterUnseededTests : ServerUnitTestBase
         _ = await Assert.That(gateway.Appends.IsEmpty).IsTrue();
     }
 
+    /// <summary>The readiness loop reports an unseeded owner as waiting for the first start, as information, and logs no blocked warning.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task UnseededOwnerIsReportedWithoutWarning(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-unseeded-report");
+        await using var registry = await OpenUnseededAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway());
+        await using var committers = LedGroupsTestKit.LeadOwn(committer);
+        var events = new EventRecordingLogger();
+        using var service = new ReplicaGroupReadinessService(committers, events, TimeProvider.System);
+
+        await service.StartAsync(cancellationToken);
+        await events.WhenLoggedAsync(UnseededEventId).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        await service.StopAsync(cancellationToken);
+
+        _ = await Assert.That(events.Find(UnseededEventId)?.Level).IsEqualTo(ServerLogLevel.Information);
+        _ = await Assert.That(events.Count(BlockedEventId)).IsEqualTo(0);
+    }
+
+    /// <summary>A read over an unseeded copy, of the entry or of the value, is refused instead of answering from an empty cache, and is served once the copy is complete.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task UnseededOwnerRefusesRead(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-unseeded-read");
+        var cache = new StubCache();
+        await cache.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "k1"), Entry("k1"), cancellationToken);
+        await using var registry = await OpenUnseededAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway(), cache, NullLogger<ReplicaGroupCommitter>.Instance);
+        await using var committers = LedGroupsTestKit.LeadOwn(committer);
+        var replicated = new ReplicatedCache(cache, committers);
+
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(
+            replicated.GetEntryAsync(new CacheKey(CacheName, "k1"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var valueRefused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheValueResult<StoredValue>>(
+            replicated.GetValueAsync(new CacheKey(CacheName, "k1"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        _ = registry.TryGetLog("n1", out var log);
+        await log!.CompleteBootstrapAsync(cancellationToken);
+        var served = await replicated.GetEntryAsync(new CacheKey(CacheName, "k1"), cancellationToken);
+
+        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
+        _ = await Assert.That(valueRefused.Message).IsEqualTo(ServerOpContract.NoLeaderAuthorityDetail);
+        _ = await Assert.That(StoredValueProbe.Text(served?.Value)).IsEqualTo("k1");
+    }
+
     /// <summary>An add of a stored key over an unseeded static copy is refused as no leader authority instead of answered false from an empty or stale cache.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -174,9 +142,57 @@ public sealed class ReplicaCommitterUnseededTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var admission = QuorumReadTestKit.CreateAdmission(new ReplicatedCache(cache, committers), meter);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(admission.TryAddEntryAsync(NewOperationId(), new CacheKey(CacheName, "k1"), Entry("k2"), cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            admission.TryAddEntryAsync(NewOperationId(), new CacheKey(CacheName, "k1"), Entry("k2"), cancellationToken).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
+    }
+
+    /// <summary>A write over an unseeded copy is refused as Unavailable, nothing is appended or applied, and the committer does not start.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task UnseededOwnerRefusesWrite(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-unseeded-write");
+        var gateway = new ScriptedGateway();
+        var cache = new StubCache();
+        await using var registry = await OpenUnseededAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, gateway, cache, NullLogger<ReplicaGroupCommitter>.Instance);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+                committer.CommitSetAsync(NewOperationId(), CacheName, "k1", Entry("k1"), cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
+            _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
+        }
+
+        var status = await StatusAsync(registry, cancellationToken);
+        _ = await Assert.That((status.MemberState, status.CurrentTerm, status.LastLogIndex)).IsEqualTo((GroupMemberState.Unseeded, 0UL, 0UL));
+        _ = await Assert.That(committer.IsStarted).IsFalse();
+        _ = await Assert.That(gateway.Appends.IsEmpty).IsTrue();
+        _ = await Assert.That(cache.Applied.IsEmpty).IsTrue();
+    }
+
+    /// <summary>Verification over an unseeded copy reports the group as waiting for its first start on every pass and probes no follower.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task UnseededOwnerVerificationWaitsForStart(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-unseeded-verify");
+        var gateway = new ScriptedGateway();
+        await using var registry = await OpenUnseededAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, gateway);
+
+        _ = await Assert.That(await committer.VerifyReplicasAsync(cancellationToken)).IsEqualTo(ReplicaVerification.Unseeded);
+        _ = await Assert.That(await committer.VerifyReplicasAsync(cancellationToken)).IsEqualTo(ReplicaVerification.Unseeded);
+
+        _ = await Assert.That(gateway.Appends.IsEmpty).IsTrue();
     }
 
     private static async Task<ReplicaGroupRegistry> OpenUnseededAsync(string dir, CancellationToken cancellationToken)

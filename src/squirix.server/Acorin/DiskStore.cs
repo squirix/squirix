@@ -25,11 +25,10 @@ namespace Squirix.Server.Acorin;
 /// </summary>
 internal sealed class DiskStore : IDisposable
 {
-    private const int InitialValueBytes = InlineWriteLimit;
-
     private const long ChunkBytes = 8L << 20;
 
     private const int HeaderBytes = 40;
+    private const int InitialValueBytes = InlineWriteLimit;
 
     private const int InlineKeyLimit = 512;
 
@@ -45,24 +44,24 @@ internal sealed class DiskStore : IDisposable
 
     private readonly Action _closeWindow;
 
-    private readonly WriteWindowTuner _tuner;
+    private readonly Lock _deferredDeleteGate = new();
 
     private readonly long _hashSeed;
-
-    private readonly SafeFileHandle _ownership;
-
-    private readonly Lazy<RecordCache>? _recordsOwner;
 
     private readonly LargeValueCache? _largeValueCache;
 
     private readonly IDiagnosticSink _logger;
 
+    private readonly SafeFileHandle _ownership;
+
+    private readonly Lazy<RecordCache>? _recordsOwner;
+    private readonly ScratchState? _scratch;
+
     private readonly Lock[] _stripes = CreateStripes();
 
-    private readonly WriteWindow _window;
+    private readonly WriteWindowTuner _tuner;
 
-    private readonly Lock _deferredDeleteGate = new();
-    private readonly ScratchState? _scratch;
+    private readonly WriteWindow _window;
 
     private List<string>? _deferredDeletes;
     private DiskDirectory _directory;
@@ -125,15 +124,13 @@ internal sealed class DiskStore : IDisposable
         }
     }
 
-    internal Action? BeforeHeadPublication { get; set; }
+    internal long BackingBytes => checked(Volatile.Read(ref _generation.Tail) + Volatile.Read(ref _generation.ValueTail));
 
     internal Action? BeforeExtentFlush { get; set; }
 
+    internal Action? BeforeHeadPublication { get; set; }
+
     internal Action? BeforeScratchCandidateWrite { get; set; }
-
-    internal ReadPrefetcher? Prefetcher { get; }
-
-    internal long BackingBytes => checked(Volatile.Read(ref _generation.Tail) + Volatile.Read(ref _generation.ValueTail));
 
     internal int DeferredDeletionCount
     {
@@ -146,15 +143,17 @@ internal sealed class DiskStore : IDisposable
 
     internal bool HasExtentFailure => _generation.Extents?.HasFailure == true;
 
-    internal bool RetirementBusy => _scratch?.RetirementBusy == true;
-
     internal long HintErrors => Interlocked.Read(ref _writeback.HintErrors);
 
     internal long Hints => Interlocked.Read(ref _writeback.Hints);
 
     internal long IndexSyncNs { get; private set; }
 
+    internal ReadPrefetcher? Prefetcher { get; }
+
     internal long PressureFences => _window.Waits;
+
+    internal bool RetirementBusy => _scratch?.RetirementBusy == true;
 
     internal long ValueSyncNs { get; private set; }
 
@@ -322,9 +321,6 @@ internal sealed class DiskStore : IDisposable
     internal int ReadCaptured(ReadOnlySpan<byte> key, Span<byte> output, long now, ulong hash, long head, out long expiry) =>
         RecordReader.ReadChain(this, new Lookup(key, output, now, hash, false), head, out expiry);
 
-    internal bool TryReadCapturedPrefix(ReadOnlySpan<byte> key, Span<byte> prefix, ulong hash, long head) =>
-        RecordReader.ReadChain(this, new Lookup(key, prefix, 0, hash, true), head, out _) >= prefix.Length;
-
     internal void Remove(ulong hash, ReadOnlySpan<byte> key) => RecordWriter.Append(this, hash, key, default, 0, true);
 
     internal void Set(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long expiresAt = 0, bool populateReadCache = true)
@@ -356,6 +352,9 @@ internal sealed class DiskStore : IDisposable
                 Thread.CurrentThread.Interrupt();
         }
     }
+
+    internal bool TryReadCapturedPrefix(ReadOnlySpan<byte> key, Span<byte> prefix, ulong hash, long head) =>
+        RecordReader.ReadChain(this, new Lookup(key, prefix, 0, hash, true), head, out _) >= prefix.Length;
 
     private static Lock[] CreateStripes()
     {
@@ -434,6 +433,29 @@ internal sealed class DiskStore : IDisposable
     }
 
     [StructLayout(LayoutKind.Auto)]
+    private readonly ref struct Lookup
+    {
+        internal Lookup(ReadOnlySpan<byte> key, Span<byte> destination, long now, ulong hash, bool prefixOnly)
+        {
+            Key = key;
+            Destination = destination;
+            Now = now;
+            Hash = hash;
+            PrefixOnly = prefixOnly;
+        }
+
+        internal Span<byte> Destination { get; }
+
+        internal ulong Hash { get; }
+
+        internal ReadOnlySpan<byte> Key { get; }
+
+        internal long Now { get; }
+
+        internal bool PrefixOnly { get; }
+    }
+
+    [StructLayout(LayoutKind.Auto)]
     private struct DiskDirectory
     {
         internal uint[]? CompactDirectory;
@@ -463,10 +485,9 @@ internal sealed class DiskStore : IDisposable
     [StructLayout(LayoutKind.Auto)]
     private struct Generation
     {
-        internal string CommittedPath;
-
         internal long AccountedBytes;
         internal long BaseValueTail;
+        internal string CommittedPath;
         internal ExtentLog? Extents;
 
         internal SafeFileHandle File;
@@ -481,29 +502,6 @@ internal sealed class DiskStore : IDisposable
         internal long ValueTail;
 
         internal SafeFileHandle Values;
-    }
-
-    [StructLayout(LayoutKind.Auto)]
-    private readonly ref struct Lookup
-    {
-        internal Lookup(ReadOnlySpan<byte> key, Span<byte> destination, long now, ulong hash, bool prefixOnly)
-        {
-            Key = key;
-            Destination = destination;
-            Now = now;
-            Hash = hash;
-            PrefixOnly = prefixOnly;
-        }
-
-        internal Span<byte> Destination { get; }
-
-        internal ulong Hash { get; }
-
-        internal ReadOnlySpan<byte> Key { get; }
-
-        internal long Now { get; }
-
-        internal bool PrefixOnly { get; }
     }
 
     [StructLayout(LayoutKind.Auto)]
@@ -695,6 +693,14 @@ internal sealed class DiskStore : IDisposable
 
     private static class FileWriteback
     {
+        internal static void FallbackToSynchronousWriteback(DiskStore owner)
+        {
+            owner._writeback.RangeUnavailable = true;
+            owner.Sync();
+            owner._tuner.UseSmallWindow();
+            owner._window.Resize(owner._tuner.Limit);
+        }
+
         internal static void FlushDirectoryRange(DiskStore owner, long offset, int length)
         {
             if (owner._scratch != null)
@@ -764,14 +770,6 @@ internal sealed class DiskStore : IDisposable
             }
         }
 
-        internal static void FallbackToSynchronousWriteback(DiskStore owner)
-        {
-            owner._writeback.RangeUnavailable = true;
-            owner.Sync();
-            owner._tuner.UseSmallWindow();
-            owner._window.Resize(owner._tuner.Limit);
-        }
-
         [SupportedOSPlatform("linux")]
         internal static void WriteRange(SafeFileHandle handle, long start, long length, uint flags)
         {
@@ -786,6 +784,19 @@ internal sealed class DiskStore : IDisposable
 
     private static class GenerationFiles
     {
+        internal static void CloseFailedOpen(DiskStore owner, bool reopen)
+        {
+            owner._generation.Values?.Dispose();
+            owner._generation.File?.Dispose();
+            if (!reopen && owner._generation.Values != null)
+            {
+                DeleteOrDefer(owner, owner._generation.Path + ".values");
+                DeleteOrDefer(owner, owner._generation.Path);
+            }
+
+            owner._ownership.Dispose();
+        }
+
         internal static CompactionResult CompactUnderLocks(DiskStore owner, long now, Func<string, FileOptions, SafeFileHandle>? createTemporary, long requested)
         {
             var started = Stopwatch.GetTimestamp();
@@ -837,43 +848,6 @@ internal sealed class DiskStore : IDisposable
                 if (!replacingDirectory && error is IOException io && ScratchCapacityException.IsSpaceExhausted(io))
                     throw new ScratchCapacityException(io);
                 throw;
-            }
-        }
-
-        internal static void CloseFailedOpen(DiskStore owner, bool reopen)
-        {
-            owner._generation.Values?.Dispose();
-            owner._generation.File?.Dispose();
-            if (!reopen && owner._generation.Values != null)
-            {
-                DeleteOrDefer(owner, owner._generation.Path + ".values");
-                DeleteOrDefer(owner, owner._generation.Path);
-            }
-
-            owner._ownership.Dispose();
-        }
-
-        internal static void RetireGeneration(DiskStore owner, string generation)
-        {
-            DeleteOrDefer(owner, generation);
-            DeleteOrDefer(owner, generation + ".values");
-            DeleteOrDefer(owner, generation + ".commit");
-        }
-
-        internal static void RetryRetirements(DiskStore owner)
-        {
-            lock (owner._deferredDeleteGate)
-            {
-                if (owner._deferredDeletes is not { } pending)
-                    return;
-                for (var index = pending.Count - 1; index >= 0; index--)
-                {
-                    if (TryDelete(pending[index]))
-                        pending.RemoveAt(index);
-                }
-
-                if (pending.Count == 0 && owner._scratch is { } scratch)
-                    scratch.ReleaseDeferred();
             }
         }
 
@@ -962,22 +936,28 @@ internal sealed class DiskStore : IDisposable
             HeadTable.LoadHeads(owner, owner._generation.File);
         }
 
-        private static SafeFileHandle CreateFile(string name, FileOptions options) => ScratchFile.OpenPrivate(name, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete, options);
-
-        private static void FinishCompaction(DiskStore owner, Generation old, long end, long valueTail, long nextValueHint)
+        internal static void RetireGeneration(DiskStore owner, string generation)
         {
-            ResetWriteback(owner, end, valueTail, nextValueHint);
-            CloseCompactedGeneration(owner, old);
+            DeleteOrDefer(owner, generation);
+            DeleteOrDefer(owner, generation + ".values");
+            DeleteOrDefer(owner, generation + ".commit");
         }
 
-        private static void ResetWriteback(DiskStore owner, long end, long valueTail, long nextValueHint)
+        internal static void RetryRetirements(DiskStore owner)
         {
-            owner.Prefetcher?.Reset();
-            owner.Records?.Reset();
-            owner._generation.ValueTail = valueTail;
-            owner._writeback.PreviousEnd = owner._writeback.CompleteEnd = owner._writeback.MetaEnd = owner._writeback.MetaRecords = 0;
-            owner._writeback.NextHint = nextValueHint;
-            owner._generation.Tail = end;
+            lock (owner._deferredDeleteGate)
+            {
+                if (owner._deferredDeletes is not { } pending)
+                    return;
+                for (var index = pending.Count - 1; index >= 0; index--)
+                {
+                    if (TryDelete(pending[index]))
+                        pending.RemoveAt(index);
+                }
+
+                if (pending.Count == 0 && owner._scratch is { } scratch)
+                    scratch.ReleaseDeferred();
+            }
         }
 
         private static void CloseCompactedGeneration(DiskStore owner, Generation old)
@@ -988,13 +968,31 @@ internal sealed class DiskStore : IDisposable
                 RetireGeneration(owner, old.Path);
         }
 
+        private static string CompactionDirectory(string stem) => stem + ".compactions";
+
         private static SafeFileHandle CreateCompactionIndex(string path, Func<string, FileOptions, SafeFileHandle>? createTemporary)
         {
             _ = SafeDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
             return (createTemporary ?? CreateFile)(path, FileOptions.RandomAccess);
         }
 
-        private static string CompactionDirectory(string stem) => stem + ".compactions";
+        private static SafeFileHandle CreateFile(string name, FileOptions options) =>
+            ScratchFile.OpenPrivate(name, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete, options);
+
+        private static void DeleteOrDefer(DiskStore owner, string path)
+        {
+            if (TryDelete(path))
+                return;
+            lock (owner._deferredDeleteGate)
+            {
+                var pending = owner._deferredDeletes ??= [];
+                if (pending.Contains(path))
+                    return;
+                pending.Add(path);
+            }
+
+            ScratchDiagnostics.BackingFileDeletionDeferred(owner._logger, path);
+        }
 
         private static void FindAbandonedCompactions(DiskStore owner, List<string> obsolete)
         {
@@ -1017,6 +1015,12 @@ internal sealed class DiskStore : IDisposable
                     continue;
                 obsolete.Add(entry);
             }
+        }
+
+        private static void FinishCompaction(DiskStore owner, Generation old, long end, long valueTail, long nextValueHint)
+        {
+            ResetWriteback(owner, end, valueTail, nextValueHint);
+            CloseCompactedGeneration(owner, old);
         }
 
         private static void LoadCompactedDirectory(DiskStore owner, SafeFileHandle candidate)
@@ -1045,19 +1049,14 @@ internal sealed class DiskStore : IDisposable
                 DeleteOrDefer(owner, temp);
         }
 
-        private static void DeleteOrDefer(DiskStore owner, string path)
+        private static void ResetWriteback(DiskStore owner, long end, long valueTail, long nextValueHint)
         {
-            if (TryDelete(path))
-                return;
-            lock (owner._deferredDeleteGate)
-            {
-                var pending = owner._deferredDeletes ??= [];
-                if (pending.Contains(path))
-                    return;
-                pending.Add(path);
-            }
-
-            ScratchDiagnostics.BackingFileDeletionDeferred(owner._logger, path);
+            owner.Prefetcher?.Reset();
+            owner.Records?.Reset();
+            owner._generation.ValueTail = valueTail;
+            owner._writeback.PreviousEnd = owner._writeback.CompleteEnd = owner._writeback.MetaEnd = owner._writeback.MetaRecords = 0;
+            owner._writeback.NextHint = nextValueHint;
+            owner._generation.Tail = end;
         }
 
         private static bool TryDelete(string path)
@@ -1134,6 +1133,24 @@ internal sealed class DiskStore : IDisposable
                 }
             }
 
+            private static (long Bytes, long[]? Heads) CaptureScratchHeads(DiskStore owner, (Action Enter, Action Exit, Func<bool>? TryEnter) maintenance)
+            {
+                if (!TryEnter(maintenance))
+                    return (owner.BackingBytes, null);
+
+                try
+                {
+                    var heads = new long[owner._directory.Mask + 1];
+                    for (var bucket = 0; bucket < heads.Length; bucket++)
+                        heads[bucket] = HeadTable.ReadHead(owner, bucket);
+                    return (owner.BackingBytes, heads);
+                }
+                finally
+                {
+                    maintenance.Exit();
+                }
+            }
+
             private static CompactionResult Publish(
                 DiskStore owner,
                 (Action Enter, Action Exit, Func<bool>? TryEnter) maintenance,
@@ -1190,6 +1207,20 @@ internal sealed class DiskStore : IDisposable
                 }
             }
 
+            private static void ReleaseCandidate(DiskStore owner, string path, SafeFileHandle? index, SafeFileHandle? values, long bytes)
+            {
+                ReleaseCompactionFiles(owner, path, index, values);
+                ReleaseScratchReservation(owner, bytes);
+            }
+
+            private static void ReleaseScratchReservation(DiskStore owner, long bytes)
+            {
+                if (bytes == 0)
+                    return;
+                lock (owner._deferredDeleteGate)
+                    owner._scratch!.ReleaseOrDefer(bytes, owner._deferredDeletes is { Count: > 0 });
+            }
+
             private static void Retire(DiskStore owner, Generation previous)
             {
                 if (owner._scratch is not { } scratch)
@@ -1215,37 +1246,7 @@ internal sealed class DiskStore : IDisposable
                 });
             }
 
-            private static void ReleaseCandidate(DiskStore owner, string path, SafeFileHandle? index, SafeFileHandle? values, long bytes)
-            {
-                ReleaseCompactionFiles(owner, path, index, values);
-                ReleaseScratchReservation(owner, bytes);
-            }
-
-            private static void ReleaseScratchReservation(DiskStore owner, long bytes)
-            {
-                if (bytes == 0)
-                    return;
-                lock (owner._deferredDeleteGate)
-                    owner._scratch!.ReleaseOrDefer(bytes, owner._deferredDeletes is { Count: > 0 });
-            }
-
-            private static (long Bytes, long[]? Heads) CaptureScratchHeads(DiskStore owner, (Action Enter, Action Exit, Func<bool>? TryEnter) maintenance)
-            {
-                if (!TryEnter(maintenance))
-                    return (owner.BackingBytes, null);
-
-                try
-                {
-                    var heads = new long[owner._directory.Mask + 1];
-                    for (var bucket = 0; bucket < heads.Length; bucket++)
-                        heads[bucket] = HeadTable.ReadHead(owner, bucket);
-                    return (owner.BackingBytes, heads);
-                }
-                finally
-                {
-                    maintenance.Exit();
-                }
-            }
+            private static CompactionResult ScratchSkipped(long before) => new(before, before, 0, 0, TimeSpan.Zero, TimeSpan.Zero, false);
 
             private static bool TryEnter((Action Enter, Action Exit, Func<bool>? TryEnter) maintenance)
             {
@@ -1254,8 +1255,6 @@ internal sealed class DiskStore : IDisposable
                 maintenance.Enter();
                 return true;
             }
-
-            private static CompactionResult ScratchSkipped(long before) => new(before, before, 0, 0, TimeSpan.Zero, TimeSpan.Zero, false);
         }
     }
 
@@ -1334,26 +1333,6 @@ internal sealed class DiskStore : IDisposable
 
         internal static void ReadExactly(DiskStore owner, Span<byte> buffer, long position) => ReadExactly(owner.Handle, buffer, position);
 
-        internal static void ReadValueExactly(DiskStore owner, Span<byte> buffer, long position)
-        {
-            if (buffer.IsEmpty)
-                return;
-            if (owner._generation.Extents is { } extents)
-            {
-                var baseTail = owner._generation.BaseValueTail;
-                if (position >= baseTail)
-                {
-                    extents.ReadExactly(position, buffer);
-                    return;
-                }
-
-                if (buffer.Length > baseTail - position)
-                    throw new InvalidDataException("A value crosses the scratch generation base boundary.");
-            }
-
-            ReadExactly(owner._generation.Values, buffer, position);
-        }
-
         internal static void ReadHeader(DiskStore owner, long position, Span<byte> header)
         {
             var directorySize = (long.CreateTruncating(owner._directory.Mask) + 1) * sizeof(long);
@@ -1373,10 +1352,24 @@ internal sealed class DiskStore : IDisposable
                 throw new InvalidDataException("Invalid cold-store record");
         }
 
-        private static void ValidateChainHead(DiskStore owner, long position, long directorySize)
+        internal static void ReadValueExactly(DiskStore owner, Span<byte> buffer, long position)
         {
-            if (position != 0 && (position < directorySize || position > Volatile.Read(ref owner._generation.Tail) - HeaderBytes))
-                throw new InvalidDataException("Invalid chain offset");
+            if (buffer.IsEmpty)
+                return;
+            if (owner._generation.Extents is { } extents)
+            {
+                var baseTail = owner._generation.BaseValueTail;
+                if (position >= baseTail)
+                {
+                    extents.ReadExactly(position, buffer);
+                    return;
+                }
+
+                if (buffer.Length > baseTail - position)
+                    throw new InvalidDataException("A value crosses the scratch generation base boundary.");
+            }
+
+            ReadExactly(owner._generation.Values, buffer, position);
         }
 
         private static bool KeyEquals(DiskStore owner, ReadOnlySpan<byte> key, long position, Span<byte> scratch)
@@ -1452,6 +1445,12 @@ internal sealed class DiskStore : IDisposable
                 return -1;
             record.Slice(HeaderBytes + keyLength, copyLength).CopyTo(query.Destination);
             return valueLength;
+        }
+
+        private static void ValidateChainHead(DiskStore owner, long position, long directorySize)
+        {
+            if (position != 0 && (position < directorySize || position > Volatile.Read(ref owner._generation.Tail) - HeaderBytes))
+                throw new InvalidDataException("Invalid chain offset");
         }
     }
 
@@ -1567,6 +1566,40 @@ internal sealed class DiskStore : IDisposable
             }
         }
 
+        private static long ReserveValuePosition(DiskStore owner, int length) => length == 0 ? 0 : Interlocked.Add(ref owner._generation.ValueTail, length) - length;
+
+        private static void WriteBounded(DiskStore owner, SafeFileHandle destination, ReadOnlySpan<byte> bytes, long position, bool exclusive)
+        {
+            if (!exclusive)
+            {
+                if (!bytes.IsEmpty)
+                    RandomAccess.Write(destination, bytes, position);
+                return;
+            }
+
+            var slice = owner._window.Limit / 2;
+            while (!bytes.IsEmpty)
+            {
+                var count = Math.Min(slice, bytes.Length);
+                RandomAccess.Write(destination, bytes[..count], position);
+                owner._window.Drain(owner.Sync);
+
+                bytes = bytes[count..];
+                position += count;
+            }
+        }
+
+        private static void WriteInlineRecord(DiskStore owner, long position, ReadOnlySpan<byte> header, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, bool populateReadCache)
+        {
+            Span<byte> record = stackalloc byte[HeaderBytes + key.Length + value.Length];
+            header.CopyTo(record);
+            key.CopyTo(record[HeaderBytes..]);
+            value.CopyTo(record[(HeaderBytes + key.Length)..]);
+            RandomAccess.Write(owner.Handle, record, position);
+            if (populateReadCache && key.Length <= 32 && value.Length <= 64)
+                owner._recordsOwner?.Value.Add(position, record);
+        }
+
         private static long WriteScratchRecord(
             DiskStore owner,
             ReadOnlySpan<byte> header,
@@ -1611,39 +1644,328 @@ internal sealed class DiskStore : IDisposable
             Volatile.Write(ref owner._generation.ValueTail, checked(valueOffset + value.Length));
             return position;
         }
+    }
 
-        private static long ReserveValuePosition(DiskStore owner, int length) => length == 0 ? 0 : Interlocked.Add(ref owner._generation.ValueTail, length) - length;
+    private sealed class CompactionCopy
+    {
+        private const int ScratchBytes = 16 * 1024;
 
-        private static void WriteBounded(DiskStore owner, SafeFileHandle destination, ReadOnlySpan<byte> bytes, long position, bool exclusive)
+        private readonly SafeFileHandle _index;
+
+        private readonly long _now;
+
+        private readonly byte[]? _signatures;
+
+        private readonly DiskStore _source;
+
+        private readonly SafeFileHandle _values;
+
+        private Dictionary<(ulong Hash, int Length), List<long>>? _collisions;
+        private long _dirtyBytes;
+
+        private long _examined;
+
+        private long _indexEnd;
+
+        private long _kept;
+        private Dictionary<(ulong Hash, int Length), long> _newest = [];
+
+        private bool _useRangeWriteback;
+
+        private long _valueEnd;
+
+        internal CompactionCopy(DiskStore source, SafeFileHandle index, SafeFileHandle values, long now, byte[]? signatures)
         {
-            if (!exclusive)
+            _source = source;
+            _index = index;
+            _values = values;
+            _now = now;
+            _signatures = signatures;
+            _indexEnd = (long.CreateTruncating(source._directory.Mask) + 1) * sizeof(long);
+        }
+
+        internal (long End, long ValueEnd, long Examined, long Kept) Progress => (_indexEnd, _valueEnd, _examined, _kept);
+
+        internal bool QuotaDenied { get; private set; }
+
+        internal long ReservedBytes { get; private set; }
+
+        internal (long End, long Examined, long Kept) Copy(long[]? captured = null, uint[]? nextHeads = null)
+        {
+            if (captured == null)
+                _source.Sync();
+            ReserveCandidate(_indexEnd);
+            RandomAccess.SetLength(_index, _indexEnd);
+            var scratch = ArrayPool<byte>.Shared.Rent(3 * ScratchBytes);
+            try
             {
-                if (!bytes.IsEmpty)
-                    RandomAccess.Write(destination, bytes, position);
-                return;
+                CopyDirectory(scratch.AsSpan(0, ScratchBytes), scratch.AsSpan(ScratchBytes, ScratchBytes), scratch.AsSpan(2 * ScratchBytes, ScratchBytes), captured, nextHeads);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(scratch);
             }
 
-            var slice = owner._window.Limit / 2;
-            while (!bytes.IsEmpty)
-            {
-                var count = Math.Min(slice, bytes.Length);
-                RandomAccess.Write(destination, bytes[..count], position);
-                owner._window.Drain(owner.Sync);
+            return (_indexEnd, _examined, _kept);
+        }
 
-                bytes = bytes[count..];
-                position += count;
+        internal void FlushLegacyScratchCandidate()
+        {
+            if (_source._scratch != null)
+                return;
+
+            RandomAccess.FlushToDisk(_values);
+            RandomAccess.FlushToDisk(_index);
+        }
+
+        internal void RefreshChangedBuckets(long[] captured, uint[]? nextHeads)
+        {
+            var appendDelta = _source._scratch != null;
+            _dirtyBytes = 0;
+            _useRangeWriteback = !appendDelta && OperatingSystem.IsLinux() && Environment.Is64BitProcess && !_source._writeback.RangeUnavailable;
+
+            // The initial copy already contains the visible record set at capture. Link
+            // intervening records over that base, preserving deletes and expired writes.
+            Span<byte> word = stackalloc byte[sizeof(long)];
+            var scratch = ArrayPool<byte>.Shared.Rent(2 * ScratchBytes);
+            try
+            {
+                for (var bucket = 0; bucket < captured.Length; bucket++)
+                {
+                    var current = HeadTable.ReadHead(_source, bucket);
+                    if (current == captured[bucket])
+                        continue;
+
+                    var offset = long.CreateTruncating(bucket) * sizeof(long);
+                    long baseHead = 0;
+                    if (appendDelta)
+                    {
+                        RecordReader.ReadExactly(_index, word, offset);
+                        baseHead = BinaryPrimitives.ReadInt64LittleEndian(word);
+                    }
+                    else
+                    {
+                        _signatures?[bucket] = 0;
+                    }
+
+                    var retained = CopyBucket(
+                        bucket,
+                        current,
+                        scratch.AsSpan(0, ScratchBytes),
+                        scratch.AsSpan(ScratchBytes, ScratchBytes),
+                        appendDelta ? captured[bucket] : null,
+                        baseHead);
+                    nextHeads?[bucket] = HeadTable.EncodeDelta(retained, 0);
+                    BinaryPrimitives.WriteInt64LittleEndian(word, retained);
+                    RandomAccess.Write(_index, word, offset);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(scratch);
             }
         }
 
-        private static void WriteInlineRecord(DiskStore owner, long position, ReadOnlySpan<byte> header, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, bool populateReadCache)
+        private long CopyBucket(int bucket, long first, Span<byte> left, Span<byte> right, long? capturedHead = null, long baseHead = 0)
         {
-            Span<byte> record = stackalloc byte[HeaderBytes + key.Length + value.Length];
-            header.CopyTo(record);
-            key.CopyTo(record[HeaderBytes..]);
-            value.CopyTo(record[(HeaderBytes + key.Length)..]);
-            RandomAccess.Write(owner.Handle, record, position);
-            if (populateReadCache && key.Length <= 32 && value.Length <= 64)
-                owner._recordsOwner?.Value.Add(position, record);
+            var stop = capturedHead.GetValueOrDefault();
+            if (first == stop)
+                return baseHead;
+
+            ResetKeyIndex();
+            Span<byte> header = stackalloc byte[HeaderBytes];
+            var newHead = baseHead;
+            for (var current = first; current != stop;)
+            {
+                if (current < stop)
+                    throw new InvalidDataException("Acorin could not reach the captured bucket head.");
+
+                RecordReader.ReadHeader(_source, current, header);
+                _examined++;
+                var older = BinaryPrimitives.ReadInt64LittleEndian(header);
+                var expiry = BinaryPrimitives.ReadInt64LittleEndian(header[16..]);
+                var keySize = BinaryPrimitives.ReadInt32LittleEndian(header[24..]);
+                var valueSize = BinaryPrimitives.ReadInt32LittleEndian(header[28..]);
+                var hash = BinaryPrimitives.ReadUInt64LittleEndian(header[8..]);
+                var masksOlder = valueSize < 0 || (expiry != 0 && _now >= expiry);
+                if (IsNewestKey(current, (hash, keySize), left, right) && (!masksOlder || capturedHead != null))
+                {
+                    if (masksOlder)
+                    {
+                        valueSize = -1;
+                        BinaryPrimitives.WriteInt32LittleEndian(header[28..], valueSize);
+                    }
+
+                    BinaryPrimitives.WriteInt64LittleEndian(header, newHead);
+                    newHead = _indexEnd;
+                    CopyRecord(current, keySize, valueSize, header, left, right);
+                    _signatures?[bucket] |= HeadTable.SignatureBit(hash);
+                    _kept++;
+                }
+
+                current = older;
+            }
+
+            return newHead;
+        }
+
+        private void CopyBytes(SafeFileHandle to, long sourcePosition, long targetPosition, long count, Span<byte> scratch, bool external = false)
+        {
+            while (count > 0)
+            {
+                var bytes = int.CreateTruncating(Math.Min(count, scratch.Length));
+                if (external)
+                    RecordReader.ReadValueExactly(_source, scratch[..bytes], sourcePosition);
+                else
+                    RecordReader.ReadExactly(_source, scratch[..bytes], sourcePosition);
+                RandomAccess.Write(to, scratch[..bytes], targetPosition);
+                FlushIfDirty(bytes);
+                count -= bytes;
+                sourcePosition += bytes;
+                targetPosition += bytes;
+            }
+        }
+
+        private void CopyDirectory(Span<byte> heads, Span<byte> left, Span<byte> right, long[]? captured, uint[]? nextHeads)
+        {
+            var bucketCount = _source._directory.Mask + 1;
+            for (var first = 0; first < bucketCount;)
+            {
+                var count = Math.Min(bucketCount - first, heads.Length / sizeof(long));
+                var batch = heads[..(count * sizeof(long))];
+                var position = long.CreateTruncating(first) * sizeof(long);
+                if (captured == null)
+                    RecordReader.ReadExactly(_source, batch, position);
+                var hasRetained = false;
+                for (var i = 0; i < count; i++)
+                {
+                    var head = batch[(i * sizeof(long))..];
+                    var bucket = first + i;
+                    var oldHead = captured == null ? BinaryPrimitives.ReadInt64LittleEndian(head) : captured[bucket];
+                    var retained = CopyBucket(bucket, oldHead, left, right);
+                    BinaryPrimitives.WriteInt64LittleEndian(head, retained);
+                    nextHeads?[bucket] = HeadTable.EncodeDelta(retained, 0);
+                    hasRetained |= retained != 0;
+                }
+
+                if (hasRetained)
+                {
+                    RandomAccess.Write(_index, batch, position);
+                    FlushIfDirty(batch.Length);
+                }
+
+                first += count;
+            }
+        }
+
+        private void CopyRecord(long current, int keySize, int valueSize, Span<byte> header, Span<byte> left, Span<byte> right)
+        {
+            var previousOffset = BinaryPrimitives.ReadInt64LittleEndian(header[32..]);
+            var inline = keySize <= InlineKeyLimit && valueSize is >= 0 and <= InlineWriteLimit;
+            var externalOffset = valueSize < 0 ? 0 : _valueEnd;
+            var valueOffset = inline ? -1 : externalOffset;
+            ReserveCandidate(HeaderBytes + long.CreateTruncating(keySize) + Math.Max(valueSize, 0));
+            _source.BeforeScratchCandidateWrite?.Invoke();
+            BinaryPrimitives.WriteInt64LittleEndian(header[32..], valueOffset);
+            RandomAccess.Write(_index, header, _indexEnd);
+            FlushIfDirty(header.Length);
+            CopyBytes(_index, current + HeaderBytes, _indexEnd + HeaderBytes, keySize, left);
+            if (valueSize > 0)
+            {
+                CopyBytes(
+                    inline ? _index : _values,
+                    previousOffset == -1 ? current + HeaderBytes + keySize : previousOffset,
+                    inline ? _indexEnd + HeaderBytes + keySize : _valueEnd,
+                    valueSize,
+                    right,
+                    previousOffset != -1);
+                if (!inline)
+                    _valueEnd += valueSize;
+            }
+
+            _indexEnd = checked(_indexEnd + HeaderBytes + keySize + (inline ? valueSize : 0));
+        }
+
+        private void FlushIfDirty(long bytes)
+        {
+            if (_source._scratch != null)
+                return;
+            _dirtyBytes += bytes;
+            if (_dirtyBytes < _source._window.Limit / 2)
+                return;
+            if (_useRangeWriteback && OperatingSystem.IsLinux())
+            {
+                try
+                {
+                    // A zero length covers the file through EOF, including rewritten directory heads.
+                    FileWriteback.WriteRange(_values, 0, 0, 7);
+                    FileWriteback.WriteRange(_index, 0, 0, 7);
+                    _dirtyBytes = 0;
+                    return;
+                }
+                catch (Exception error) when (error is EntryPointNotFoundException or PlatformNotSupportedException)
+                {
+                    _useRangeWriteback = false;
+                }
+            }
+
+            RandomAccess.FlushToDisk(_values);
+            RandomAccess.FlushToDisk(_index);
+            _dirtyBytes = 0;
+        }
+
+        private bool IsNewestKey(long current, (ulong Hash, int Length) key, Span<byte> left, Span<byte> right)
+        {
+            // Remember tombstones and expired versions too: they shadow every older value for the same key.
+            if (_newest.TryAdd(key, current))
+                return true;
+
+            var newest = _newest[key];
+            if (RecordReader.KeysEqual(_source, newest, current, key.Length, left, right))
+                return false;
+
+            // Same hash and length can still represent different keys.
+            var collisions = _collisions ??= [];
+            if (!collisions.TryGetValue(key, out var offsets))
+            {
+                collisions.Add(key, [current]);
+                return true;
+            }
+
+            foreach (var offset in CollectionsMarshal.AsSpan(offsets))
+            {
+                if (RecordReader.KeysEqual(_source, offset, current, key.Length, left, right))
+                    return false;
+            }
+
+            offsets.Add(current);
+            return true;
+        }
+
+        private void ReserveCandidate(long bytes)
+        {
+            if (_source._scratch is not { } scratch)
+                return;
+            if (!scratch.TryReserveCompaction(bytes))
+            {
+                QuotaDenied = true;
+                throw new ScratchCapacityException(new IOException("The scratch compaction candidate reached its quota."));
+            }
+
+            ReservedBytes += bytes;
+        }
+
+        private void ResetKeyIndex()
+        {
+            if (_newest.Count > 256)
+            {
+                _newest = [];
+                _collisions = null;
+                return;
+            }
+
+            _newest.Clear();
+            _collisions?.Clear();
         }
     }
 
@@ -1659,11 +1981,11 @@ internal sealed class DiskStore : IDisposable
             _space = space;
         }
 
-        internal ExtentLog.Writer Writer { get; } = new();
+        internal bool RetirementBusy => Volatile.Read(ref _retirement)?.IsAlive == true;
 
         internal Lock WriteGate { get; } = new();
 
-        internal bool RetirementBusy => Volatile.Read(ref _retirement)?.IsAlive == true;
+        internal ExtentLog.Writer Writer { get; } = new();
 
         public void Dispose() => Writer.Dispose();
 
@@ -1743,18 +2065,16 @@ internal sealed class DiskStore : IDisposable
             }
         }
 
-        internal bool TryReserveCompaction(long bytes) => _space.TryReserveCompaction(bytes);
-
-        internal void Reserve(long bytes, bool metadata)
-        {
-            if (!_space.TryReserve(bytes, metadata))
-                throw new ScratchCapacityException();
-        }
-
         internal void Release(long bytes)
         {
             if (bytes != 0)
                 _space.Release(bytes);
+        }
+
+        internal void ReleaseDeferred()
+        {
+            Release(_deferredBytes);
+            _deferredBytes = 0;
         }
 
         internal void ReleaseOrDefer(long bytes, bool deferred)
@@ -1765,333 +2085,12 @@ internal sealed class DiskStore : IDisposable
                 Release(bytes);
         }
 
-        internal void ReleaseDeferred()
+        internal void Reserve(long bytes, bool metadata)
         {
-            Release(_deferredBytes);
-            _deferredBytes = 0;
-        }
-    }
-
-    private sealed class CompactionCopy
-    {
-        private const int ScratchBytes = 16 * 1024;
-
-        private readonly SafeFileHandle _index;
-
-        private readonly long _now;
-
-        private readonly byte[]? _signatures;
-
-        private readonly DiskStore _source;
-
-        private readonly SafeFileHandle _values;
-
-        private Dictionary<(ulong Hash, int Length), List<long>>? _collisions;
-        private Dictionary<(ulong Hash, int Length), long> _newest = [];
-        private long _dirtyBytes;
-
-        private long _examined;
-
-        private long _indexEnd;
-
-        private long _kept;
-
-        private bool _useRangeWriteback;
-
-        private long _valueEnd;
-
-        internal CompactionCopy(DiskStore source, SafeFileHandle index, SafeFileHandle values, long now, byte[]? signatures)
-        {
-            _source = source;
-            _index = index;
-            _values = values;
-            _now = now;
-            _signatures = signatures;
-            _indexEnd = (long.CreateTruncating(source._directory.Mask) + 1) * sizeof(long);
+            if (!_space.TryReserve(bytes, metadata))
+                throw new ScratchCapacityException();
         }
 
-        internal (long End, long ValueEnd, long Examined, long Kept) Progress => (_indexEnd, _valueEnd, _examined, _kept);
-
-        internal long ReservedBytes { get; private set; }
-
-        internal bool QuotaDenied { get; private set; }
-
-        internal (long End, long Examined, long Kept) Copy(long[]? captured = null, uint[]? nextHeads = null)
-        {
-            if (captured == null)
-                _source.Sync();
-            ReserveCandidate(_indexEnd);
-            RandomAccess.SetLength(_index, _indexEnd);
-            var scratch = ArrayPool<byte>.Shared.Rent(3 * ScratchBytes);
-            try
-            {
-                CopyDirectory(scratch.AsSpan(0, ScratchBytes), scratch.AsSpan(ScratchBytes, ScratchBytes), scratch.AsSpan(2 * ScratchBytes, ScratchBytes), captured, nextHeads);
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(scratch);
-            }
-
-            return (_indexEnd, _examined, _kept);
-        }
-
-        internal void FlushLegacyScratchCandidate()
-        {
-            if (_source._scratch != null)
-                return;
-
-            RandomAccess.FlushToDisk(_values);
-            RandomAccess.FlushToDisk(_index);
-        }
-
-        internal void RefreshChangedBuckets(long[] captured, uint[]? nextHeads)
-        {
-            var appendDelta = _source._scratch != null;
-            _dirtyBytes = 0;
-            _useRangeWriteback = !appendDelta && OperatingSystem.IsLinux() && Environment.Is64BitProcess && !_source._writeback.RangeUnavailable;
-
-            // The initial copy already contains the visible record set at capture. Link
-            // intervening records over that base, preserving deletes and expired writes.
-            Span<byte> word = stackalloc byte[sizeof(long)];
-            var scratch = ArrayPool<byte>.Shared.Rent(2 * ScratchBytes);
-            try
-            {
-                for (var bucket = 0; bucket < captured.Length; bucket++)
-                {
-                    var current = HeadTable.ReadHead(_source, bucket);
-                    if (current == captured[bucket])
-                        continue;
-
-                    var offset = long.CreateTruncating(bucket) * sizeof(long);
-                    long baseHead = 0;
-                    if (appendDelta)
-                    {
-                        RecordReader.ReadExactly(_index, word, offset);
-                        baseHead = BinaryPrimitives.ReadInt64LittleEndian(word);
-                    }
-                    else
-                    {
-                        _signatures?[bucket] = 0;
-                    }
-
-                    var retained = CopyBucket(
-                        bucket,
-                        current,
-                        scratch.AsSpan(0, ScratchBytes),
-                        scratch.AsSpan(ScratchBytes, ScratchBytes),
-                        appendDelta ? captured[bucket] : null,
-                        baseHead);
-                    nextHeads?[bucket] = HeadTable.EncodeDelta(retained, 0);
-                    BinaryPrimitives.WriteInt64LittleEndian(word, retained);
-                    RandomAccess.Write(_index, word, offset);
-                }
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(scratch);
-            }
-        }
-
-        private void CopyDirectory(Span<byte> heads, Span<byte> left, Span<byte> right, long[]? captured, uint[]? nextHeads)
-        {
-            var bucketCount = _source._directory.Mask + 1;
-            for (var first = 0; first < bucketCount;)
-            {
-                var count = Math.Min(bucketCount - first, heads.Length / sizeof(long));
-                var batch = heads[..(count * sizeof(long))];
-                var position = long.CreateTruncating(first) * sizeof(long);
-                if (captured == null)
-                    RecordReader.ReadExactly(_source, batch, position);
-                var hasRetained = false;
-                for (var i = 0; i < count; i++)
-                {
-                    var head = batch[(i * sizeof(long))..];
-                    var bucket = first + i;
-                    var oldHead = captured == null ? BinaryPrimitives.ReadInt64LittleEndian(head) : captured[bucket];
-                    var retained = CopyBucket(bucket, oldHead, left, right);
-                    BinaryPrimitives.WriteInt64LittleEndian(head, retained);
-                    nextHeads?[bucket] = HeadTable.EncodeDelta(retained, 0);
-                    hasRetained |= retained != 0;
-                }
-
-                if (hasRetained)
-                {
-                    RandomAccess.Write(_index, batch, position);
-                    FlushIfDirty(batch.Length);
-                }
-
-                first += count;
-            }
-        }
-
-        private void ReserveCandidate(long bytes)
-        {
-            if (_source._scratch is not { } scratch)
-                return;
-            if (!scratch.TryReserveCompaction(bytes))
-            {
-                QuotaDenied = true;
-                throw new ScratchCapacityException(new IOException("The scratch compaction candidate reached its quota."));
-            }
-
-            ReservedBytes += bytes;
-        }
-
-        private void FlushIfDirty(long bytes)
-        {
-            if (_source._scratch != null)
-                return;
-            _dirtyBytes += bytes;
-            if (_dirtyBytes < _source._window.Limit / 2)
-                return;
-            if (_useRangeWriteback && OperatingSystem.IsLinux())
-            {
-                try
-                {
-                    // A zero length covers the file through EOF, including rewritten directory heads.
-                    FileWriteback.WriteRange(_values, 0, 0, 7);
-                    FileWriteback.WriteRange(_index, 0, 0, 7);
-                    _dirtyBytes = 0;
-                    return;
-                }
-                catch (Exception error) when (error is EntryPointNotFoundException or PlatformNotSupportedException)
-                {
-                    _useRangeWriteback = false;
-                }
-            }
-
-            RandomAccess.FlushToDisk(_values);
-            RandomAccess.FlushToDisk(_index);
-            _dirtyBytes = 0;
-        }
-
-        private long CopyBucket(int bucket, long first, Span<byte> left, Span<byte> right, long? capturedHead = null, long baseHead = 0)
-        {
-            var stop = capturedHead.GetValueOrDefault();
-            if (first == stop)
-                return baseHead;
-
-            ResetKeyIndex();
-            Span<byte> header = stackalloc byte[HeaderBytes];
-            var newHead = baseHead;
-            for (var current = first; current != stop;)
-            {
-                if (current < stop)
-                    throw new InvalidDataException("Acorin could not reach the captured bucket head.");
-
-                RecordReader.ReadHeader(_source, current, header);
-                _examined++;
-                var older = BinaryPrimitives.ReadInt64LittleEndian(header);
-                var expiry = BinaryPrimitives.ReadInt64LittleEndian(header[16..]);
-                var keySize = BinaryPrimitives.ReadInt32LittleEndian(header[24..]);
-                var valueSize = BinaryPrimitives.ReadInt32LittleEndian(header[28..]);
-                var hash = BinaryPrimitives.ReadUInt64LittleEndian(header[8..]);
-                var masksOlder = valueSize < 0 || (expiry != 0 && _now >= expiry);
-                if (IsNewestKey(current, (hash, keySize), left, right) && (!masksOlder || capturedHead != null))
-                {
-                    if (masksOlder)
-                    {
-                        valueSize = -1;
-                        BinaryPrimitives.WriteInt32LittleEndian(header[28..], valueSize);
-                    }
-
-                    BinaryPrimitives.WriteInt64LittleEndian(header, newHead);
-                    newHead = _indexEnd;
-                    CopyRecord(current, keySize, valueSize, header, left, right);
-                    _signatures?[bucket] |= HeadTable.SignatureBit(hash);
-                    _kept++;
-                }
-
-                current = older;
-            }
-
-            return newHead;
-        }
-
-        private void ResetKeyIndex()
-        {
-            if (_newest.Count > 256)
-            {
-                _newest = [];
-                _collisions = null;
-                return;
-            }
-
-            _newest.Clear();
-            _collisions?.Clear();
-        }
-
-        private bool IsNewestKey(long current, (ulong Hash, int Length) key, Span<byte> left, Span<byte> right)
-        {
-            // Remember tombstones and expired versions too: they shadow every older value for the same key.
-            if (_newest.TryAdd(key, current))
-                return true;
-
-            var newest = _newest[key];
-            if (RecordReader.KeysEqual(_source, newest, current, key.Length, left, right))
-                return false;
-
-            // Same hash and length can still represent different keys.
-            var collisions = _collisions ??= [];
-            if (!collisions.TryGetValue(key, out var offsets))
-            {
-                collisions.Add(key, [current]);
-                return true;
-            }
-
-            foreach (var offset in CollectionsMarshal.AsSpan(offsets))
-            {
-                if (RecordReader.KeysEqual(_source, offset, current, key.Length, left, right))
-                    return false;
-            }
-
-            offsets.Add(current);
-            return true;
-        }
-
-        private void CopyBytes(SafeFileHandle to, long sourcePosition, long targetPosition, long count, Span<byte> scratch, bool external = false)
-        {
-            while (count > 0)
-            {
-                var bytes = int.CreateTruncating(Math.Min(count, scratch.Length));
-                if (external)
-                    RecordReader.ReadValueExactly(_source, scratch[..bytes], sourcePosition);
-                else
-                    RecordReader.ReadExactly(_source, scratch[..bytes], sourcePosition);
-                RandomAccess.Write(to, scratch[..bytes], targetPosition);
-                FlushIfDirty(bytes);
-                count -= bytes;
-                sourcePosition += bytes;
-                targetPosition += bytes;
-            }
-        }
-
-        private void CopyRecord(long current, int keySize, int valueSize, Span<byte> header, Span<byte> left, Span<byte> right)
-        {
-            var previousOffset = BinaryPrimitives.ReadInt64LittleEndian(header[32..]);
-            var inline = keySize <= InlineKeyLimit && valueSize is >= 0 and <= InlineWriteLimit;
-            var externalOffset = valueSize < 0 ? 0 : _valueEnd;
-            var valueOffset = inline ? -1 : externalOffset;
-            ReserveCandidate(HeaderBytes + long.CreateTruncating(keySize) + Math.Max(valueSize, 0));
-            _source.BeforeScratchCandidateWrite?.Invoke();
-            BinaryPrimitives.WriteInt64LittleEndian(header[32..], valueOffset);
-            RandomAccess.Write(_index, header, _indexEnd);
-            FlushIfDirty(header.Length);
-            CopyBytes(_index, current + HeaderBytes, _indexEnd + HeaderBytes, keySize, left);
-            if (valueSize > 0)
-            {
-                CopyBytes(
-                    inline ? _index : _values,
-                    previousOffset == -1 ? current + HeaderBytes + keySize : previousOffset,
-                    inline ? _indexEnd + HeaderBytes + keySize : _valueEnd,
-                    valueSize,
-                    right,
-                    previousOffset != -1);
-                if (!inline)
-                    _valueEnd += valueSize;
-            }
-
-            _indexEnd = checked(_indexEnd + HeaderBytes + keySize + (inline ? valueSize : 0));
-        }
+        internal bool TryReserveCompaction(long bytes) => _space.TryReserveCompaction(bytes);
     }
 }

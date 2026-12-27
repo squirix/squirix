@@ -81,6 +81,34 @@ public sealed class ReplicatedCacheAdmissionReadTests : ServerUnitTestBase
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
     }
 
+    /// <summary>A leader cut off from its followers does not answer an update of a key it lacks from its own memory: the refusal is the read quorum failing.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PartitionedLeaderRefusesMissingKeyUpdate(CancellationToken cancellationToken)
+    {
+        var time = new FakeTimeProvider();
+        using var dir = new TempDirectory("squirix-admission-read-update-partitioned");
+        await using var registry = await OpenAsync(dir, time, cancellationToken);
+        var gateway = new ScriptedGateway();
+        var cache = new StubCache();
+        await using var committers = Lead(registry, gateway, cache);
+        _ = await AuthorizeAsync(registry, committers, cancellationToken);
+        gateway.Set("n2", FollowerMode.Down);
+        gateway.Set("n3", FollowerMode.Down);
+        var logIndexBefore = await LastLogIndexAsync(registry, cancellationToken);
+        using var meter = new Meter("test");
+        var admission = CreateAdmission(new ReplicatedCache(cache, committers, true), meter);
+
+        var updating = admission.UpdateAsync(NewOperationId(), new CacheKey(CacheName, "b"), StoredValue.FromText("c"), cancellationToken).AsTask();
+        var waited = !updating.IsCompleted;
+        time.Advance(ElectionTiming.ElectionTimeout);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(updating, HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(waited).IsTrue();
+        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ReadQuorumUnconfirmedDetail));
+        _ = await Assert.That(await LastLogIndexAsync(registry, cancellationToken)).IsEqualTo(logIndexBefore);
+    }
+
     /// <summary>
     /// A leader cut off from its followers does not answer an add of a key it stores from its own memory: the refusal is the read quorum failing,
     /// and nothing is appended to the group log.
@@ -110,34 +138,6 @@ public sealed class ReplicatedCacheAdmissionReadTests : ServerUnitTestBase
         var waited = !adding.IsCompleted;
         time.Advance(ElectionTiming.ElectionTimeout);
         var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(adding, HangGuard, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(waited).IsTrue();
-        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ReadQuorumUnconfirmedDetail));
-        _ = await Assert.That(await LastLogIndexAsync(registry, cancellationToken)).IsEqualTo(logIndexBefore);
-    }
-
-    /// <summary>A leader cut off from its followers does not answer an update of a key it lacks from its own memory: the refusal is the read quorum failing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PartitionedLeaderRefusesMissingKeyUpdate(CancellationToken cancellationToken)
-    {
-        var time = new FakeTimeProvider();
-        using var dir = new TempDirectory("squirix-admission-read-update-partitioned");
-        await using var registry = await OpenAsync(dir, time, cancellationToken);
-        var gateway = new ScriptedGateway();
-        var cache = new StubCache();
-        await using var committers = Lead(registry, gateway, cache);
-        _ = await AuthorizeAsync(registry, committers, cancellationToken);
-        gateway.Set("n2", FollowerMode.Down);
-        gateway.Set("n3", FollowerMode.Down);
-        var logIndexBefore = await LastLogIndexAsync(registry, cancellationToken);
-        using var meter = new Meter("test");
-        var admission = CreateAdmission(new ReplicatedCache(cache, committers, true), meter);
-
-        var updating = admission.UpdateAsync(NewOperationId(), new CacheKey(CacheName, "b"), StoredValue.FromText("c"), cancellationToken).AsTask();
-        var waited = !updating.IsCompleted;
-        time.Advance(ElectionTiming.ElectionTimeout);
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(updating, HangGuard, TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(waited).IsTrue();
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ReadQuorumUnconfirmedDetail));

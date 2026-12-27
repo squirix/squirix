@@ -50,7 +50,9 @@ internal sealed class BenchmarkRawBinaryCache : IAsyncDisposable
 
     internal async ValueTask<bool> GetValueFoundAsync(string key, CancellationToken cancellationToken)
     {
-        var response = await _client.GetValueAsync(new GetValueAsyncRequest { CacheName = _cacheName, Key = key }, new BinaryCallOptions(DateTime.MaxValue, cancellationToken, cancellationToken)).ConfigureAwait(false);
+        var response = await _client.GetValueAsync(
+            new GetValueAsyncRequest { CacheName = _cacheName, Key = key },
+            new BinaryCallOptions(DateTime.MaxValue, cancellationToken, cancellationToken)).ConfigureAwait(false);
         return response.Found;
     }
 
@@ -62,7 +64,9 @@ internal sealed class BenchmarkRawBinaryCache : IAsyncDisposable
 
     internal async ValueTask<string?> GetValueOrDefaultAsync(string key, CancellationToken cancellationToken)
     {
-        var response = await _client.GetValueAsync(new GetValueAsyncRequest { CacheName = _cacheName, Key = key }, new BinaryCallOptions(DateTime.MaxValue, cancellationToken, cancellationToken)).ConfigureAwait(false);
+        var response = await _client.GetValueAsync(
+            new GetValueAsyncRequest { CacheName = _cacheName, Key = key },
+            new BinaryCallOptions(DateTime.MaxValue, cancellationToken, cancellationToken)).ConfigureAwait(false);
 
         return response.Found ? WireMapping.Read<string>(response.Value, Serializer) : null;
     }

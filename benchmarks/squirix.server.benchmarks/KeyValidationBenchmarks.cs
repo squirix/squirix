@@ -14,14 +14,31 @@ namespace Squirix.Server.Benchmarks;
 public class KeyValidationBenchmarks
 {
     private const string CacheName = "orders-cache";
-    private string _key = string.Empty;
+    private const int ValidationsPerInvoke = 16;
     private ReadOnlyMemory<byte> _asciiKey;
+    private string _key = string.Empty;
     private ReadOnlyMemory<byte> _multibyteKey;
     private InboundEndpointCacheOperations<StoredValue>? _operations;
 
     /// <summary>Gets or sets the key length in characters.</summary>
     [Params(14, 16, 128, 1024)]
     public int KeyLength { get; set; }
+
+    /// <summary>Resolves the cache API for a name that was resolved before.</summary>
+    /// <returns>The routed cache API.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the benchmark was not initialized.</exception>
+    [Benchmark]
+    public object ForCacheRepeatedName() => ThrowHelper.Required(_operations, "Benchmark was not initialized.").ForCache(CacheName);
+
+    /// <summary>Prepares an ASCII key from its UTF-8 representation.</summary>
+    /// <returns>Whether the key is valid.</returns>
+    [Benchmark]
+    public bool PrepareAsciiKey() => CacheKeyValidator.TryPrepareUtf8(CacheName, _asciiKey, out _);
+
+    /// <summary>Prepares a key with three UTF-8 bytes per character.</summary>
+    /// <returns>Whether the key is valid.</returns>
+    [Benchmark]
+    public bool PrepareMultibyteKey() => CacheKeyValidator.TryPrepareUtf8(CacheName, _multibyteKey, out _);
 
     /// <summary>Prepares the key and warms the cache API for <see cref="CacheName" />.</summary>
     [GlobalSetup]
@@ -35,24 +52,15 @@ public class KeyValidationBenchmarks
         _ = _operations.ForCache(CacheName);
     }
 
-    /// <summary>Validates the key.</summary>
-    /// <returns>Whether the key is valid.</returns>
-    [Benchmark]
-    public bool ValidateKey() => CacheKeyValidator.TryValidate(_key, out _);
+    /// <summary>Amortizes the harness overhead of validating short keys.</summary>
+    /// <returns>Whether every validation succeeded.</returns>
+    [Benchmark(OperationsPerInvoke = ValidationsPerInvoke)]
+    public bool ValidateKey()
+    {
+        var valid = true;
+        for (var index = 0; index < ValidationsPerInvoke; index++)
+            valid &= CacheKeyValidator.TryValidate(_key, out _);
 
-    /// <summary>Prepares an ASCII key from its UTF-8 representation.</summary>
-    /// <returns>Whether the key is valid.</returns>
-    [Benchmark]
-    public bool PrepareAsciiKey() => CacheKeyValidator.TryPrepareUtf8(CacheName, _asciiKey, out _);
-
-    /// <summary>Prepares a key with three UTF-8 bytes per character.</summary>
-    /// <returns>Whether the key is valid.</returns>
-    [Benchmark]
-    public bool PrepareMultibyteKey() => CacheKeyValidator.TryPrepareUtf8(CacheName, _multibyteKey, out _);
-
-    /// <summary>Resolves the cache API for a name that was resolved before.</summary>
-    /// <returns>The routed cache API.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the benchmark was not initialized.</exception>
-    [Benchmark]
-    public object ForCacheRepeatedName() => ThrowHelper.Required(_operations, "Benchmark was not initialized.").ForCache(CacheName);
+        return valid;
+    }
 }

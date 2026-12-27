@@ -57,7 +57,6 @@ public sealed class ReadyDetailsContractTests : ServerUnitTestBase
             expected["retentionCleanup"]!["lastFailureUtc"] = null;
         }
 
-        _ = await Assert.That(JsonNode.DeepEquals(expected, actual)).IsTrue()
-                        .Because($"The complete ready-details JSON must match the contract. Actual: {actual}");
+        _ = await Assert.That(JsonNode.DeepEquals(expected, actual)).IsTrue().Because($"The complete ready-details JSON must match the contract. Actual: {actual}");
     }
 }

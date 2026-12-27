@@ -24,7 +24,10 @@ internal sealed class ReplicaApplyBlock
     /// <summary>Gets how many times the group went from not blocked to blocked, which tells one block from the next.</summary>
     internal long Episodes => Volatile.Read(ref _episodes);
 
-    /// <summary>Gets a value indicating whether the apply loop of the group made a decision for it yet: a pass over a ready, complete copy that blocked or cleared, or one the loop skipped.</summary>
+    /// <summary>
+    /// Gets a value indicating whether the apply loop of the group made a decision for it yet: a pass over a ready, complete copy that blocked or cleared, or one the loop
+    /// skipped.
+    /// </summary>
     /// <remarks>
     /// False from the start of the process until the first decision, because the loop waits for local recovery and runs its first pass
     /// after the election driver may have armed, so a group that is not blocked yet may simply not be assessed. It never turns false again,
@@ -36,15 +39,6 @@ internal sealed class ReplicaApplyBlock
 
     /// <summary>Gets a value indicating whether the last apply pass of the group failed in a way that keeps the node from leading it.</summary>
     internal bool IsBlocked => Volatile.Read(ref _blocked) != 0;
-
-    /// <summary>Gets why the apply keeps this node from leading the group, read without any gate.</summary>
-    /// <returns><see cref="FailoverDenial.ApplyUnassessed" /> before the apply loop decided, <see cref="FailoverDenial.ApplyBlocked" /> while it is blocked, otherwise <see cref="FailoverDenial.None" />.</returns>
-    internal FailoverDenial Denial() => true switch
-    {
-        _ when !IsAssessed => FailoverDenial.ApplyUnassessed,
-        _ when IsBlocked => FailoverDenial.ApplyBlocked,
-        _ => FailoverDenial.None,
-    };
 
     /// <summary>Records that the apply loop looked at the group and found no reason to block it, and leaves the mark as it is.</summary>
     /// <remarks>For a group that runs no apply loop because this node leads it from the start.</remarks>
@@ -72,4 +66,16 @@ internal sealed class ReplicaApplyBlock
         Volatile.Write(ref _blocked, 0);
         Assess();
     }
+
+    /// <summary>Gets why the apply keeps this node from leading the group, read without any gate.</summary>
+    /// <returns>
+    /// <see cref="FailoverDenial.ApplyUnassessed" /> before the apply loop decided, <see cref="FailoverDenial.ApplyBlocked" /> while it is blocked, otherwise
+    /// <see cref="FailoverDenial.None" />.
+    /// </returns>
+    internal FailoverDenial Denial() => true switch
+    {
+        _ when !IsAssessed => FailoverDenial.ApplyUnassessed,
+        _ when IsBlocked => FailoverDenial.ApplyBlocked,
+        _ => FailoverDenial.None,
+    };
 }

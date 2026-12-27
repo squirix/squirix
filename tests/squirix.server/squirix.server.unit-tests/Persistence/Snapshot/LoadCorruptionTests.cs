@@ -64,7 +64,9 @@ public sealed class LoadCorruptionTests : IsolatedStorageTestBase
         bytes[^1] ^= 0xFF;
         var path = await WriteFileAsync(bytes, cancellationToken);
 
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws((path, cancellationToken), static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
+        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (path, cancellationToken),
+            static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
 
         _ = await Assert.That(failure.Message).IsEqualTo("Binary snapshot file CRC mismatch.");
         await AssertSameOutcomeAsync(bytes, SmallWindow, cancellationToken);
@@ -80,7 +82,9 @@ public sealed class LoadCorruptionTests : IsolatedStorageTestBase
         var bytes = LoadSupport.AssembleFile(record);
         var path = await WriteFileAsync(bytes, cancellationToken);
 
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws((path, cancellationToken), static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
+        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (path, cancellationToken),
+            static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
 
         _ = await Assert.That(failure.Message).IsEqualTo("Binary snapshot record body exceeds the maximum allowed length.");
         await AssertSameOutcomeAsync(bytes, SmallWindow, cancellationToken);
@@ -96,7 +100,9 @@ public sealed class LoadCorruptionTests : IsolatedStorageTestBase
         var bytes = LoadSupport.AssembleFile(record);
         var path = await WriteFileAsync(bytes, cancellationToken);
 
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws((path, cancellationToken), static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
+        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (path, cancellationToken),
+            static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
 
         _ = await Assert.That(failure.Message).IsEqualTo("Binary snapshot record extends past the file footer.");
         await AssertSameOutcomeAsync(bytes, SmallWindow, cancellationToken);
@@ -110,7 +116,9 @@ public sealed class LoadCorruptionTests : IsolatedStorageTestBase
         var bytes = LoadSupport.AssembleFile(EncodeRecord(RecordKind.Entry, [1, 2, 3]));
         var path = await WriteFileAsync(bytes, cancellationToken);
 
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws((path, cancellationToken), static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
+        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (path, cancellationToken),
+            static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
 
         _ = await Assert.That(failure.Message).IsEqualTo("Binary snapshot entry body could not be read.");
         await AssertSameOutcomeAsync(bytes, SmallWindow, cancellationToken);
@@ -126,7 +134,9 @@ public sealed class LoadCorruptionTests : IsolatedStorageTestBase
         var bytes = LoadSupport.AssembleFile(record);
         var path = await WriteFileAsync(bytes, cancellationToken);
 
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws((path, cancellationToken), static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
+        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (path, cancellationToken),
+            static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
 
         _ = await Assert.That(failure.Message).IsEqualTo("Unsupported binary snapshot record kind: 9.");
         await AssertSameOutcomeAsync(bytes, SmallWindow, cancellationToken);
@@ -154,7 +164,11 @@ public sealed class LoadCorruptionTests : IsolatedStorageTestBase
             _ = await Assert.That(actualLengths[i]).IsEqualTo(expectedLengths[i]);
     }
 
-    private Task<byte[]> BuildSmallSnapshotAsync(CancellationToken cancellationToken) => LoadSupport.WriteAsync(Dir, LoadSupport.BuildItems(4, LoadSupport.SmallLargeValueLength), LoadSupport.BuildIdempotency(), cancellationToken);
+    private Task<byte[]> BuildSmallSnapshotAsync(CancellationToken cancellationToken) => LoadSupport.WriteAsync(
+        Dir,
+        LoadSupport.BuildItems(4, LoadSupport.SmallLargeValueLength),
+        LoadSupport.BuildIdempotency(),
+        cancellationToken);
 
     private async Task<string> WriteFileAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
     {

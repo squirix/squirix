@@ -26,17 +26,14 @@ public sealed class HeldPort : IDisposable
         HttpUri = httpUri;
     }
 
-    /// <summary>Gets the held loopback port number.</summary>
-    public int Port { get; }
-
     /// <summary>Gets a loopback HTTPS listen URI for the held port.</summary>
     public Uri HttpUri { get; }
 
+    /// <summary>Gets the held loopback port number.</summary>
+    public int Port { get; }
+
     /// <summary>Gets a value indicating whether the hold has been released for the real bind.</summary>
     internal bool IsReleased => Volatile.Read(ref _released) != 0;
-
-    /// <summary>Releases the hold so the real server can bind the port. Safe to call multiple times.</summary>
-    public void Dispose() => ReleaseHold();
 
     /// <summary>Returns the port to the pool once its user is gone, so a later reservation may reuse it.</summary>
     public void Return()
@@ -44,6 +41,9 @@ public sealed class HeldPort : IDisposable
         _ = Interlocked.Exchange(ref _released, 1);
         _pool.ReturnPort(Port);
     }
+
+    /// <summary>Releases the hold so the real server can bind the port. Safe to call multiple times.</summary>
+    public void Dispose() => ReleaseHold();
 
     private void ReleaseHold()
     {

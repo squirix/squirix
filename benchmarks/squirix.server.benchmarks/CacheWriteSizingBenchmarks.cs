@@ -27,6 +27,20 @@ public class CacheWriteSizingBenchmarks
     [Params(false, true)]
     public bool Unicode { get; set; }
 
+    /// <summary>Releases the instruments.</summary>
+    [GlobalCleanup]
+    public void Cleanup() => _meter?.Dispose();
+
+    /// <summary>Writes a fresh request entry, overwriting one key so memory usage stays bounded.</summary>
+    /// <returns>The completion of the write.</returns>
+    /// <exception cref="InvalidOperationException">The benchmark has not been initialized.</exception>
+    [Benchmark]
+    public ValueTask SetAsync() => ThrowHelper.Required(_cache, "Benchmark was not initialized.").SetEntryAsync(
+        "op",
+        new CacheKey("cache", "key"),
+        new NodeCacheEntry<StoredValue>(_value),
+        CancellationToken.None);
+
     /// <summary>Creates the real owner-local write pipeline with ample memory capacity.</summary>
     [GlobalSetup]
     public void Setup()
@@ -36,21 +50,7 @@ public class CacheWriteSizingBenchmarks
         var estimator = new AdmissionSizeEstimator<StoredValue>();
         var physical = BenchmarkCache.CreateStoredValue(TimeProvider.System);
         var client = new RequestCacheAdapter<StoredValue>(physical);
-        var gate = new PressureGate(
-            new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 1_000_000_000 }),
-            new MemoryUsageAccounting(physical),
-            "node",
-            _meter);
+        var gate = new PressureGate(new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 1_000_000_000 }), new MemoryUsageAccounting(physical), "node", _meter);
         _cache = new MemoryAdmissionCacheDecorator<StoredValue>(client, gate, estimator);
     }
-
-    /// <summary>Writes a fresh request entry, overwriting one key so memory usage stays bounded.</summary>
-    /// <returns>The completion of the write.</returns>
-    /// <exception cref="InvalidOperationException">The benchmark has not been initialized.</exception>
-    [Benchmark]
-    public ValueTask SetAsync() => ThrowHelper.Required(_cache, "Benchmark was not initialized.").SetEntryAsync("op", new CacheKey("cache", "key"), new NodeCacheEntry<StoredValue>(_value), CancellationToken.None);
-
-    /// <summary>Releases the instruments.</summary>
-    [GlobalCleanup]
-    public void Cleanup() => _meter?.Dispose();
 }

@@ -15,23 +15,12 @@ namespace Squirix.Server.Benchmarks;
 [MemoryDiagnoser]
 public class NodeCacheValueReadBenchmarks
 {
-    private const int OperationsPerInvoke = 100_000;
     private const int LruCapacity = 2;
+    private const int OperationsPerInvoke = 100_000;
     private static readonly CacheKey Key = CacheKey.Default("k");
     private static readonly CacheKey OtherKey = CacheKey.Default("l");
     private RequestCacheAdapter<StoredValue>? _cache;
     private RequestCacheAdapter<StoredValue>? _lruCache;
-
-    /// <summary>Reads the value of the stored entry.</summary>
-    /// <returns>The read operation.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the benchmark was not initialized.</exception>
-    [Benchmark(OperationsPerInvoke = OperationsPerInvoke)]
-    public async Task ValueHitAsync()
-    {
-        var cache = ThrowHelper.Required(_cache, "Benchmark cache was not initialized.");
-        for (var i = 0; i < OperationsPerInvoke; i++)
-            _ = await cache.GetValueAsync(new CacheKey(Key.Namespace, Key.Key), CancellationToken.None).ConfigureAwait(false);
-    }
 
     /// <summary>Reads two entries in turn, moving each hit to the front of the LRU eviction order.</summary>
     /// <returns>The read operation.</returns>
@@ -60,6 +49,17 @@ public class NodeCacheValueReadBenchmarks
         _lruCache = new RequestCacheAdapter<StoredValue>(lruPhysical);
         await _lruCache.SetEntryAsync("setup", new CacheKey(Key.Namespace, Key.Key), Entry(), CancellationToken.None).ConfigureAwait(false);
         await _lruCache.SetEntryAsync("setup", new CacheKey(OtherKey.Namespace, OtherKey.Key), Entry(), CancellationToken.None).ConfigureAwait(false);
+    }
+
+    /// <summary>Reads the value of the stored entry.</summary>
+    /// <returns>The read operation.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the benchmark was not initialized.</exception>
+    [Benchmark(OperationsPerInvoke = OperationsPerInvoke)]
+    public async Task ValueHitAsync()
+    {
+        var cache = ThrowHelper.Required(_cache, "Benchmark cache was not initialized.");
+        for (var i = 0; i < OperationsPerInvoke; i++)
+            _ = await cache.GetValueAsync(new CacheKey(Key.Namespace, Key.Key), CancellationToken.None).ConfigureAwait(false);
     }
 
     private static NodeCacheEntry<StoredValue> Entry() => new(StoredValue.FromText("v"), 1, null, TimeSpan.FromDays(1));

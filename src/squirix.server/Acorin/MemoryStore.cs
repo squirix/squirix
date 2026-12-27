@@ -114,6 +114,10 @@ internal sealed class MemoryStore : IDisposable
         _residentIndex.GenerationLifetimes = _disk.SegmentLifetimes;
     }
 
+    internal long AllocatedBackingBytes => _disk.AllocatedBackingBytes;
+
+    internal long BackingBytes => _disk.BackingBytes;
+
     internal Action? BeforeHeadPublication
     {
         get => _disk.BeforeHeadPublication;
@@ -124,27 +128,21 @@ internal sealed class MemoryStore : IDisposable
 
     internal int GroupCount => _residentIndex.Gates.Length;
 
-    internal Action<int>? ResidentWriteLocked { get; set; }
-
-    internal long BackingBytes => _disk.BackingBytes;
-
-    internal MemoryLayout LayoutBudget => Memory;
-
-    internal long ScratchAppendLimit => _disk.AppendLimit;
-
-    internal long AllocatedBackingBytes => _disk.AllocatedBackingBytes;
-
-    internal bool NeedsScratchCompaction => _disk.NeedsCompaction;
-
     internal bool HasDeferredDeletions => _disk.DeferredDeletionCount != 0;
 
     internal (long Spill, long Data, long Index, int Dirty, long Hints, long HintErrors) LastFlush { get; private set; }
 
+    internal MemoryLayout LayoutBudget => Memory;
+
     internal int MaintenanceWaiters => _lifetime.WaitingWriteCount + ScratchMaintenance.WaitingWriters(_residentIndex.GenerationLifetimes);
+
+    internal bool NeedsScratchCompaction => _disk.NeedsCompaction;
 
     internal long PressureFences => _disk.PressureFences;
 
     internal ref long PublishedLarge => ref _largeValues.PublishedLarge;
+
+    internal Action<int>? ResidentWriteLocked { get; set; }
 
     internal int Reuses
     {
@@ -157,6 +155,8 @@ internal sealed class MemoryStore : IDisposable
             return total;
         }
     }
+
+    internal long ScratchAppendLimit => _disk.AppendLimit;
 
     private MemoryLayout Memory { get; }
 
@@ -367,8 +367,6 @@ internal sealed class MemoryStore : IDisposable
         ResidentWriter.SetWithBacking(this, home, hash, key, value, deadline);
     }
 
-    private int HomeOf(ReadOnlySpan<byte> key) => ResidentLookup.HomeOf(this, KeyHasher.Compute(key, _seed));
-
     private bool AcquirePoolSlab()
     {
         lock (_capacityGate)
@@ -408,6 +406,8 @@ internal sealed class MemoryStore : IDisposable
         var (data, index, hints, errors) = _disk.Flush();
         LastFlush = (spill, data, index, dirty, hints, errors);
     }
+
+    private int HomeOf(ReadOnlySpan<byte> key) => ResidentLookup.HomeOf(this, KeyHasher.Compute(key, _seed));
 
     private void ReleasePoolSlab()
     {
@@ -474,6 +474,19 @@ internal sealed class MemoryStore : IDisposable
         internal int Set { get; }
     }
 
+    private readonly struct Location
+    {
+        internal Location(int index, bool found)
+        {
+            Index = index;
+            Found = found;
+        }
+
+        internal bool Found { get; }
+
+        internal int Index { get; }
+    }
+
     [StructLayout(LayoutKind.Auto)]
     private struct Capacity
     {
@@ -519,19 +532,6 @@ internal sealed class MemoryStore : IDisposable
         public LargeValueTable()
         {
         }
-    }
-
-    private readonly struct Location
-    {
-        internal Location(int index, bool found)
-        {
-            Index = index;
-            Found = found;
-        }
-
-        internal bool Found { get; }
-
-        internal int Index { get; }
     }
 
     /// <summary>All candidates belong to the home stripe, including in a partially filled last row.</summary>
@@ -580,6 +580,34 @@ internal sealed class MemoryStore : IDisposable
         }
     }
 
+    [StructLayout(LayoutKind.Auto)]
+    private struct ResidentIndex
+    {
+        internal ValueAllocator[] Arenas;
+
+        internal ulong[] ColdMasks;
+
+        internal Entry[] Entries;
+
+        internal long[] Epochs;
+
+        internal BucketGroup[] Gates;
+
+        internal StoreLifetime[]? GenerationLifetimes;
+        internal bool ImmutableRecords;
+
+        internal int[] ObservedVersions;
+
+        internal byte[] Overflow;
+        internal byte[]?[]? Published;
+        internal ReadCache? ReadCache;
+        internal int StripeCount;
+
+        internal int StripeShift;
+
+        internal byte[] Tags;
+    }
+
     /// <summary>Two complete return intervals reduce sensitivity to which end of a pass contains the sampled key.</summary>
     [StructLayout(LayoutKind.Auto)]
     private struct ReuseSampler
@@ -623,34 +651,6 @@ internal sealed class MemoryStore : IDisposable
             _returnsNeeded = 0;
             return _confidence >= 4;
         }
-    }
-
-    [StructLayout(LayoutKind.Auto)]
-    private struct ResidentIndex
-    {
-        internal ValueAllocator[] Arenas;
-
-        internal ulong[] ColdMasks;
-        internal ReadCache? ReadCache;
-
-        internal Entry[] Entries;
-
-        internal long[] Epochs;
-
-        internal BucketGroup[] Gates;
-
-        internal StoreLifetime[]? GenerationLifetimes;
-
-        internal int[] ObservedVersions;
-        internal byte[]?[]? Published;
-
-        internal byte[] Overflow;
-        internal int StripeCount;
-
-        internal int StripeShift;
-        internal bool ImmutableRecords;
-
-        internal byte[] Tags;
     }
 
     [StructLayout(LayoutKind.Auto)]
@@ -784,94 +784,18 @@ internal sealed class MemoryStore : IDisposable
         internal static ResidentRead Miss => new(-1, 0, null);
     }
 
-    internal static class ScratchMaintenance
-    {
-        private const int PhaseWaitMilliseconds = 2;
-
-        internal static DiskStore.CompactionResult Run(MemoryStore owner, long now, bool seekReclamation = false)
-        {
-            var gate = owner._lifetime.CompactionGate;
-            if (!gate.TryEnter())
-                return owner._disk.SkipCompaction();
-            try
-            {
-                return owner._disk.Maintain((segment => TryEnter(owner, segment), segment => Exit(owner, segment)), now, seekReclamation);
-            }
-            finally
-            {
-                gate.Exit();
-            }
-        }
-
-        internal static DiskStore Segment(MemoryStore owner, ulong hash) => owner._disk.For(hash);
-
-        internal static void ExitLifetimes(StoreLifetime[]? segments, int held)
-        {
-            while (held > 0)
-                segments![--held].ExitWriteLock();
-        }
-
-        internal static int WaitingWriters(StoreLifetime[]? segments)
-        {
-            var waiting = 0;
-            if (segments == null)
-                return waiting;
-            foreach (var segment in segments)
-                waiting += segment.WaitingWriteCount;
-
-            return waiting;
-        }
-
-        private static bool TryEnter(MemoryStore owner, int segment)
-        {
-            var lifetime = owner._residentIndex.GenerationLifetimes![segment];
-            var started = Stopwatch.GetTimestamp();
-
-            // Briefly queue behind active readers on this segment to prevent reader barging.
-            if (!lifetime.TryEnterWriteLock(PhaseWaitMilliseconds))
-                return false;
-
-            var gates = owner._residentIndex.Gates;
-            var stride = owner._disk.SegmentGroupStride;
-            var next = segment;
-            try
-            {
-                for (; next < gates.Length; next += stride)
-                {
-                    var elapsed = int.CreateTruncating(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-                    var remaining = Math.Max(0, PhaseWaitMilliseconds - elapsed);
-                    if (!gates[next].SingleGate!.TryEnter(remaining))
-                        return false;
-                }
-
-                return true;
-            }
-            finally
-            {
-                if (next < gates.Length)
-                    Exit(owner, segment, next);
-            }
-        }
-
-        private static void Exit(MemoryStore owner, int segment) => Exit(owner, segment, owner._residentIndex.Gates.Length);
-
-        private static void Exit(MemoryStore owner, int segment, int end)
-        {
-            var stride = owner._disk.SegmentGroupStride;
-            var last = end - 1;
-            var group = last - ((last - segment) & (stride - 1));
-            for (; group >= segment; group -= stride)
-                owner._residentIndex.Gates[group].Exit();
-            owner._residentIndex.GenerationLifetimes![segment].ExitWriteLock();
-        }
-    }
-
     private sealed record ReadImage(ulong Hash, long Epoch, long Expiry, int KeyLength, int Offset, byte[] Data);
 
     /// <summary>Reads and writes records whose published buffers can be held by callers.</summary>
     internal static class OwnedRecords
     {
+        internal static int GroupFor(MemoryStore owner, ReadOnlySpan<byte> key) => GroupFor(owner, Hash(owner, key));
+
+        internal static int GroupFor(MemoryStore owner, ulong hash) => ResidentLookup.HomeOf(owner, hash) & (owner._residentIndex.StripeCount - 1);
+
         internal static Lock? GroupLock(MemoryStore owner, int group) => owner._residentIndex.Gates[group].SingleGate;
+
+        internal static ulong Hash(MemoryStore owner, ReadOnlySpan<byte> key) => KeyHasher.Compute(key, owner._seed);
 
         internal static GenerationRead ProtectBackingGeneration(MemoryStore owner, int home)
         {
@@ -885,11 +809,25 @@ internal sealed class MemoryStore : IDisposable
             return new GenerationRead(lifetime);
         }
 
-        internal static ulong Hash(MemoryStore owner, ReadOnlySpan<byte> key) => KeyHasher.Compute(key, owner._seed);
+        internal static ArraySegment<byte> Read(MemoryStore owner, ReadOnlySpan<byte> key, long now, ulong? preparedHash = null, ReadBuffer? destination = null)
+        {
+            var hash = preparedHash ?? Hash(owner, key);
+            var home = ResidentLookup.HomeOf(owner, hash);
+            var tag = ResidentLookup.Tag(hash);
+            if (owner._residentIndex.Published is { } published)
+            {
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref owner._closed), owner);
+                var hit = ReadPublished(owner, published, home, tag, key, now);
+                if (hit.Array != null)
+                    return hit;
+            }
 
-        internal static int GroupFor(MemoryStore owner, ReadOnlySpan<byte> key) => GroupFor(owner, Hash(owner, key));
-
-        internal static int GroupFor(MemoryStore owner, ulong hash) => ResidentLookup.HomeOf(owner, hash) & (owner._residentIndex.StripeCount - 1);
+            var resident = ReadResident(owner, home, hash, key, now, destination);
+            if (resident.Array != null)
+                return resident;
+            var backing = ReadBacking(owner, key, now, hash);
+            return backing == null ? default : new ArraySegment<byte>(backing);
+        }
 
         internal static void Set(MemoryStore owner, ReadOnlySpan<byte> key, ReadOnlySpan<byte> header, ReadOnlySpan<byte> value, ulong? preparedHash = null)
         {
@@ -911,26 +849,6 @@ internal sealed class MemoryStore : IDisposable
             {
                 ArrayPool<byte>.Shared.Return(buffer);
             }
-        }
-
-        internal static ArraySegment<byte> Read(MemoryStore owner, ReadOnlySpan<byte> key, long now, ulong? preparedHash = null, ReadBuffer? destination = null)
-        {
-            var hash = preparedHash ?? Hash(owner, key);
-            var home = ResidentLookup.HomeOf(owner, hash);
-            var tag = ResidentLookup.Tag(hash);
-            if (owner._residentIndex.Published is { } published)
-            {
-                ObjectDisposedException.ThrowIf(Volatile.Read(ref owner._closed), owner);
-                var hit = ReadPublished(owner, published, home, tag, key, now);
-                if (hit.Array != null)
-                    return hit;
-            }
-
-            var resident = ReadResident(owner, home, hash, key, now, destination);
-            if (resident.Array != null)
-                return resident;
-            var backing = ReadBacking(owner, key, now, hash);
-            return backing == null ? default : new ArraySegment<byte>(backing);
         }
 
         internal static bool TryReadPrefix(MemoryStore owner, ReadOnlySpan<byte> key, Span<byte> prefix, ulong? preparedHash = null)
@@ -980,28 +898,11 @@ internal sealed class MemoryStore : IDisposable
             return disk.TryReadCapturedPrefix(key, prefix, hash, head);
         }
 
-        private static bool ReadPrefixLocked(MemoryStore owner, int home, ulong hash, ReadOnlySpan<byte> key, Span<byte> prefix)
+        private static byte[] Copy(ReadOnlySpan<byte> source)
         {
-            var disk = owner._disk.For(hash);
-            return TryReadPrefixInGroup(owner, home, hash, key, prefix, out var matched)
-                ? matched
-                : !disk.HasNoBackingRecord(hash) && disk.TryReadCapturedPrefix(key, prefix, hash, disk.CaptureHead(hash));
-        }
-
-        private static bool TryReadPrefixInGroup(MemoryStore owner, int home, ulong hash, ReadOnlySpan<byte> key, Span<byte> prefix, out bool matched)
-        {
-            ObjectDisposedException.ThrowIf(owner._closed, owner);
-            var index = ResidentLookup.FindExisting(owner, home, hash, key, out var bytes);
-            if (index < 0)
-            {
-                var copy = owner._residentIndex.ReadCache?.Find(home, hash, key) ?? default;
-                matched = copy.Array != null && CopyPrefix(copy.AsSpan(), prefix);
-                return copy.Array != null;
-            }
-
-            var slot = owner._residentIndex.Entries[index].Slot;
-            matched = CopyPrefix(bytes.Slice(slot.ValueOffset, slot.Size), prefix);
-            return true;
+            var owned = GC.AllocateUninitializedArray<byte>(source.Length);
+            source.CopyTo(owned);
+            return owned;
         }
 
         private static bool CopyPrefix(ReadOnlySpan<byte> source, Span<byte> prefix)
@@ -1010,13 +911,6 @@ internal sealed class MemoryStore : IDisposable
                 return false;
             source[..prefix.Length].CopyTo(prefix);
             return true;
-        }
-
-        private static byte[] Copy(ReadOnlySpan<byte> source)
-        {
-            var owned = GC.AllocateUninitializedArray<byte>(source.Length);
-            source.CopyTo(owned);
-            return owned;
         }
 
         private static ArraySegment<byte> LookupPublished(byte[] buffer, ReadOnlySpan<byte> key, long now)
@@ -1031,6 +925,33 @@ internal sealed class MemoryStore : IDisposable
                 return default;
             valueOffset += sizeof(long);
             return new ArraySegment<byte>(buffer, valueOffset, buffer.Length - valueOffset);
+        }
+
+        private static byte[]? ReadBacking(MemoryStore owner, ReadOnlySpan<byte> key, long now, ulong hash)
+        {
+            var expected = owner.Get(key, [], now, out _, hash);
+            while (expected >= 0)
+            {
+                var bytes = GC.AllocateUninitializedArray<byte>(expected);
+                var length = owner.Get(key, bytes, now, out _, hash);
+                if (length < 0)
+                    return null;
+                if (length <= bytes.Length)
+                    return length == bytes.Length ? bytes : Copy(bytes.AsSpan(0, length));
+
+                // The previous lookup only sized the buffer. A growing record needs another complete read.
+                expected = length;
+            }
+
+            return null;
+        }
+
+        private static bool ReadPrefixLocked(MemoryStore owner, int home, ulong hash, ReadOnlySpan<byte> key, Span<byte> prefix)
+        {
+            var disk = owner._disk.For(hash);
+            return TryReadPrefixInGroup(owner, home, hash, key, prefix, out var matched)
+                ? matched
+                : !disk.HasNoBackingRecord(hash) && disk.TryReadCapturedPrefix(key, prefix, hash, disk.CaptureHead(hash));
         }
 
         private static ArraySegment<byte> ReadPublished(MemoryStore owner, byte[]?[] published, int home, byte tag, ReadOnlySpan<byte> key, long now)
@@ -1095,23 +1016,20 @@ internal sealed class MemoryStore : IDisposable
             }
         }
 
-        private static byte[]? ReadBacking(MemoryStore owner, ReadOnlySpan<byte> key, long now, ulong hash)
+        private static bool TryReadPrefixInGroup(MemoryStore owner, int home, ulong hash, ReadOnlySpan<byte> key, Span<byte> prefix, out bool matched)
         {
-            var expected = owner.Get(key, [], now, out _, hash);
-            while (expected >= 0)
+            ObjectDisposedException.ThrowIf(owner._closed, owner);
+            var index = ResidentLookup.FindExisting(owner, home, hash, key, out var bytes);
+            if (index < 0)
             {
-                var bytes = GC.AllocateUninitializedArray<byte>(expected);
-                var length = owner.Get(key, bytes, now, out _, hash);
-                if (length < 0)
-                    return null;
-                if (length <= bytes.Length)
-                    return length == bytes.Length ? bytes : Copy(bytes.AsSpan(0, length));
-
-                // The previous lookup only sized the buffer. A growing record needs another complete read.
-                expected = length;
+                var copy = owner._residentIndex.ReadCache?.Find(home, hash, key) ?? default;
+                matched = copy.Array != null && CopyPrefix(copy.AsSpan(), prefix);
+                return copy.Array != null;
             }
 
-            return null;
+            var slot = owner._residentIndex.Entries[index].Slot;
+            matched = CopyPrefix(bytes.Slice(slot.ValueOffset, slot.Size), prefix);
+            return true;
         }
 
         internal readonly struct GenerationRead : IDisposable
@@ -1127,16 +1045,90 @@ internal sealed class MemoryStore : IDisposable
         }
     }
 
-    private static class BackingReader
+    internal static class ScratchMaintenance
     {
-        internal static int ReadFromBacking(MemoryStore owner, in BackingRead request, long head, long epoch, out bool fromRam)
+        private const int PhaseWaitMilliseconds = 2;
+
+        internal static void ExitLifetimes(StoreLifetime[]? segments, int held)
         {
-            fromRam = false;
-            return request.Destination.Length >= DirectBackingReadThreshold && !request.Key.Overlaps(request.Destination)
-                ? ReadDirect(owner, in request, head, epoch)
-                : ReadStaged(owner, in request, head, epoch, out fromRam);
+            while (held > 0)
+                segments![--held].ExitWriteLock();
         }
 
+        internal static DiskStore.CompactionResult Run(MemoryStore owner, long now, bool seekReclamation = false)
+        {
+            var gate = owner._lifetime.CompactionGate;
+            if (!gate.TryEnter())
+                return owner._disk.SkipCompaction();
+            try
+            {
+                return owner._disk.Maintain((segment => TryEnter(owner, segment), segment => Exit(owner, segment)), now, seekReclamation);
+            }
+            finally
+            {
+                gate.Exit();
+            }
+        }
+
+        internal static DiskStore Segment(MemoryStore owner, ulong hash) => owner._disk.For(hash);
+
+        internal static int WaitingWriters(StoreLifetime[]? segments)
+        {
+            var waiting = 0;
+            if (segments == null)
+                return waiting;
+            foreach (var segment in segments)
+                waiting += segment.WaitingWriteCount;
+
+            return waiting;
+        }
+
+        private static void Exit(MemoryStore owner, int segment) => Exit(owner, segment, owner._residentIndex.Gates.Length);
+
+        private static void Exit(MemoryStore owner, int segment, int end)
+        {
+            var stride = owner._disk.SegmentGroupStride;
+            var last = end - 1;
+            var group = last - ((last - segment) & (stride - 1));
+            for (; group >= segment; group -= stride)
+                owner._residentIndex.Gates[group].Exit();
+            owner._residentIndex.GenerationLifetimes![segment].ExitWriteLock();
+        }
+
+        private static bool TryEnter(MemoryStore owner, int segment)
+        {
+            var lifetime = owner._residentIndex.GenerationLifetimes![segment];
+            var started = Stopwatch.GetTimestamp();
+
+            // Briefly queue behind active readers on this segment to prevent reader barging.
+            if (!lifetime.TryEnterWriteLock(PhaseWaitMilliseconds))
+                return false;
+
+            var gates = owner._residentIndex.Gates;
+            var stride = owner._disk.SegmentGroupStride;
+            var next = segment;
+            try
+            {
+                for (; next < gates.Length; next += stride)
+                {
+                    var elapsed = int.CreateTruncating(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    var remaining = Math.Max(0, PhaseWaitMilliseconds - elapsed);
+                    if (!gates[next].SingleGate!.TryEnter(remaining))
+                        return false;
+                }
+
+                return true;
+            }
+            finally
+            {
+                if (next < gates.Length)
+                    Exit(owner, segment, next);
+            }
+        }
+    }
+
+    private static class BackingReader
+    {
         internal static void PromoteBackingRead(MemoryStore owner, in BackingRead request, scoped ReadOnlySpan<byte> value, long expiry)
         {
             var set = request.Set;
@@ -1153,6 +1145,14 @@ internal sealed class MemoryStore : IDisposable
             }
 
             ResidentWriter.Install(owner, (set, target, hash, false), request.Key, value, expiry, false);
+        }
+
+        internal static int ReadFromBacking(MemoryStore owner, in BackingRead request, long head, long epoch, out bool fromRam)
+        {
+            fromRam = false;
+            return request.Destination.Length >= DirectBackingReadThreshold && !request.Key.Overlaps(request.Destination)
+                ? ReadDirect(owner, in request, head, epoch)
+                : ReadStaged(owner, in request, head, epoch, out fromRam);
         }
 
         private static bool AdmitRead(MemoryStore owner, int home, ulong hash)
@@ -1256,6 +1256,126 @@ internal sealed class MemoryStore : IDisposable
                     ArrayPool<byte>.Shared.Return(rented);
             }
         }
+    }
+
+    private static class CapacityLedger
+    {
+        internal static int Available(MemoryStore owner, int set, int index) => int.CreateTruncating(
+            Math.Min(Array.MaxLength, owner._capacity.FreeBytes[set & (owner._residentIndex.StripeCount - 1)] + owner._residentIndex.Entries[index].Region.Length));
+
+        internal static bool Fits(MemoryStore owner, int set, int index, int keySize, int valueSize, long deadline, bool promoting = false)
+        {
+            if (valueSize >= 1 << 30)
+                return false;
+            var length = long.CreateTruncating(keySize) + valueSize + (deadline != 0 ? 8 : 0);
+            var old = owner._residentIndex.Entries[index].Region;
+            if (length <= old.Length)
+                return true;
+            if (length > Array.MaxLength)
+                return false;
+            var stripe = set & (owner._residentIndex.StripeCount - 1);
+            var needed = Math.Max(
+                length - old.Length - owner._capacity.FreeBytes[stripe],
+                ResidentLookup.Arena(owner, index).RequiredBudget(int.CreateTruncating(length), old) - owner._capacity.Limits[stripe]);
+            if (needed <= 0)
+                return true;
+            lock (owner._capacityGate)
+            {
+                if (needed > owner._capacity.SharedCapacity)
+                    LargeValuePublisher.ReleaseRecycled(owner, needed);
+                if (promoting && needed > owner._capacity.SharedCapacity)
+                {
+                    var extra = needed - owner._capacity.SharedCapacity;
+                    if (extra > owner._capacity.PromotionRoom)
+                        return false;
+                    owner._capacity.SharedCapacity += extra;
+                    owner._capacity.PromotionRoom -= extra;
+                }
+
+                if (needed > owner._capacity.SharedCapacity)
+                    return false;
+                var grant = Math.Min(owner._capacity.SharedCapacity, Math.Max(needed, LoanUnit(owner, stripe)));
+                owner._capacity.SharedCapacity -= grant;
+                owner._capacity.Limits[stripe] += grant;
+                owner._capacity.FreeBytes[stripe] += grant;
+            }
+
+            return true;
+        }
+
+        internal static bool HasRetainedSlack(MemoryStore owner, int index) => (owner._capacity.RetainedMasks[index / Ways] & (1u << (index % Ways))) != 0;
+
+        internal static void ReturnCapacity(MemoryStore owner, int stripe)
+        {
+            var surplus = Math.Min(
+                owner._capacity.Limits[stripe] - owner._capacity.BaseLimits[stripe],
+                Math.Min(owner._capacity.FreeBytes[stripe], owner._capacity.Limits[stripe] - owner._residentIndex.Arenas[stripe].Committed));
+            if (surplus < LoanUnit(owner, stripe) && !(surplus > 0 && owner._residentIndex.Arenas[stripe].Committed == 0))
+                return;
+            owner._capacity.Limits[stripe] -= surplus;
+            owner._capacity.FreeBytes[stripe] -= surplus;
+            lock (owner._capacityGate)
+                owner._capacity.SharedCapacity += surplus;
+        }
+
+        internal static bool TransferStandbyCharge(MemoryStore owner, int stripe, int delta)
+        {
+            if (delta == 0)
+                return true;
+            lock (owner._capacityGate)
+            {
+                if (owner.StandbyCharge - delta > 8L * 1024 * 1024)
+                    return false;
+                var transfer = Math.Max(delta, owner._capacity.BaseLimits[stripe] - owner._capacity.Limits[stripe]);
+                var extra = transfer - delta;
+                if (extra > owner._capacity.SharedCapacity)
+                    LargeValuePublisher.ReleaseRecycled(owner, extra);
+                if (extra > owner._capacity.SharedCapacity)
+                    return false;
+                owner._capacity.SharedCapacity -= extra;
+                owner.StandbyCharge -= delta;
+                owner._capacity.Limits[stripe] += transfer;
+                owner._capacity.FreeBytes[stripe] += extra;
+                return true;
+            }
+        }
+
+        internal static bool TrySetExcess(MemoryStore owner, int index, int requested)
+        {
+            var current = HasRetainedSlack(owner, index) ? owner._residentIndex.Entries[index].Region.Length - owner._residentIndex.Entries[index].Slot.Length : 0;
+            var delta = requested - current;
+            if (delta == 0)
+                return true;
+            if (delta < 0)
+            {
+                _ = Interlocked.Add(ref owner.RetainedSlack, delta);
+            }
+            else
+            {
+                var observed = Volatile.Read(ref owner.RetainedSlack);
+                while (true)
+                {
+                    var next = observed + delta;
+                    if (next > 8L * 1024 * 1024)
+                        return false;
+                    var actual = Interlocked.CompareExchange(ref owner.RetainedSlack, next, observed);
+                    if (actual == observed)
+                        break;
+                    observed = actual;
+                }
+            }
+
+            // The slot's stripe serializes all changes to this bucket's mask.
+            ref var mask = ref owner._capacity.RetainedMasks[index / Ways];
+            var bit = 1u << (index % Ways);
+            if (requested == 0)
+                mask &= ~bit;
+            else
+                mask |= bit;
+            return true;
+        }
+
+        private static long LoanUnit(MemoryStore owner, int stripe) => Math.Clamp(owner._capacity.BaseLimits[stripe] / 32, 256, 65536);
     }
 
     private static class LargeValuePublisher
@@ -1690,6 +1810,8 @@ internal sealed class MemoryStore : IDisposable
 
         internal static BucketGroup Gate(MemoryStore owner, int set) => owner._residentIndex.Gates[set & (owner._residentIndex.StripeCount - 1)];
 
+        internal static int HomeOf(MemoryStore owner, ulong hash) => KeyHasher.Reduce(hash, owner._residentIndex.Overflow.Length);
+
         internal static int ImageLane(MemoryStore owner, int set, ulong hash) => ((set & (owner._residentIndex.StripeCount - 1)) << 1) | int.CreateTruncating((hash >> 40) & 1);
 
         internal static Location Locate(MemoryStore owner, int set, ulong hash, ReadOnlySpan<byte> key)
@@ -1734,8 +1856,6 @@ internal sealed class MemoryStore : IDisposable
             owner._residentIndex.Overflow[set] |= byte.CreateTruncating(1 << (depth - 1));
         }
 
-        internal static int HomeOf(MemoryStore owner, ulong hash) => KeyHasher.Reduce(hash, owner._residentIndex.Overflow.Length);
-
         internal static byte Tag(ulong hash) => byte.CreateTruncating(1 + (((hash >> 56) * 255) >> 8));
     }
 
@@ -1772,13 +1892,6 @@ internal sealed class MemoryStore : IDisposable
                 return reuse;
             _threadHistory.RecentReadBytes -= size;
             return true;
-        }
-
-        internal static void RemoveBackingRecord(MemoryStore owner, ulong hash, ReadOnlySpan<byte> key)
-        {
-            var disk = owner._disk.For(hash);
-            if (!disk.HasNoBackingRecord(hash) && disk.GetUnderResidentStripe(hash, key, [], long.MinValue, out _) >= 0)
-                disk.Remove(hash, key);
         }
 
         internal static int ReadHot(MemoryStore owner, int set, int index, ulong hash, ReadOnlySpan<byte> key, Span<byte> destination, long now)
@@ -1868,6 +1981,13 @@ internal sealed class MemoryStore : IDisposable
             }
         }
 
+        internal static void RemoveBackingRecord(MemoryStore owner, ulong hash, ReadOnlySpan<byte> key)
+        {
+            var disk = owner._disk.For(hash);
+            if (!disk.HasNoBackingRecord(hash) && disk.GetUnderResidentStripe(hash, key, [], long.MinValue, out _) >= 0)
+                disk.Remove(hash, key);
+        }
+
         private static void AccountResidentRead(MemoryStore owner, int size)
         {
             if (_threadHistory.ReadOwner != owner._storeIdentity)
@@ -1883,6 +2003,26 @@ internal sealed class MemoryStore : IDisposable
         {
             ref var slot = ref owner._residentIndex.Entries[index].Slot;
             return slot.HasExpiry && BinaryPrimitives.ReadInt64LittleEndian(bytes[slot.KeySize..]) <= now;
+        }
+
+        private static ResidentRead ReadSlot(MemoryStore owner, int index, ulong hash, ReadOnlySpan<byte> bytes, Span<byte> destination)
+        {
+            ref var slot = ref owner._residentIndex.Entries[index].Slot;
+            var size = slot.Size;
+            if (destination.Length < size)
+                return new ResidentRead(size, 0, null);
+            var group = owner._residentIndex.Entries[index].Region.Layout < 0 ? ResidentLookup.Arena(owner, index).ReadGroupOf(owner._residentIndex.Entries[index].Region) : null;
+            if (group == null)
+            {
+                bytes[slot.ValueOffset..].CopyTo(destination);
+                return new ResidentRead(size, 0, null);
+            }
+
+            var offset = slot.ValueOffset + group.Start;
+            if (size == 65536 && _threadHistory.PreviousInsertHash == hash)
+                _threadHistory.ReadPreviousInsert = true;
+            group.Enter();
+            return new ResidentRead(size, offset, group);
         }
 
         private static int ReadWithGenerationLease(MemoryStore owner, in BackingRead request, out bool fromRam)
@@ -1944,26 +2084,6 @@ internal sealed class MemoryStore : IDisposable
             {
                 _ = Interlocked.Decrement(ref owner._residentIndex.ObservedVersions[home]);
             }
-        }
-
-        private static ResidentRead ReadSlot(MemoryStore owner, int index, ulong hash, ReadOnlySpan<byte> bytes, Span<byte> destination)
-        {
-            ref var slot = ref owner._residentIndex.Entries[index].Slot;
-            var size = slot.Size;
-            if (destination.Length < size)
-                return new ResidentRead(size, 0, null);
-            var group = owner._residentIndex.Entries[index].Region.Layout < 0 ? ResidentLookup.Arena(owner, index).ReadGroupOf(owner._residentIndex.Entries[index].Region) : null;
-            if (group == null)
-            {
-                bytes[slot.ValueOffset..].CopyTo(destination);
-                return new ResidentRead(size, 0, null);
-            }
-
-            var offset = slot.ValueOffset + group.Start;
-            if (size == 65536 && _threadHistory.PreviousInsertHash == hash)
-                _threadHistory.ReadPreviousInsert = true;
-            group.Enter();
-            return new ResidentRead(size, offset, group);
         }
     }
 
@@ -2169,41 +2289,6 @@ internal sealed class MemoryStore : IDisposable
             return SetInHomeLocked(owner, home, hash, key, value, deadline, header);
         }
 
-        private static void InvalidatePreviousHome(MemoryStore owner, int set, int index, int keySize)
-        {
-            var oldHome = owner.HomeOf(ResidentLookup.Block(owner, index)[..keySize]);
-            if (oldHome != set)
-                Volatile.Write(ref owner._residentIndex.Epochs[oldHome], unchecked(owner._residentIndex.Epochs[oldHome] + Ways));
-        }
-
-        private static bool SetInHomeLocked(MemoryStore owner, int home, ulong hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long deadline, ReadOnlySpan<byte> header)
-        {
-            owner.ResidentWriteLocked?.Invoke(home & (owner._residentIndex.StripeCount - 1));
-            ObjectDisposedException.ThrowIf(owner._closed, owner);
-            var index = ResidentLookup.FindExisting(owner, home, hash, key, out var current);
-            var length = checked(header.Length + value.Length);
-            if (index >= 0)
-            {
-                if (header.IsEmpty && !owner._residentIndex.ImmutableRecords && TryReuseResidentRegion(owner, home, index, hash, current, value, deadline))
-                    return true;
-                if (!CapacityLedger.Fits(owner, home, index, key.Length, length, deadline))
-                    return false;
-                Install(owner, (home, index, hash, true), key, value, deadline, true, header);
-                return true;
-            }
-
-            var empty = owner._residentIndex.Tags.AsSpan(home * Ways, Ways).IndexOf(byte.MinValue);
-            if (empty < 0)
-                return false;
-            var target = (home * Ways) + empty;
-            if (!CapacityLedger.Fits(owner, home, target, key.Length, length, deadline))
-                return false;
-            if (header.IsEmpty && !owner._residentIndex.ImmutableRecords && value.Length == 65536 && key.Length <= 256)
-                return LargeValuePublisher.TryFillOutsideGate(owner, home, target, hash, key, value, deadline);
-            Install(owner, (home, target, hash, false), key, value, deadline, true, header);
-            return true;
-        }
-
         private static bool CanReuseResidentRegion(MemoryStore owner, int index, int valueOffset, int oldSize, int newSize, int capacity)
         {
             var required = long.CreateTruncating(valueOffset) + newSize;
@@ -2241,6 +2326,15 @@ internal sealed class MemoryStore : IDisposable
             return ReplaceRegion(owner, set, index, capacity, arena);
         }
 
+        private static void InvalidatePreviousHome(MemoryStore owner, int set, int index, int keySize)
+        {
+            var oldHome = owner.HomeOf(ResidentLookup.Block(owner, index)[..keySize]);
+            if (oldHome != set)
+                Volatile.Write(ref owner._residentIndex.Epochs[oldHome], unchecked(owner._residentIndex.Epochs[oldHome] + Ways));
+        }
+
+        private static bool PreferCachedFourKiB(MemoryStore owner, ulong hash) => _fourHistory.ReusesSoon(owner._storeIdentity, hash, 4096, 16 << 20);
+
         private static ValueAllocator.Region ReplaceRegion(MemoryStore owner, int set, int index, int capacity, ValueAllocator arena)
         {
             var data = owner._residentIndex.Entries[index].Region;
@@ -2258,7 +2352,33 @@ internal sealed class MemoryStore : IDisposable
             return next;
         }
 
-        private static bool PreferCachedFourKiB(MemoryStore owner, ulong hash) => _fourHistory.ReusesSoon(owner._storeIdentity, hash, 4096, 16 << 20);
+        private static bool SetInHomeLocked(MemoryStore owner, int home, ulong hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long deadline, ReadOnlySpan<byte> header)
+        {
+            owner.ResidentWriteLocked?.Invoke(home & (owner._residentIndex.StripeCount - 1));
+            ObjectDisposedException.ThrowIf(owner._closed, owner);
+            var index = ResidentLookup.FindExisting(owner, home, hash, key, out var current);
+            var length = checked(header.Length + value.Length);
+            if (index >= 0)
+            {
+                if (header.IsEmpty && !owner._residentIndex.ImmutableRecords && TryReuseResidentRegion(owner, home, index, hash, current, value, deadline))
+                    return true;
+                if (!CapacityLedger.Fits(owner, home, index, key.Length, length, deadline))
+                    return false;
+                Install(owner, (home, index, hash, true), key, value, deadline, true, header);
+                return true;
+            }
+
+            var empty = owner._residentIndex.Tags.AsSpan(home * Ways, Ways).IndexOf(byte.MinValue);
+            if (empty < 0)
+                return false;
+            var target = (home * Ways) + empty;
+            if (!CapacityLedger.Fits(owner, home, target, key.Length, length, deadline))
+                return false;
+            if (header.IsEmpty && !owner._residentIndex.ImmutableRecords && value.Length == 65536 && key.Length <= 256)
+                return LargeValuePublisher.TryFillOutsideGate(owner, home, target, hash, key, value, deadline);
+            Install(owner, (home, target, hash, false), key, value, deadline, true, header);
+            return true;
+        }
 
         private static bool TryReuseResidentRegion(MemoryStore owner, int home, int index, ulong hash, Span<byte> current, ReadOnlySpan<byte> value, long deadline)
         {
@@ -2296,126 +2416,6 @@ internal sealed class MemoryStore : IDisposable
 
             return true;
         }
-    }
-
-    private static class CapacityLedger
-    {
-        internal static int Available(MemoryStore owner, int set, int index) => int.CreateTruncating(
-            Math.Min(Array.MaxLength, owner._capacity.FreeBytes[set & (owner._residentIndex.StripeCount - 1)] + owner._residentIndex.Entries[index].Region.Length));
-
-        internal static bool Fits(MemoryStore owner, int set, int index, int keySize, int valueSize, long deadline, bool promoting = false)
-        {
-            if (valueSize >= 1 << 30)
-                return false;
-            var length = long.CreateTruncating(keySize) + valueSize + (deadline != 0 ? 8 : 0);
-            var old = owner._residentIndex.Entries[index].Region;
-            if (length <= old.Length)
-                return true;
-            if (length > Array.MaxLength)
-                return false;
-            var stripe = set & (owner._residentIndex.StripeCount - 1);
-            var needed = Math.Max(
-                length - old.Length - owner._capacity.FreeBytes[stripe],
-                ResidentLookup.Arena(owner, index).RequiredBudget(int.CreateTruncating(length), old) - owner._capacity.Limits[stripe]);
-            if (needed <= 0)
-                return true;
-            lock (owner._capacityGate)
-            {
-                if (needed > owner._capacity.SharedCapacity)
-                    LargeValuePublisher.ReleaseRecycled(owner, needed);
-                if (promoting && needed > owner._capacity.SharedCapacity)
-                {
-                    var extra = needed - owner._capacity.SharedCapacity;
-                    if (extra > owner._capacity.PromotionRoom)
-                        return false;
-                    owner._capacity.SharedCapacity += extra;
-                    owner._capacity.PromotionRoom -= extra;
-                }
-
-                if (needed > owner._capacity.SharedCapacity)
-                    return false;
-                var grant = Math.Min(owner._capacity.SharedCapacity, Math.Max(needed, LoanUnit(owner, stripe)));
-                owner._capacity.SharedCapacity -= grant;
-                owner._capacity.Limits[stripe] += grant;
-                owner._capacity.FreeBytes[stripe] += grant;
-            }
-
-            return true;
-        }
-
-        internal static bool HasRetainedSlack(MemoryStore owner, int index) => (owner._capacity.RetainedMasks[index / Ways] & (1u << (index % Ways))) != 0;
-
-        internal static void ReturnCapacity(MemoryStore owner, int stripe)
-        {
-            var surplus = Math.Min(
-                owner._capacity.Limits[stripe] - owner._capacity.BaseLimits[stripe],
-                Math.Min(owner._capacity.FreeBytes[stripe], owner._capacity.Limits[stripe] - owner._residentIndex.Arenas[stripe].Committed));
-            if (surplus < LoanUnit(owner, stripe) && !(surplus > 0 && owner._residentIndex.Arenas[stripe].Committed == 0))
-                return;
-            owner._capacity.Limits[stripe] -= surplus;
-            owner._capacity.FreeBytes[stripe] -= surplus;
-            lock (owner._capacityGate)
-                owner._capacity.SharedCapacity += surplus;
-        }
-
-        internal static bool TrySetExcess(MemoryStore owner, int index, int requested)
-        {
-            var current = HasRetainedSlack(owner, index) ? owner._residentIndex.Entries[index].Region.Length - owner._residentIndex.Entries[index].Slot.Length : 0;
-            var delta = requested - current;
-            if (delta == 0)
-                return true;
-            if (delta < 0)
-            {
-                _ = Interlocked.Add(ref owner.RetainedSlack, delta);
-            }
-            else
-            {
-                var observed = Volatile.Read(ref owner.RetainedSlack);
-                while (true)
-                {
-                    var next = observed + delta;
-                    if (next > 8L * 1024 * 1024)
-                        return false;
-                    var actual = Interlocked.CompareExchange(ref owner.RetainedSlack, next, observed);
-                    if (actual == observed)
-                        break;
-                    observed = actual;
-                }
-            }
-
-            // The slot's stripe serializes all changes to this bucket's mask.
-            ref var mask = ref owner._capacity.RetainedMasks[index / Ways];
-            var bit = 1u << (index % Ways);
-            if (requested == 0)
-                mask &= ~bit;
-            else
-                mask |= bit;
-            return true;
-        }
-
-        internal static bool TransferStandbyCharge(MemoryStore owner, int stripe, int delta)
-        {
-            if (delta == 0)
-                return true;
-            lock (owner._capacityGate)
-            {
-                if (owner.StandbyCharge - delta > 8L * 1024 * 1024)
-                    return false;
-                var transfer = Math.Max(delta, owner._capacity.BaseLimits[stripe] - owner._capacity.Limits[stripe]);
-                var extra = transfer - delta;
-                if (extra > owner._capacity.SharedCapacity)
-                    LargeValuePublisher.ReleaseRecycled(owner, extra);
-                if (extra > owner._capacity.SharedCapacity)
-                    return false;
-                owner._capacity.SharedCapacity -= extra;
-                owner.StandbyCharge -= delta;
-                owner._capacity.Limits[stripe] += transfer;
-                owner._capacity.FreeBytes[stripe] += extra;
-                return true;
-            }
-        }
-
-        private static long LoanUnit(MemoryStore owner, int stripe) => Math.Clamp(owner._capacity.BaseLimits[stripe] / 32, 256, 65536);
     }
 
     private static class StoreLayout

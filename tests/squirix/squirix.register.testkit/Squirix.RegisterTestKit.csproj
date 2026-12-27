@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>$(SquirixTargetFramework)</TargetFramework>
+        <Nullable>enable</Nullable>
+        <IsPackable>false</IsPackable>
+    </PropertyGroup>
+    <ItemGroup>
+        <PackageReference Include="JetBrains.Annotations" PrivateAssets="all"/>
+        <ProjectReference Include="../../../src/squirix/Squirix.csproj" PrivateAssets="compile"/>
+        <InternalsVisibleTo Include="Squirix.Server.IntegrationTests"/>
+        <InternalsVisibleTo Include="Squirix.E2ETests"/>
+        <Compile Include="../../shared/RegisterChecker/*.cs" Link="RegisterChecker/%(Filename)%(Extension)"/>
+    </ItemGroup>
+</Project>

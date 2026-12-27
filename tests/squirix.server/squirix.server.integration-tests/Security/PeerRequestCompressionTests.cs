@@ -44,7 +44,13 @@ public sealed class PeerRequestCompressionTests : NodeIntegrationTestBase
         await using (var gzip = new GZipStream(bytes, CompressionLevel.Fastest, true))
             await gzip.WriteAsync(payload.ToByteArray(), cancellationToken);
         var ring = cluster["A"].GetRequiredService<RingFingerprint>().Value;
-        var (status, _) = await client.SendRawAsync(PeerOperation.SetEntry, bytes.ToArray(), new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["squirix-ring-fingerprint"] = ring }, -1, false, cancellationToken);
+        var (status, _) = await client.SendRawAsync(
+            PeerOperation.SetEntry,
+            bytes.ToArray(),
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["squirix-ring-fingerprint"] = ring },
+            -1,
+            false,
+            cancellationToken);
         _ = await Assert.That(status).IsEqualTo(FrameStatus.InvalidArgument);
         using var channel = CreateBinaryChannel(cluster["A"].Uri);
         var plain = new CacheWireClient(channel);

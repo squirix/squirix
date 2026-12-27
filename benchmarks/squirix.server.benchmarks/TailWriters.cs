@@ -27,10 +27,6 @@ internal sealed class TailWriters
         Array.Fill(_payload, Convert.ToByte('m'));
     }
 
-    /// <summary>Starts or stops recording end-to-end latencies.</summary>
-    /// <param name="recording">Whether latencies are recorded.</param>
-    internal void SetRecording(bool recording) => Volatile.Write(ref _recording, recording ? 1 : 0);
-
     /// <summary>Appends durably in a loop until <paramref name="cancellationToken" /> is canceled; each mutation uses a fresh key.</summary>
     /// <param name="writerId">The writer number, part of the keys.</param>
     /// <param name="samples">Receives the end-to-end latency of each mutation while recording.</param>
@@ -57,4 +53,8 @@ internal sealed class TailWriters
                 samples.Add(TimeProvider.System.GetElapsedTime(start));
         }
     }
+
+    /// <summary>Starts or stops recording end-to-end latencies.</summary>
+    /// <param name="recording">Whether latencies are recorded.</param>
+    internal void SetRecording(bool recording) => Volatile.Write(ref _recording, recording ? 1 : 0);
 }

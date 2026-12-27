@@ -82,6 +82,26 @@ internal static class FollowerLogStartup
         owner.LogLength = GroupLogSlots.HeaderSize;
     }
 
+    private static long ReadLogHead(string path, Span<byte> head, out int read)
+    {
+        read = 0;
+        if (!File.Exists(path))
+            return -1;
+
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var length = RandomAccess.GetLength(handle);
+        while (read < head.Length)
+        {
+            var count = RandomAccess.Read(handle, head[read..], read);
+            if (count == 0)
+                break;
+
+            read += count;
+        }
+
+        return length;
+    }
+
     /// <summary>Picks the active group log file from the two generation files, refusing a log this build cannot trust.</summary>
     /// <param name="journal">The storage surface; its active log is set.</param>
     /// <param name="owner">The owning follower log, whose readiness fails on a refusal.</param>
@@ -109,25 +129,5 @@ internal static class FollowerLogStartup
             owner.Readiness = FollowerLogReadiness.Failed;
             throw;
         }
-    }
-
-    private static long ReadLogHead(string path, Span<byte> head, out int read)
-    {
-        read = 0;
-        if (!File.Exists(path))
-            return -1;
-
-        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        var length = RandomAccess.GetLength(handle);
-        while (read < head.Length)
-        {
-            var count = RandomAccess.Read(handle, head[read..], read);
-            if (count == 0)
-                break;
-
-            read += count;
-        }
-
-        return length;
     }
 }

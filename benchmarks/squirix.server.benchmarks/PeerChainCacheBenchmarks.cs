@@ -15,6 +15,20 @@ public class PeerChainCacheBenchmarks
     private PeerChainCache? _cache;
     private X509Certificate2? _peer;
 
+    /// <summary>Answers from the cache.</summary>
+    /// <returns>Whether the certificate is trusted.</returns>
+    [Benchmark(Description = "Cache hit")]
+    public bool CacheHit() => _cache!.TryVerify(_peer!, DateTimeOffset.UtcNow, out _);
+
+    /// <summary>Builds the chain on every call, as each handshake did before the cache.</summary>
+    /// <returns>Whether the certificate is trusted.</returns>
+    [Benchmark(Baseline = true, Description = "Chain build on every check")]
+    public bool ChainBuild()
+    {
+        var cache = new PeerChainCache(_anchor!, 1, TimeSpan.Zero);
+        return cache.TryVerify(_peer!, DateTimeOffset.UtcNow, out _);
+    }
+
     /// <summary>Releases the certificates.</summary>
     [GlobalCleanup]
     public void Cleanup()
@@ -32,18 +46,4 @@ public class PeerChainCacheBenchmarks
         _cache = new PeerChainCache(_anchor, PeerChainCache.DefaultCapacity, PeerChainCache.DefaultMaxAge);
         _ = _cache.TryVerify(_peer, DateTimeOffset.UtcNow, out _);
     }
-
-    /// <summary>Builds the chain on every call, as each handshake did before the cache.</summary>
-    /// <returns>Whether the certificate is trusted.</returns>
-    [Benchmark(Baseline = true, Description = "Chain build on every check")]
-    public bool ChainBuild()
-    {
-        var cache = new PeerChainCache(_anchor!, 1, TimeSpan.Zero);
-        return cache.TryVerify(_peer!, DateTimeOffset.UtcNow, out _);
-    }
-
-    /// <summary>Answers from the cache.</summary>
-    /// <returns>Whether the certificate is trusted.</returns>
-    [Benchmark(Description = "Cache hit")]
-    public bool CacheHit() => _cache!.TryVerify(_peer!, DateTimeOffset.UtcNow, out _);
 }

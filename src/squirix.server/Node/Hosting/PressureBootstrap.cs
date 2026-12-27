@@ -11,6 +11,36 @@ namespace Squirix.Server.Node.Hosting;
 /// <summary>Loads unresolved memory pressure settings from <c language="csharp">appsettings.json</c> and environment variables.</summary>
 internal static class PressureBootstrap
 {
+    internal static UnresolvedMemoryPressureOptions ApplyEnvironment(UnresolvedMemoryPressureOptions options)
+    {
+        var result = options;
+
+        var maxBytes = EnvVariables.ReadInt64("SQUIRIX_MEMORY_PRESSURE_MAX_ESTIMATED_CACHE_BYTES");
+        if (maxBytes != null)
+            result = result with { MaxEstimatedCacheBytes = maxBytes.Value };
+
+        var high = EnvVariables.ReadInt("SQUIRIX_MEMORY_PRESSURE_HIGH_THRESHOLD_PERCENT");
+        if (high != null)
+            result = result with { HighPressureThresholdPercent = high.Value };
+
+        var critical = EnvVariables.ReadInt("SQUIRIX_MEMORY_PRESSURE_CRITICAL_THRESHOLD_PERCENT");
+        if (critical != null)
+            result = result with { CriticalPressureThresholdPercent = critical.Value };
+
+        var accounting = EnvVariables.ReadString("SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED")?.Trim();
+        if (string.IsNullOrEmpty(accounting))
+            return result;
+
+        var enabled = accounting switch
+        {
+            "1" => true,
+            "0" => false,
+            _ when bool.TryParse(accounting, out var parsed) => parsed,
+            _ => throw new InvalidOperationException("SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED must be true, false, 1 or 0."),
+        };
+        return result with { MemoryAccountingEnabled = enabled };
+    }
+
     /// <summary>Loads memory pressure settings using the same settings file discovery as cluster bootstrap, then applies environment overrides.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="settingsFilePath">File selected for this node. When omitted, use normal discovery.</param>
@@ -61,35 +91,5 @@ internal static class PressureBootstrap
     {
         if (eviction?.EvictOnMemoryPressure == true && !memoryAccountingEnabled)
             throw new InvalidOperationException("Memory-pressure eviction requires memory accounting. Enable --memory-accounting or choose a count-based capacity.");
-    }
-
-    internal static UnresolvedMemoryPressureOptions ApplyEnvironment(UnresolvedMemoryPressureOptions options)
-    {
-        var result = options;
-
-        var maxBytes = EnvVariables.ReadInt64("SQUIRIX_MEMORY_PRESSURE_MAX_ESTIMATED_CACHE_BYTES");
-        if (maxBytes != null)
-            result = result with { MaxEstimatedCacheBytes = maxBytes.Value };
-
-        var high = EnvVariables.ReadInt("SQUIRIX_MEMORY_PRESSURE_HIGH_THRESHOLD_PERCENT");
-        if (high != null)
-            result = result with { HighPressureThresholdPercent = high.Value };
-
-        var critical = EnvVariables.ReadInt("SQUIRIX_MEMORY_PRESSURE_CRITICAL_THRESHOLD_PERCENT");
-        if (critical != null)
-            result = result with { CriticalPressureThresholdPercent = critical.Value };
-
-        var accounting = EnvVariables.ReadString("SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED")?.Trim();
-        if (string.IsNullOrEmpty(accounting))
-            return result;
-
-        var enabled = accounting switch
-        {
-            "1" => true,
-            "0" => false,
-            _ when bool.TryParse(accounting, out var parsed) => parsed,
-            _ => throw new InvalidOperationException("SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED must be true, false, 1 or 0."),
-        };
-        return result with { MemoryAccountingEnabled = enabled };
     }
 }

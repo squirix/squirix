@@ -31,17 +31,17 @@ internal sealed class SessionConnection : IClientConnection, IDisposable
 
     public IPEndPoint? RemoteEndPoint { get; }
 
-    internal IDuplexPipe Transport { get; }
+    internal CancellationToken CloseRequested => _draining.Token;
 
     internal CancellationToken ConnectionClosed => _closed.Token;
-
-    internal CancellationToken CloseRequested => _draining.Token;
 
     internal AuthenticatedConnection? Identity { get; set; }
 
     internal WireNameCache Names { get; } = new();
 
     internal bool SupportsExtendedFrames { get; set; }
+
+    internal IDuplexPipe Transport { get; }
 
     public void Dispose()
     {
@@ -51,6 +51,11 @@ internal sealed class SessionConnection : IClientConnection, IDisposable
 
 #pragma warning disable MA0045 // Signal the reader synchronously before returning to the caller.
     public void RequestClose() => _draining.Cancel();
+#pragma warning restore MA0045
+
+    // The pump observes cancellation before returning from its synchronous abort callback.
+#pragma warning disable MA0045
+    internal void Abort() => _closed.Cancel();
 #pragma warning restore MA0045
 
     internal async ValueTask CompleteTransportAsync()
@@ -66,9 +71,4 @@ internal sealed class SessionConnection : IClientConnection, IDisposable
             await Transport.Output.CompleteAsync(error).ConfigureAwait(false);
         }
     }
-
-    // The pump observes cancellation before returning from its synchronous abort callback.
-#pragma warning disable MA0045
-    internal void Abort() => _closed.Cancel();
-#pragma warning restore MA0045
 }

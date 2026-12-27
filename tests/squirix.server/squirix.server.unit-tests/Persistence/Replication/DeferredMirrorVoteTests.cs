@@ -41,7 +41,10 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     /// <summary>How long a call that must still be waiting is given to prove it does not complete.</summary>
     private static readonly TimeSpan StillWaiting = TimeSpan.FromMilliseconds(150);
 
-    /// <summary>A dispose that outlasts its budget while waiting for the mirror copy leaks the handle loudly and faults the callers queued behind it with <see cref="ObjectDisposedException" />.</summary>
+    /// <summary>
+    /// A dispose that outlasts its budget while waiting for the mirror copy leaks the handle loudly and faults the callers queued behind it with
+    /// <see cref="ObjectDisposedException" />.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BudgetExpiryFaultsQueuedCallers(CancellationToken cancellationToken)
@@ -55,7 +58,8 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
         {
             await log.OpenSeededAsync(cancellationToken);
             mirror.Arm();
-            _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken).WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
+            _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
+                         .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
             mirror.WaitHeld(cancellationToken);
 
             // The dispose takes the gate and arms its budget synchronously, so the caller issued next queues behind it.
@@ -88,7 +92,8 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
         await using var log = OpenLog(dir, mirror.Hooks);
         await log.OpenSeededAsync(cancellationToken);
         mirror.Arm();
-        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken).WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
+        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
+                     .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
         mirror.WaitHeld(cancellationToken);
         var publishesWhileHeld = mirror.Publishes;
 
@@ -144,7 +149,8 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
         var log = OpenLog(dir, mirror.Hooks);
         await log.OpenSeededAsync(cancellationToken);
         mirror.Arm();
-        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken).WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
+        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
+                     .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
         mirror.WaitHeld(cancellationToken);
 
         var dispose = log.DisposeAsync().AsTask();
@@ -177,7 +183,8 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
         await using var log = OpenLog(dir, mirror.Hooks);
         await log.OpenSeededAsync(cancellationToken);
         mirror.Arm();
-        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken).WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
+        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
+                     .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
         mirror.WaitHeld(cancellationToken);
         mirror.Release();
 
@@ -205,7 +212,8 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
         {
             await log.OpenSeededAsync(cancellationToken);
             mirror.Arm();
-            var granted = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken).WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
+            var granted = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
+                                   .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
             _ = await Assert.That(granted.Granted).IsTrue();
             mirror.WaitHeld(cancellationToken);
 
@@ -239,7 +247,8 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
         var log = OpenLog(dir, mirror.Hooks, logger, new FakeTimeProvider());
         await log.OpenSeededAsync(cancellationToken);
         mirror.Arm();
-        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken).WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
+        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
+                     .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
         mirror.WaitHeld(cancellationToken);
 
         var dispose = log.DisposeAsync().AsTask();
@@ -261,7 +270,8 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
         {
             await log.OpenSeededAsync(cancellationToken);
             mirror.Arm();
-            _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken).WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
+            _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
+                         .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
             mirror.WaitHeld(cancellationToken);
             mirror.Release();
 
@@ -327,7 +337,8 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
         await using var log = OpenLog(dir, mirror.Hooks);
         await log.OpenSeededAsync(cancellationToken);
         mirror.Arm();
-        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken).WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
+        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
+                     .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
         mirror.WaitHeld(cancellationToken);
         var publishesWhileHeld = mirror.Publishes;
 
@@ -376,11 +387,13 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
         await log.OpenSeededAsync(cancellationToken);
         mirror.Arm();
 
-        var granted = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken).WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
+        var granted = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
+                               .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
         mirror.WaitHeld(cancellationToken);
         var finishedWhenReplied = mirror.Finished;
         var status = await log.GetStatusAsync(cancellationToken).AsTask().WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
-        var preVote = await log.CheckPreVoteAsync(new ElectionVoteRequest("node-c", VoteTerm + 1UL, 0UL, 0UL), cancellationToken).WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
+        var preVote = await log.CheckPreVoteAsync(new ElectionVoteRequest("node-c", VoteTerm + 1UL, 0UL, 0UL), cancellationToken)
+                               .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
 
         _ = await Assert.That((granted.Granted, preVote.Granted)).IsEqualTo((true, true));
         _ = await Assert.That((status.CurrentTerm, status.VotedFor)).IsEqualTo((VoteTerm, "node-b"));
@@ -392,16 +405,14 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     /// <param name="dir">The persistence root.</param>
     /// <param name="hooks">The fault hooks.</param>
     /// <returns>The log, not yet opened.</returns>
-    private static FollowerLog OpenLog(TempDirectory dir, IFollowerLogFaultHooks hooks) =>
-        OpenLog(dir, hooks, NullLogger<FollowerLog>.Instance, new FakeTimeProvider());
+    private static FollowerLog OpenLog(TempDirectory dir, IFollowerLogFaultHooks hooks) => OpenLog(dir, hooks, NullLogger<FollowerLog>.Instance, new FakeTimeProvider());
 
-    private static FollowerLog OpenLog(TempDirectory dir, IFollowerLogFaultHooks hooks, IServerLogger<FollowerLog> logger, TimeProvider shutdownClock) =>
-        new(
-            dir,
-            GroupId,
-            GroupComposition.Create(GroupId),
-            logger,
-            new FollowerLogOptions { ShutdownTimeProvider = shutdownClock, ShutdownBudget = ShutdownBudget, TimeProvider = TimeProvider.System, FaultHooks = hooks });
+    private static FollowerLog OpenLog(TempDirectory dir, IFollowerLogFaultHooks hooks, IServerLogger<FollowerLog> logger, TimeProvider shutdownClock) => new(
+        dir,
+        GroupId,
+        GroupComposition.Create(GroupId),
+        logger,
+        new FollowerLogOptions { ShutdownTimeProvider = shutdownClock, ShutdownBudget = ShutdownBudget, TimeProvider = TimeProvider.System, FaultHooks = hooks });
 
     private static bool OpensForWrite(string path)
     {

@@ -15,7 +15,8 @@ internal sealed class ClusterState
         IReadOnlyList<InFlightMessage> messages,
         IReadOnlyList<int> partitions,
         int nextMessageId,
-        (IReadOnlyList<int> MatchIndexes, int DiskLosses, IReadOnlyList<ModelCommitDecision> Commits, IReadOnlyList<ModelElectionRecord> Elections, IReadOnlyList<ModelHintEmission> Hints) progress,
+        (IReadOnlyList<int> MatchIndexes, int DiskLosses, IReadOnlyList<ModelCommitDecision> Commits, IReadOnlyList<ModelElectionRecord> Elections, IReadOnlyList<ModelHintEmission>
+            Hints) progress,
         ClusterState? previous = null)
     {
         // Only collections already owned by the previous immutable state can be shared.
@@ -25,9 +26,7 @@ internal sealed class ClusterState
         NextMessageId = nextMessageId;
         MatchIndexes = previous != null && HasSameItems(progress.MatchIndexes, previous.MatchIndexes) ? previous.MatchIndexes : CopyItems(progress.MatchIndexes);
         DiskLosses = progress.DiskLosses;
-        CommittedEntries = previous != null && ReferenceEquals(Nodes, previous.Nodes)
-            ? previous.CommittedEntries
-            : ModelCommitHistory.Record(progress.Commits, Nodes);
+        CommittedEntries = previous != null && ReferenceEquals(Nodes, previous.Nodes) ? previous.CommittedEntries : ModelCommitHistory.Record(progress.Commits, Nodes);
         ElectedLeaders = previous != null && ReferenceEquals(Nodes, previous.Nodes) && ReferenceEquals(progress.Elections, previous.ElectedLeaders)
             ? previous.ElectedLeaders
             : ModelElectionHistory.Record(progress.Elections, Nodes);
@@ -47,12 +46,8 @@ internal sealed class ClusterState
         NextMessageId = previous.NextMessageId;
         MatchIndexes = matchIndexes == null || HasSameItems(matchIndexes, previous.MatchIndexes) ? previous.MatchIndexes : CopyItems(matchIndexes);
         DiskLosses = previous.DiskLosses;
-        CommittedEntries = ReferenceEquals(Nodes, previous.Nodes)
-            ? previous.CommittedEntries
-            : ModelCommitHistory.Record(previous.CommittedEntries, Nodes);
-        ElectedLeaders = ReferenceEquals(Nodes, previous.Nodes)
-            ? previous.ElectedLeaders
-            : ModelElectionHistory.Record(previous.ElectedLeaders, Nodes);
+        CommittedEntries = ReferenceEquals(Nodes, previous.Nodes) ? previous.CommittedEntries : ModelCommitHistory.Record(previous.CommittedEntries, Nodes);
+        ElectedLeaders = ReferenceEquals(Nodes, previous.Nodes) ? previous.ElectedLeaders : ModelElectionHistory.Record(previous.ElectedLeaders, Nodes);
         HintEmissions = ModelHintHistory.Prune(previous.HintEmissions, Nodes);
     }
 
@@ -97,14 +92,19 @@ internal sealed class ClusterState
             matchIndexes[i] = 0;
         }
 
-        return new ClusterState(nodes, Array.Empty<InFlightMessage>(), partitions, 1, (matchIndexes, 0, Array.Empty<ModelCommitDecision>(), Array.Empty<ModelElectionRecord>(), Array.Empty<ModelHintEmission>()));
+        return new ClusterState(
+            nodes,
+            Array.Empty<InFlightMessage>(),
+            partitions,
+            1,
+            (matchIndexes, 0, Array.Empty<ModelCommitDecision>(), Array.Empty<ModelElectionRecord>(), Array.Empty<ModelHintEmission>()));
     }
 
     internal bool CanCommunicate(int from, int to) => Partitions[from] == Partitions[to];
 
     internal string Fingerprint(bool symmetryReduce) => FingerprintHelper.Write(this, symmetryReduce).ToString();
 
-    /// <summary>Writes <see cref="Fingerprint"/> into a thread-local buffer and returns it, so a caller can look the state up before it allocates the string.</summary>
+    /// <summary>Writes <see cref="Fingerprint" /> into a thread-local buffer and returns it, so a caller can look the state up before it allocates the string.</summary>
     /// <param name="symmetryReduce">Whether the fingerprint is reduced by node symmetry.</param>
     /// <returns>The fingerprint characters; valid until the next fingerprint is built on the same thread.</returns>
     internal ReadOnlySpan<char> FingerprintChars(bool symmetryReduce) => FingerprintHelper.Write(this, symmetryReduce).AsSpan();
@@ -114,7 +114,7 @@ internal sealed class ClusterState
     /// <returns>The trace index, a colon and the fingerprint without symmetry reduction.</returns>
     internal string TraceFingerprint(int traceIndex) => FingerprintHelper.WriteTrace(this, traceIndex).ToString();
 
-    /// <summary>Writes <see cref="TraceFingerprint"/> into a thread-local buffer and returns it, so a caller can look the state up before it allocates the string.</summary>
+    /// <summary>Writes <see cref="TraceFingerprint" /> into a thread-local buffer and returns it, so a caller can look the state up before it allocates the string.</summary>
     /// <param name="traceIndex">The number of trace points the state has already passed.</param>
     /// <returns>The trace fingerprint characters; valid until the next fingerprint is built on the same thread.</returns>
     internal ReadOnlySpan<char> TraceFingerprintChars(int traceIndex) => FingerprintHelper.WriteTrace(this, traceIndex).AsSpan();
@@ -147,8 +147,13 @@ internal sealed class ClusterState
     /// <param name="nodes">The nodes, the wiped one included.</param>
     /// <param name="matchIndexes">The match indexes, the wiped node's reset.</param>
     /// <returns>The state with one more disk loss.</returns>
-    internal ClusterState WithDiskLoss(IReadOnlyList<NodeState> nodes, IReadOnlyList<int> matchIndexes) =>
-        new(nodes, Messages, Partitions, NextMessageId, (matchIndexes, DiskLosses + 1, CommittedEntries, ElectedLeaders, HintEmissions), this);
+    internal ClusterState WithDiskLoss(IReadOnlyList<NodeState> nodes, IReadOnlyList<int> matchIndexes) => new(
+        nodes,
+        Messages,
+        Partitions,
+        NextMessageId,
+        (matchIndexes, DiskLosses + 1, CommittedEntries, ElectedLeaders, HintEmissions),
+        this);
 
     internal ClusterState WithMatchIndexes(IReadOnlyList<int> matchIndexes) => With(matchIndexes: matchIndexes);
 
@@ -159,8 +164,13 @@ internal sealed class ClusterState
     /// <param name="nextMessageId">The next message id.</param>
     /// <param name="hints">The hint evidence after this step, or <see langword="null" /> to keep it.</param>
     /// <returns>The state.</returns>
-    internal ClusterState WithMessages(IReadOnlyList<InFlightMessage> messages, int nextMessageId, IReadOnlyList<ModelHintEmission>? hints = null) =>
-        new(Nodes, messages, Partitions, nextMessageId, (MatchIndexes, DiskLosses, CommittedEntries, ElectedLeaders, hints ?? HintEmissions), this);
+    internal ClusterState WithMessages(IReadOnlyList<InFlightMessage> messages, int nextMessageId, IReadOnlyList<ModelHintEmission>? hints = null) => new(
+        Nodes,
+        messages,
+        Partitions,
+        nextMessageId,
+        (MatchIndexes, DiskLosses, CommittedEntries, ElectedLeaders, hints ?? HintEmissions),
+        this);
 
     internal ClusterState WithNodes(IReadOnlyList<NodeState> nodes) => With(nodes);
 
@@ -172,8 +182,17 @@ internal sealed class ClusterState
     /// <param name="nextMessageId">The next message id.</param>
     /// <param name="hints">The hint evidence after this step, or <see langword="null" /> to keep it.</param>
     /// <returns>The state.</returns>
-    internal ClusterState WithNodesMessages(IReadOnlyList<NodeState> nodes, IReadOnlyList<InFlightMessage> messages, int nextMessageId, IReadOnlyList<ModelHintEmission>? hints = null) =>
-        new(nodes, messages, Partitions, nextMessageId, (MatchIndexes, DiskLosses, CommittedEntries, ElectedLeaders, hints ?? HintEmissions), this);
+    internal ClusterState WithNodesMessages(
+        IReadOnlyList<NodeState> nodes,
+        IReadOnlyList<InFlightMessage> messages,
+        int nextMessageId,
+        IReadOnlyList<ModelHintEmission>? hints = null) => new(
+        nodes,
+        messages,
+        Partitions,
+        nextMessageId,
+        (MatchIndexes, DiskLosses, CommittedEntries, ElectedLeaders, hints ?? HintEmissions),
+        this);
 
     internal ClusterState WithNodesMessagesMatch(IReadOnlyList<NodeState> nodes, IReadOnlyList<InFlightMessage> messages, int nextMessageId, IReadOnlyList<int> matchIndexes) =>
         With(nodes, messages, Partitions, nextMessageId, matchIndexes);
@@ -372,10 +391,7 @@ internal sealed class ClusterState
                 {
                     var votedFor = n.VotedFor < 0 ? -1 : map[n.VotedFor];
                     var knownLeader = n.KnownLeaderId < 0 ? -1 : map[n.KnownLeaderId];
-                    AppendNode(
-                        sb,
-                        n,
-                        new NodeIdentity(i, votedFor, VoteMask.Remap(n.VotesGranted, map), VoteMask.Remap(n.ReadAcks, map), knownLeader));
+                    AppendNode(sb, n, new NodeIdentity(i, votedFor, VoteMask.Remap(n.VotesGranted, map), VoteMask.Remap(n.ReadAcks, map), knownLeader));
                 }
 
                 sb.Append('|');
@@ -707,7 +723,13 @@ internal sealed class ClusterState
                 AppendOrderedMessages(sb, state.Messages, map);
             }
 
-            private static void AppendSmallest(FingerprintWriter sb, ClusterState state, ReadOnlySpan<int> order, ReadOnlySpan<int> starts, ReadOnlySpan<int> lengths, int labellings)
+            private static void AppendSmallest(
+                FingerprintWriter sb,
+                ClusterState state,
+                ReadOnlySpan<int> order,
+                ReadOnlySpan<int> starts,
+                ReadOnlySpan<int> lengths,
+                int labellings)
             {
                 var candidate = Candidate.Value!;
                 var best = BestCandidate.Value!;
@@ -825,29 +847,29 @@ internal sealed class ClusterState
             /// <param name="emissions">The hint evidence retained so far.</param>
             /// <param name="map">The relabelling, empty when the state keeps its own labels.</param>
             /// <remarks>
-            /// <para>
-            /// The evidence names the member and the successors it named, so every id in it is relabelled like any other
-            /// in the key. Written with the ids the state happens to hold, two states that differ only by renaming keep
-            /// different keys, the exploration stops merging them, and the reduction silently costs the saving it exists
-            /// to give.
-            /// </para>
-            /// <para>
-            /// What the key writes about that evidence is the answer the policy checker reads from it, and not the records
-            /// themselves. A retained record that already names a second successor is the violation, the check reports the
-            /// first such record it meets, and the search keeps only that first report — so one marker says everything a
-            /// key has to tell apart. A state holding such a record must not key like a state holding none. That was the
-            /// defect: the marker was left out on the claim that the search stops at a policy violation, and the search
-            /// does not stop. The successor's key is looked up in the seen set before the policy checker runs, and a state
-            /// that breaks a policy is still a state, so it is recorded and explored; one that keyed like its clean twin
-            /// was discarded as already seen, before anything had checked it.
-            /// </para>
-            /// <para>
-            /// The record's own content stays out of the key, and what that costs is a merge, not a lost report. Two states
-            /// agreeing on every other field produce the same successors, and both hold a violation the policy reports
-            /// under one name, so exploring one of them reports what exploring the other would. Writing the content
-            /// instead separates states the checker cannot tell apart: on <c lang="csharp">SmallTransferOneMoreTerm</c> the fault profile
-            /// then exhausted its 300 000 states without reaching a fixed point, and lost the counterexample path with it.
-            /// </para>
+            ///     <para>
+            ///     The evidence names the member and the successors it named, so every id in it is relabelled like any other
+            ///     in the key. Written with the ids the state happens to hold, two states that differ only by renaming keep
+            ///     different keys, the exploration stops merging them, and the reduction silently costs the saving it exists
+            ///     to give.
+            ///     </para>
+            ///     <para>
+            ///     What the key writes about that evidence is the answer the policy checker reads from it, and not the records
+            ///     themselves. A retained record that already names a second successor is the violation, the check reports the
+            ///     first such record it meets, and the search keeps only that first report — so one marker says everything a
+            ///     key has to tell apart. A state holding such a record must not key like a state holding none. That was the
+            ///     defect: the marker was left out on the claim that the search stops at a policy violation, and the search
+            ///     does not stop. The successor's key is looked up in the seen set before the policy checker runs, and a state
+            ///     that breaks a policy is still a state, so it is recorded and explored; one that keyed like its clean twin
+            ///     was discarded as already seen, before anything had checked it.
+            ///     </para>
+            ///     <para>
+            ///     The record's own content stays out of the key, and what that costs is a merge, not a lost report. Two states
+            ///     agreeing on every other field produce the same successors, and both hold a violation the policy reports
+            ///     under one name, so exploring one of them reports what exploring the other would. Writing the content
+            ///     instead separates states the checker cannot tell apart: on <c lang="csharp">SmallTransferOneMoreTerm</c> the fault profile
+            ///     then exhausted its 300 000 states without reaching a fixed point, and lost the counterexample path with it.
+            ///     </para>
             /// </remarks>
             internal static void Append(FingerprintWriter sb, IReadOnlyList<ModelHintEmission> emissions, ReadOnlySpan<int> map)
             {

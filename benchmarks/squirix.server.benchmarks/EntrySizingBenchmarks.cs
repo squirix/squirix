@@ -12,16 +12,16 @@ namespace Squirix.Server.Benchmarks;
 public class EntrySizingBenchmarks
 {
     private static readonly StoredValue ValueText = StoredValue.FromText("value");
-
-    private readonly NodeCacheEntry<StoredValue> _entry = new(ValueText);
     private readonly ICacheOwner<StoredValue> _cache = BenchmarkCache.CreateStoredValue(TimeProvider.System);
 
-    /// <summary>Stores an entry whose caller already owns it.</summary>
-    [Benchmark]
-    public void SetPrepared() => _cache.Set(CacheKey.Default("key"), _entry, CancellationToken.None);
+    private readonly NodeCacheEntry<StoredValue> _entry = new(ValueText);
 
     /// <summary>Measures the encoded entry length.</summary>
     /// <returns>The encoded entry length.</returns>
     [Benchmark]
     public int Measure() => PreparedJournalEntryBase.MeasureEncodedLength(_entry);
+
+    /// <summary>Stores an entry whose caller already owns it.</summary>
+    [Benchmark]
+    public void SetPrepared() => _cache.Set(CacheKey.Default("key"), _entry, CancellationToken.None);
 }

@@ -27,8 +27,16 @@ public sealed class InvalidValueRejectionTests : IsolatedStorageTestBase
         request.Entry = request.Entry!.Value with { Value = new CacheValue() };
         var flushesBefore = harness.FlushCount;
 
-        var first = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(harness.Adapter.Mutations.SetEntryAsync(request, CancellationToken.None).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var retry = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(harness.Adapter.Mutations.SetEntryAsync(request, CancellationToken.None).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var first = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            harness.Adapter.Mutations.SetEntryAsync(request, CancellationToken.None).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var retry = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            harness.Adapter.Mutations.SetEntryAsync(request, CancellationToken.None).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(first.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
         _ = await Assert.That(retry.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
@@ -54,9 +62,21 @@ public sealed class InvalidValueRejectionTests : IsolatedStorageTestBase
         var getOrAdd = FusedWriteHarness.GetOrAdd(FusedWriteHarness.OpId(4), "x", "another");
         getOrAdd.Entry = getOrAdd.Entry!.Value with { Value = new CacheValue() };
 
-        var updateFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(harness.Adapter.Mutations.UpdateAsync(update, CancellationToken.None).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var addFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(harness.Adapter.Mutations.AddEntryIfAbsentAsync(add, CancellationToken.None).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var getOrAddFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(harness.Adapter.Mutations.GetOrAddAsync(getOrAdd, CancellationToken.None).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var updateFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            harness.Adapter.Mutations.UpdateAsync(update, CancellationToken.None).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var addFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            harness.Adapter.Mutations.AddEntryIfAbsentAsync(add, CancellationToken.None).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var getOrAddFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            harness.Adapter.Mutations.GetOrAddAsync(getOrAdd, CancellationToken.None).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(updateFailure.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
         _ = await Assert.That(addFailure.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);

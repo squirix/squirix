@@ -26,6 +26,14 @@ internal static class CallPolicyDefaults
     /// <remarks>See <see cref="RpcAttemptTimeout.OperationDeadline" />; the server sizes its idempotency window against the same value.</remarks>
     internal static TimeSpan OperationDeadline => RpcAttemptTimeout.OperationDeadline;
 
+    internal static CallPolicy Create(string peer, TimeProvider timeProvider) => new(
+        timeProvider,
+        PerAttemptTimeout,
+        RpcAttemptTimeout.MaxAttempts,
+        BaseBackoff,
+        MaxBackoff,
+        peer: peer);
+
     internal static TimeSpan RetryDelay(int attempt) => RetryDelay(attempt, BaseBackoff, MaxBackoff);
 
     internal static TimeSpan RetryDelay(int attempt, TimeSpan initial, TimeSpan maximum)
@@ -36,6 +44,4 @@ internal static class CallPolicyDefaults
         var floor = Math.Min(50.0, capped);
         return TimeSpan.FromMilliseconds(Math.Max(capped * jitter, floor));
     }
-
-    internal static CallPolicy Create(string peer, TimeProvider timeProvider) => new(timeProvider, PerAttemptTimeout, RpcAttemptTimeout.MaxAttempts, BaseBackoff, MaxBackoff, peer: peer);
 }

@@ -13,25 +13,25 @@ namespace Squirix.Server.Acorin.Disk;
 /// <summary>Stores cache values while the node owns entry metadata and expiry.</summary>
 internal sealed class PayloadStore : IDisposable
 {
-    private const long ResidentBudget = 128L << 20;
-    private const long DefaultBackingWriteBudget = 1L << 30;
-    private const long BackingAppendHeadroom = 128L << 20;
     private const long AppendMetadataAllowance = 64;
-    private const int SnapshotSlots = 1024;
+    private const long BackingAppendHeadroom = 128L << 20;
+    private const string BackingWriteRefused = "The Acorin backing store has no space available for this write.";
+    private const long DefaultBackingWriteBudget = 1L << 30;
     private const int MaximumSnapshotBytes = 512;
+    private const long ResidentBudget = 128L << 20;
     private const int RetirementBatchSize = 16;
     private const int RetryDelayMilliseconds = 1000;
-    private const string BackingWriteRefused = "The Acorin backing store has no space available for this write.";
-
-    private readonly ScratchDirectory? _scratch;
+    private const int SnapshotSlots = 1024;
     private readonly long _backingWriteBudget;
     private readonly IDiagnosticSink _logger;
+
+    private readonly ScratchDirectory? _scratch;
     private IDisposable? _keyedIndex;
-    private Snapshot[]? _snapshots;
-    private Queue<long>? _pendingRetirements;
-    private long _retryRetirementAt;
-    private long _retryBackingAt;
     private long _nextRecord;
+    private Queue<long>? _pendingRetirements;
+    private long _retryBackingAt;
+    private long _retryRetirementAt;
+    private Snapshot[]? _snapshots;
 
     private PayloadStore(ScratchDirectory? scratch, long backingWriteBudget, bool allowResidentFallback, IDiagnosticSink logger)
     {
@@ -41,15 +41,15 @@ internal sealed class PayloadStore : IDisposable
         AllowsResidentFallback = allowResidentFallback;
         if (scratch == null)
             return;
-        BackingStore = MemoryStore.CreateScratch(logger, Path.Join(scratch.Path, "payloads"), 8192, ResidentBudget, 1024, backingWriteBudget);
+        BackingStore = MemoryStore.CreateScratch(logger, scratch.PayloadPath, 8192, ResidentBudget, 1024, backingWriteBudget);
         Compaction = new BackingCompaction(BackingStore, backingWriteBudget, logger);
     }
+
+    internal bool AllowsResidentFallback { get; }
 
     internal MemoryStore? BackingStore { get; }
 
     internal BackingCompaction? Compaction { get; }
-
-    internal bool AllowsResidentFallback { get; }
 
     public void Dispose()
     {
@@ -96,33 +96,6 @@ internal sealed class PayloadStore : IDisposable
             throw new InvalidOperationException("Acorin payload storage already owns a keyed index.");
     }
 
-    internal SlotValue Write(SlotValue value, SlotValue previous, bool recovering = false)
-    {
-        if (BackingStore == null)
-            return value;
-        RetryRetirements();
-        if (_pendingRetirements is { Count: > 0 })
-        {
-            Compaction?.RequestForRetirement();
-            return RefuseBacking(value, recovering);
-        }
-
-        if (_retryBackingAt != 0 && Environment.TickCount64 < _retryBackingAt)
-            return RefuseBacking(value, recovering);
-
-        try
-        {
-            return HasBackingSpace(Math.Max(sizeof(long), value.Memory.Length), sizeof(long), out _) ? WriteRecord(value, previous) : RefuseBacking(value, recovering);
-        }
-        catch (ScratchCapacityException error)
-        {
-            if (!error.SegmentUnavailable)
-                _retryBackingAt = Environment.TickCount64 + RetryDelayMilliseconds;
-
-            return RefuseBacking(value, recovering);
-        }
-    }
-
     internal SlotValue Read(SlotValue value)
     {
         Span<byte> key = stackalloc byte[sizeof(long)];
@@ -147,6 +120,9 @@ internal sealed class PayloadStore : IDisposable
         return result;
     }
 
+    internal ArraySegment<byte> ReadKeyed(ReadOnlySpan<byte> key, ulong? hash = null, ReadBuffer? destination = null) =>
+        BackingStore == null ? default : MemoryStore.OwnedRecords.Read(BackingStore, key, 0, hash, destination);
+
     internal void Remove(SlotValue value)
     {
         var record = value.ReferenceValue;
@@ -157,11 +133,33 @@ internal sealed class PayloadStore : IDisposable
         (_pendingRetirements ??= new Queue<long>()).Enqueue(record);
     }
 
-    internal ArraySegment<byte> ReadKeyed(ReadOnlySpan<byte> key, ulong? hash = null, ReadBuffer? destination = null) =>
-        BackingStore == null ? default : MemoryStore.OwnedRecords.Read(BackingStore, key, 0, hash, destination);
-
     internal bool TryReadKeyedHeader(ReadOnlySpan<byte> key, Span<byte> destination, ulong? hash = null) =>
         BackingStore != null && MemoryStore.OwnedRecords.TryReadPrefix(BackingStore, key, destination, hash);
+
+    internal bool TryRetireKeyed(ReadOnlySpan<byte> key, ReadOnlySpan<byte> expected = default, ulong? hash = null)
+    {
+        if (BackingStore == null)
+            return true;
+        try
+        {
+            if (!expected.IsEmpty)
+            {
+                Span<byte> header = stackalloc byte[expected.Length];
+                if (!TryReadKeyedHeader(key, header, hash) || !header.SequenceEqual(expected))
+                    return true;
+            }
+
+            BackingStore.Remove(key, hash);
+            return true;
+        }
+        catch (IOException error)
+        {
+            ScratchDiagnostics.ScratchRecordRetirementDeferred(_logger, error);
+            if (error is ScratchCapacityException || ScratchCapacityException.IsSpaceExhausted(error))
+                Compaction?.RequestForRetirement();
+            return false;
+        }
+    }
 
     internal bool TryWriteKeyed(ReadOnlySpan<byte> key, ReadOnlySpan<byte> header, ReadOnlySpan<byte> value, bool recovering, ulong? hash = null)
     {
@@ -190,32 +188,33 @@ internal sealed class PayloadStore : IDisposable
             // The append failed before publishing, so the caller can retry outside its group lock.
         }
 
-        return !(AllowsResidentFallback || recovering)
-            && Guard.Throw<bool>(new PressureException(BackingWriteRefused, quotaLimit));
+        return !(AllowsResidentFallback || recovering) && Guard.Throw<bool>(new PressureException(BackingWriteRefused, quotaLimit));
     }
 
-    internal bool TryRetireKeyed(ReadOnlySpan<byte> key, ReadOnlySpan<byte> expected = default, ulong? hash = null)
+    internal SlotValue Write(SlotValue value, SlotValue previous, bool recovering = false)
     {
         if (BackingStore == null)
-            return true;
+            return value;
+        RetryRetirements();
+        if (_pendingRetirements is { Count: > 0 })
+        {
+            Compaction?.RequestForRetirement();
+            return RefuseBacking(value, recovering);
+        }
+
+        if (_retryBackingAt != 0 && Environment.TickCount64 < _retryBackingAt)
+            return RefuseBacking(value, recovering);
+
         try
         {
-            if (!expected.IsEmpty)
-            {
-                Span<byte> header = stackalloc byte[expected.Length];
-                if (!TryReadKeyedHeader(key, header, hash) || !header.SequenceEqual(expected))
-                    return true;
-            }
-
-            BackingStore.Remove(key, hash);
-            return true;
+            return HasBackingSpace(Math.Max(sizeof(long), value.Memory.Length), sizeof(long), out _) ? WriteRecord(value, previous) : RefuseBacking(value, recovering);
         }
-        catch (IOException error)
+        catch (ScratchCapacityException error)
         {
-            ScratchDiagnostics.ScratchRecordRetirementDeferred(_logger, error);
-            if (error is ScratchCapacityException || ScratchCapacityException.IsSpaceExhausted(error))
-                Compaction?.RequestForRetirement();
-            return false;
+            if (!error.SegmentUnavailable)
+                _retryBackingAt = Environment.TickCount64 + RetryDelayMilliseconds;
+
+            return RefuseBacking(value, recovering);
         }
     }
 
@@ -234,69 +233,6 @@ internal sealed class PayloadStore : IDisposable
     }
 
     private static int SnapshotIndex(long record) => int.CreateTruncating(record) & (SnapshotSlots - 1);
-
-    /// <summary>Handles an unavailable backing store by keeping the value resident when permitted.</summary>
-    /// <param name="value">The value to keep resident.</param>
-    /// <param name="recovering">Whether the value is being restored during recovery.</param>
-    /// <returns>The resident value.</returns>
-    /// <exception cref="PressureException">Resident fallback is disabled and the write is outside recovery.</exception>
-    /// <remarks>The journal or quorum already owns committed writes.</remarks>
-    private SlotValue RefuseBacking(SlotValue value, bool recovering) =>
-        AllowsResidentFallback || recovering
-            ? value
-            : Guard.Throw<SlotValue>(new PressureException(BackingWriteRefused));
-
-    private SlotValue WriteRecord(SlotValue value, SlotValue previous)
-    {
-        var record = previous.IsReference ? previous.ReferenceValue : checked(++_nextRecord);
-        Span<byte> key = stackalloc byte[sizeof(long)];
-        BinaryPrimitives.WriteInt64LittleEndian(key, record);
-        var kind = value.Kind;
-        if (kind is SlotValueKind.Text or SlotValueKind.Binary or SlotValueKind.Json)
-        {
-            BackingStore!.Set(key, value.Memory.Span);
-        }
-        else
-        {
-            Span<byte> scalar = stackalloc byte[sizeof(long)];
-            BinaryPrimitives.WriteInt64LittleEndian(scalar, value.Integer);
-            BackingStore!.Set(key, scalar);
-        }
-
-        InvalidateSnapshot(record);
-        return SlotValue.FromReference(record, kind);
-    }
-
-    private void RetryRetirements()
-    {
-        if (_pendingRetirements is not { Count: > 0 } pending || Environment.TickCount64 < _retryRetirementAt)
-            return;
-        for (var i = 0; i < RetirementBatchSize && pending.TryPeek(out var record); i++)
-        {
-            if (!TryRetire(record))
-                return;
-            _ = pending.Dequeue();
-        }
-    }
-
-    private bool TryRetire(long record)
-    {
-        Span<byte> key = stackalloc byte[sizeof(long)];
-        BinaryPrimitives.WriteInt64LittleEndian(key, record);
-        try
-        {
-            BackingStore!.Remove(key);
-            _retryRetirementAt = 0;
-            return true;
-        }
-        catch (IOException error)
-        {
-            if (_retryRetirementAt == 0)
-                ScratchDiagnostics.ScratchRetirementsDeferred(_logger, error);
-            _retryRetirementAt = Environment.TickCount64 + RetryDelayMilliseconds;
-            return false;
-        }
-    }
 
     private bool HasBackingSpace(int payloadLength, int keyLength, out long? quotaLimit)
     {
@@ -344,27 +280,88 @@ internal sealed class PayloadStore : IDisposable
         };
     }
 
+    /// <summary>Handles an unavailable backing store by keeping the value resident when permitted.</summary>
+    /// <param name="value">The value to keep resident.</param>
+    /// <param name="recovering">Whether the value is being restored during recovery.</param>
+    /// <returns>The resident value.</returns>
+    /// <exception cref="PressureException">Resident fallback is disabled and the write is outside recovery.</exception>
+    /// <remarks>The journal or quorum already owns committed writes.</remarks>
+    private SlotValue RefuseBacking(SlotValue value, bool recovering) =>
+        AllowsResidentFallback || recovering ? value : Guard.Throw<SlotValue>(new PressureException(BackingWriteRefused));
+
+    private void RetryRetirements()
+    {
+        if (_pendingRetirements is not { Count: > 0 } pending || Environment.TickCount64 < _retryRetirementAt)
+            return;
+        for (var i = 0; i < RetirementBatchSize && pending.TryPeek(out var record); i++)
+        {
+            if (!TryRetire(record))
+                return;
+            _ = pending.Dequeue();
+        }
+    }
+
+    private bool TryRetire(long record)
+    {
+        Span<byte> key = stackalloc byte[sizeof(long)];
+        BinaryPrimitives.WriteInt64LittleEndian(key, record);
+        try
+        {
+            BackingStore!.Remove(key);
+            _retryRetirementAt = 0;
+            return true;
+        }
+        catch (IOException error)
+        {
+            if (_retryRetirementAt == 0)
+                ScratchDiagnostics.ScratchRetirementsDeferred(_logger, error);
+            _retryRetirementAt = Environment.TickCount64 + RetryDelayMilliseconds;
+            return false;
+        }
+    }
+
+    private SlotValue WriteRecord(SlotValue value, SlotValue previous)
+    {
+        var record = previous.IsReference ? previous.ReferenceValue : checked(++_nextRecord);
+        Span<byte> key = stackalloc byte[sizeof(long)];
+        BinaryPrimitives.WriteInt64LittleEndian(key, record);
+        var kind = value.Kind;
+        if (kind is SlotValueKind.Text or SlotValueKind.Binary or SlotValueKind.Json)
+        {
+            BackingStore!.Set(key, value.Memory.Span);
+        }
+        else
+        {
+            Span<byte> scalar = stackalloc byte[sizeof(long)];
+            BinaryPrimitives.WriteInt64LittleEndian(scalar, value.Integer);
+            BackingStore!.Set(key, scalar);
+        }
+
+        InvalidateSnapshot(record);
+        return SlotValue.FromReference(record, kind);
+    }
+
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct Snapshot(long Record, SlotValue Value);
 
     internal sealed class BackingCompaction
     {
-        private const int PressureWaitMilliseconds = 1000;
         private const int PressurePollMilliseconds = 4;
+        private const int PressureWaitMilliseconds = 1000;
+        private readonly long _budget;
+        private readonly Lock _gate = new();
+        private readonly IDiagnosticSink _logger;
 
         private readonly MemoryStore _store;
-        private readonly long _budget;
-        private readonly IDiagnosticSink _logger;
-        private readonly Lock _gate = new();
-        private Thread? _pending;
-        private ExceptionDispatchInfo? _failure;
-        private bool _stopping;
         private bool _backingUnavailable;
+        private ExceptionDispatchInfo? _failure;
+        private long _lastBytes = -1;
+        private long _lastPressureAllocatedBytes;
         private long _nextAttempt;
         private long _nextPressureAttempt;
-        private long _lastPressureAllocatedBytes;
+        private Thread? _pending;
+        private bool _stopping;
         private long _watermark;
-        private long _lastBytes = -1;
 
         internal BackingCompaction(MemoryStore store, long budget, IDiagnosticSink logger)
         {
@@ -376,10 +373,30 @@ internal sealed class PayloadStore : IDisposable
 
         internal bool BackingUnavailable => Volatile.Read(ref _backingUnavailable);
 
+        internal void Request(long bytes, long limit, bool throwOnFailure = true)
+        {
+            if (bytes < Volatile.Read(ref _watermark) && bytes <= limit && Volatile.Read(ref _nextAttempt) == 0 && !_store.NeedsScratchCompaction)
+                return;
+
+            _ = RequestCore(false, throwOnFailure);
+        }
+
         internal void RequestForRetirement()
         {
             var bytes = _store.BackingBytes;
             Request(bytes, bytes - 1, false);
+        }
+
+        internal void Stop()
+        {
+            Thread? pending;
+            lock (_gate)
+            {
+                _stopping = true;
+                pending = _pending;
+            }
+
+            pending?.Join();
         }
 
         internal bool WaitForSpace(long limit, ref long deadline, CancellationToken cancellationToken)
@@ -403,66 +420,6 @@ internal sealed class PayloadStore : IDisposable
 
             cancellationToken.ThrowIfCancellationRequested();
             return false;
-        }
-
-        internal void Request(long bytes, long limit, bool throwOnFailure = true)
-        {
-            if (bytes < Volatile.Read(ref _watermark) && bytes <= limit && Volatile.Read(ref _nextAttempt) == 0 && !_store.NeedsScratchCompaction)
-                return;
-
-            _ = RequestCore(false, throwOnFailure);
-        }
-
-        internal void Stop()
-        {
-            Thread? pending;
-            lock (_gate)
-            {
-                _stopping = true;
-                pending = _pending;
-            }
-
-            pending?.Join();
-        }
-
-        private bool RequestCore(bool pressure, bool throwOnFailure)
-        {
-            lock (_gate)
-            {
-                if (_stopping)
-                    return false;
-                if (_pending is { IsAlive: true })
-                    return true;
-
-                var now = Environment.TickCount64;
-                if (!pressure && now < _nextAttempt)
-                    return false;
-                if (_failure is { } failure)
-                {
-                    if (throwOnFailure)
-                        failure.Throw();
-                    return false;
-                }
-
-                if (pressure)
-                {
-                    var allocated = _store.AllocatedBackingBytes;
-                    if (now < _nextPressureAttempt && allocated >= _lastPressureAllocatedBytes)
-                        return false;
-
-                    _lastPressureAllocatedBytes = allocated;
-                    _nextPressureAttempt = now + RetryDelayMilliseconds;
-                }
-                else if (_store.BackingBytes == _lastBytes && _nextAttempt == 0 && !_store.NeedsScratchCompaction)
-                {
-                    return false;
-                }
-
-                var worker = new Thread(pressure ? () => Compact(true) : () => Compact(false)) { IsBackground = true, Name = "Acorin compaction" };
-                worker.Start();
-                _pending = worker;
-                return true;
-            }
         }
 
         private void Compact(bool seekReclamation)
@@ -504,6 +461,46 @@ internal sealed class PayloadStore : IDisposable
                 ScratchDiagnostics.ScratchCompactionFailed(_logger, error);
                 lock (_gate)
                     _failure = ExceptionDispatchInfo.Capture(error);
+            }
+        }
+
+        private bool RequestCore(bool pressure, bool throwOnFailure)
+        {
+            lock (_gate)
+            {
+                if (_stopping)
+                    return false;
+                if (_pending is { IsAlive: true })
+                    return true;
+
+                var now = Environment.TickCount64;
+                if (!pressure && now < _nextAttempt)
+                    return false;
+                if (_failure is { } failure)
+                {
+                    if (throwOnFailure)
+                        failure.Throw();
+                    return false;
+                }
+
+                if (pressure)
+                {
+                    var allocated = _store.AllocatedBackingBytes;
+                    if (now < _nextPressureAttempt && allocated >= _lastPressureAllocatedBytes)
+                        return false;
+
+                    _lastPressureAllocatedBytes = allocated;
+                    _nextPressureAttempt = now + RetryDelayMilliseconds;
+                }
+                else if (_store.BackingBytes == _lastBytes && _nextAttempt == 0 && !_store.NeedsScratchCompaction)
+                {
+                    return false;
+                }
+
+                var worker = new Thread(pressure ? () => Compact(true) : () => Compact(false)) { IsBackground = true, Name = "Acorin compaction" };
+                worker.Start();
+                _pending = worker;
+                return true;
             }
         }
     }

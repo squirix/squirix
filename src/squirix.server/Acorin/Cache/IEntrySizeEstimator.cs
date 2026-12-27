@@ -43,13 +43,14 @@ internal interface IEntrySizeEstimator<T>
     /// <param name="tags">Optional user-defined tags.</param>
     /// <param name="knownEncodedLength">The journal-encoded length of the entry.</param>
     /// <returns>The approximate byte footprint for the entry.</returns>
-    long EstimateBytesForEncodedLength(SlotKey key, T? value, long version, DateTime? expiresUtc, TimeSpan? expiration, FrozenDictionary<string, string>? tags, int knownEncodedLength) =>
-        EstimateBytesForEncodedLength(key, new SlotEntry<T>(value, version, expiresUtc, expiration, tags), knownEncodedLength);
-
-    /// <summary>Measures what <paramref name="value" /> adds to the estimate of a non-counter entry; the cost is proportional to the value and takes no lock.</summary>
-    /// <param name="value">The value to measure.</param>
-    /// <returns>The measurement, to pass to <see cref="EstimateBytesForMeasuredValue(SlotKey, SlotEntry{T}, long)" />.</returns>
-    long MeasureValue(T? value);
+    long EstimateBytesForEncodedLength(
+        SlotKey key,
+        T? value,
+        long version,
+        DateTime? expiresUtc,
+        TimeSpan? expiration,
+        FrozenDictionary<string, string>? tags,
+        int knownEncodedLength) => EstimateBytesForEncodedLength(key, new SlotEntry<T>(value, version, expiresUtc, expiration, tags), knownEncodedLength);
 
     /// <summary>Estimates the footprint of a non-counter entry from a measurement of its value, without reading the value again.</summary>
     /// <param name="key">The cache key.</param>
@@ -67,12 +68,23 @@ internal interface IEntrySizeEstimator<T>
     /// <param name="tags">Optional user-defined tags.</param>
     /// <param name="measuredValue">The result of <see cref="MeasureValue" /> for the value.</param>
     /// <returns>The same estimate <see cref="EstimateBytes(SlotKey, SlotEntry{T}, bool)" /> returns for the entry fields.</returns>
-    long EstimateBytesForMeasuredValue(SlotKey key, T? value, long version, DateTime? expiresUtc, TimeSpan? expiration, FrozenDictionary<string, string>? tags, long measuredValue) =>
-        EstimateBytesForMeasuredValue(key, new SlotEntry<T>(value, version, expiresUtc, expiration, tags), measuredValue);
+    long EstimateBytesForMeasuredValue(
+        SlotKey key,
+        T? value,
+        long version,
+        DateTime? expiresUtc,
+        TimeSpan? expiration,
+        FrozenDictionary<string, string>? tags,
+        long measuredValue) => EstimateBytesForMeasuredValue(key, new SlotEntry<T>(value, version, expiresUtc, expiration, tags), measuredValue);
 
     /// <summary>Returns whether the estimator cannot bound payload growth conservatively for admission checks.</summary>
     /// <param name="entry">The observed cache entry snapshot.</param>
     /// <param name="isCounter">When <see langword="true" />, the payload uses the dedicated counter representation.</param>
     /// <returns><see langword="true" /> when admission should treat growth magnitude as unknown.</returns>
     bool HasUnknownPayloadMagnitude(SlotEntry<T> entry, bool isCounter);
+
+    /// <summary>Measures what <paramref name="value" /> adds to the estimate of a non-counter entry; the cost is proportional to the value and takes no lock.</summary>
+    /// <param name="value">The value to measure.</param>
+    /// <returns>The measurement, to pass to <see cref="EstimateBytesForMeasuredValue(SlotKey, SlotEntry{T}, long)" />.</returns>
+    long MeasureValue(T? value);
 }

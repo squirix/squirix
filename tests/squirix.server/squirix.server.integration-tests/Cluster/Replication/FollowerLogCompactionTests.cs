@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
@@ -130,80 +131,12 @@ public sealed class FollowerLogCompactionTests : NodeIntegrationTestBase
         await WriteAsync(owner, key, writes + laterWrites + 1, 1, cancellationToken);
         await ReplicaGroupFollowers.AwaitCaughtUpAsync(owner, OwnerId, [(FollowerId, restarted)], cancellationToken);
         await AwaitAppliedAsync(restarted, (await GroupLog(owner).GetStatusAsync(cancellationToken)).LastLogIndex - 1, cancellationToken);
-        var value = (await LocalChain(restarted).GetEntryAsync(new CacheKey(CacheName, key), cancellationToken))?.Value is { Kind: StoredValueKind.Text } text ? System.Text.Encoding.UTF8.GetString(text.Bytes) : null;
+        var value = (await LocalChain(restarted).GetEntryAsync(new CacheKey(CacheName, key), cancellationToken))?.Value is { Kind: StoredValueKind.Text } text
+            ? Encoding.UTF8.GetString(text.Bytes)
+            : null;
         var expected = string.Equals(value, Value(writes + laterWrites), StringComparison.Ordinal) ||
                        string.Equals(value, Value(writes + laterWrites + 1), StringComparison.Ordinal);
         _ = await Assert.That(expected).IsTrue().Because($"The restarted follower must apply the committed entries above its snapshot; value {value}.");
-    }
-
-    private static NodeCacheEntry<StoredValue> Entry(int version) => new() { Value = StoredValue.FromText(Value(version)), Version = version };
-
-    private static string Value(int version) => $"value-{version}";
-
-    private static IntegrationStartOptions Options(string scope, bool clean, TimeSpan maintenanceInterval) => new()
-    {
-        ReplicaCount = 3,
-        UsePersistence = true,
-        CleanTestDir = clean,
-        ExtraScope = scope,
-        PersistenceOptions = new PersistenceOptions { JournalMaxSegmentMb = 64, ReplicaLogCompactionEntries = Threshold },
-        ServicesConfigure = services => SetMaintenanceInterval(services, maintenanceInterval),
-    };
-
-    /// <summary>Resolves the node's copy of the owned group log: the owner's own log, or a follower's replica of it.</summary>
-    /// <param name="host">The node.</param>
-    /// <returns>The group log of the owner's group on the node.</returns>
-    /// <exception cref="InvalidOperationException">The node does not serve the owner's group.</exception>
-    private static IFollowerLog GroupLog(ITestNodeHost host) => host.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var log)
-        ? log
-        : throw new InvalidOperationException($"The node does not serve group {OwnerId}.");
-
-    /// <summary>Resolves the node's local cache chain below replication, which the group appliers write to.</summary>
-    /// <param name="host">The node.</param>
-    /// <returns>The local cache chain.</returns>
-    private static IRequestCache<StoredValue> LocalChain(ITestNodeHost host) =>
-        host.Services.GetRequiredService<OwnerCache>().Value;
-
-    /// <summary>Replaces the group log maintenance schedule.</summary>
-    /// <param name="services">The node service collection.</param>
-    /// <param name="interval">The delay between two maintenance passes.</param>
-    private static void SetMaintenanceInterval(TestServiceCollection services, TimeSpan interval)
-    {
-        for (var i = services.Count - 1; i >= 0; i--)
-        {
-            if (services[i].ServiceType == typeof(ReplicaLogCompactionOptions))
-                services.RemoveAt(i);
-        }
-
-        _ = services.AddSingleton(new ReplicaLogCompactionOptions { Interval = interval });
-    }
-
-    /// <summary>Overwrites one key owned by node-a; write number i stores value-i at version i.</summary>
-    /// <param name="owner">The group owner.</param>
-    /// <param name="key">The key owned by node-a.</param>
-    /// <param name="from">The number of the first write.</param>
-    /// <param name="count">The number of writes.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>An asynchronous operation.</returns>
-    private static async Task WriteAsync(ITestNodeHost owner, string key, int from, int count, CancellationToken cancellationToken)
-    {
-        var cache = owner.GetCache<StoredValue>(CacheName);
-        for (var i = from; i < from + count; i++)
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), Entry(i), cancellationToken);
-    }
-
-    /// <summary>Waits until the follower holds and applied the committed writes, then persists its applied index as one maintenance pass does.</summary>
-    /// <param name="owner">The group owner.</param>
-    /// <param name="follower">The follower node.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>The applied index the follower persisted.</returns>
-    private static async Task<ulong> FlushAppliedAsync(ITestNodeHost owner, ITestNodeHost follower, CancellationToken cancellationToken)
-    {
-        await ReplicaGroupFollowers.AwaitCaughtUpAsync(owner, OwnerId, [(FollowerId, follower)], cancellationToken);
-        var log = GroupLog(follower);
-        await AwaitAppliedAsync(follower, (await log.GetStatusAsync(cancellationToken)).CommitIndex, cancellationToken);
-        await follower.GetRequiredService<ReplicaGroupAppliers>().For(OwnerId).FlushAsync(log, follower.GetRequiredService<IJournalCoordinator>(), cancellationToken);
-        return (await log.GetStatusAsync(cancellationToken)).LastAppliedIndex;
     }
 
     /// <summary>Polls the follower applier of the owner's group until it applied through <paramref name="index" />.</summary>
@@ -246,5 +179,74 @@ public sealed class FollowerLogCompactionTests : NodeIntegrationTestBase
             await Task.Delay(TimeSpan.FromMilliseconds(50), TimeProvider.System, cancellationToken);
             retention = await log.GetRetentionAsync(cancellationToken);
         }
+    }
+
+    private static NodeCacheEntry<StoredValue> Entry(int version) => new() { Value = StoredValue.FromText(Value(version)), Version = version };
+
+    /// <summary>Waits until the follower holds and applied the committed writes, then persists its applied index as one maintenance pass does.</summary>
+    /// <param name="owner">The group owner.</param>
+    /// <param name="follower">The follower node.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>The applied index the follower persisted.</returns>
+    private static async Task<ulong> FlushAppliedAsync(ITestNodeHost owner, ITestNodeHost follower, CancellationToken cancellationToken)
+    {
+        await ReplicaGroupFollowers.AwaitCaughtUpAsync(owner, OwnerId, [(FollowerId, follower)], cancellationToken);
+        var log = GroupLog(follower);
+        await AwaitAppliedAsync(follower, (await log.GetStatusAsync(cancellationToken)).CommitIndex, cancellationToken);
+        await follower.GetRequiredService<ReplicaGroupAppliers>().For(OwnerId).FlushAsync(log, follower.GetRequiredService<IJournalCoordinator>(), cancellationToken);
+        return (await log.GetStatusAsync(cancellationToken)).LastAppliedIndex;
+    }
+
+    /// <summary>Resolves the node's copy of the owned group log: the owner's own log, or a follower's replica of it.</summary>
+    /// <param name="host">The node.</param>
+    /// <returns>The group log of the owner's group on the node.</returns>
+    /// <exception cref="InvalidOperationException">The node does not serve the owner's group.</exception>
+    private static IFollowerLog GroupLog(ITestNodeHost host) => host.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var log)
+        ? log
+        : throw new InvalidOperationException($"The node does not serve group {OwnerId}.");
+
+    /// <summary>Resolves the node's local cache chain below replication, which the group appliers write to.</summary>
+    /// <param name="host">The node.</param>
+    /// <returns>The local cache chain.</returns>
+    private static IRequestCache<StoredValue> LocalChain(ITestNodeHost host) => host.Services.GetRequiredService<OwnerCache>().Value;
+
+    private static IntegrationStartOptions Options(string scope, bool clean, TimeSpan maintenanceInterval) => new()
+    {
+        ReplicaCount = 3,
+        UsePersistence = true,
+        CleanTestDir = clean,
+        ExtraScope = scope,
+        PersistenceOptions = new PersistenceOptions { JournalMaxSegmentMb = 64, ReplicaLogCompactionEntries = Threshold },
+        ServicesConfigure = services => SetMaintenanceInterval(services, maintenanceInterval),
+    };
+
+    /// <summary>Replaces the group log maintenance schedule.</summary>
+    /// <param name="services">The node service collection.</param>
+    /// <param name="interval">The delay between two maintenance passes.</param>
+    private static void SetMaintenanceInterval(TestServiceCollection services, TimeSpan interval)
+    {
+        for (var i = services.Count - 1; i >= 0; i--)
+        {
+            if (services[i].ServiceType == typeof(ReplicaLogCompactionOptions))
+                services.RemoveAt(i);
+        }
+
+        _ = services.AddSingleton(new ReplicaLogCompactionOptions { Interval = interval });
+    }
+
+    private static string Value(int version) => $"value-{version}";
+
+    /// <summary>Overwrites one key owned by node-a; write number i stores value-i at version i.</summary>
+    /// <param name="owner">The group owner.</param>
+    /// <param name="key">The key owned by node-a.</param>
+    /// <param name="from">The number of the first write.</param>
+    /// <param name="count">The number of writes.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>An asynchronous operation.</returns>
+    private static async Task WriteAsync(ITestNodeHost owner, string key, int from, int count, CancellationToken cancellationToken)
+    {
+        var cache = owner.GetCache<StoredValue>(CacheName);
+        for (var i = from; i < from + count; i++)
+            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), Entry(i), cancellationToken);
     }
 }

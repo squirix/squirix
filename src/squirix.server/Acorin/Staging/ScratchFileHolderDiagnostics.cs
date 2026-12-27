@@ -9,8 +9,15 @@ namespace Squirix.Server.Acorin.Staging;
 /// <summary>Names the processes that hold a file open, to explain a Windows sharing violation.</summary>
 internal static class ScratchFileHolderDiagnostics
 {
+    private const int AppNameBytes = 512;
+    private const int AppNameOffset = 12;
+    private const int ErrorMoreData = 234;
+
     /// <summary>Maximum number of holders listed in a description.</summary>
     private const int MaxHolders = 8;
+
+    private const int MaxQueryAttempts = 3;
+    private const uint MaxQueryCapacity = 64;
 
     /// <summary>
     /// Size of the native <c language="csharp">RM_PROCESS_INFO</c> record: RM_UNIQUE_PROCESS (12 bytes: pid, start time), strAppName[256],
@@ -18,14 +25,10 @@ internal static class ScratchFileHolderDiagnostics
     /// because the assembly keeps runtime marshalling enabled, which source-generated imports do not support for struct buffers.
     /// </summary>
     private const int RecordSize = 668;
-    private const int AppNameOffset = 12;
-    private const int AppNameBytes = 512;
-    private const int ServiceNameOffset = AppNameOffset + AppNameBytes;
+
     private const int ServiceNameBytes = 128;
-    private const int ErrorMoreData = 234;
+    private const int ServiceNameOffset = AppNameOffset + AppNameBytes;
     private const int SessionKeyBytes = 66;
-    private const int MaxQueryAttempts = 3;
-    private const uint MaxQueryCapacity = 64;
 
     /// <summary>Describes the processes that currently hold <paramref name="path" /> open.</summary>
     /// <param name="path">The file path to inspect.</param>

@@ -11,6 +11,12 @@ internal abstract class NodeWorkerBase : INodeService, IDisposable
 
     internal Task? ExecuteTask { get; private set; }
 
+    public void Dispose()
+    {
+        Dispose(true);
+        GC.SuppressFinalize(this);
+    }
+
     public Task StartAsync(CancellationToken cancellationToken)
     {
         var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -27,12 +33,6 @@ internal abstract class NodeWorkerBase : INodeService, IDisposable
 
         await _stopping.CancelAsync().ConfigureAwait(false);
         await ExecuteTask.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-    }
-
-    public void Dispose()
-    {
-        Dispose(true);
-        GC.SuppressFinalize(this);
     }
 
     protected virtual void Dispose(bool disposing)

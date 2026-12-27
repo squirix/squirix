@@ -37,51 +37,6 @@ public sealed class NodeCacheLockFreeReadTests : ServerUnitTestBase
     private static readonly DateTime DeadlineA = new(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly DateTime DeadlineB = new(2200, 6, 15, 12, 30, 0, DateTimeKind.Utc);
 
-    /// <summary>Readers racing reuse of a slot cannot return the other key's value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReaderKeepsValueIdentityDuringSlotReuse(CancellationToken cancellationToken)
-    {
-        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
-        var keys = new[] { SlotKey.Default("left"), SlotKey.Default("right") };
-        var values = new[] { new SlotEntry<string>("left"), new SlotEntry<string>("right") };
-        var mismatches = 0;
-        var bodies = new List<Func<Task>>
-        {
-            () =>
-            {
-                for (var i = 0; i < WriterIterations; i++)
-                {
-                    var index = i & 1;
-                    _ = cache.Remove(keys[1 - index], cancellationToken);
-                    cache.Set(keys[index], values[index], cancellationToken);
-                }
-
-                return Task.CompletedTask;
-            },
-        };
-
-        var read = () =>
-        {
-            for (var i = 0; i < WriterIterations; i++)
-            {
-                var key = keys[i & 1];
-                var observed = cache.GetValue(key, cancellationToken);
-                if (observed.Found && !string.Equals(observed.Value, key.Key, StringComparison.Ordinal))
-                    _ = Interlocked.Increment(ref mismatches);
-            }
-
-            return Task.CompletedTask;
-        };
-
-        for (var reader = 0; reader < ReaderCount; reader++)
-            bodies.Add(read);
-
-        await ThreadRace.RunAsync(bodies, RaceTimeout, cancellationToken);
-        _ = await Assert.That(mismatches).IsEqualTo(0);
-        _ = await Assert.That(cache.GetValue(keys[1], cancellationToken).Value).IsEqualTo("right");
-    }
-
     /// <summary>After concurrent adds, overwrites and removals, the entry count and the byte total match the live entries.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -207,33 +162,49 @@ public sealed class NodeCacheLockFreeReadTests : ServerUnitTestBase
         _ = await Assert.That(unspecifiedRead?.ExpiresUtc?.Kind).IsEqualTo(DateTimeKind.Unspecified);
     }
 
-    /// <summary>Repeated removal and insertion across slot pages must preserve every surviving key and value.</summary>
+    /// <summary>Readers racing reuse of a slot cannot return the other key's value.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task ReusedSlotsKeepKeysAndValuesDistinct(CancellationToken cancellationToken)
+    public async Task ReaderKeepsValueIdentityDuringSlotReuse(CancellationToken cancellationToken)
     {
-        const int count = 4_096;
         var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
-        var keys = CreateKeys("original", count);
-        var replacements = CreateKeys("replacement", count);
-        foreach (var key in keys)
-            cache.Set(key, new SlotEntry<string>(key.Key), cancellationToken);
-
-        for (var index = 0; index < count; index += 2)
-            _ = cache.Remove(keys[index], cancellationToken);
-        for (var index = count - 2; index >= 0; index -= 2)
-            cache.Set(replacements[index], new SlotEntry<string>(replacements[index].Key), cancellationToken);
-
-        for (var index = 0; index < count; index++)
+        var keys = new[] { SlotKey.Default("left"), SlotKey.Default("right") };
+        var values = new[] { new SlotEntry<string>("left"), new SlotEntry<string>("right") };
+        var mismatches = 0;
+        var bodies = new List<Func<Task>>
         {
-            var stored = index % 2 == 0 ? replacements[index] : keys[index];
-            var absent = index % 2 == 0 ? keys[index] : replacements[index];
-            _ = await Assert.That(cache.GetValue(stored, cancellationToken).Value).IsEqualTo(stored.Key);
-            _ = await Assert.That(cache.GetValue(absent, cancellationToken).Found).IsFalse();
-        }
+            () =>
+            {
+                for (var i = 0; i < WriterIterations; i++)
+                {
+                    var index = i & 1;
+                    _ = cache.Remove(keys[1 - index], cancellationToken);
+                    cache.Set(keys[index], values[index], cancellationToken);
+                }
 
-        var stats = cache;
-        _ = await Assert.That(stats.EntryCount).IsEqualTo(count);
+                return Task.CompletedTask;
+            },
+        };
+
+        var read = () =>
+        {
+            for (var i = 0; i < WriterIterations; i++)
+            {
+                var key = keys[i & 1];
+                var observed = cache.GetValue(key, cancellationToken);
+                if (observed.Found && !string.Equals(observed.Value, key.Key, StringComparison.Ordinal))
+                    _ = Interlocked.Increment(ref mismatches);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        for (var reader = 0; reader < ReaderCount; reader++)
+            bodies.Add(read);
+
+        await ThreadRace.RunAsync(bodies, RaceTimeout, cancellationToken);
+        _ = await Assert.That(mismatches).IsEqualTo(0);
+        _ = await Assert.That(cache.GetValue(keys[1], cancellationToken).Value).IsEqualTo("right");
     }
 
     /// <summary>Keys that stay stored are always found, and keys never stored never are, while the store grows under concurrent adds and removals.</summary>
@@ -497,6 +468,35 @@ public sealed class NodeCacheLockFreeReadTests : ServerUnitTestBase
         _ = await Assert.That(Volatile.Read(ref broken)).IsEqualTo(0);
     }
 
+    /// <summary>Repeated removal and insertion across slot pages must preserve every surviving key and value.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReusedSlotsKeepKeysAndValuesDistinct(CancellationToken cancellationToken)
+    {
+        const int count = 4_096;
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        var keys = CreateKeys("original", count);
+        var replacements = CreateKeys("replacement", count);
+        foreach (var key in keys)
+            cache.Set(key, new SlotEntry<string>(key.Key), cancellationToken);
+
+        for (var index = 0; index < count; index += 2)
+            _ = cache.Remove(keys[index], cancellationToken);
+        for (var index = count - 2; index >= 0; index -= 2)
+            cache.Set(replacements[index], new SlotEntry<string>(replacements[index].Key), cancellationToken);
+
+        for (var index = 0; index < count; index++)
+        {
+            var stored = index % 2 == 0 ? replacements[index] : keys[index];
+            var absent = index % 2 == 0 ? keys[index] : replacements[index];
+            _ = await Assert.That(cache.GetValue(stored, cancellationToken).Value).IsEqualTo(stored.Key);
+            _ = await Assert.That(cache.GetValue(absent, cancellationToken).Found).IsFalse();
+        }
+
+        var stats = cache;
+        _ = await Assert.That(stats.EntryCount).IsEqualTo(count);
+    }
+
     private static SlotKey[] CreateKeys(string prefix, int count)
     {
         var keys = new SlotKey[count];
@@ -506,35 +506,34 @@ public sealed class NodeCacheLockFreeReadTests : ServerUnitTestBase
         return keys;
     }
 
-    private static Func<Task> CreateLoadWorker(NodeCache<string> cache, SlotKey[] keys, int seed, int iterations, CancellationToken cancellationToken) =>
-        () =>
+    private static Func<Task> CreateLoadWorker(NodeCache<string> cache, SlotKey[] keys, int seed, int iterations, CancellationToken cancellationToken) => () =>
+    {
+        var state = seed;
+        for (var i = 0; i < iterations; i++)
         {
-            var state = seed;
-            for (var i = 0; i < iterations; i++)
+            var key = keys[Next(ref state, keys.Length)];
+            var entry = new SlotEntry<string>(new string('x', 1 + Next(ref state, MaxLoadValueLength)));
+            switch (Next(ref state, LoadOperationCount))
             {
-                var key = keys[Next(ref state, keys.Length)];
-                var entry = new SlotEntry<string>(new string('x', 1 + Next(ref state, MaxLoadValueLength)));
-                switch (Next(ref state, LoadOperationCount))
-                {
-                    case 0:
-                        cache.Set(key, entry, cancellationToken);
-                        break;
-                    case 1:
-                        _ = cache.TryAdd(key, entry, cancellationToken);
-                        break;
-                    case 2:
-                        _ = cache.Update(key, "updated", cancellationToken);
-                        break;
-                    default:
-                        _ = cache.Remove(key, cancellationToken);
-                        break;
-                }
-
-                _ = cache.GetEntry(key, cancellationToken);
+                case 0:
+                    cache.Set(key, entry, cancellationToken);
+                    break;
+                case 1:
+                    _ = cache.TryAdd(key, entry, cancellationToken);
+                    break;
+                case 2:
+                    _ = cache.Update(key, "updated", cancellationToken);
+                    break;
+                default:
+                    _ = cache.Remove(key, cancellationToken);
+                    break;
             }
 
-            return Task.CompletedTask;
-        };
+            _ = cache.GetEntry(key, cancellationToken);
+        }
+
+        return Task.CompletedTask;
+    };
 
     private static FrozenDictionary<string, string> CreateTags(string value) =>
         new Dictionary<string, string>(StringComparer.Ordinal) { [TagName] = value }.ToFrozenDictionary(StringComparer.Ordinal);
@@ -543,7 +542,7 @@ public sealed class NodeCacheLockFreeReadTests : ServerUnitTestBase
     {
         var isA = string.Equals(entry.Value, "A", StringComparison.Ordinal);
         return entry.Tags != null && string.Equals(entry.Tags[TagName], entry.Value, StringComparison.Ordinal) && entry.Version == (isA ? 1 : 2) &&
-            entry.ExpiresUtc == (isA ? DeadlineA : DeadlineB);
+               entry.ExpiresUtc == (isA ? DeadlineA : DeadlineB);
     }
 
     private static bool IsValue(string? value) => string.Equals(value, "v", StringComparison.Ordinal);
@@ -575,11 +574,7 @@ public sealed class NodeCacheLockFreeReadTests : ServerUnitTestBase
         return !stable.Found || !IsValue(stable.Value) || stableRaw == null || !IsValue(stableRaw.Value) || absent.Found || absentRaw != null;
     }
 
-    private static async Task<bool> RunExpiredReadRoundAsync(
-        EntrySizeEstimator<string> estimator,
-        SlotEntry<string> fresh,
-        long freshBytes,
-        CancellationToken cancellationToken)
+    private static async Task<bool> RunExpiredReadRoundAsync(EntrySizeEstimator<string> estimator, SlotEntry<string> fresh, long freshBytes, CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(Start);
         var cache = new NodeCache<string>(clock, estimator);

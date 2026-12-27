@@ -1,62 +1,66 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Squirix.ProtocolModel.Tests;
 
-/// <summary>Composes independently scheduled catalog and data logs for two slots and a stationary control slot.</summary>
+/// <summary>Composes independently scheduled catalog and data logs for two ranges and a stationary control range.</summary>
 /// <remarks>
-/// Each slot has two addressable intervals. Data-group state represents the durable applied projection, while a catalog
+/// Each exercised range contains two tuples sharing one key hash. Data-group state represents the durable applied projection, while a catalog
 /// mirror and client read ticket can lag. A numbered fault removes the corresponding matrix guard for negative controls.
 /// </remarks>
 internal sealed class ParallelHandoff
 {
     private const int Keys = 6;
+    private readonly Move?[] _claims;
     private readonly DataGroup[] _data;
-    private readonly int[] _owner = [0, 0, 0, 0, 1, 1];
-    private readonly int[] _generation = [1, 1, 1, 1, 1, 1];
-    private readonly Move?[] _claims = new Move?[3];
-    private readonly List<Move> _history = [];
-    private readonly int[] _retiredThrough = new int[Keys / 2];
     private readonly List<Effect> _effects = [];
     private readonly int _fault;
-    private int _revision;
+    private readonly ulong[] _generation = new ulong[Keys];
+    private readonly List<Move> _history = [];
+    private readonly RangeLayout _layout;
+    private readonly int[] _owner = new int[Keys];
+    private readonly int[] _retiredThrough;
     private int _collected;
     private int _image;
     private int _tick;
 
-    internal ParallelHandoff(int replicas, int fault = 0)
+    internal ParallelHandoff(int replicas, int fault = 0, GeometrySpan[]? geometry = null)
     {
+        _layout = new RangeLayout(geometry);
+        _claims = new Move?[_layout.Count];
+        _retiredThrough = new int[_layout.Count];
         _fault = fault;
         Catalog = new RebalanceRaft(replicas);
         Transfers = new TransferProtocol(this);
         Placement = new PlacementProtocol(this);
         _data = [new DataGroup(replicas), new DataGroup(replicas), new DataGroup(replicas)];
         for (var key = 0; key < Keys; key++)
-            _data[_owner[key]].Authority[key] = 1;
+        {
+            var span = _layout.AtKey(key);
+            _owner[key] = _layout.OwnerIndex(span.Owner);
+            _generation[key] = span.Epoch;
+            _data[_owner[key]].Authority[key] = span.Epoch;
+        }
     }
 
     internal RebalanceRaft Catalog { get; }
 
-    internal TransferProtocol Transfers { get; }
+    internal int JournalFloor { get; private set; }
 
     internal PlacementProtocol Placement { get; }
 
-    internal int Revision => _revision;
+    internal int Revision { get; private set; }
 
-    internal int JournalFloor { get; private set; }
+    internal TransferProtocol Transfers { get; }
 
-    internal RebalanceRaft Raft(int group) => _data[group].Raft;
-
-    internal int Owner(int key) => _owner[key];
-
-    internal int Generation(int key) => _generation[key];
-
-    internal bool SlotRoutable(int slot) => _owner[slot * 2] == _owner[(slot * 2) + 1];
-
-    internal Move Plan(int key, int target) => new(key, Owner(key), target, Generation(key), ++_tick);
-
-    internal bool Write(int group, int key, int? value) => Raft(group).Append(() => ApplyWrite(group, key, value));
+    internal static GeometrySpan[] BaseRanges() =>
+    [
+        new(RangeLayout.MakeId(1), 0, 1UL << 62, RangeLayout.MakeId(10), 1),
+        new(RangeLayout.MakeId(2), 1UL << 62, 1UL << 63, RangeLayout.MakeId(10), 1),
+        new(RangeLayout.MakeId(3), 1UL << 63, (UInt128)1 << 64, RangeLayout.MakeId(11), 1),
+    ];
 
     internal bool ApplyWrite(int group, int key, int? value)
     {
@@ -77,24 +81,23 @@ internal sealed class ParallelHandoff
         return ApplyWrite(group, other, value) && first;
     });
 
-    internal bool Maintenance(int group, int key, int other)
+    internal ReadTicket BeginRead(int group, int key) => new(group, key, Raft(group).Term, Raft(group).Configuration, Generation(key), ++_tick);
+
+    internal bool Broken(int row) => _fault == row;
+
+    internal void CollectOutcomes(int id)
     {
-        return Raft(group).Append(() =>
+        _collected = id;
+        foreach (var group in _data)
         {
-            if (!Broken(15))
+            var keys = new List<(int Key, int Id)>(group.Results.Keys);
+            foreach (var key in CollectionsMarshal.AsSpan(keys))
             {
-                return Authorized(group, key) && Authorized(group, other) &&
-                    ApplyWrite(group, key, null) && ApplyWrite(group, other, null);
+                if (key.Id <= id)
+                    _ = group.Results.Remove(key);
             }
-
-            _data[group].Values[key] = null;
-            _data[group].Values[other] = null;
-            return true;
-        });
+        }
     }
-
-    internal ReadTicket BeginRead(int group, int key) =>
-        new(group, key, Raft(group).Term, Raft(group).Configuration, Generation(key), ++_tick);
 
     internal ReadProof? Confirm(in ReadTicket read)
     {
@@ -105,27 +108,9 @@ internal sealed class ParallelHandoff
         return new ReadProof(read, raft.Committed, _data[read.Group].Values[read.Key]);
     }
 
-    internal Reply? Lookup(in ReadTicket read, in ReadProof quorum)
-    {
-        var state = Raft(read.Group);
-        var sameView = read == quorum.Request && state.Term == quorum.Request.Term &&
-            state.Configuration == quorum.Request.Configuration && Generation(read.Key) == quorum.Request.Generation;
-        if (!state.CanServe || state.Applied < quorum.Committed)
-            return null;
+    internal bool Expire(int group, int key, int deadline, int trustedTime, int localTime) => (Broken(23) ? localTime : trustedTime) >= deadline && Write(group, key, null);
 
-        if (Broken(21) && !sameView)
-            return new Reply(quorum.CachedValue);
-
-        return (sameView && Authorized(read.Group, read.Key)) || Broken(5)
-            ? new Reply(_data[read.Group].Values[read.Key])
-            : null;
-    }
-
-    internal Reply? Read(int group, int key)
-    {
-        var read = BeginRead(group, key);
-        return Confirm(in read) is { } proof ? Lookup(in read, in proof) : null;
-    }
+    internal ulong Generation(int key) => _generation[key];
 
     internal int? Increment(int group, int key, int id, int operand)
     {
@@ -155,34 +140,61 @@ internal sealed class ParallelHandoff
         return result;
     }
 
-    internal void CollectOutcomes(int id)
+    internal Reply? Lookup(in ReadTicket read, in ReadProof quorum)
     {
-        _collected = id;
-        foreach (var group in _data)
-        {
-            var keys = new List<(int Key, int Id)>(group.Results.Keys);
-            foreach (var key in CollectionsMarshal.AsSpan(keys))
-            {
-                if (key.Id <= id)
-                    _ = group.Results.Remove(key);
-            }
-        }
+        var state = Raft(read.Group);
+        var sameView = read == quorum.Request && state.Term == quorum.Request.Term && state.Configuration == quorum.Request.Configuration &&
+                       Generation(read.Key) == quorum.Request.Generation;
+        if (!state.CanServe || state.Applied < quorum.Committed)
+            return null;
+
+        if (Broken(21) && !sameView)
+            return new Reply(quorum.CachedValue);
+
+        return (sameView && Authorized(read.Group, read.Key)) || Broken(5) ? new Reply(_data[read.Group].Values[read.Key]) : null;
     }
 
-    internal bool RestoreOldSnapshot(int group, int key, int generation, int value, bool expiration = false)
+    internal bool Maintenance(int group, int key, int other)
     {
-        if ((generation < Generation(key) || _data[group].Values[key] == null) &&
-            !Broken(expiration ? 23 : 10))
+        return Raft(group).Append(() =>
+        {
+            if (!Broken(15))
+                return Authorized(group, key) && Authorized(group, other) && ApplyWrite(group, key, null) && ApplyWrite(group, other, null);
+
+            _data[group].Values[key] = null;
+            _data[group].Values[other] = null;
+            return true;
+        });
+    }
+
+    internal int Owner(int key) => _owner[key];
+
+    internal Move Plan(int key, int target)
+    {
+        var batch = _layout.NextBatch(key, target);
+        return new Move(key, Owner(key), target, Generation(key), ++_tick, batch);
+    }
+
+    internal RebalanceRaft Raft(int group) => _data[group].Raft;
+
+    internal bool RangeRoutable(int key) => _layout.RangeRoutable(key);
+
+    internal Reply? Read(int group, int key)
+    {
+        var read = BeginRead(group, key);
+        return Confirm(in read) is { } proof ? Lookup(in read, in proof) : null;
+    }
+
+    internal bool RestoreOldSnapshot(int group, int key, ulong generation, int value, bool expiration = false)
+    {
+        if ((generation < Generation(key) || _data[group].Values[key] == null) && !Broken(expiration ? 23 : 10))
             return false;
 
         _data[group].Values[key] = value;
         return true;
     }
 
-    internal bool Expire(int group, int key, int deadline, int trustedTime, int localTime) =>
-        (Broken(23) ? localTime : trustedTime) >= deadline && Write(group, key, null);
-
-    internal bool Broken(int row) => _fault == row;
+    internal bool Write(int group, int key, int? value) => Raft(group).Append(() => ApplyWrite(group, key, value));
 
     private bool Authorized(int group, int key)
     {
@@ -190,17 +202,106 @@ internal sealed class ParallelHandoff
         return state.Authority[key] > 0 && state.Authority[key] > state.Revoked[key] && state.Fence[key] == 0;
     }
 
-    [StructLayout(LayoutKind.Auto)]
-    internal readonly record struct ReadTicket(int Group, int Key, int Term, int Configuration, int Generation, int Invocation);
+    internal readonly record struct Cursor(ulong Hash, string Cache, string Key) : IComparable<Cursor>
+    {
+        public static bool operator >(in Cursor left, in Cursor right)
+        {
+            return left.CompareTo(right) > 0;
+        }
+
+        public static bool operator >=(in Cursor left, in Cursor right)
+        {
+            return left.CompareTo(right) >= 0;
+        }
+
+        public static bool operator <(in Cursor left, in Cursor right)
+        {
+            return left.CompareTo(right) < 0;
+        }
+
+        public static bool operator <=(in Cursor left, in Cursor right)
+        {
+            return left.CompareTo(right) <= 0;
+        }
+
+        public int CompareTo(Cursor other)
+        {
+            var order = Hash.CompareTo(other.Hash);
+            if (order != 0)
+                return order;
+            order = Encoding.UTF8.GetBytes(Cache).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(other.Cache));
+            return order != 0 ? order : Encoding.UTF8.GetBytes(Key).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(other.Key));
+        }
+    }
 
     [StructLayout(LayoutKind.Auto)]
     internal readonly record struct ReadProof(ReadTicket Request, int Committed, int? CachedValue);
+
+    [StructLayout(LayoutKind.Auto)]
+    internal readonly record struct ReadTicket(int Group, int Key, int Term, int Configuration, ulong Generation, int Invocation);
 
     [StructLayout(LayoutKind.Auto)]
     internal readonly record struct Reply(int? Value);
 
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct Effect(int Index, int Group, int Key, int? Value);
+
+    internal sealed record Batch(GeometrySpan Parent, Cursor? After, Cursor? Through, Guid Target);
+
+    internal sealed record SealProof(int Attempt, Batch Batch, ulong Epoch, int Fence, int Image, int SourceConfiguration, int TargetConfiguration, int? Content);
+
+    internal sealed class Move
+    {
+        internal Move(int key, int source, int target, ulong epoch, int id, Batch batch)
+        {
+            Batch = batch;
+            Key = key;
+            Source = source;
+            Target = target;
+            Epoch = epoch;
+            Id = id;
+        }
+
+        internal bool Activated { get; set; }
+
+        internal int? Base { get; set; }
+
+        internal Batch Batch { get; }
+
+        internal int Decision { get; set; }
+
+        internal int DurableCopies { get; set; }
+
+        internal ulong Epoch { get; }
+
+        internal int Fence { get; set; }
+
+        internal int Id { get; }
+
+        internal int Image { get; set; }
+
+        internal bool Invalidated { get; set; }
+
+        internal int Key { get; }
+
+        internal int Pin { get; set; } = -1;
+
+        internal int?[]? PreparedRoot { get; set; }
+
+        internal bool Released { get; set; }
+
+        internal Dictionary<int, (int Operand, int Result)> Results { get; } = [];
+
+        internal SealProof? Seal { get; set; }
+
+        internal int Source { get; }
+
+        internal int Target { get; }
+
+        internal int? Value { get; set; }
+
+        internal void LoseStageOn(int node) => DurableCopies &= ~(1 << node);
+    }
 
     internal sealed class PlacementProtocol
     {
@@ -211,7 +312,7 @@ internal sealed class ParallelHandoff
             _model = model;
         }
 
-        internal bool Claim(params Move[] moves)
+        internal bool Claim(params ReadOnlySpan<Move> moves)
         {
             var items = new Func<bool>[moves.Length];
             for (var i = 0; i < items.Length; i++)
@@ -223,51 +324,52 @@ internal sealed class ParallelHandoff
             return _model.Catalog.Append(items);
         }
 
-        internal bool TerminateRange(Move first, Move last) => _model.Broken(3) ? last.Activated : first.Activated && last.Activated;
+        internal bool Collect(Move move) => _model.Catalog.Append(() =>
+        {
+            if (!move.Released || _model._claims[_model._layout.RangeOf(move.Key)] != null)
+                return false;
+
+            var range = _model._layout.RangeOf(move.Key);
+            _model._retiredThrough[range] = Math.Max(_model._retiredThrough[range], move.Id);
+            return _model._history.Remove(move);
+        });
 
         internal bool PublishPlan(int revision, int observedOwner, int key) => _model.Catalog.Append(() =>
         {
-            if (revision != _model._revision && !_model.Broken(2))
+            if (revision != _model.Revision && !_model.Broken(2))
                 return false;
 
             _model._owner[key] = observedOwner;
             return true;
         });
 
-        internal bool Collect(Move move) => _model.Catalog.Append(() =>
-        {
-            if (!move.Released || _model._claims[move.Key / 2] != null)
-                return false;
-
-            var slot = move.Key / 2;
-            _model._retiredThrough[slot] = Math.Max(_model._retiredThrough[slot], move.Id);
-            return _model._history.Remove(move);
-        });
-
         internal bool ReplayAfterCollection(Move move) => _model.Catalog.Append(() =>
         {
-            var slot = move.Key / 2;
-            if (_model._claims[slot] != null || (!_model.Broken(16) && move.Id <= _model._retiredThrough[slot]))
+            var range = _model._layout.RangeOf(move.Key);
+            if (_model._claims[range] != null || (!_model.Broken(16) && move.Id <= _model._retiredThrough[range]))
                 return false;
 
             _model._owner[move.Key] = move.Source;
             return true;
         });
 
-        private Func<bool> Reservation(Move move) => () => ApplyClaim(move);
+        internal bool TerminateRange(Move first, Move last) => _model.Broken(3) ? last.Activated : first.Activated && last.Activated;
 
         private bool ApplyClaim(Move move)
         {
-            var current = _model._claims[move.Key / 2];
-            if (move.Source == move.Target || _model.Generation(move.Key) != move.Epoch ||
-                (!_model.Broken(1) && !_model.Broken(3) && current != null))
+            var range = _model._layout.RangeOf(move.Key);
+            var current = _model._claims[range];
+            if (move.Source == move.Target || move.Epoch == ulong.MaxValue || _model.Generation(move.Key) != move.Epoch || _model.Owner(move.Key) != move.Source ||
+                !_model._layout.Matches(move) || (!_model.Broken(1) && !_model.Broken(3) && current != null))
                 return false;
 
-            _model._claims[move.Key / 2] = move;
+            _model._claims[range] = move;
             _model._history.Add(move);
-            _model._revision++;
+            _model.Revision++;
             return true;
         }
+
+        private Func<bool> Reservation(Move move) => () => ApplyClaim(move);
     }
 
     internal sealed class TransferProtocol
@@ -279,105 +381,12 @@ internal sealed class ParallelHandoff
             _model = model;
         }
 
-        internal bool Freeze(Move move) => _model.Raft(move.Source).Append(() =>
-        {
-            if ((!Current(move) && !_model.Broken(6)) || _model.Owner(move.Key) != move.Source ||
-                move.Fence != 0 || (move.Decision != 0 && !_model.Broken(6)))
-                return false;
-
-            _model._data[move.Source].Fence[move.Key] = move.Id;
-            move.Fence = _model._effects.Count + 1;
-            return true;
-        });
-
-        internal void Pin(Move move)
-        {
-            move.Pin = _model._effects.Count;
-            move.Base = _model._data[move.Source].Values[move.Key];
-            move.Image = ++_model._image;
-        }
-
-        internal void CompactJournal()
-        {
-            _model.JournalFloor = _model._effects.Count;
-            if (_model.Broken(11))
-                return;
-
-            foreach (var move in CollectionsMarshal.AsSpan(_model._history))
-            {
-                if (move.Pin >= 0 && !move.Activated && move.Decision != -1)
-                    _model.JournalFloor = Math.Min(_model.JournalFloor, move.Pin);
-            }
-        }
-
-        internal bool Seal(Move move, int image = 0, bool copyToQuorum = true) => _model.Raft(move.Target).Append(() =>
-        {
-            if (!Current(move) || move.Fence == 0 || (!copyToQuorum && !_model.Broken(24)) ||
-                (move.Pin >= 0 && (_model.JournalFloor > move.Pin || (move.Image != image && !_model.Broken(20)))))
-                return false;
-
-            var source = _model._data[move.Source];
-            move.Value = move.Pin < 0 ? source.Values[move.Key] : ReadImage(move, image);
-
-            CopyResults(source, move);
-            move.Seal = new SealProof(
-                move.Id,
-                move.Epoch,
-                move.Fence,
-                move.Image,
-                _model.Raft(move.Source).Configuration,
-                _model.Raft(move.Target).Configuration,
-                move.Value);
-            move.DurableCopies = copyToQuorum ? _model.Raft(move.Target).ContactedVoters : 1 << _model.Raft(move.Target).Leader;
-            return true;
-        });
-
-        internal bool Decide(Move move, Move proof) => Decide(move, proof.Seal);
-
-        internal bool Decide(Move move, SealProof? proof) => _model.Catalog.Append(() =>
-        {
-            if (!Current(move) || move.Decision != 0 || proof == null || (move.Seal != proof && !_model.Broken(7)))
-                return false;
-
-            move.Decision = 1;
-            return true;
-        });
-
         internal bool Abort(Move move) => _model.Catalog.Append(() =>
         {
             if (!Current(move) || move.Decision != 0)
                 return false;
 
             move.Decision = -1;
-            return true;
-        });
-
-        internal bool Invalidate(Move move) => _model.Raft(move.Target).Append(() =>
-        {
-            if (move.Decision != -1)
-                return false;
-
-            move.Invalidated = true;
-            return true;
-        });
-
-        internal bool Reopen(Move move) => _model.Raft(move.Source).Append(() =>
-        {
-            if (move.Decision != -1 || (!move.Invalidated && !_model.Broken(6)) ||
-                (_model._data[move.Source].Fence[move.Key] != move.Id && _model._data[move.Source].Fence[move.Key] != 0))
-                return false;
-
-            _model._data[move.Source].Fence[move.Key] = 0;
-            _model._claims[move.Key / 2] = null;
-            return true;
-        });
-
-        internal bool Prepare(Move move) => _model.Raft(move.Target).Append(() =>
-        {
-            if (move.Decision != 1 || move.Activated || move.Seal == null)
-                return false;
-
-            move.PreparedRoot = [.. _model._data[move.Target].Values];
             return true;
         });
 
@@ -399,9 +408,69 @@ internal sealed class ParallelHandoff
 
             _model._generation[move.Key]++;
             _model._owner[move.Key] = move.Target;
+            _model._layout.Publish(move, ref _model._tick);
             target.Authority[move.Key] = _model.Generation(move.Key);
             target.Fence[move.Key] = 0;
             move.Activated = true;
+            return true;
+        });
+
+        internal void CompactJournal()
+        {
+            _model.JournalFloor = _model._effects.Count;
+            if (_model.Broken(11))
+                return;
+
+            foreach (var move in CollectionsMarshal.AsSpan(_model._history))
+            {
+                if (move is { Pin: >= 0, Activated: false } && move.Decision != -1)
+                    _model.JournalFloor = Math.Min(_model.JournalFloor, move.Pin);
+            }
+        }
+
+        internal bool Decide(Move move, Move proof) => Decide(move, proof.Seal);
+
+        internal bool Decide(Move move, SealProof? proof) => _model.Catalog.Append(() =>
+        {
+            if (!Current(move) || move.Decision != 0 || proof == null || (move.Seal != proof && !_model.Broken(7)))
+                return false;
+
+            move.Decision = 1;
+            return true;
+        });
+
+        internal bool Freeze(Move move) => _model.Raft(move.Source).Append(() =>
+        {
+            if ((!Current(move) && !_model.Broken(6)) || _model.Owner(move.Key) != move.Source || move.Fence != 0 || (move.Decision != 0 && !_model.Broken(6)))
+                return false;
+
+            _model._data[move.Source].Fence[move.Key] = move.Id;
+            move.Fence = _model._effects.Count + 1;
+            return true;
+        });
+
+        internal bool Invalidate(Move move) => _model.Raft(move.Target).Append(() =>
+        {
+            if (move.Decision != -1)
+                return false;
+
+            move.Invalidated = true;
+            return true;
+        });
+
+        internal void Pin(Move move)
+        {
+            move.Pin = _model._effects.Count;
+            move.Base = _model._data[move.Source].Values[move.Key];
+            move.Image = ++_model._image;
+        }
+
+        internal bool Prepare(Move move) => _model.Raft(move.Target).Append(() =>
+        {
+            if (move.Decision != 1 || move.Activated || move.Seal == null)
+                return false;
+
+            move.PreparedRoot = [.. _model._data[move.Target].Values];
             return true;
         });
 
@@ -417,9 +486,44 @@ internal sealed class ParallelHandoff
             source.Fence[move.Key] = 0;
             source.Values[move.Key] = null;
             move.Released = true;
-            if (ReferenceEquals(_model._claims[move.Key / 2], move))
-                _model._claims[move.Key / 2] = null;
+            var range = _model._layout.RangeOf(move.Key);
+            if (ReferenceEquals(_model._claims[range], move))
+                _model._claims[range] = null;
 
+            return true;
+        });
+
+        internal bool Reopen(Move move) => _model.Raft(move.Source).Append(() =>
+        {
+            if (move.Decision != -1 || (!move.Invalidated && !_model.Broken(6)) ||
+                (_model._data[move.Source].Fence[move.Key] != move.Id && _model._data[move.Source].Fence[move.Key] != 0))
+                return false;
+
+            _model._data[move.Source].Fence[move.Key] = 0;
+            _model._claims[_model._layout.RangeOf(move.Key)] = null;
+            return true;
+        });
+
+        internal bool Seal(Move move, int image = 0, bool copyToQuorum = true) => _model.Raft(move.Target).Append(() =>
+        {
+            if (!Current(move) || move.Fence == 0 || (!copyToQuorum && !_model.Broken(24)) ||
+                (move.Pin >= 0 && (_model.JournalFloor > move.Pin || (move.Image != image && !_model.Broken(20)))))
+                return false;
+
+            var source = _model._data[move.Source];
+            move.Value = move.Pin < 0 ? source.Values[move.Key] : ReadImage(move, image);
+
+            CopyResults(source, move);
+            move.Seal = new SealProof(
+                move.Id,
+                move.Batch,
+                move.Epoch,
+                move.Fence,
+                move.Image,
+                _model.Raft(move.Source).Configuration,
+                _model.Raft(move.Target).Configuration,
+                move.Value);
+            move.DurableCopies = copyToQuorum ? _model.Raft(move.Target).ContactedVoters : 1 << _model.Raft(move.Target).Leader;
             return true;
         });
 
@@ -427,8 +531,7 @@ internal sealed class ParallelHandoff
         {
             return move.Released || (move.Decision == -1
                 ? Invalidate(move) && Reopen(move)
-                : (move.Decision != 0 || (FenceAndSeal(move) && Decide(move, move))) &&
-                    (move.Activated || (Prepare(move) && Activate(move))) && Release(move));
+                : (move.Decision != 0 || (FenceAndSeal(move) && Decide(move, move))) && (move.Activated || (Prepare(move) && Activate(move))) && Release(move));
         }
 
         private static void CopyResults(DataGroup source, Move move)
@@ -439,6 +542,8 @@ internal sealed class ParallelHandoff
                     move.Results[entry.Key.Id] = entry.Value;
             }
         }
+
+        private bool Current(Move move) => ReferenceEquals(_model._claims[_model._layout.RangeOf(move.Key)], move) && _model._layout.Matches(move);
 
         private bool FenceAndSeal(Move move) => (move.Fence != 0 || Freeze(move)) && Seal(move, move.Image);
 
@@ -456,60 +561,6 @@ internal sealed class ParallelHandoff
 
             return value;
         }
-
-        private bool Current(Move move) => ReferenceEquals(_model._claims[move.Key / 2], move);
-    }
-
-    internal sealed record SealProof(int Attempt, int Epoch, int Fence, int Image, int SourceConfiguration, int TargetConfiguration, int? Content);
-
-    internal sealed class Move
-    {
-        internal Move(int key, int source, int target, int epoch, int id)
-        {
-            Key = key;
-            Source = source;
-            Target = target;
-            Epoch = epoch;
-            Id = id;
-        }
-
-        internal int Key { get; }
-
-        internal int Source { get; }
-
-        internal int Target { get; }
-
-        internal int Epoch { get; }
-
-        internal int Id { get; }
-
-        internal int? Value { get; set; }
-
-        internal int Fence { get; set; }
-
-        internal int Decision { get; set; }
-
-        internal bool Activated { get; set; }
-
-        internal bool Released { get; set; }
-
-        internal bool Invalidated { get; set; }
-
-        internal SealProof? Seal { get; set; }
-
-        internal int DurableCopies { get; set; }
-
-        internal int Pin { get; set; } = -1;
-
-        internal int Image { get; set; }
-
-        internal int? Base { get; set; }
-
-        internal int?[]? PreparedRoot { get; set; }
-
-        internal Dictionary<int, (int Operand, int Result)> Results { get; } = [];
-
-        internal void LoseStageOn(int node) => DurableCopies &= ~(1 << node);
     }
 
     private sealed class DataGroup
@@ -519,16 +570,169 @@ internal sealed class ParallelHandoff
             Raft = new RebalanceRaft(replicas);
         }
 
-        internal RebalanceRaft Raft { get; }
-
-        internal int[] Authority { get; } = new int[Keys];
-
-        internal int[] Revoked { get; } = new int[Keys];
+        internal ulong[] Authority { get; } = new ulong[Keys];
 
         internal int[] Fence { get; } = new int[Keys];
 
-        internal int?[] Values { get; set; } = new int?[Keys];
+        internal RebalanceRaft Raft { get; }
 
         internal Dictionary<(int Key, int Id), (int Operand, int Result)> Results { get; } = [];
+
+        internal ulong[] Revoked { get; } = new ulong[Keys];
+
+        internal int?[] Values { get; set; } = new int?[Keys];
+    }
+
+    private sealed class RangeLayout
+    {
+        private readonly Cursor?[] _after;
+        private readonly Guid[] _destination;
+        private readonly Guid[] _groups;
+        private readonly HashSet<Guid> _lineages = [];
+        private readonly GeometrySpan[] _ranges;
+        private readonly Cursor[] _tuples = new Cursor[Keys];
+
+        internal RangeLayout(GeometrySpan[]? geometry)
+        {
+            _ranges = geometry == null ? BaseRanges() : [.. geometry];
+            _ = new RangeGeometryTrace(_ranges);
+            _after = new Cursor?[_ranges.Length];
+            _destination = new Guid[_ranges.Length];
+            foreach (var span in _ranges)
+                _ = _lineages.Add(span.Id);
+            _groups = BindTuples(_ranges);
+        }
+
+        internal int Count => _ranges.Length;
+
+        internal static Guid MakeId(int value) => new(value, 0, 0, new byte[8]);
+
+        internal GeometrySpan AtKey(int key) => _ranges[RangeOf(key)];
+
+        internal bool Matches(Move move)
+        {
+            var range = RangeOf(move.Key);
+            var batch = move.Batch;
+            if (batch.Parent != _ranges[range] || batch.Parent.Owner != _groups[move.Source] || batch.Parent.Epoch != move.Epoch || batch.Target != _groups[move.Target] ||
+                batch.After != _after[range] || (batch.After != null && batch.Target != _destination[range]))
+                return false;
+
+            // Every model batch carries exactly one tuple. No missing prefix or extra tuple may hide in the interval.
+            var matched = false;
+            for (var i = 0; i < Keys; i++)
+            {
+                var tuple = _tuples[i];
+                if (tuple.Hash < batch.Parent.Start || tuple.Hash >= batch.Parent.End || (batch.After is { } lower && tuple.CompareTo(lower) <= 0) ||
+                    (batch.Through is { } upper && tuple.CompareTo(upper) > 0))
+                    continue;
+                if (i != move.Key || (batch.Through != null && batch.Through != tuple))
+                    return false;
+                matched = true;
+            }
+
+            return matched;
+        }
+
+        internal Batch NextBatch(int key, int target)
+        {
+            var range = RangeOf(key);
+            var cursor = _tuples[key];
+            var more = Array.Exists(_tuples, other => other.Hash == cursor.Hash && other.CompareTo(cursor) > 0);
+            return new Batch(_ranges[range], _after[range], more ? cursor : null, _groups[target]);
+        }
+
+        internal int OwnerIndex(Guid owner) => Array.IndexOf(_groups, owner);
+
+        internal void Publish(Move move, ref int tick)
+        {
+            var range = RangeOf(move.Key);
+            _after[range] = move.Batch.Through;
+            _destination[range] = move.Batch.Target;
+            if (_after[range] != null)
+                return;
+
+            Guid next;
+            do
+                next = MakeId(checked(100 + ++tick));
+            while (!_lineages.Add(next));
+            _ranges[range] = move.Batch.Parent with { Id = next, Epoch = checked(move.Epoch + 1), Owner = move.Batch.Target };
+        }
+
+        internal int RangeOf(int key)
+        {
+            var hash = _tuples[key].Hash;
+            return Array.FindIndex(_ranges, span => span.Start <= hash && hash < span.End);
+        }
+
+        internal bool RangeRoutable(int key) => _after[RangeOf(key)] == null;
+
+        private static List<(GeometrySpan Span, string Key, ulong Hash)> Candidates(GeometrySpan[] ranges)
+        {
+            // Independent XXH3 vectors shared with tests/shared/RangePartitionerTests.cs.
+            (string Key, ulong Hash)[] vectors =
+            [
+                ("x{a}", 0x2D88A268C172E7DBUL), ("abc", 0x78AF5F94892F3950UL), ("a", 0xE6C632B61E964E1FUL),
+                (" Русский ", 0x020810BB5CE2AC37UL), ("{a}", 0xA40F7D1E8B07CD66UL), ("y{a}", 0xA6014D9CF4CBAE91UL),
+                ("é", 0xF7940A006CF10CB3UL), ("e\u0301", 0xDC0BA6F9447885A8UL), ("🍒", 0x95BA0995BB81CC48UL),
+            ];
+            var candidates = new List<(GeometrySpan Span, string Key, ulong Hash)>();
+            foreach (var span in ranges)
+                foreach (var (key, hash) in vectors)
+                {
+                    if (hash < span.Start || hash >= span.End)
+                        continue;
+                    candidates.Add((span, key, hash));
+                    break;
+                }
+
+            return candidates;
+        }
+
+        private Guid Alternate()
+        {
+            var alternate = 12;
+            while (HasOwner(MakeId(alternate)))
+                alternate++;
+            return MakeId(alternate);
+        }
+
+        private Guid[] BindTuples(GeometrySpan[] ranges)
+        {
+            var candidates = Candidates(ranges);
+            foreach (ref readonly var first in CollectionsMarshal.AsSpan(candidates))
+                foreach (ref readonly var second in CollectionsMarshal.AsSpan(candidates))
+                {
+                    if (first.Span.Id == second.Span.Id || first.Span.Owner != second.Span.Owner)
+                        continue;
+                    foreach (ref readonly var control in CollectionsMarshal.AsSpan(candidates))
+                    {
+                        if (control.Span.Owner == first.Span.Owner)
+                            continue;
+                        Bind(0, first.Key, first.Hash);
+                        Bind(2, second.Key, second.Hash);
+                        Bind(4, control.Key, control.Hash);
+                        return [first.Span.Owner, control.Span.Owner, Alternate()];
+                    }
+                }
+
+            throw new ArgumentException("The schedule needs two source ranges and a different owner's control range with mapped keys.", nameof(ranges));
+
+            void Bind(int index, string key, ulong hash)
+            {
+                _tuples[index] = new Cursor(hash, "cache", key);
+                _tuples[index + 1] = new Cursor(hash, "other", key);
+            }
+        }
+
+        private bool HasOwner(Guid owner)
+        {
+            foreach (var span in _ranges)
+            {
+                if (span.Owner == owner)
+                    return true;
+            }
+
+            return false;
+        }
     }
 }

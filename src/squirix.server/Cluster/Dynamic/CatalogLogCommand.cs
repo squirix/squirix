@@ -1,0 +1,66 @@
+using System;
+using System.Text.Json.Serialization;
+using Squirix.Server.Attributes;
+
+namespace Squirix.Server.Cluster.Dynamic;
+
+/// <summary>A versioned metadata log operation bound to its cluster and log position.</summary>
+/// <param name="Version">The metadata command schema version.</param>
+/// <param name="ClusterId">The cluster whose metadata group owns the command.</param>
+/// <param name="Index">The exact log index.</param>
+/// <param name="Term">The log term.</param>
+/// <param name="Operation">The kind of committed catalog operation.</param>
+/// <param name="GenesisDigest">The common digest supplied by an explicit genesis.</param>
+/// <param name="Join">The authenticated join request, for an admission.</param>
+/// <param name="AuthenticatedNode">The peer identity established during the request.</param>
+/// <param name="Plan">The authorized catalog group plan.</param>
+/// <param name="Proof">Readiness evidence for the group.</param>
+/// <param name="Learner">The nonvoting learner assignment for an existing group.</param>
+/// <param name="LearnerProof">The verified catch-up barrier of a pending learner.</param>
+/// <param name="LearnerPromotion">The final committed configuration of the assigned learner.</param>
+/// <param name="Range">The version 2 range transition and expected catalog revision.</param>
+/// <param name="Intent">The version 2 placement queue transition.</param>
+[Immutable]
+internal sealed record CatalogLogCommand(
+    int Version,
+    Guid ClusterId,
+    ulong Index,
+    ulong Term,
+    CatalogOperation Operation,
+    string? GenesisDigest,
+    CatalogJoinRequest? Join,
+    string? AuthenticatedNode,
+    CatalogGroupPlan? Plan = null,
+    CatalogGroupProof? Proof = null,
+    CatalogLearnerPlan? Learner = null,
+    CatalogLearnerProof? LearnerProof = null,
+    CatalogLearnerPromotion? LearnerPromotion = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    RangeCatalogCommand? Range = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    RangePlacementIntentCommand? Intent = null)
+{
+    internal const int CurrentVersion = 1;
+    internal const string GroupId = "cluster-catalog";
+    internal const int RangeVersion = 2;
+
+    internal bool HasShape() => (Operation == CatalogOperation.Range || Range == null) && (Operation == CatalogOperation.PlacementIntent || Intent == null) && Operation switch
+    {
+        CatalogOperation.Range => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Range?.HasShape() == true,
+        CatalogOperation.PlacementIntent => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Intent?.HasShape() == true,
+        CatalogOperation.Genesis => this is { GenesisDigest.Length: 64, Join: null, AuthenticatedNode: null } && HasNoPlacement(),
+        CatalogOperation.Admit => this is { GenesisDigest: null, Join: not null, AuthenticatedNode.Length: > 0 } && HasNoPlacement(),
+        CatalogOperation.DeclareGroup => HasNoAdmission() && this is { Plan: not null, Proof: null, Learner: null, LearnerProof: null, LearnerPromotion: null },
+        CatalogOperation.GroupReady => HasNoAdmission() && this is { Plan: null, Proof: not null, Learner: null, LearnerProof: null, LearnerPromotion: null },
+        CatalogOperation.AssignLearner or CatalogOperation.AssignMetadataLearner => HasNoAdmission() && this is
+        { Plan: null, Proof: null, Learner: not null, LearnerProof: null, LearnerPromotion: null },
+        CatalogOperation.LearnerReady or CatalogOperation.MetadataLearnerReady => HasNoAdmission() && this is
+        { Plan: null, Proof: null, Learner: null, LearnerProof: not null, LearnerPromotion: null },
+        CatalogOperation.LearnerPromoted => HasNoAdmission() && this is { Plan: null, Proof: null, Learner: null, LearnerProof: null, LearnerPromotion: not null },
+        _ => false,
+    };
+
+    private bool HasNoAdmission() => GenesisDigest == null && Join == null && AuthenticatedNode == null;
+
+    private bool HasNoPlacement() => Plan == null && Proof == null && Learner == null && LearnerProof == null && LearnerPromotion == null;
+}

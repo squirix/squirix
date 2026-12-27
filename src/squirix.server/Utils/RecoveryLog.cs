@@ -42,10 +42,16 @@ internal static class RecoveryLog
 
         internal static readonly LogEvent RecoveryCompleteEvent = new(2003, nameof(RecoveryComplete), "Recovery complete. fromSegment={FromSegment}, lastAppliedSeq={Seq}");
 
-        internal static readonly LogEvent RecoveryFailedToLoadSnapshotEvent = new(2002, nameof(RecoveryFailedToLoadSnapshot), "Failed to load snapshot at {Path}. Falling back to journal-only recovery.");
+        internal static readonly LogEvent RecoveryFailedToLoadSnapshotEvent = new(
+            2002,
+            nameof(RecoveryFailedToLoadSnapshot),
+            "Failed to load snapshot at {Path}. Falling back to journal-only recovery.");
 
         internal static readonly LogEvent RecoveryLoadedSnapshotEvent = new(2001, nameof(RecoveryLoadedSnapshot), "Loaded snapshot index={Index}, lastAppliedSeq={Seq}");
 
-        internal static readonly LogEvent RecoveryReplayBoundaryEvent = new(2009, nameof(RecoveryReplayBoundary), "Recovery replay boundary: snapshotPresent={SnapshotPresent}, manifestCurrentJournal={ManifestCurrentJournal}, firstAvailableJournal={FirstAvailableJournal}, chosenFromSegment={ChosenFromSegment}");
+        internal static readonly LogEvent RecoveryReplayBoundaryEvent = new(
+            2009,
+            nameof(RecoveryReplayBoundary),
+            "Recovery replay boundary: snapshotPresent={SnapshotPresent}, manifestCurrentJournal={ManifestCurrentJournal}, firstAvailableJournal={FirstAvailableJournal}, chosenFromSegment={ChosenFromSegment}");
     }
 }

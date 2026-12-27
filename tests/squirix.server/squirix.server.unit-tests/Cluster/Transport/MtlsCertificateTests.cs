@@ -62,25 +62,6 @@ public sealed class MtlsCertificateTests : ServerUnitTestBase
         _ = await Assert.That(material.IsReleased).IsTrue();
     }
 
-    /// <summary>The certificates are freed when the loader releases after the last transport hold.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LastReleaseByLoaderFreesCertificates(CancellationToken cancellationToken)
-    {
-        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
-        using var nodeCertificate = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, "node-a");
-        using var material = MtlsCertificate.Create(nodeCertificate, bundle.Ca);
-        var hold = material.Retain();
-
-        hold.Dispose();
-        _ = await Assert.That(material.IsReleased).IsFalse();
-        _ = await Assert.That(nodeCertificate.Handle).IsNotEqualTo(nint.Zero);
-
-        material.ReleaseHold();
-        _ = await Assert.That(material.IsReleased).IsTrue();
-        _ = await Assert.That(nodeCertificate.Handle).IsEqualTo(nint.Zero);
-    }
-
     /// <summary>The certificates are freed when the last transport hold releases after the loader.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -98,6 +79,25 @@ public sealed class MtlsCertificateTests : ServerUnitTestBase
         _ = await Assert.That(nodeCertificate.Handle).IsNotEqualTo(nint.Zero);
 
         second.Dispose();
+        _ = await Assert.That(material.IsReleased).IsTrue();
+        _ = await Assert.That(nodeCertificate.Handle).IsEqualTo(nint.Zero);
+    }
+
+    /// <summary>The certificates are freed when the loader releases after the last transport hold.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LastReleaseByLoaderFreesCertificates(CancellationToken cancellationToken)
+    {
+        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
+        using var nodeCertificate = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, "node-a");
+        using var material = MtlsCertificate.Create(nodeCertificate, bundle.Ca);
+        var hold = material.Retain();
+
+        hold.Dispose();
+        _ = await Assert.That(material.IsReleased).IsFalse();
+        _ = await Assert.That(nodeCertificate.Handle).IsNotEqualTo(nint.Zero);
+
+        material.ReleaseHold();
         _ = await Assert.That(material.IsReleased).IsTrue();
         _ = await Assert.That(nodeCertificate.Handle).IsEqualTo(nint.Zero);
     }

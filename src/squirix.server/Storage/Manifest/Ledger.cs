@@ -77,6 +77,20 @@ internal sealed class Ledger : IDisposable
         return TryGetCachedCurrent(out var cached) ? cached : await LoadCurrentFromDiskAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Publishes the current manifest again and schedules a retention pass behind it.</summary>
+    /// <param name="cancellationToken">Cancels waiting for the write.</param>
+    /// <returns>A task that completes when the manifest is published.</returns>
+    /// <remarks>
+    /// For startup, after recovery restored the snapshot the manifest names: a crash between a snapshot publish and its retention pass leaves
+    /// covered segments behind. The publish writes both slots first (a crash between the slot writes leaves them different, and retention may
+    /// only follow a manifest both slots hold). Before recovery loaded the snapshot the segments are the only copy of its state, so this must not run earlier.
+    /// </remarks>
+    internal async Task RepublishForRetentionAsync(CancellationToken cancellationToken = default)
+    {
+        var current = await ReadCurrentOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        await WriteAsync(current, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Publishes a manifest.</summary>
     /// <param name="manifest">The manifest to store.</param>
     /// <param name="cancellationToken">Cancels waiting for the write.</param>
@@ -92,20 +106,6 @@ internal sealed class Ledger : IDisposable
         using var holder = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
         await _publisher.PublishAsync(manifest, cancellationToken).ConfigureAwait(false);
         _retentionWorker.ScheduleRetentionCleanup(manifest);
-    }
-
-    /// <summary>Publishes the current manifest again and schedules a retention pass behind it.</summary>
-    /// <param name="cancellationToken">Cancels waiting for the write.</param>
-    /// <returns>A task that completes when the manifest is published.</returns>
-    /// <remarks>
-    /// For startup, after recovery restored the snapshot the manifest names: a crash between a snapshot publish and its retention pass leaves
-    /// covered segments behind. The publish writes both slots first (a crash between the slot writes leaves them different, and retention may
-    /// only follow a manifest both slots hold). Before recovery loaded the snapshot the segments are the only copy of its state, so this must not run earlier.
-    /// </remarks>
-    internal async Task RepublishForRetentionAsync(CancellationToken cancellationToken = default)
-    {
-        var current = await ReadCurrentOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-        await WriteAsync(current, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Publishes a snapshot reference over the manifest the publisher holds when the write runs.</summary>
@@ -195,13 +195,7 @@ internal sealed class Ledger : IDisposable
         private bool _dirCreated;
         private Exception? _failure;
 
-        internal Publisher(
-            string dir,
-            string path,
-            Action<State, ulong> setCache,
-            Func<State?> rbl,
-            IServerLogger logger,
-            TimeSpan stopBudget)
+        internal Publisher(string dir, string path, Action<State, ulong> setCache, Func<State?> rbl, IServerLogger logger, TimeSpan stopBudget)
         {
             _dir = dir;
             _setCache = setCache;
@@ -335,6 +329,19 @@ internal sealed class Ledger : IDisposable
         }
 
         [Immutable]
+        private sealed class SnapshotWriteItem : WorkItemBase
+        {
+            internal SnapshotWriteItem(State snapshot)
+            {
+                Snapshot = snapshot;
+            }
+
+            internal State Snapshot { get; }
+
+            internal override void Execute(Publisher publisher) => publisher.Process(this);
+        }
+
+        [Immutable]
         private abstract class WorkItemBase
         {
             internal Action<Exception>? OnFailure { get; init; }
@@ -351,19 +358,6 @@ internal sealed class Ledger : IDisposable
             }
 
             internal State Manifest { get; }
-
-            internal override void Execute(Publisher publisher) => publisher.Process(this);
-        }
-
-        [Immutable]
-        private sealed class SnapshotWriteItem : WorkItemBase
-        {
-            internal SnapshotWriteItem(State snapshot)
-            {
-                Snapshot = snapshot;
-            }
-
-            internal State Snapshot { get; }
 
             internal override void Execute(Publisher publisher) => publisher.Process(this);
         }

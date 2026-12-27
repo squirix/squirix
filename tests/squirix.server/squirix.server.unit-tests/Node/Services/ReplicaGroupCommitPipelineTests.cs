@@ -27,29 +27,84 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
 
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
-    /// <summary>
-    /// The local append alone sends the entry to every follower, so an exception between the append and the fan-out of the coordinator
-    /// cannot leave it unsent; the fan-out then takes the queued acknowledgements.
-    /// </summary>
+    /// <summary>An append that ran out of its budget while it waited for the gate of the log is a failed append, and nothing stays in flight.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task LocalAppendQueuesEveryFollower(CancellationToken cancellationToken)
+    public async Task BudgetCancellationIsCounted(CancellationToken cancellationToken)
+    {
+        var appends = new ReplicaLocalAppends();
+        var pipeline = CreateRecordingPipeline(Task.FromException<FollowerLogAppendResult>(new OperationCanceledException()), appends);
+
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(
+            pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(appends.Snapshot()).IsEqualTo(new ReplicaAppendProgress(0UL, 1UL, 1UL, false, false));
+    }
+
+    /// <summary>A log that is disposed under an append says nothing about its health: the append is not counted, and nothing stays in flight.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DisposedLogIsNotCounted(CancellationToken cancellationToken)
+    {
+        var appends = new ReplicaLocalAppends();
+        var pipeline = CreateRecordingPipeline(Task.FromException<FollowerLogAppendResult>(new ObjectDisposedException("log")), appends);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
+            pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(appends.Snapshot()).IsEqualTo(new ReplicaAppendProgress(0UL, 0UL, 1UL, false, false));
+    }
+
+    /// <summary>A drained dispose answers not ready: the write was refused by shutdown before anything was scheduled, and the append counts as a refusal.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DisposedLogNotReadyIsShutdownRefusal(CancellationToken cancellationToken)
+    {
+        var appends = new ReplicaLocalAppends();
+        var pipeline = CreateRecordingPipeline(Task.FromResult(NotReady()), appends, FollowerLogReadiness.Ready, true);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ReplicaShutdownRefusedException>(
+            pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(appends.Snapshot()).IsEqualTo(new ReplicaAppendProgress(0UL, 1UL, 1UL, false, true));
+    }
+
+    /// <summary>An elected leader heartbeats on its own schedule, so advancing its commit index sends nothing extra.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ElectedAdvanceSendsNoHeartbeat(CancellationToken cancellationToken)
     {
         await using var followers = await OpenFollowersAsync(Dir, cancellationToken);
         var routing = new FollowerLogRoutingGateway(followers);
         await using var registry = await OpenRegistryAsync(Path.Join(Dir, "owner"), cancellationToken);
-        var pipeline = await CreatePipelineAsync(registry, routing, cancellationToken);
+        var time = new FakeTimeProvider();
+        var pipeline = await CreateTimedPipelineAsync(
+            registry,
+            routing,
+            (GroupId, 0),
+            new ReplicaLaggingFollowers(GroupId, new ReplicaEligibility(3), new ReplicaRepairQueue(3), NullLogger.Instance),
+            time,
+            cancellationToken,
+            (new ReplicaReadIndexRound(1, 3, 0), true));
         try
         {
-            var mutation = Mutation(1);
+            await pipeline.AppendLocalAsync([Mutation(1)], cancellationToken);
+            await AwaitAppendedAsync(routing, cancellationToken);
+            await AssertFollowersAcknowledgedAsync(pipeline, cancellationToken);
 
-            await pipeline.AppendLocalAsync([mutation], cancellationToken);
+            await pipeline.AdvanceCommitIndexAsync(1, cancellationToken);
+            time.Advance(ReplicaFollowerSender.CommitIndexDebounce);
 
-            await routing.AppendedAsync("n2", 1).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-            await routing.AppendedAsync("n3", 1).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-            var acknowledgement = await pipeline.AppendFollowerAsync(2, mutation, cancellationToken).AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-            _ = await Assert.That(acknowledgement.LogIndex).IsEqualTo(1UL);
-            _ = await Assert.That((await FanOutAsync(pipeline, 1, mutation, cancellationToken).WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).LogIndex).IsEqualTo(1UL);
+            _ = await Assert.That(routing.Heartbeats.Reader.Count).IsEqualTo(0);
         }
         finally
         {
@@ -70,7 +125,11 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
         {
             await pipeline.AppendLocalAsync([Mutation(1)], cancellationToken);
 
-            _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(pipeline.AppendFollowerAsync(1, Mutation(2), cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+                pipeline.AppendFollowerAsync(1, Mutation(2), cancellationToken).AsTask(),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             await AssertFollowersAcknowledgedAsync(pipeline, cancellationToken);
         }
         finally
@@ -121,6 +180,54 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
     }
 
     /// <summary>
+    /// The local append alone sends the entry to every follower, so an exception between the append and the fan-out of the coordinator
+    /// cannot leave it unsent; the fan-out then takes the queued acknowledgements.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LocalAppendQueuesEveryFollower(CancellationToken cancellationToken)
+    {
+        await using var followers = await OpenFollowersAsync(Dir, cancellationToken);
+        var routing = new FollowerLogRoutingGateway(followers);
+        await using var registry = await OpenRegistryAsync(Path.Join(Dir, "owner"), cancellationToken);
+        var pipeline = await CreatePipelineAsync(registry, routing, cancellationToken);
+        try
+        {
+            var mutation = Mutation(1);
+
+            await pipeline.AppendLocalAsync([mutation], cancellationToken);
+
+            await routing.AppendedAsync("n2", 1).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            await routing.AppendedAsync("n3", 1).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            var acknowledgement = await pipeline.AppendFollowerAsync(2, mutation, cancellationToken).AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            _ = await Assert.That(acknowledgement.LogIndex).IsEqualTo(1UL);
+            _ = await Assert.That((await FanOutAsync(pipeline, 1, mutation, cancellationToken).WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).LogIndex)
+                            .IsEqualTo(1UL);
+        }
+        finally
+        {
+            _ = await pipeline.CloseAsync();
+        }
+    }
+
+    /// <summary>A not-ready answer of a log that is not disposed stays a plain refusal, and the append counts as a refusal.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OpenLogNotReadyStaysPlainRefusal(CancellationToken cancellationToken)
+    {
+        var appends = new ReplicaLocalAppends();
+        var pipeline = CreateRecordingPipeline(Task.FromResult(NotReady()), appends, FollowerLogReadiness.Ready, false);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(appends.Snapshot()).IsEqualTo(new ReplicaAppendProgress(0UL, 1UL, 1UL, false, true));
+    }
+
+    /// <summary>
     /// A static leader sends the commit index to idle followers once the debounce after it advanced passes, so the last committed entries do
     /// not wait for a write that may never come; advancing to the same index again sends nothing more.
     /// </summary>
@@ -132,7 +239,13 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
         var routing = new FollowerLogRoutingGateway(followers);
         await using var registry = await OpenRegistryAsync(Path.Join(Dir, "owner"), cancellationToken);
         var time = new FakeTimeProvider();
-        var pipeline = await CreateTimedPipelineAsync(registry, routing, (GroupId, 0), new ReplicaLaggingFollowers(GroupId, new ReplicaEligibility(3), new ReplicaRepairQueue(3), NullLogger.Instance), time, cancellationToken);
+        var pipeline = await CreateTimedPipelineAsync(
+            registry,
+            routing,
+            (GroupId, 0),
+            new ReplicaLaggingFollowers(GroupId, new ReplicaEligibility(3), new ReplicaRepairQueue(3), NullLogger.Instance),
+            time,
+            cancellationToken);
         try
         {
             await pipeline.AppendLocalAsync([Mutation(1)], cancellationToken);
@@ -158,72 +271,6 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
         }
     }
 
-    /// <summary>An elected leader heartbeats on its own schedule, so advancing its commit index sends nothing extra.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ElectedAdvanceSendsNoHeartbeat(CancellationToken cancellationToken)
-    {
-        await using var followers = await OpenFollowersAsync(Dir, cancellationToken);
-        var routing = new FollowerLogRoutingGateway(followers);
-        await using var registry = await OpenRegistryAsync(Path.Join(Dir, "owner"), cancellationToken);
-        var time = new FakeTimeProvider();
-        var pipeline = await CreateTimedPipelineAsync(registry, routing, (GroupId, 0), new ReplicaLaggingFollowers(GroupId, new ReplicaEligibility(3), new ReplicaRepairQueue(3), NullLogger.Instance), time, cancellationToken, (new ReplicaReadIndexRound(1, 3, 0), true));
-        try
-        {
-            await pipeline.AppendLocalAsync([Mutation(1)], cancellationToken);
-            await AwaitAppendedAsync(routing, cancellationToken);
-            await AssertFollowersAcknowledgedAsync(pipeline, cancellationToken);
-
-            await pipeline.AdvanceCommitIndexAsync(1, cancellationToken);
-            time.Advance(ReplicaFollowerSender.CommitIndexDebounce);
-
-            _ = await Assert.That(routing.Heartbeats.Reader.Count).IsEqualTo(0);
-        }
-        finally
-        {
-            _ = await pipeline.CloseAsync();
-        }
-    }
-
-    /// <summary>A log that is disposed under an append says nothing about its health: the append is not counted, and nothing stays in flight.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DisposedLogIsNotCounted(CancellationToken cancellationToken)
-    {
-        var appends = new ReplicaLocalAppends();
-        var pipeline = CreateRecordingPipeline(Task.FromException<FollowerLogAppendResult>(new ObjectDisposedException("log")), appends);
-
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(appends.Snapshot()).IsEqualTo(new ReplicaAppendProgress(0UL, 0UL, 1UL, false, false));
-    }
-
-    /// <summary>An append that ran out of its budget while it waited for the gate of the log is a failed append, and nothing stays in flight.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task BudgetCancellationIsCounted(CancellationToken cancellationToken)
-    {
-        var appends = new ReplicaLocalAppends();
-        var pipeline = CreateRecordingPipeline(Task.FromException<FollowerLogAppendResult>(new OperationCanceledException()), appends);
-
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(appends.Snapshot()).IsEqualTo(new ReplicaAppendProgress(0UL, 1UL, 1UL, false, false));
-    }
-
-    /// <summary>An append that throws and leaves the log latched is a refusal that stays, not a plain failure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ThrownAppendLeavingLatchedLogIsRefused(CancellationToken cancellationToken)
-    {
-        var appends = new ReplicaLocalAppends();
-        var pipeline = CreateRecordingPipeline(Task.FromException<FollowerLogAppendResult>(new IOException("write failed")), appends, FollowerLogReadiness.Failed);
-
-        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(appends.Snapshot()).IsEqualTo(new ReplicaAppendProgress(0UL, 1UL, 1UL, false, true));
-    }
-
     /// <summary>An append that succeeds is counted and clears the blocked mark a refusal left.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -239,28 +286,19 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
         _ = await Assert.That(appends.Snapshot()).IsEqualTo(new ReplicaAppendProgress(1UL, 1UL, 2UL, false, false));
     }
 
-    /// <summary>A drained dispose answers not ready: the write was refused by shutdown before anything was scheduled, and the append counts as a refusal.</summary>
+    /// <summary>An append that throws and leaves the log latched is a refusal that stays, not a plain failure.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task DisposedLogNotReadyIsShutdownRefusal(CancellationToken cancellationToken)
+    public async Task ThrownAppendLeavingLatchedLogIsRefused(CancellationToken cancellationToken)
     {
         var appends = new ReplicaLocalAppends();
-        var pipeline = CreateRecordingPipeline(Task.FromResult(NotReady()), appends, FollowerLogReadiness.Ready, true);
+        var pipeline = CreateRecordingPipeline(Task.FromException<FollowerLogAppendResult>(new IOException("write failed")), appends, FollowerLogReadiness.Failed);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<ReplicaShutdownRefusedException>(pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(appends.Snapshot()).IsEqualTo(new ReplicaAppendProgress(0UL, 1UL, 1UL, false, true));
-    }
-
-    /// <summary>A not-ready answer of a log that is not disposed stays a plain refusal, and the append counts as a refusal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OpenLogNotReadyStaysPlainRefusal(CancellationToken cancellationToken)
-    {
-        var appends = new ReplicaLocalAppends();
-        var pipeline = CreateRecordingPipeline(Task.FromResult(NotReady()), appends, FollowerLogReadiness.Ready, false);
-
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(
+            pipeline.AppendLocalAsync([Mutation(1)], cancellationToken).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(appends.Snapshot()).IsEqualTo(new ReplicaAppendProgress(0UL, 1UL, 1UL, false, true));
     }
@@ -280,12 +318,11 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
         await routing.AppendedAsync("n3", 1).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
     }
 
-    private static FollowerLogAppendResult NotReady() => new(false, FollowerLogRefusal.NotReady, 1UL, 0UL);
-
-    private static Task<ReplicaDurableAcknowledgement> FanOutAsync(ReplicaGroupCommitPipeline pipeline, int replicaIndex, PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
-        pipeline.AppendFollowerAsync(replicaIndex, mutation, cancellationToken).AsTask();
-
-    private static ReplicaGroupCommitPipeline CreateRecordingPipeline(Task<FollowerLogAppendResult> answer, ReplicaLocalAppends appends, FollowerLogReadiness readiness = FollowerLogReadiness.Ready, bool? disposed = null)
+    private static ReplicaGroupCommitPipeline CreateRecordingPipeline(
+        Task<FollowerLogAppendResult> answer,
+        ReplicaLocalAppends appends,
+        FollowerLogReadiness readiness = FollowerLogReadiness.Ready,
+        bool? disposed = null)
     {
         var log = IFollowerLog.Mock(MockBehavior.Strict);
         _ = log.AppendLeaderAsync(Arg.Any<FollowerLogAppendRequest>(), Arg.Any<Action>(), Arg.Any<CancellationToken>()).ReturnsAsync(answer);
@@ -301,4 +338,12 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
             AllowEarlyReplication = true,
         };
     }
+
+    private static Task<ReplicaDurableAcknowledgement> FanOutAsync(
+        ReplicaGroupCommitPipeline pipeline,
+        int replicaIndex,
+        PreparedReplicaMutation mutation,
+        CancellationToken cancellationToken) => pipeline.AppendFollowerAsync(replicaIndex, mutation, cancellationToken).AsTask();
+
+    private static FollowerLogAppendResult NotReady() => new(false, FollowerLogRefusal.NotReady, 1UL, 0UL);
 }

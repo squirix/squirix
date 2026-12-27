@@ -33,21 +33,6 @@ public sealed class MtlsCertificateIdentityTests : ServerUnitTestBase
         _ = await Assert.That(MtlsCertificateIdentity.MatchesNodeId(certificate, "node-b")).IsFalse();
     }
 
-    /// <summary>Verifies an explicit common name is preserved and matched ordinally.</summary>
-    /// <param name="subject">The certificate subject.</param>
-    [Test]
-    [Arguments("CN=node-b")]
-    [Arguments("OU=other-node, CN=node-b, O=cluster")]
-    public async Task ExplicitCommonNameIdentifiesNode(string subject)
-    {
-        using var certificate = CreateCertificate(subject);
-
-        _ = await Assert.That(MtlsCertificateIdentity.TryGetNodeId(certificate, out var nodeId)).IsTrue();
-        _ = await Assert.That(nodeId).IsEqualTo("node-b");
-        _ = await Assert.That(MtlsCertificateIdentity.MatchesNodeId(certificate, "node-b")).IsTrue();
-        _ = await Assert.That(MtlsCertificateIdentity.MatchesNodeId(certificate, "NODE-B")).IsFalse();
-    }
-
     /// <summary>Verifies supported directory string encodings retain the same node identity.</summary>
     /// <param name="encoding">The common-name string encoding.</param>
     [Test]
@@ -65,6 +50,21 @@ public sealed class MtlsCertificateIdentityTests : ServerUnitTestBase
         using var certificate = CreateCertificate(new X500DistinguishedName(writer.Encode()));
         _ = await Assert.That(MtlsCertificateIdentity.TryGetNodeId(certificate, out var nodeId)).IsTrue();
         _ = await Assert.That(nodeId).IsEqualTo("node-b");
+    }
+
+    /// <summary>Verifies an explicit common name is preserved and matched ordinally.</summary>
+    /// <param name="subject">The certificate subject.</param>
+    [Test]
+    [Arguments("CN=node-b")]
+    [Arguments("OU=other-node, CN=node-b, O=cluster")]
+    public async Task ExplicitCommonNameIdentifiesNode(string subject)
+    {
+        using var certificate = CreateCertificate(subject);
+
+        _ = await Assert.That(MtlsCertificateIdentity.TryGetNodeId(certificate, out var nodeId)).IsTrue();
+        _ = await Assert.That(nodeId).IsEqualTo("node-b");
+        _ = await Assert.That(MtlsCertificateIdentity.MatchesNodeId(certificate, "node-b")).IsTrue();
+        _ = await Assert.That(MtlsCertificateIdentity.MatchesNodeId(certificate, "NODE-B")).IsFalse();
     }
 
     /// <summary>Verifies multi-valued relative names accept one common name and reject two.</summary>

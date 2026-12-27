@@ -55,7 +55,12 @@ internal static class MtlsTestCertificateFactory
         return caRequest.CreateSelfSigned(notBefore, notBefore.AddDays(30));
     }
 
-    internal static X509Certificate2 CreatePeerCertificate(X509Certificate2 ca, string commonName, DateTimeOffset? notBefore = null, DateTimeOffset? notAfter = null, bool rsaKey = false)
+    internal static X509Certificate2 CreatePeerCertificate(
+        X509Certificate2 ca,
+        string commonName,
+        DateTimeOffset? notBefore = null,
+        DateTimeOffset? notAfter = null,
+        bool rsaKey = false)
     {
         ArgumentNullException.ThrowIfNull(ca);
         ArgumentException.ThrowIfNullOrWhiteSpace(commonName);
@@ -66,7 +71,10 @@ internal static class MtlsTestCertificateFactory
         return TestCertificates.CreatePeerCertificate(ca, commonName, effectiveNotBefore, effectiveNotAfter, rsaKey);
     }
 
-    /// <summary>Creates a peer certificate whose extended key usage lists exactly the given purposes, or has no such extension when <paramref name="purposes" /> is <see langword="null" />.</summary>
+    /// <summary>
+    /// Creates a peer certificate whose extended key usage lists exactly the given purposes, or has no such extension when <paramref name="purposes" /> is
+    /// <see langword="null" />.
+    /// </summary>
     /// <param name="ca">The issuing test certificate authority.</param>
     /// <param name="commonName">The certificate common name.</param>
     /// <param name="purposes">The extended key usage OIDs, or <see langword="null" /> for no extended key usage extension.</param>

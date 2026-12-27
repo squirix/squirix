@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
@@ -49,7 +50,7 @@ public class SnapshotWriteScaleBenchmarks
         _writer = new SnapshotWriter(_dir);
         var jsonValues = new StoredValue[JsonVariantCount];
         for (var i = 0; i < jsonValues.Length; i++)
-            jsonValues[i] = StoredValue.FromJson(System.Text.Encoding.UTF8.GetBytes($$"""{"id":{{i}},"name":"item-{{i}}","tags":["a","b"],"price":{{i}}.5}"""));
+            jsonValues[i] = StoredValue.FromJson(Encoding.UTF8.GetBytes($$"""{"id":{{i}},"name":"item-{{i}}","tags":["a","b"],"price":{{i}}.5}"""));
 
         var items = new List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>(EntryCount);
         for (var i = 0; i < EntryCount; i++)

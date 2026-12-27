@@ -9,18 +9,18 @@ namespace Squirix.Server.Threading;
 /// API can tell the flow that holds the lock from any other flow.
 /// </summary>
 /// <remarks>
-/// <para>
-/// This is the general mechanism for surfaces an <see cref="AsyncLock" /> protects. An ownership is obtained only from
-/// the holder the lock returned (<see cref="AsyncLockHolder.Ownership" />); the flow holding the lock passes it on to
-/// whatever it calls under the lock, and the guarded API checks it with <see cref="Holds" /> or
-/// <see cref="ThrowIfNotHeld" /> instead of asking whether the lock is held at all.
-/// </para>
-/// <para>
-/// Every acquisition, a free take or a FIFO hand-off, issues a new generation, so an ownership holds only from its
-/// acquisition until the holder releases: one kept past its release, one presented by a flow that does not hold the
-/// lock while another flow does, one issued by a different lock, and a <see langword="default" /> ownership never hold.
-/// Checking an ownership is lock-free and does not allocate.
-/// </para>
+///     <para>
+///     This is the general mechanism for surfaces an <see cref="AsyncLock" /> protects. An ownership is obtained only from
+///     the holder the lock returned (<see cref="AsyncLockHolder.Ownership" />); the flow holding the lock passes it on to
+///     whatever it calls under the lock, and the guarded API checks it with <see cref="Holds" /> or
+///     <see cref="ThrowIfNotHeld" /> instead of asking whether the lock is held at all.
+///     </para>
+///     <para>
+///     Every acquisition, a free take or a FIFO hand-off, issues a new generation, so an ownership holds only from its
+///     acquisition until the holder releases: one kept past its release, one presented by a flow that does not hold the
+///     lock while another flow does, one issued by a different lock, and a <see langword="default" /> ownership never hold.
+///     Checking an ownership is lock-free and does not allocate.
+///     </para>
 /// </remarks>
 [Immutable]
 [StructLayout(LayoutKind.Auto)]

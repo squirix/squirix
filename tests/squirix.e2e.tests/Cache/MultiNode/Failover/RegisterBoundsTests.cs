@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Threading.Tasks;
-using Squirix.E2ETests.Fixtures;
+using Squirix.RegisterTestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -12,6 +12,21 @@ namespace Squirix.E2ETests.Cache.MultiNode.Failover;
 /// <summary>Checks indexed history bounds against a linear oracle without introducing read-to-read ordering.</summary>
 public sealed class RegisterBoundsTests
 {
+    /// <summary>Bounds diagnostics follow input read order even when writes and reads arrive out of timestamp order.</summary>
+    [Test]
+    public async Task BoundsMessagesKeepInputReadOrder()
+    {
+        RegisterWrite[] writes = [new("k", 9, 20, 25, true), new("k", 1, 1, 5, true), new("k", 4, 6, 7, false)];
+        RegisterRead[] reads = [new("k", 30, 100, 0), new("k", 10, 100, 0), new("k", 15, 100, 7), new("k", 26, 100, 9), new("k", 27, 100, 4)];
+
+        var violations = RegisterHistory.Check(writes, reads);
+
+        _ = await Assert.That(violations.Count).IsEqualTo(3);
+        _ = await Assert.That(violations[0]).IsEqualTo("key k: read at [30, 100] saw 0, a value below 9, acknowledged before the read started, so an acknowledged write is lost");
+        _ = await Assert.That(violations[1]).IsEqualTo("key k: read at [10, 100] saw 0, a value below 1, acknowledged before the read started, so an acknowledged write is lost");
+        _ = await Assert.That(violations[2]).IsEqualTo("key k: read at [15, 100] saw 7, a value no write wrote");
+    }
+
     /// <summary>Arbitrary input order, gaps in values, ambiguous writes and time boundaries preserve the linear verdict and diagnostics.</summary>
     /// <param name="writeCount">The number of sequential writes in each history.</param>
     [Test]
@@ -37,21 +52,6 @@ public sealed class RegisterBoundsTests
             for (var i = 0; i < expected.Count; i++)
                 _ = await Assert.That(actual[i]).IsEqualTo(expected[i]).Because($"writes={writeCount}, acknowledgements={mask}, violation={i}");
         }
-    }
-
-    /// <summary>Bounds diagnostics follow input read order even when writes and reads arrive out of timestamp order.</summary>
-    [Test]
-    public async Task BoundsMessagesKeepInputReadOrder()
-    {
-        RegisterWrite[] writes = [new("k", 9, 20, 25, true), new("k", 1, 1, 5, true), new("k", 4, 6, 7, false)];
-        RegisterRead[] reads = [new("k", 30, 100, 0), new("k", 10, 100, 0), new("k", 15, 100, 7), new("k", 26, 100, 9), new("k", 27, 100, 4)];
-
-        var violations = RegisterHistory.Check(writes, reads);
-
-        _ = await Assert.That(violations.Count).IsEqualTo(3);
-        _ = await Assert.That(violations[0]).IsEqualTo("key k: read at [30, 100] saw 0, a value below 9, acknowledged before the read started, so an acknowledged write is lost");
-        _ = await Assert.That(violations[1]).IsEqualTo("key k: read at [10, 100] saw 0, a value below 1, acknowledged before the read started, so an acknowledged write is lost");
-        _ = await Assert.That(violations[2]).IsEqualTo("key k: read at [15, 100] saw 7, a value no write wrote");
     }
 
     /// <summary>All writes ending exactly at a read's start still overlap it; one tick later the highest acknowledged value is required.</summary>

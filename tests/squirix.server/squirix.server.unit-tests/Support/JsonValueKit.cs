@@ -21,11 +21,6 @@ internal static class JsonValueKit
     /// <returns>The value.</returns>
     internal static JsonUtf8Value Create(string json) => JsonUtf8Value.FromOwned(Encoding.UTF8.GetBytes(json));
 
-    /// <summary>Builds the wire form of a JSON value.</summary>
-    /// <param name="json">The JSON text.</param>
-    /// <returns>A cache value of the JSON kind over the UTF-8 bytes of <paramref name="json" />.</returns>
-    internal static CacheValue Wire(string json) => new() { JsonUtf8 = Encoding.UTF8.GetBytes(json) };
-
     /// <summary>Encodes an entry with the production codec.</summary>
     /// <param name="entry">The entry.</param>
     /// <returns>The entry bytes.</returns>
@@ -48,4 +43,9 @@ internal static class JsonValueKit
         json.CopyTo(encoded.AsSpan(EnvelopeLength + 1 + sizeof(uint)));
         return encoded;
     }
+
+    /// <summary>Builds the wire form of a JSON value.</summary>
+    /// <param name="json">The JSON text.</param>
+    /// <returns>A cache value of the JSON kind over the UTF-8 bytes of <paramref name="json" />.</returns>
+    internal static CacheValue Wire(string json) => new() { JsonUtf8 = Encoding.UTF8.GetBytes(json) };
 }

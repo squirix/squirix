@@ -68,7 +68,15 @@ internal sealed class ReadinessMonitor
             {
                 var result = await check.CheckHealthAsync(cancellationToken).ConfigureAwait(false);
                 if (result.Status != ReadinessStatus.Healthy)
-                    LogNotReady(_logger, result.Status == ReadinessStatus.Unhealthy ? ServerLogLevel.Error : ServerLogLevel.Warning, registration.Name, result.Status, result.Description);
+                {
+                    LogNotReady(
+                        _logger,
+                        result.Status == ReadinessStatus.Unhealthy ? ServerLogLevel.Error : ServerLogLevel.Warning,
+                        registration.Name,
+                        result.Status,
+                        result.Description);
+                }
+
                 return (registration.Name, result);
             }
             catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

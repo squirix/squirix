@@ -57,7 +57,8 @@ public sealed class StoreRetentionObservabilityTests : ServerUnitTestBase
             cancellationToken);
 
         await logger.WaitUntilAsync(
-            static log => log.Entries.Exists(static entry => entry.Level is ServerLogLevel.Warning && entry.Message.Contains("journal_segment", StringComparison.OrdinalIgnoreCase)),
+            static log => log.Entries.Exists(static entry =>
+                entry.Level is ServerLogLevel.Warning && entry.Message.Contains("journal_segment", StringComparison.OrdinalIgnoreCase)),
             cancellationToken);
 
         _ = await Assert.That(File.Exists(currentJournalPath)).IsTrue();
@@ -141,7 +142,8 @@ public sealed class StoreRetentionObservabilityTests : ServerUnitTestBase
 
         _ = await Assert.That(File.Exists(currentSnapshot)).IsTrue();
         _ = await Assert.That(File.Exists(staleSnapshot)).IsTrue();
-        _ = await Assert.That(logger.Entries).Contains(static entry => entry.Level is ServerLogLevel.Warning && entry.Message.Contains("snapshot", StringComparison.OrdinalIgnoreCase));
+        _ = await Assert.That(logger.Entries)
+                        .Contains(static entry => entry.Level is ServerLogLevel.Warning && entry.Message.Contains("snapshot", StringComparison.OrdinalIgnoreCase));
         _ = await Assert.That(
             sink.HasEvent(
                 "squirix_storage_retention_delete_failures_total",

@@ -1,9 +1,12 @@
 using System;
+using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Journaling.Abstractions;
@@ -22,7 +25,7 @@ internal static class ReplicaTransferRegistration
             sp.Require<ReplicaGroupAppliers>(),
             sp.Require<ReplicaGroupCommitters>(),
             sp.Require<OwnerCache>().Value,
-            new ReplicaGroupEntries(sp.Require<ICacheSnapshotReader<StoredValue>>(), sp.Require<INodeLocator>()),
+            Entries(sp),
             sp.Require<IJournalCoordinator>(),
             sp.Require<ISnapshotReadinessStatus>()));
         _ = services.Own(static sp => new ReplicaTransferReceiver(
@@ -35,7 +38,7 @@ internal static class ReplicaTransferRegistration
             sp.Require<TopologyOptions>().NodeId));
         _ = services.Own(static sp => new ReplicaStateTransfers(
             sp.Require<IReplicaTransferGateway>(),
-            new ReplicaGroupEntries(sp.Require<ICacheSnapshotReader<StoredValue>>(), sp.Require<INodeLocator>()),
+            Entries(sp),
             sp.Require<IJournalCoordinator>(),
             sp.Find<ReplicaTransferOptions>() ?? new ReplicaTransferOptions(),
             sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaStateTransfers>(),
@@ -44,5 +47,15 @@ internal static class ReplicaTransferRegistration
             ChecksumRetryOptions = sp.Find<ReplicaReadinessOptions>() ?? new ReplicaReadinessOptions(),
             TermCeiling = new ReplicaTermCeiling(sp.Require<IReplicaBootstrapGateway>(), ReplicaVerificationProbe.ProbeTimeout),
         });
+        return;
+
+        static ReplicaGroupEntries Entries(IServiceProvider sp)
+        {
+            var reader = sp.Require<ICacheSnapshotReader<StoredValue>>();
+            var locator = sp.Require<INodeLocator>();
+            return sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster is not null
+                ? new ReplicaGroupEntries(reader, locator, sp.Require<NodeCache<SlotValue>>().RangeKeys(), sp.Require<ICacheRawReader<StoredValue>>())
+                : new ReplicaGroupEntries(reader, locator);
+        }
     }
 }

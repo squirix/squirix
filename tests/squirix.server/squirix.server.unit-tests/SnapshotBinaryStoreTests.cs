@@ -26,6 +26,29 @@ public sealed class SnapshotBinaryStoreTests : ServerUnitTestBase
 {
     private static readonly byte[] SampleBytes = [1, 2, 3];
 
+    /// <summary>A load skips the entries expired as of the given server clock time and keeps every entry without one.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LoadSkipsEntriesExpiredAsOfServerClock(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-binary-snapshot-expiry");
+        var asOf = new DateTime(2000, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        List<(CacheKey Key, NodeCacheEntry<object?> Entry)> items =
+        [
+            (new CacheKey("ns", "due"), new NodeCacheEntry<object?>("due", expiresUtc: asOf)),
+            (new CacheKey("ns", "live"), new NodeCacheEntry<object?>("live", expiresUtc: asOf.AddMinutes(1))),
+        ];
+        var path = await StoreFactory.CreateWriter(new PersistenceOptions { DataDir = dir }).WriteAsync(1, items, [], cancellationToken);
+        var reader = StoreFactory.CreateReader();
+
+        var filtered = await reader.LoadStrictAsync<object?>(path, asOf, cancellationToken);
+        var unfiltered = await reader.LoadStrictAsync<object?>(path, null, cancellationToken);
+
+        _ = await Assert.That(filtered.Entries.Count).IsEqualTo(1);
+        _ = await Assert.That(filtered.Entries[0].Key.Key).IsEqualTo("live");
+        _ = await Assert.That(unfiltered.Entries.Count).IsEqualTo(2);
+    }
+
     /// <summary>Streaming reader rejects snapshots with a corrupted file CRC footer.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -192,29 +215,6 @@ public sealed class SnapshotBinaryStoreTests : ServerUnitTestBase
 
         using var exclusive = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         _ = await Assert.That(exclusive.IsInvalid).IsFalse();
-    }
-
-    /// <summary>A load skips the entries expired as of the given server clock time and keeps every entry without one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LoadSkipsEntriesExpiredAsOfServerClock(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-binary-snapshot-expiry");
-        var asOf = new DateTime(2000, 1, 1, 12, 0, 0, DateTimeKind.Utc);
-        List<(CacheKey Key, NodeCacheEntry<object?> Entry)> items =
-        [
-            (new CacheKey("ns", "due"), new NodeCacheEntry<object?>("due", expiresUtc: asOf)),
-            (new CacheKey("ns", "live"), new NodeCacheEntry<object?>("live", expiresUtc: asOf.AddMinutes(1))),
-        ];
-        var path = await StoreFactory.CreateWriter(new PersistenceOptions { DataDir = dir }).WriteAsync(1, items, [], cancellationToken);
-        var reader = StoreFactory.CreateReader();
-
-        var filtered = await reader.LoadStrictAsync<object?>(path, asOf, cancellationToken);
-        var unfiltered = await reader.LoadStrictAsync<object?>(path, null, cancellationToken);
-
-        _ = await Assert.That(filtered.Entries.Count).IsEqualTo(1);
-        _ = await Assert.That(filtered.Entries[0].Key.Key).IsEqualTo("live");
-        _ = await Assert.That(unfiltered.Entries.Count).IsEqualTo(2);
     }
 
     /// <summary>Writes mixed entries and idempotency records, then loads them back.</summary>

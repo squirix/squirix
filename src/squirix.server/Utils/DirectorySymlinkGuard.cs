@@ -79,22 +79,7 @@ internal static class DirectorySymlinkGuard
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return TryReadLinkTarget(fsi, linkTargetProbe)
-                ? true
-                : throw new IOException($"Unable to determine whether '{fsi.FullName}' is a symlink/junction.", ex);
-        }
-    }
-
-    private static bool TryReadLinkTarget(FileSystemInfo fsi, Func<FileSystemInfo, string?> linkTargetProbe)
-    {
-        try
-        {
-            return linkTargetProbe(fsi) != null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
-        {
-            // Some FS/providers throw or do not support LinkTarget; the link status stays undeterminable.
-            return false;
+            return TryReadLinkTarget(fsi, linkTargetProbe) ? true : throw new IOException($"Unable to determine whether '{fsi.FullName}' is a symlink/junction.", ex);
         }
     }
 
@@ -135,5 +120,18 @@ internal static class DirectorySymlinkGuard
         var trimmedStart = DirectoryPathHelpers.TrimTrailingSeparators(start);
         cur = trimmedStart.Length == 0 && start.Length > 0 ? start : trimmedStart;
         return true;
+    }
+
+    private static bool TryReadLinkTarget(FileSystemInfo fsi, Func<FileSystemInfo, string?> linkTargetProbe)
+    {
+        try
+        {
+            return linkTargetProbe(fsi) != null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            // Some FS/providers throw or do not support LinkTarget; the link status stays undeterminable.
+            return false;
+        }
     }
 }

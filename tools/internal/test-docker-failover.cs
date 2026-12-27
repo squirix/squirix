@@ -11,6 +11,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Tools;
@@ -42,6 +43,7 @@ try
     }
 
     Check(bounded, "A Docker command timeout must promptly stop an owned process.");
+    CheckDynamicGroups();
     await CheckCleanupAsync(scratch.FullName, false).ConfigureAwait(false);
     await CheckCleanupAsync(scratch.FullName, true).ConfigureAwait(false);
     await Console.Out.WriteLineAsync("Docker failover controls passed.".AsMemory(), CancellationToken.None).ConfigureAwait(false);
@@ -50,6 +52,28 @@ try
 finally
 {
     scratch.Delete(true);
+}
+
+static void CheckDynamicGroups()
+{
+    var leaders = new JsonArray();
+    var states = new JsonObject { ["b"] = new JsonObject { ["replicaGroups"] = leaders } };
+    foreach (var id in new[] { "cluster-catalog", "first", "second", "third" })
+    {
+        var group = JsonNode.Parse("""{"retainedEntries":5,"copies":[{"state":"ready","lagEntries":0},{"state":"ready","lagEntries":0}]}""")!;
+        group["groupId"] = id;
+        leaders.Add(group);
+    }
+
+    Check(DockerFailover.ClusterReady(states), "The catalog and all three data groups must be recognized.");
+    var (_, victim) = DockerFailover.SelectVictim(states, "squirix-node-a");
+    Check(ReferenceEquals(victim, leaders[1]), "Catalog entries must never be treated as replicated client writes.");
+    leaders[3]!["copies"]![1]!["state"] = "recovering";
+    Check(!DockerFailover.ClusterReady(states), "A recovering copy must block readiness.");
+    leaders.RemoveAt(3);
+    Check(!DockerFailover.ClusterReady(states), "The catalog cannot replace a missing data group.");
+    leaders.Add(leaders[1]!.DeepClone());
+    Check(!DockerFailover.ClusterReady(states), "Two leaders of one group cannot stand in for two data groups.");
 }
 
 static async Task CheckCleanupAsync(string root, bool logTimeout)

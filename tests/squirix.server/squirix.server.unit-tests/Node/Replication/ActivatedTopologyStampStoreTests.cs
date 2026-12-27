@@ -33,7 +33,7 @@ public sealed class ActivatedTopologyStampStoreTests : ServerUnitTestBase
 
         _ = await Assert.That(description).IsEqualTo(
             $"topology fingerprint changed (stamped {Hex(0xAB)}, configured {Hex(0x0C)}) while generation and replica count match, " +
-            "so the cluster id, virtual nodes, peers (including internode addresses), minimum cluster package version, replication policy constants, " +
+            "so the cluster id, slot layout, peers (including internode addresses), minimum cluster package version, replication policy constants, " +
             "or the automatic failover and quorum read switches differ");
     }
 
@@ -70,9 +70,7 @@ public sealed class ActivatedTopologyStampStoreTests : ServerUnitTestBase
     public async Task JournalStateDetectsSegmentFiles(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-stamp-journal-state");
-        await new ActivatedTopologyStampStore(dir).PublishAsync(
-            new ActivatedTopologyStamp { Generation = 1, Fingerprint = new byte[32], ReplicaCount = 2 },
-            cancellationToken);
+        await new ActivatedTopologyStampStore(dir).PublishAsync(new ActivatedTopologyStamp { Generation = 1, Fingerprint = new byte[32], ReplicaCount = 2 }, cancellationToken);
         await File.WriteAllBytesAsync(Path.Join(dir, "notes.txt"), [1], cancellationToken);
 
         _ = await Assert.That(ActivatedTopologyStampStore.HasDurableCacheJournalState(dir)).IsFalse();
@@ -130,8 +128,8 @@ public sealed class ActivatedTopologyStampStoreTests : ServerUnitTestBase
         await store.PublishAsync(stamp, cancellationToken);
         var decoded = await store.ReadAsync(cancellationToken);
 
-        _ = await Assert.That(decoded).IsNotNull();
-        _ = await Assert.That(decoded.Matches(stamp)).IsTrue();
+        var entry = await Assert.That(decoded).IsNotNull();
+        _ = await Assert.That(entry.Matches(stamp)).IsTrue();
     }
 
     /// <summary>Publishing over an existing stamp fails and keeps the first stamp.</summary>
@@ -144,11 +142,15 @@ public sealed class ActivatedTopologyStampStoreTests : ServerUnitTestBase
         var first = new ActivatedTopologyStamp { Generation = 1, Fingerprint = new byte[32], ReplicaCount = 2 };
         await store.PublishAsync(first, cancellationToken);
 
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(store.PublishAsync(new ActivatedTopologyStamp { Generation = 2, Fingerprint = new byte[32], ReplicaCount = 3 }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(
+            store.PublishAsync(new ActivatedTopologyStamp { Generation = 2, Fingerprint = new byte[32], ReplicaCount = 3 }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         var decoded = await store.ReadAsync(cancellationToken);
-        _ = await Assert.That(decoded).IsNotNull();
-        _ = await Assert.That(decoded.Matches(first)).IsTrue();
+        var entry = await Assert.That(decoded).IsNotNull();
+        _ = await Assert.That(entry.Matches(first)).IsTrue();
     }
 
     /// <summary>Publication rejects fingerprints that are not exactly 32 bytes.</summary>
@@ -162,7 +164,11 @@ public sealed class ActivatedTopologyStampStoreTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-stamp-fingerprint-length");
         var store = new ActivatedTopologyStampStore(dir);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(store.PublishAsync(new ActivatedTopologyStamp { Generation = 1, Fingerprint = new byte[length], ReplicaCount = 2 }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            store.PublishAsync(new ActivatedTopologyStamp { Generation = 1, Fingerprint = new byte[length], ReplicaCount = 2 }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     /// <summary>A corrupted stamp file fails with InvalidDataException.</summary>

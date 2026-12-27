@@ -15,9 +15,9 @@ internal sealed class StateInstallFaultHooks : IFollowerLogFaultHooks
 {
     private CancellationTokenSource? _cancelOnFlush;
     private int _failFlush = -1;
-    private int _flushes;
     private int _failPublish = -1;
     private int _failSnapshotPublish = -1;
+    private int _flushes;
     private int _publishes;
     private int _snapshotPublishes;
 
@@ -67,6 +67,13 @@ internal sealed class StateInstallFaultHooks : IFollowerLogFaultHooks
     /// <param name="source">The source to cancel.</param>
     internal void CancelOnNextFlush(CancellationTokenSource source) => Volatile.Write(ref _cancelOnFlush, source);
 
+    /// <summary>Arms the fault for a flush of the log file counted from now.</summary>
+    /// <param name="ordinal">One for the next flush, two for the one after it.</param>
+    internal void FailFlush(int ordinal) => Volatile.Write(ref _failFlush, Volatile.Read(ref _flushes) + ordinal);
+
+    /// <summary>Arms the fault for the next flush of the log file.</summary>
+    internal void FailNextFlush() => FailFlush(1);
+
     /// <summary>Arms the fault for a metadata slot write counted from now.</summary>
     /// <param name="ordinal">One for the next slot write, two for the one after it.</param>
     internal void FailSlotWrite(int ordinal) => Volatile.Write(ref _failPublish, Volatile.Read(ref _publishes) + ordinal);
@@ -74,11 +81,4 @@ internal sealed class StateInstallFaultHooks : IFollowerLogFaultHooks
     /// <summary>Arms the fault for a snapshot slot write counted from now.</summary>
     /// <param name="ordinal">One for the next slot write, two for the one after it.</param>
     internal void FailSnapshotSlotWrite(int ordinal) => Volatile.Write(ref _failSnapshotPublish, Volatile.Read(ref _snapshotPublishes) + ordinal);
-
-    /// <summary>Arms the fault for a flush of the log file counted from now.</summary>
-    /// <param name="ordinal">One for the next flush, two for the one after it.</param>
-    internal void FailFlush(int ordinal) => Volatile.Write(ref _failFlush, Volatile.Read(ref _flushes) + ordinal);
-
-    /// <summary>Arms the fault for the next flush of the log file.</summary>
-    internal void FailNextFlush() => FailFlush(1);
 }

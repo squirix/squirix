@@ -9,8 +9,8 @@ namespace Squirix.Networking.Scurry;
 /// <summary>Uses one monotonic alarm for independent attempt deadlines on an established connection.</summary>
 internal sealed class BinaryCallAlarm : IDisposable
 {
-    private readonly IBinaryDeadline?[] _pending;
     private readonly Lock _gate = new();
+    private readonly IBinaryDeadline?[] _pending;
     private readonly ITimer _timer;
     private long _armed = long.MaxValue;
     private int _disposed;
@@ -65,25 +65,6 @@ internal sealed class BinaryCallAlarm : IDisposable
         _ = _timer.Change(delay, Timeout.InfiniteTimeSpan);
     }
 
-    private void Wake()
-    {
-        List<(IBinaryDeadline Call, long Due)>? expired = null;
-        lock (_gate)
-        {
-            if (Volatile.Read(ref _disposed) != 0)
-                return;
-            Volatile.Write(ref _armed, long.MaxValue);
-            var earliest = CollectExpired(ref expired);
-            if (earliest != long.MaxValue)
-                Arm(earliest);
-        }
-
-        if (expired == null)
-            return;
-        for (var i = 0; i < expired.Count; i++)
-            expired[i].Call.Expire(expired[i].Due);
-    }
-
     private long CollectExpired(ref List<(IBinaryDeadline Call, long Due)>? expired)
     {
         var now = Stopwatch.GetTimestamp();
@@ -101,5 +82,24 @@ internal sealed class BinaryCallAlarm : IDisposable
         }
 
         return earliest;
+    }
+
+    private void Wake()
+    {
+        List<(IBinaryDeadline Call, long Due)>? expired = null;
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+            Volatile.Write(ref _armed, long.MaxValue);
+            var earliest = CollectExpired(ref expired);
+            if (earliest != long.MaxValue)
+                Arm(earliest);
+        }
+
+        if (expired == null)
+            return;
+        for (var i = 0; i < expired.Count; i++)
+            expired[i].Call.Expire(expired[i].Due);
     }
 }

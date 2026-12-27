@@ -23,6 +23,17 @@ public class JournalTracingBenchmarks
     private JournalBenchmarkHost? _host;
     private byte[] _putPayload = [];
 
+    /// <summary>Disposes the journal coordinator created during setup.</summary>
+    /// <returns>A task that completes when cleanup finishes.</returns>
+    [GlobalCleanup]
+    public async Task CleanupAsync()
+    {
+        if (_host != null)
+            await _host.DisposeAsync().ConfigureAwait(false);
+        _host = null;
+        _decorated = null;
+    }
+
     /// <summary>Appends PUT operations through the tracing decorator and awaits durability after each append.</summary>
     /// <returns>A task that completes when all operations finish.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the benchmark host was not initialized.</exception>
@@ -35,17 +46,6 @@ public class JournalTracingBenchmarks
             await coordinator.AppendPutUnderGateAsync(_key, _putPayload, CancellationToken.None).ConfigureAwait(false);
             await coordinator.AwaitDurabilityCommitAsync(CancellationToken.None).ConfigureAwait(false);
         }
-    }
-
-    /// <summary>Disposes the journal coordinator created during setup.</summary>
-    /// <returns>A task that completes when cleanup finishes.</returns>
-    [GlobalCleanup]
-    public async Task CleanupAsync()
-    {
-        if (_host != null)
-            await _host.DisposeAsync().ConfigureAwait(false);
-        _host = null;
-        _decorated = null;
     }
 
     /// <summary>Creates the journal coordinator and its tracing decorator.</summary>

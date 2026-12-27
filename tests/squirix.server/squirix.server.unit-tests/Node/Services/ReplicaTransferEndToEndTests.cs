@@ -118,7 +118,8 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
         {
             var leaderEntry = rig.Cache.GetEntry(new CacheKey(CacheName, $"k{i}"), cancellationToken);
             var followerEntry = harness.Cache.GetEntry(new CacheKey(CacheName, $"k{i}"), cancellationToken);
-            _ = await Assert.That((StoredValueProbe.Text(followerEntry?.Value), followerEntry?.Version)).IsEqualTo((StoredValueProbe.Text(leaderEntry?.Value), leaderEntry?.Version));
+            _ = await Assert.That((StoredValueProbe.Text(followerEntry?.Value), followerEntry?.Version))
+                            .IsEqualTo((StoredValueProbe.Text(leaderEntry?.Value), leaderEntry?.Version));
             _ = await Assert.That(followerEntry).IsNotNull();
         }
     }
@@ -168,8 +169,19 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
                 await _registry.DisposeAsync();
         }
 
-        internal Task CommitAsync(string key, DateTime? expiresUtc, CancellationToken cancellationToken) =>
-            Committer.CommitSetAsync(NewOperationId(), CacheName, key, new NodeCacheEntry<StoredValue>(StoredValue.FromText(key), 1, expiresUtc), cancellationToken).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        internal Task CommitAsync(string key, DateTime? expiresUtc, CancellationToken cancellationToken) => Committer
+                                                                                                           .CommitSetAsync(
+                                                                                                                NewOperationId(),
+                                                                                                                CacheName,
+                                                                                                                key,
+                                                                                                                new NodeCacheEntry<StoredValue>(
+                                                                                                                    StoredValue.FromText(key),
+                                                                                                                    1,
+                                                                                                                    expiresUtc),
+                                                                                                                cancellationToken).WaitAsync(
+                                                                                                                HangGuard,
+                                                                                                                TimeProvider.System,
+                                                                                                                cancellationToken);
 
         /// <summary>Opens the leader, commits k1 to k3 with the follower down, compacts the log through them, commits k4, and brings the follower up with its first entries message held.</summary>
         /// <param name="leaderDir">The data directory of the leader.</param>
@@ -182,7 +194,14 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
             _registry = new ReplicaGroupRegistry(leaderDir, [GroupId], 3, TransferFixtures.Fingerprint, 1UL, NullLoggerFactory.Instance, options) { ElectionClock = TimeProvider.System };
             await _registry.OpenAsync(cancellationToken);
             var local = new RequestCacheAdapter<StoredValue>(Cache);
-            _committer = new ReplicaGroupCommitter(_registry, new Members(), Gateway, local, (GroupId, "n2"), new ReplicaTopologyStamp(TransferFixtures.Fingerprint, 1), NullLogger<ReplicaGroupCommitter>.Instance)
+            _committer = new ReplicaGroupCommitter(
+                _registry,
+                new Members(),
+                Gateway,
+                local,
+                (GroupId, "n2"),
+                new ReplicaTopologyStamp(TransferFixtures.Fingerprint, 1),
+                NullLogger<ReplicaGroupCommitter>.Instance)
             {
                 Clock = TimeProvider.System,
                 ShutdownTimeProvider = TimeProvider.System,
@@ -201,15 +220,23 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
             Gateway.HoldEntries = true;
             var locator = INodeLocator.Mock(MockBehavior.Strict);
             _ = locator.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns(GroupId);
-            _transfers = new ReplicaStateTransfers(Gateway, new ReplicaGroupEntries(Cache, locator.Object), Durable(), new ReplicaTransferOptions(), NullLogger<ReplicaStateTransfers>.Instance, null);
+            _transfers = new ReplicaStateTransfers(
+                Gateway,
+                new ReplicaGroupEntries(Cache, locator.Object),
+                Durable(),
+                new ReplicaTransferOptions(),
+                NullLogger<ReplicaStateTransfers>.Instance,
+                null);
             _ = await _committer.VerifyReplicasAsync(cancellationToken);
         }
 
         /// <summary>Starts a catch-up pass of the followers, which repairs the follower n1 by a transfer.</summary>
         /// <param name="cancellationToken">The test cancellation token.</param>
         /// <returns>The pass, which completes with whether the follower was admitted.</returns>
-        internal Task<bool> StartPassAsync(CancellationToken cancellationToken) =>
-            Committer.CatchUpFollowersAsync(new ReplicaCatchUpReporter(GroupId, NullLogger.Instance, null), _transfers, cancellationToken);
+        internal Task<bool> StartPassAsync(CancellationToken cancellationToken) => Committer.CatchUpFollowersAsync(
+            new ReplicaCatchUpReporter(GroupId, NullLogger.Instance, null),
+            _transfers,
+            cancellationToken);
 
         private static IJournalDurabilityCoordinator Durable()
         {
@@ -253,12 +280,22 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
                 throw new IOException("follower n1 is down");
 
             _ = _harness.Registry.TryGetLog(GroupId, out var log);
-            var request = new FollowerLogAppendRequest(batch.LeaderNodeId, batch.LeaderTerm, batch.PrevLogIndex, batch.PrevLogTerm, batch.LeaderCommitIndex, new ReadOnlyMemory<FollowerLogEntry>([.. records]));
+            var request = new FollowerLogAppendRequest(
+                batch.LeaderNodeId,
+                batch.LeaderTerm,
+                batch.PrevLogIndex,
+                batch.PrevLogTerm,
+                batch.LeaderCommitIndex,
+                new ReadOnlyMemory<FollowerLogEntry>([.. records]));
             return log!.AppendAsync(request, cancellationToken);
         }
 
-        public Task<ReplicaTransferReply> BeginAsync(string nodeId, ReplicaRpcHeader header, string transferId, ReplicaTransferBaseline baseline, CancellationToken cancellationToken) =>
-            _harness.Receiver.BeginAsync(SenderOf(in header, transferId), baseline, cancellationToken);
+        public Task<ReplicaTransferReply> BeginAsync(
+            string nodeId,
+            ReplicaRpcHeader header,
+            string transferId,
+            ReplicaTransferBaseline baseline,
+            CancellationToken cancellationToken) => _harness.Receiver.BeginAsync(SenderOf(in header, transferId), baseline, cancellationToken);
 
         public async Task<ReplicaTransferReply> SendAsync(string nodeId, ReplicaRpcHeader header, ReplicaTransferMessage message, CancellationToken cancellationToken)
         {
@@ -266,7 +303,8 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
             switch (message.Step)
             {
                 case ReplicaTransferStep.Snapshot:
-                    return await receiver.SnapshotAsync(SenderOf(in header, message.TransferId), message.Sequence, message.Offset, message.Chunk, cancellationToken).ConfigureAwait(false);
+                    return await receiver.SnapshotAsync(SenderOf(in header, message.TransferId), message.Sequence, message.Offset, message.Chunk, cancellationToken)
+                                         .ConfigureAwait(false);
                 case ReplicaTransferStep.Wipe:
                     return await receiver.WipeAsync(SenderOf(in header, message.TransferId), message.Sequence, cancellationToken).ConfigureAwait(false);
                 case ReplicaTransferStep.Entries:
@@ -277,7 +315,8 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
                     await _entriesRelease.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
                     return await receiver.EntriesAsync(SenderOf(in header, message.TransferId), message.Sequence, message.Entries, cancellationToken).ConfigureAwait(false);
                 case ReplicaTransferStep.End:
-                    return await receiver.EndAsync(SenderOf(in header, message.TransferId), message.Sequence, message.EntryCount, message.EntriesCrc, cancellationToken).ConfigureAwait(false);
+                    return await receiver.EndAsync(SenderOf(in header, message.TransferId), message.Sequence, message.EntryCount, message.EntriesCrc, cancellationToken)
+                                         .ConfigureAwait(false);
                 default:
                     throw new ArgumentOutOfRangeException(nameof(message), message.Step, "Unsupported transfer step.");
             }

@@ -14,6 +14,77 @@ namespace Squirix.Server.UnitTests;
 /// <summary>Verifies that assertion guards cannot become expected operation failures.</summary>
 public sealed class NodeAsyncAssertTests
 {
+    /// <summary>An already canceled task still supplies its own cancellation exception.</summary>
+    /// <param name="kind">The awaitable shape.</param>
+    /// <param name="derived">Whether derived exception types are accepted.</param>
+    [Test]
+    [Arguments(0, false)]
+    [Arguments(0, true)]
+    [Arguments(1, false)]
+    [Arguments(1, true)]
+    [Arguments(2, false)]
+    [Arguments(2, true)]
+    public async Task CanceledTaskIsAccepted(int kind, bool derived)
+    {
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+        var operation = Task.FromCanceled<int>(cancellation.Token);
+        var failure = await ProbeAsync<TaskCanceledException>(operation, kind, derived, TimeSpan.Zero, TimeProvider.System, CancellationToken.None);
+        _ = await Assert.That(failure.CancellationToken).IsEqualTo(cancellation.Token);
+    }
+
+    /// <summary>Exception matching preserves exact and derived-type semantics.</summary>
+    /// <param name="kind">The awaitable shape.</param>
+    /// <param name="derived">Whether derived exception types are accepted.</param>
+    [Test]
+    [Arguments(0, false)]
+    [Arguments(0, true)]
+    [Arguments(1, false)]
+    [Arguments(1, true)]
+    [Arguments(2, false)]
+    [Arguments(2, true)]
+    public async Task DerivedMatchingIsPreserved(int kind, bool derived)
+    {
+        var failure = new ArgumentNullException(nameof(kind));
+        var assertion = ProbeAsync<ArgumentException>(Task.FromException<int>(failure), kind, derived, TimeSpan.Zero, TimeProvider.System, CancellationToken.None);
+        if (derived)
+        {
+            _ = await Assert.That(await assertion).IsSameReferenceAs(failure);
+        }
+        else
+        {
+            _ = await Assert.That(assertion.IsFaulted).IsTrue();
+            _ = await Assert.That(assertion.Exception!.InnerException).IsSameReferenceAs(failure);
+        }
+    }
+
+    /// <summary>Cancellation of the assertion wait is not an operation failure.</summary>
+    /// <param name="kind">The awaitable shape.</param>
+    /// <param name="derived">Whether derived exception types are accepted.</param>
+    [Test]
+    [Arguments(0, false)]
+    [Arguments(0, true)]
+    [Arguments(1, false)]
+    [Arguments(1, true)]
+    [Arguments(2, false)]
+    [Arguments(2, true)]
+    public async Task GuardCancellationCannotPass(int kind, bool derived)
+    {
+        var pending = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancellation = new CancellationTokenSource();
+        var assertion = ProbeAsync<OperationCanceledException>(pending.Task, kind, derived, TimeSpan.FromSeconds(1), new FakeTimeProvider(), cancellation.Token);
+        try
+        {
+            await cancellation.CancelAsync();
+            _ = await Assert.That(assertion.IsCanceled).IsTrue();
+            _ = await Assert.That(pending.Task.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            pending.SetResult(0);
+        }
+    }
+
     /// <summary>A pending operation must not turn the guard timeout into a successful assertion.</summary>
     /// <param name="kind">The awaitable shape.</param>
     /// <param name="derived">Whether derived exception types are accepted.</param>
@@ -44,127 +115,6 @@ public sealed class NodeAsyncAssertTests
         }
     }
 
-    /// <summary>A timeout produced by the operation itself remains an accepted exception.</summary>
-    /// <param name="kind">The awaitable shape.</param>
-    /// <param name="derived">Whether derived exception types are accepted.</param>
-    [Test]
-    [Arguments(0, false)]
-    [Arguments(0, true)]
-    [Arguments(1, false)]
-    [Arguments(1, true)]
-    [Arguments(2, false)]
-    [Arguments(2, true)]
-    public async Task OperationTimeoutIsPreserved(int kind, bool derived)
-    {
-        var failure = new TimeoutException("operation");
-        var actual = await ProbeAsync<TimeoutException>(Task.FromException<int>(failure), kind, derived, TimeSpan.Zero, TimeProvider.System, CancellationToken.None);
-        _ = await Assert.That(actual).IsSameReferenceAs(failure);
-    }
-
-    /// <summary>Cancellation of the assertion wait is not an operation failure.</summary>
-    /// <param name="kind">The awaitable shape.</param>
-    /// <param name="derived">Whether derived exception types are accepted.</param>
-    [Test]
-    [Arguments(0, false)]
-    [Arguments(0, true)]
-    [Arguments(1, false)]
-    [Arguments(1, true)]
-    [Arguments(2, false)]
-    [Arguments(2, true)]
-    public async Task GuardCancellationCannotPass(int kind, bool derived)
-    {
-        var pending = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var cancellation = new CancellationTokenSource();
-        var assertion = ProbeAsync<OperationCanceledException>(pending.Task, kind, derived, TimeSpan.FromSeconds(1), new FakeTimeProvider(), cancellation.Token);
-        try
-        {
-            await cancellation.CancelAsync();
-            _ = await Assert.That(assertion.IsCanceled).IsTrue();
-            _ = await Assert.That(pending.Task.IsCompleted).IsFalse();
-        }
-        finally
-        {
-            pending.SetResult(0);
-        }
-    }
-
-    /// <summary>Exception matching preserves exact and derived-type semantics.</summary>
-    /// <param name="kind">The awaitable shape.</param>
-    /// <param name="derived">Whether derived exception types are accepted.</param>
-    [Test]
-    [Arguments(0, false)]
-    [Arguments(0, true)]
-    [Arguments(1, false)]
-    [Arguments(1, true)]
-    [Arguments(2, false)]
-    [Arguments(2, true)]
-    public async Task DerivedMatchingIsPreserved(int kind, bool derived)
-    {
-        var failure = new ArgumentNullException(nameof(kind));
-        var assertion = ProbeAsync<ArgumentException>(Task.FromException<int>(failure), kind, derived, TimeSpan.Zero, TimeProvider.System, CancellationToken.None);
-        if (derived)
-        {
-            _ = await Assert.That(await assertion).IsSameReferenceAs(failure);
-        }
-        else
-        {
-            _ = await Assert.That(assertion.IsFaulted).IsTrue();
-            _ = await Assert.That(assertion.Exception!.InnerException).IsSameReferenceAs(failure);
-        }
-    }
-
-    /// <summary>Successful completion cannot satisfy an exception assertion.</summary>
-    /// <param name="kind">The awaitable shape.</param>
-    /// <param name="derived">Whether derived exception types are accepted.</param>
-    [Test]
-    [Arguments(0, false)]
-    [Arguments(0, true)]
-    [Arguments(1, false)]
-    [Arguments(1, true)]
-    [Arguments(2, false)]
-    [Arguments(2, true)]
-    public async Task SuccessfulOperationFails(int kind, bool derived)
-    {
-        var assertion = ProbeAsync<InvalidOperationException>(Task.FromResult(42), kind, derived, TimeSpan.Zero, TimeProvider.System, CancellationToken.None);
-        _ = await Assert.That(assertion.IsFaulted).IsTrue();
-        _ = await Assert.That(assertion.Exception!.InnerException).IsTypeOf<AssertionException>();
-    }
-
-    /// <summary>Unrelated operation errors propagate without becoming assertion results.</summary>
-    /// <param name="kind">The awaitable shape.</param>
-    /// <param name="derived">Whether derived exception types are accepted.</param>
-    [Test]
-    [Arguments(0, false)]
-    [Arguments(0, true)]
-    [Arguments(1, false)]
-    [Arguments(1, true)]
-    [Arguments(2, false)]
-    [Arguments(2, true)]
-    public async Task WrongExceptionIsPreserved(int kind, bool derived)
-    {
-        var failure = new InvalidOperationException("operation");
-        var assertion = ProbeAsync<TimeoutException>(Task.FromException<int>(failure), kind, derived, TimeSpan.Zero, TimeProvider.System, CancellationToken.None);
-        _ = await Assert.That(assertion.IsFaulted).IsTrue();
-        _ = await Assert.That(assertion.Exception!.InnerException).IsSameReferenceAs(failure);
-    }
-
-    /// <summary>Cancellation produced by the operation remains an expected exception.</summary>
-    /// <param name="kind">The awaitable shape.</param>
-    /// <param name="derived">Whether derived exception types are accepted.</param>
-    [Test]
-    [Arguments(0, false)]
-    [Arguments(0, true)]
-    [Arguments(1, false)]
-    [Arguments(1, true)]
-    [Arguments(2, false)]
-    [Arguments(2, true)]
-    public async Task OperationCancellationIsPreserved(int kind, bool derived)
-    {
-        var failure = new OperationCanceledException("operation");
-        var actual = await ProbeAsync<OperationCanceledException>(Task.FromException<int>(failure), kind, derived, TimeSpan.Zero, TimeProvider.System, CancellationToken.None);
-        _ = await Assert.That(actual).IsSameReferenceAs(failure);
-    }
-
     /// <summary>Unbounded and unsupported guard durations are rejected before the operation is consumed.</summary>
     /// <param name="kind">The awaitable shape.</param>
     /// <param name="derived">Whether derived exception types are accepted.</param>
@@ -193,7 +143,7 @@ public sealed class NodeAsyncAssertTests
         }
     }
 
-    /// <summary>An already canceled task still supplies its own cancellation exception.</summary>
+    /// <summary>Cancellation produced by the operation remains an expected exception.</summary>
     /// <param name="kind">The awaitable shape.</param>
     /// <param name="derived">Whether derived exception types are accepted.</param>
     [Test]
@@ -203,31 +153,28 @@ public sealed class NodeAsyncAssertTests
     [Arguments(1, true)]
     [Arguments(2, false)]
     [Arguments(2, true)]
-    public async Task CanceledTaskIsAccepted(int kind, bool derived)
+    public async Task OperationCancellationIsPreserved(int kind, bool derived)
     {
-        using var cancellation = new CancellationTokenSource();
-        await cancellation.CancelAsync();
-        var operation = Task.FromCanceled<int>(cancellation.Token);
-        var failure = await ProbeAsync<TaskCanceledException>(operation, kind, derived, TimeSpan.Zero, TimeProvider.System, CancellationToken.None);
-        _ = await Assert.That(failure.CancellationToken).IsEqualTo(cancellation.Token);
+        var failure = new OperationCanceledException("operation");
+        var actual = await ProbeAsync<OperationCanceledException>(Task.FromException<int>(failure), kind, derived, TimeSpan.Zero, TimeProvider.System, CancellationToken.None);
+        _ = await Assert.That(actual).IsSameReferenceAs(failure);
     }
 
-    /// <summary>ValueTask sources are consumed once while preserving the original exception.</summary>
+    /// <summary>A timeout produced by the operation itself remains an accepted exception.</summary>
+    /// <param name="kind">The awaitable shape.</param>
     /// <param name="derived">Whether derived exception types are accepted.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task ValueTaskIsConsumedOnce(bool derived, CancellationToken cancellationToken)
+    [Arguments(0, false)]
+    [Arguments(0, true)]
+    [Arguments(1, false)]
+    [Arguments(1, true)]
+    [Arguments(2, false)]
+    [Arguments(2, true)]
+    public async Task OperationTimeoutIsPreserved(int kind, bool derived)
     {
-        var failure = new InvalidOperationException("operation");
-        var source = new SingleUseSource(failure);
-        var operation = new ValueTask<int>(source, source.Version);
-        var actual = derived
-            ? await NodeAsyncAssert.ThrowsAnyAsync<InvalidOperationException, int>(operation, TimeSpan.Zero, TimeProvider.System, cancellationToken)
-            : await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, int>(operation, TimeSpan.Zero, TimeProvider.System, cancellationToken);
+        var failure = new TimeoutException("operation");
+        var actual = await ProbeAsync<TimeoutException>(Task.FromException<int>(failure), kind, derived, TimeSpan.Zero, TimeProvider.System, CancellationToken.None);
         _ = await Assert.That(actual).IsSameReferenceAs(failure);
-        _ = await Assert.That(source.Reads).IsEqualTo(1);
     }
 
     /// <summary>The root type is rejected synchronously for every awaitable shape and matching mode.</summary>
@@ -270,6 +217,59 @@ public sealed class NodeAsyncAssertTests
         _ = await Assert.That(source.Reads).IsEqualTo(0);
     }
 
+    /// <summary>Successful completion cannot satisfy an exception assertion.</summary>
+    /// <param name="kind">The awaitable shape.</param>
+    /// <param name="derived">Whether derived exception types are accepted.</param>
+    [Test]
+    [Arguments(0, false)]
+    [Arguments(0, true)]
+    [Arguments(1, false)]
+    [Arguments(1, true)]
+    [Arguments(2, false)]
+    [Arguments(2, true)]
+    public async Task SuccessfulOperationFails(int kind, bool derived)
+    {
+        var assertion = ProbeAsync<InvalidOperationException>(Task.FromResult(42), kind, derived, TimeSpan.Zero, TimeProvider.System, CancellationToken.None);
+        _ = await Assert.That(assertion.IsFaulted).IsTrue();
+        _ = await Assert.That(assertion.Exception!.InnerException).IsTypeOf<AssertionException>();
+    }
+
+    /// <summary>ValueTask sources are consumed once while preserving the original exception.</summary>
+    /// <param name="derived">Whether derived exception types are accepted.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ValueTaskIsConsumedOnce(bool derived, CancellationToken cancellationToken)
+    {
+        var failure = new InvalidOperationException("operation");
+        var source = new SingleUseSource(failure);
+        var operation = new ValueTask<int>(source, source.Version);
+        var actual = derived
+            ? await NodeAsyncAssert.ThrowsAnyAsync<InvalidOperationException, int>(operation, TimeSpan.Zero, TimeProvider.System, cancellationToken)
+            : await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, int>(operation, TimeSpan.Zero, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(actual).IsSameReferenceAs(failure);
+        _ = await Assert.That(source.Reads).IsEqualTo(1);
+    }
+
+    /// <summary>Unrelated operation errors propagate without becoming assertion results.</summary>
+    /// <param name="kind">The awaitable shape.</param>
+    /// <param name="derived">Whether derived exception types are accepted.</param>
+    [Test]
+    [Arguments(0, false)]
+    [Arguments(0, true)]
+    [Arguments(1, false)]
+    [Arguments(1, true)]
+    [Arguments(2, false)]
+    [Arguments(2, true)]
+    public async Task WrongExceptionIsPreserved(int kind, bool derived)
+    {
+        var failure = new InvalidOperationException("operation");
+        var assertion = ProbeAsync<TimeoutException>(Task.FromException<int>(failure), kind, derived, TimeSpan.Zero, TimeProvider.System, CancellationToken.None);
+        _ = await Assert.That(assertion.IsFaulted).IsTrue();
+        _ = await Assert.That(assertion.Exception!.InnerException).IsSameReferenceAs(failure);
+    }
+
     private static Task<TException> ProbeAsync<TException>(Task<int> operation, int kind, bool derived, TimeSpan timeout, TimeProvider clock, CancellationToken cancellationToken)
         where TException : Exception
     {
@@ -306,9 +306,9 @@ public sealed class NodeAsyncAssertTests
             _source.SetException(failure);
         }
 
-        internal short Version => _source.Version;
-
         internal int Reads { get; private set; }
+
+        internal short Version => _source.Version;
 
         public int GetResult(short token)
         {

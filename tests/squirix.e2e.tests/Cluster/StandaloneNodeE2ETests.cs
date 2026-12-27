@@ -27,6 +27,7 @@ public sealed class StandaloneNodeE2ETests
         _ = await cluster.StartNodeAsync("nodeA", options, cancellationToken);
         await using var client = await LoopbackConnect.ConnectAsync(uriA, cancellationToken);
         var cache = await client.GetCacheAsync<string>("opt-out", cancellationToken);
+        await NativeOperationProbe.VerifyAsync(await client.GetCacheAsync<string>("operation-probe", cancellationToken), false, cancellationToken);
         await cache.SetAsync("k", "v", cancellationToken: cancellationToken);
 
         _ = await Assert.That((await cache.GetValueAsync("k", cancellationToken)).Value).IsEqualTo("v");

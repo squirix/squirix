@@ -18,16 +18,14 @@ public static class FollowerLogTestKit
     /// <returns>A task that completes when the corruption is written back.</returns>
     /// <exception cref="InvalidDataException">Thrown when the file is empty so no byte can be corrupted.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when the offset is negative for a nonempty file.</exception>
-    public static Task CorruptByteAsync(string path, int offset, CancellationToken cancellationToken) =>
-        CorruptAtAsync(path, offset, cancellationToken);
+    public static Task CorruptByteAsync(string path, int offset, CancellationToken cancellationToken) => CorruptAtAsync(path, offset, cancellationToken);
 
     /// <summary>Flips every bit of the last byte of the file.</summary>
     /// <param name="path">The file to corrupt.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when the corruption is written back.</returns>
     /// <exception cref="InvalidDataException">Thrown when the file is empty so no byte can be corrupted.</exception>
-    public static Task CorruptTailAsync(string path, CancellationToken cancellationToken) =>
-        CorruptAtAsync(path, long.MaxValue, cancellationToken);
+    public static Task CorruptTailAsync(string path, CancellationToken cancellationToken) => CorruptAtAsync(path, long.MaxValue, cancellationToken);
 
     /// <summary>Returns the length in bytes of the replica-group log file at <paramref name="logPath" />.</summary>
     /// <param name="logPath">The group log file path.</param>

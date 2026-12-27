@@ -20,6 +20,22 @@ public sealed class RemoteCacheGetOrAddTests
 {
     private const string Key = "key-a";
 
+    /// <summary>Ensures an answer that the value was added returns the instance the factory produced, without reading a value from the response.</summary>
+    [Test]
+    public async Task AddedAnswerReturnsFactoryValue()
+    {
+        var transport = new GetOrAddTransport([], answerAsAdded: true);
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(1), 1, TimeSpan.Zero, TimeSpan.Zero, peer: "get-or-add");
+        await using var pool = SingleNodeClientPool.Create(transport.InvokeAsync, policy);
+        var cache = CreateCache(pool);
+
+        var result = await cache.GetOrAddAsync(Key, static (_, _) => Task.FromResult<long>(7), cancellationToken: CancellationToken.None);
+
+        _ = await Assert.That(result.Found).IsTrue();
+        _ = await Assert.That(result.Value).IsEqualTo(7L);
+        _ = await Assert.That(transport.SentEntries.Count).IsEqualTo(1);
+    }
+
     /// <summary>Ensures a caller that cancels stops waiting while the caller that joined it gets the reply of the one request.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -35,7 +51,11 @@ public sealed class RemoteCacheGetOrAddTests
         var first = cache.GetOrAddAsync(Key, (_, _) => GatedValueAsync(factoryGate, 1), cancellationToken: owner.Token);
         var second = cache.GetOrAddAsync(Key, static (_, _) => throw new InvalidOperationException("a joiner must not run its factory"), cancellationToken: cancellationToken);
         await owner.CancelAsync();
-        var error = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, CacheValueResult<long>>(new ValueTask<CacheValueResult<long>>(first), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var error = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, CacheValueResult<long>>(
+            new ValueTask<CacheValueResult<long>>(first),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         factoryGate.SetResult();
 
         _ = await Assert.That((await second.WaitAsync(cancellationToken)).Value).IsEqualTo(11L);
@@ -55,7 +75,10 @@ public sealed class RemoteCacheGetOrAddTests
 
         var first = cache.GetOrAddAsync(Key, static (_, _) => Task.FromResult<long>(1), cancellationToken: cancellationToken);
         await transport.Requested.Task.WaitAsync(cancellationToken);
-        var second = cache.GetOrAddAsync(Key, static (_, _) => throw new InvalidOperationException("a late caller reuses the produced value"), cancellationToken: cancellationToken);
+        var second = cache.GetOrAddAsync(
+            Key,
+            static (_, _) => throw new InvalidOperationException("a late caller reuses the produced value"),
+            cancellationToken: cancellationToken);
         transport.ReleaseReplies();
 
         _ = await Assert.That((await first.WaitAsync(cancellationToken)).Value).IsEqualTo(11L);
@@ -84,22 +107,6 @@ public sealed class RemoteCacheGetOrAddTests
         _ = await Assert.That(transport.OperationIds[0]).IsNotEqualTo(transport.OperationIds[1]);
     }
 
-    /// <summary>Ensures an answer that the value was added returns the instance the factory produced, without reading a value from the response.</summary>
-    [Test]
-    public async Task AddedAnswerReturnsFactoryValue()
-    {
-        var transport = new GetOrAddTransport([], answerAsAdded: true);
-        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(1), 1, TimeSpan.Zero, TimeSpan.Zero, peer: "get-or-add");
-        await using var pool = SingleNodeClientPool.Create(transport.InvokeAsync, policy);
-        var cache = CreateCache(pool);
-
-        var result = await cache.GetOrAddAsync(Key, static (_, _) => Task.FromResult<long>(7), cancellationToken: CancellationToken.None);
-
-        _ = await Assert.That(result.Found).IsTrue();
-        _ = await Assert.That(result.Value).IsEqualTo(7L);
-        _ = await Assert.That(transport.SentEntries.Count).IsEqualTo(1);
-    }
-
     /// <summary>Ensures a value factory that throws synchronously does not block a later get-or-add on the same key.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -124,8 +131,11 @@ public sealed class RemoteCacheGetOrAddTests
         return true;
     }
 
-    private static RemoteCache<long> CreateCache(IClientPool pool) =>
-        new("demo", new EndpointFailover(["node-0"], "node-0", TimeSpan.FromSeconds(30), TimeProvider.System), pool, RemoteClientSessionFactory.CreateSerializer());
+    private static RemoteCache<long> CreateCache(IClientPool pool) => new(
+        "demo",
+        new EndpointFailover(["node-0"], "node-0", TimeSpan.FromSeconds(30), TimeProvider.System),
+        pool,
+        RemoteClientSessionFactory.CreateSerializer());
 
     private static async Task<long> GatedValueAsync(TaskCompletionSource gate, long value)
     {
@@ -135,8 +145,8 @@ public sealed class RemoteCacheGetOrAddTests
 
     private sealed class GetOrAddTransport
     {
-        private readonly Lock _gate = new();
         private readonly bool _answerAsAdded;
+        private readonly Lock _gate = new();
         private readonly bool _holdReplies;
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Queue<long> _values;
@@ -148,14 +158,13 @@ public sealed class RemoteCacheGetOrAddTests
             _answerAsAdded = answerAsAdded;
         }
 
+        internal Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>> InvokeAsync => (_, request, _, _) => HandleAsync(request);
+
         internal List<string> OperationIds { get; } = [];
 
         internal TaskCompletionSource Requested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal List<long> SentEntries { get; } = [];
-
-        internal Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>> InvokeAsync =>
-            (_, request, _, _) => HandleAsync(request);
 
         internal void ReleaseReplies() => _release.SetResult();
 

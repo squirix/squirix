@@ -20,15 +20,14 @@ namespace Squirix.Server.UnitTests.Node.App;
 [Immutable]
 public sealed class DurableMutationStallTests : IsolatedStorageTestBase
 {
-    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
-
-    private static readonly TimeSpan UnreachedBatchDeadline = TimeSpan.FromMinutes(10);
-
     private static readonly string KeyA = CacheKey.Default("a").ToString();
 
     private static readonly string KeysAb = $"{KeyA},{CacheKey.Default("b")}";
 
     private static readonly string KeysBc = $"{CacheKey.Default("b")},{CacheKey.Default("c")}";
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
+
+    private static readonly TimeSpan UnreachedBatchDeadline = TimeSpan.FromMinutes(10);
 
     /// <summary>A memory apply that fails after its frame entered the ring latches the journal pipeline and surfaces the original error.</summary>
     /// <param name="groupCommit">Whether journal group commit is enabled.</param>
@@ -56,7 +55,11 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
             TimeProvider.System,
             cancellationToken);
         var latched = journal.Journal.GetJournalThreadFailure();
-        var next = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(memory.PutAsync(executor, journal.Journal, "b", cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var next = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            memory.PutAsync(executor, journal.Journal, "b", cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(error).IsSameReferenceAs(failure);
         _ = await Assert.That(latched?.InnerException).IsSameReferenceAs(failure);
@@ -224,6 +227,12 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
         _ = await Assert.That(restarted).IsEqualTo(KeysBc);
     }
 
+    private static async Task CancelAfterAppendAsync(StallableJournal journal, CancellationTokenSource caller, CancellationToken cancellationToken)
+    {
+        await journal.Journal.WaitUntilAsync(static j => j.AppendedOps > 0, StallTimeout, TimeProvider.System, cancellationToken);
+        await caller.CancelAsync();
+    }
+
     private static async Task<DurableMutationExecutor> CancelDuringStalledFlushAsync(StallableJournal journal, AppliedKeys memory, CancellationToken cancellationToken)
     {
         var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
@@ -242,11 +251,5 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
         _ = await put.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
         await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
         return executor;
-    }
-
-    private static async Task CancelAfterAppendAsync(StallableJournal journal, CancellationTokenSource caller, CancellationToken cancellationToken)
-    {
-        await journal.Journal.WaitUntilAsync(static j => j.AppendedOps > 0, StallTimeout, TimeProvider.System, cancellationToken);
-        await caller.CancelAsync();
     }
 }

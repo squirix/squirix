@@ -18,17 +18,17 @@ internal sealed class LostForwardResponseProbe
 {
     private readonly ConcurrentDictionary<string, KeyFault> _faults = new(StringComparer.Ordinal);
 
+    /// <summary>Gets the number of forwards the entry node attempted for the key, including the ones refused without reaching the owner.</summary>
+    /// <param name="key">The armed key.</param>
+    /// <returns>The attempt count.</returns>
+    internal int ForwardAttempts(string key) => _faults[key].Attempts;
+
     /// <summary>Arms the fault for one key.</summary>
     /// <param name="key">The key whose first forwarded mutation loses its response.</param>
     /// <param name="afterOwnerExecuted">Runs once after the owner executed the first forward and before the entry node observes the loss.</param>
     internal void Lose(string key, Func<Task> afterOwnerExecuted) => _faults[key] = new KeyFault(afterOwnerExecuted, false);
 
     internal void LoseOnce(string key, Func<Task> afterOwnerExecuted) => _faults[key] = new KeyFault(afterOwnerExecuted, true);
-
-    /// <summary>Gets the number of forwards the entry node attempted for the key, including the ones refused without reaching the owner.</summary>
-    /// <param name="key">The armed key.</param>
-    /// <returns>The attempt count.</returns>
-    internal int ForwardAttempts(string key) => _faults[key].Attempts;
 
     /// <summary>Gets the number of forwards for the key that reached the owner and completed there.</summary>
     /// <param name="key">The armed key.</param>
@@ -50,7 +50,9 @@ internal sealed class LostForwardResponseProbe
 
         var factory = ThrowHelper.Required(original?.ImplementationFactory, "The node does not register a factory-built client pool.");
         _ = services.Remove(original!);
-        _ = services.AddSingleton<IServerClientPool>(sp => new LossyPool(ThrowHelper.Required(factory(sp) as IServerClientPool, "The client pool factory returned another type."), this));
+        _ = services.AddSingleton<IServerClientPool>(sp => new LossyPool(
+            ThrowHelper.Required(factory(sp) as IServerClientPool, "The client pool factory returned another type."),
+            this));
     }
 
     private sealed class KeyFault
@@ -65,6 +67,7 @@ internal sealed class LostForwardResponseProbe
         }
 
         internal Func<Task> AfterOwnerExecuted { get; }
+
         internal bool AllowRetry { get; }
 
         internal int Attempts => Volatile.Read(ref _attempts);
@@ -88,10 +91,14 @@ internal sealed class LostForwardResponseProbe
         }
 
         public Task<T> SendAsync<T>(PeerOperation operation, WireMessage request, WireParser<T> parser, CancellationToken cancellationToken)
-            where T : WireMessage =>
-            SendWithDeadlineAsync(operation, request, parser, null, cancellationToken);
+            where T : WireMessage => SendWithDeadlineAsync(operation, request, parser, null, cancellationToken);
 
-        public async Task<T> SendWithDeadlineAsync<T>(PeerOperation operation, WireMessage request, WireParser<T> parser, ServerDeadlineBudget? budget, CancellationToken cancellationToken)
+        public async Task<T> SendWithDeadlineAsync<T>(
+            PeerOperation operation,
+            WireMessage request,
+            WireParser<T> parser,
+            ServerDeadlineBudget? budget,
+            CancellationToken cancellationToken)
             where T : WireMessage
         {
             var key = request switch

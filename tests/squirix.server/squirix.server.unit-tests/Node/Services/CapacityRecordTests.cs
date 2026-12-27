@@ -20,6 +20,36 @@ namespace Squirix.Server.UnitTests.Node.Services;
 [Immutable]
 public sealed class CapacityRecordTests : ServerUnitTestBase
 {
+    /// <summary>A new key that loses LFU admission is absent after both apply and replay. The retained resident can still be replaced.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LfuCanDiscardIncomingReplicatedKey(CancellationToken cancellationToken)
+    {
+        const string scope = "users";
+        var physical = Create(1, EvictionPolicyType.Lfu);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
+        var factory = new ReplicaMutationFactory(local, "group", 1, TimeProvider.System, NullLogger.Instance, physical.SelectCapacityVictim);
+        var first = new CacheKey(scope, "first");
+        var second = new CacheKey(scope, "second");
+        var value = new NodeCacheEntry<StoredValue>(StoredValue.FromText("initial"));
+        physical.Set(first, value, cancellationToken);
+        _ = physical.GetValue(first, cancellationToken);
+
+        var incoming = await factory.PrepareTryAddAsync("add", scope, second.Key, value, 1, cancellationToken);
+        var rejected = ReplicaLogCodec.DecodeBorrowed(incoming.CanonicalPayload)!.Value;
+        _ = await Assert.That(rejected.EvictedKey).IsEqualTo(second.Key);
+        await ReplicaCacheApplier.ApplyAsync(local, in rejected, cancellationToken);
+        await ReplicaCacheApplier.ApplyAsync(local, in rejected, cancellationToken);
+        _ = await Assert.That(physical.GetValue(second, cancellationToken).Found).IsFalse();
+        _ = await Assert.That(StoredValueProbe.Text(physical.GetValue(first, cancellationToken).Value)).IsEqualTo("initial");
+
+        var update = factory.PrepareSet("replace", scope, first.Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("replacement")), 2);
+        var record = ReplicaLogCodec.DecodeBorrowed(update.CanonicalPayload)!.Value;
+        _ = await Assert.That(record.EvictedKey).IsNull();
+        await ReplicaCacheApplier.ApplyAsync(local, in record, cancellationToken);
+        _ = await Assert.That(StoredValueProbe.Text(physical.GetValue(first, cancellationToken).Value)).IsEqualTo("replacement");
+    }
+
     /// <summary>A restarted copy with only the deletion applied finishes the record. A follower with different access history makes the same change.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -67,36 +97,6 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
             _ = await Assert.That(copy.GetValue(b, cancellationToken).Found).IsFalse();
             _ = await Assert.That(StoredValueProbe.Text(copy.GetValue(c, cancellationToken).Value)).IsEqualTo("value");
         }
-    }
-
-    /// <summary>A new key that loses LFU admission is absent after both apply and replay. The retained resident can still be replaced.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LfuCanDiscardIncomingReplicatedKey(CancellationToken cancellationToken)
-    {
-        const string scope = "users";
-        var physical = Create(1, EvictionPolicyType.Lfu);
-        var local = new RequestCacheAdapter<StoredValue>(physical);
-        var factory = new ReplicaMutationFactory(local, "group", 1, TimeProvider.System, NullLogger.Instance, physical.SelectCapacityVictim);
-        var first = new CacheKey(scope, "first");
-        var second = new CacheKey(scope, "second");
-        var value = new NodeCacheEntry<StoredValue>(StoredValue.FromText("initial"));
-        physical.Set(first, value, cancellationToken);
-        _ = physical.GetValue(first, cancellationToken);
-
-        var incoming = await factory.PrepareTryAddAsync("add", scope, second.Key, value, 1, cancellationToken);
-        var rejected = ReplicaLogCodec.DecodeBorrowed(incoming.CanonicalPayload)!.Value;
-        _ = await Assert.That(rejected.EvictedKey).IsEqualTo(second.Key);
-        await ReplicaCacheApplier.ApplyAsync(local, in rejected, cancellationToken);
-        await ReplicaCacheApplier.ApplyAsync(local, in rejected, cancellationToken);
-        _ = await Assert.That(physical.GetValue(second, cancellationToken).Found).IsFalse();
-        _ = await Assert.That(StoredValueProbe.Text(physical.GetValue(first, cancellationToken).Value)).IsEqualTo("initial");
-
-        var update = factory.PrepareSet("replace", scope, first.Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("replacement")), 2);
-        var record = ReplicaLogCodec.DecodeBorrowed(update.CanonicalPayload)!.Value;
-        _ = await Assert.That(record.EvictedKey).IsNull();
-        await ReplicaCacheApplier.ApplyAsync(local, in record, cancellationToken);
-        _ = await Assert.That(StoredValueProbe.Text(physical.GetValue(first, cancellationToken).Value)).IsEqualTo("replacement");
     }
 
     private static ICacheOwner<StoredValue> Create(int capacity, EvictionPolicyType policy = EvictionPolicyType.Lru) =>

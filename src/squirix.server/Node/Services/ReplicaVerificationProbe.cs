@@ -25,24 +25,24 @@ internal sealed class ReplicaVerificationProbe
 
     private readonly ulong _generation;
     private readonly string _groupId;
-    private readonly IReplicaGroupLocator _locator;
     private readonly IServerLogger _log;
     private readonly ReplicaGroupRegistry _registry;
     private readonly Lock _reportSync = new();
     private readonly ReadOnlyMemory<byte> _topologyFingerprint;
-
-    /// <summary>The followers the last admitted verification found answering, and the pipeline lookup of their catch-up target.</summary>
     private CatchUpOffer? _catchUp;
 
     /// <summary>The blocked tail last reported, so the warning is logged once per blocked state, not on every verification pass.</summary>
     private BlockedTail? _reportedBlockedTail;
+
+    /// <summary>The followers the last admitted verification found answering, and the pipeline lookup of their catch-up target.</summary>
+    private MemberTable _table;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaVerificationProbe" /> class.</summary>
     /// <param name="registry">Replica group registry of this node.</param>
     /// <param name="locator">Replica group locator resolving the owned group members.</param>
     /// <param name="gateway">Follower replication RPCs.</param>
     /// <param name="identity">The replica group identifier and this node identifier, the leader of the group and a member of it.</param>
-    /// <param name="topologyFingerprint">Static topology fingerprint.</param>
+    /// <param name="topologyFingerprint">Replica identity fingerprint.</param>
     /// <param name="generation">Static configuration generation.</param>
     /// <param name="log">Logger for the blocked tail report.</param>
     /// <exception cref="InvalidOperationException">This node is not a member of the group.</exception>
@@ -56,23 +56,21 @@ internal sealed class ReplicaVerificationProbe
         IServerLogger log)
     {
         _registry = registry;
-        _locator = locator;
+        var members = locator.GetReplicaMembers(identity.GroupId);
         _gateway = gateway;
         _groupId = identity.GroupId;
         SelfId = identity.SelfId;
         _topologyFingerprint = topologyFingerprint;
         _generation = generation;
         _log = log;
-        Repairs = new ReplicaRepairQueue(locator.ReplicaCount);
-        var members = new string[locator.ReplicaCount];
-        locator.GetReplicaGroup(_groupId, members);
-        LeaderReplicaIndex = Array.IndexOf(members, SelfId);
-        if (LeaderReplicaIndex < 0)
+        Repairs = new ReplicaRepairQueue(registry.EntryPolicy.IsDynamic ? PolicyOptions.MaxReplicaCount + 1 : members.Length);
+        _table = new MemberTable(members, Array.IndexOf(members, SelfId), null);
+        if (_table.SelfSlot < 0 && !registry.EntryPolicy.IsDynamic)
             throw new InvalidOperationException($"Node '{SelfId}' is not a member of replica group '{_groupId}'.");
     }
 
     /// <summary>Gets the slot of this node in the group, the slot it leads from; every other slot is a follower.</summary>
-    internal int LeaderReplicaIndex { get; }
+    internal int LeaderReplicaIndex => Volatile.Read(ref _table).SelfSlot;
 
     /// <summary>Gets the follower slots the commit path demoted, waiting for the readiness service to verify and catch them up.</summary>
     internal ReplicaRepairQueue Repairs { get; }
@@ -120,9 +118,22 @@ internal sealed class ReplicaVerificationProbe
     /// <returns>The members in slot order, this node at <see cref="LeaderReplicaIndex" />, and the envelope header naming this node as leader and sender.</returns>
     internal (string[] Members, ReplicaRpcHeader Header) BuildMembership(ulong term)
     {
-        var members = new string[_locator.ReplicaCount];
-        _locator.GetReplicaGroup(_groupId, members);
-        return (members, new ReplicaRpcHeader(_groupId, _topologyFingerprint, _generation, term, SelfId, SelfId));
+        var table = Volatile.Read(ref _table);
+        return (table.Members, HeaderFor(table, term));
+    }
+
+    internal void ConfigureVoting(ReplicaVotingRecord configuration)
+    {
+        if (Volatile.Read(ref _table).Configuration?.SameConfiguration(configuration) == true)
+            return;
+
+        string[] members = [.. configuration.Members];
+        var self = Array.IndexOf(members, SelfId);
+        if (!configuration.Voting.Contains(self))
+            throw new InvalidOperationException("A member outside the effective voting configuration cannot lead.");
+
+        Volatile.Write(ref _table, new MemberTable(members, self, configuration));
+        _ = Interlocked.Exchange(ref _catchUp, null);
     }
 
     /// <summary>Records the followers an admitted verification found answering, for the next catch-up pass.</summary>
@@ -148,6 +159,10 @@ internal sealed class ReplicaVerificationProbe
     {
         var eligibility = _registry.EligibilityFor(_groupId);
         var (status, canCommit) = await log.GetCommitReadinessAsync(leaderTerm == 0UL ? 1UL : leaderTerm, cancellationToken).ConfigureAwait(false);
+        var table = Volatile.Read(ref _table);
+        if (!table.Matches(status.VotingConfiguration, eligibility.ReplicaCount))
+            return new ReplicaVerificationSnapshot(ReplicaVerification.Pending);
+
         if (BlockedVerdict(in status, leaderTerm) is { } blocked)
             return new ReplicaVerificationSnapshot(blocked);
 
@@ -169,10 +184,16 @@ internal sealed class ReplicaVerificationProbe
         if (status.LastLogIndex == status.CommitIndex && eligibility.AllCanCountInWriteQuorum())
             return new ReplicaVerificationSnapshot(ReplicaVerification.AllReady);
 
-        var (members, header) = BuildMembership(term);
+        var members = table.Members;
+        var header = HeaderFor(table, term);
         var answersNeeded = untilMajority ? eligibility.AnswersForMajority(LeaderReplicaIndex) : int.MaxValue;
-        var probed = await ProbeFollowersAsync(ReplicaReadinessProbe.NonReadyFollowers(eligibility, LeaderReplicaIndex), members, in header, in status, answersNeeded, cancellationToken)
-                                               .ConfigureAwait(false);
+        var probed = await ProbeFollowersAsync(
+            ReplicaReadinessProbe.NonReadyFollowers(eligibility, LeaderReplicaIndex),
+            members,
+            in header,
+            in status,
+            answersNeeded,
+            cancellationToken).ConfigureAwait(false);
         var answered = new bool[probed.Length];
         var anyAnswered = false;
         var slots = new ReplicaSlots(LeaderReplicaIndex);
@@ -209,7 +230,10 @@ internal sealed class ReplicaVerificationProbe
     /// <summary>Tells whether the state of the leader log blocks the verification and why.</summary>
     /// <param name="status">Durable log status of the group.</param>
     /// <param name="leaderTerm">The elected leader term, or zero for a static leader.</param>
-    /// <returns><see cref="ReplicaVerification.Unseeded" /> for an open log whose copy awaits the first start, <see cref="ReplicaVerification.Blocked" /> for any other block, otherwise <see langword="null" />.</returns>
+    /// <returns>
+    /// <see cref="ReplicaVerification.Unseeded" /> for an open log whose copy awaits the first start, <see cref="ReplicaVerification.Blocked" /> for any other block, otherwise
+    /// <see langword="null" />.
+    /// </returns>
     private static ReplicaVerification? BlockedVerdict(in FollowerLogStatus status, ulong leaderTerm)
     {
         var unseeded = status is { Readiness: FollowerLogReadiness.Ready, MemberState: GroupMemberState.Unseeded };
@@ -221,8 +245,12 @@ internal sealed class ReplicaVerificationProbe
         };
     }
 
-    private static bool BlocksVerification(in FollowerLogStatus status, ulong leaderTerm) =>
-        status.Readiness != FollowerLogReadiness.Ready || status.MemberState != GroupMemberState.Complete || (leaderTerm != 0 && status.CurrentTerm > leaderTerm);
+    private static bool BlocksVerification(in FollowerLogStatus status, ulong leaderTerm) => status.Readiness != FollowerLogReadiness.Ready ||
+                                                                                             status.MemberState != GroupMemberState.Complete ||
+                                                                                             (leaderTerm != 0 && status.CurrentTerm > leaderTerm);
+
+    private ReplicaRpcHeader HeaderFor(MemberTable table, ulong term) =>
+        new(_groupId, _topologyFingerprint, _generation, term, SelfId, SelfId) { EffectiveVotingBytes = table.EffectiveVotingBytes };
 
     private Task<ReplicaProbeResult[]> ProbeFollowersAsync(
         bool[] candidates,
@@ -230,15 +258,14 @@ internal sealed class ReplicaVerificationProbe
         in ReplicaRpcHeader header,
         in FollowerLogStatus leader,
         int answersNeeded,
-        CancellationToken cancellationToken) =>
-        ReplicaReadinessProbe.ProbeAllAsync(
-            _gateway,
-            (candidates, members),
-            header,
-            leader,
-            new ReplicaProbeBudget(ProbeTimeout, answersNeeded),
-            _registry.StateFor(_groupId),
-            cancellationToken);
+        CancellationToken cancellationToken) => ReplicaReadinessProbe.ProbeAllAsync(
+        _gateway,
+        (candidates, members),
+        header,
+        leader,
+        new ReplicaProbeBudget(ProbeTimeout, answersNeeded),
+        _registry.StateFor(_groupId),
+        cancellationToken);
 
     private bool ReportBlockedTail(BlockedTail? blocked)
     {
@@ -280,4 +307,11 @@ internal sealed class ReplicaVerificationProbe
     /// <param name="TargetFor">Resolves the catch-up target of a slot.</param>
     [Immutable]
     private sealed record CatchUpOffer(bool[] Answered, Func<int, ReplicaCatchUpTarget> TargetFor);
+
+    private sealed record MemberTable(string[] Members, int SelfSlot, ReplicaVotingRecord? Configuration)
+    {
+        internal ReadOnlyMemory<byte> EffectiveVotingBytes { get; } = Configuration == null ? default : ReplicaVotingRecordCodec.Encode(Configuration);
+
+        internal bool Matches(ReplicaVotingRecord? voting, int width) => Members.Length == width && (voting == null || Configuration?.SameConfiguration(voting) == true);
+    }
 }

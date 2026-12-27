@@ -17,19 +17,6 @@ namespace Squirix.Server.UnitTests;
 [Immutable]
 public sealed class EpochExpirationTests : ServerUnitTestBase
 {
-    /// <summary>An absent timestamp remains absent after binary serialization.</summary>
-    [Test]
-    public async Task MissingDeadlineRemainsAbsentTest()
-    {
-        var entry = new NodeCacheEntry<string>("value", expiration: TimeSpan.FromSeconds(9));
-        var wire = CacheEntryWire.Parser.ParseFrom(entry.MapToWire().ToByteArray());
-        var decoded = wire.MapFromWire<string>();
-
-        _ = await Assert.That(wire.ExpiresUtc).IsNull();
-        _ = await Assert.That(decoded.ExpiresUtc).IsNull();
-        _ = await Assert.That(decoded.Expiration).IsEqualTo(TimeSpan.FromSeconds(9));
-    }
-
     /// <summary>Compares local expiration with the same entry after binary round trip.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -48,5 +35,18 @@ public sealed class EpochExpirationTests : ServerUnitTestBase
         _ = await Assert.That(decoded.ExpiresUtc).IsEqualTo(DateTime.UnixEpoch);
         clock.Advance(TimeSpan.FromDays(365));
         _ = await Assert.That(cache.GetValue(CacheKey.Default("wire"), cancellationToken).Found).IsFalse();
+    }
+
+    /// <summary>An absent timestamp remains absent after binary serialization.</summary>
+    [Test]
+    public async Task MissingDeadlineRemainsAbsentTest()
+    {
+        var entry = new NodeCacheEntry<string>("value", expiration: TimeSpan.FromSeconds(9));
+        var wire = CacheEntryWire.Parser.ParseFrom(entry.MapToWire().ToByteArray());
+        var decoded = wire.MapFromWire<string>();
+
+        _ = await Assert.That(wire.ExpiresUtc).IsNull();
+        _ = await Assert.That(decoded.ExpiresUtc).IsNull();
+        _ = await Assert.That(decoded.Expiration).IsEqualTo(TimeSpan.FromSeconds(9));
     }
 }

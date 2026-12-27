@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
@@ -50,17 +51,23 @@ internal static class ReplicaCommitBatchKit
             CommitBudget = SmallBudget,
         };
 
-    internal static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, ScriptedApplyCache local, IReplicaRpcGateway gateway, TimeSpan shutdownBudget) =>
-        new(registry, new TwoNodeLocator(), gateway, local, (OwnedGroup, OwnedGroup), new ReplicaTopologyStamp(Fingerprint, 1), NullLogger<ReplicaGroupCommitter>.Instance)
-        {
-            Clock = TimeProvider.System,
-            ShutdownTimeProvider = TimeProvider.System,
-            BudgetTimeProvider = TimeProvider.System,
-            Recovery = RecoveryLifecycle.Recovered(),
-            Applier = new ReplicaGroupApplier(local, NullLogger.Instance, OwnedGroup, OwnedGroup),
-            CommitBudget = SmallBudget,
-            ShutdownBudget = shutdownBudget,
-        };
+    internal static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, ScriptedApplyCache local, IReplicaRpcGateway gateway, TimeSpan shutdownBudget) => new(
+        registry,
+        new TwoNodeLocator(),
+        gateway,
+        local,
+        (OwnedGroup, OwnedGroup),
+        new ReplicaTopologyStamp(Fingerprint, 1),
+        NullLogger<ReplicaGroupCommitter>.Instance)
+    {
+        Clock = TimeProvider.System,
+        ShutdownTimeProvider = TimeProvider.System,
+        BudgetTimeProvider = TimeProvider.System,
+        Recovery = RecoveryLifecycle.Recovered(),
+        Applier = new ReplicaGroupApplier(local, NullLogger.Instance, OwnedGroup, OwnedGroup),
+        CommitBudget = SmallBudget,
+        ShutdownBudget = shutdownBudget,
+    };
 
     internal static FollowerLogOptions DefaultOptions() => new() { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
 
@@ -69,8 +76,9 @@ internal static class ReplicaCommitBatchKit
 
     internal static NodeCacheEntry<StoredValue> Entry() => new() { Value = StoredValue.FromText("v"), Version = 1 };
 
-    internal static FollowerLog GetOwnedLog(ReplicaGroupRegistry registry) =>
-        registry.TryGetLog(OwnedGroup, out var log) && log is FollowerLog followerLog ? followerLog : throw new InvalidOperationException("The owned group log is not open.");
+    internal static FollowerLog GetOwnedLog(ReplicaGroupRegistry registry) => registry.TryGetLog(OwnedGroup, out var log) && log is FollowerLog followerLog
+        ? followerLog
+        : throw new InvalidOperationException("The owned group log is not open.");
 
     internal static string NewOperationId() => Guid.NewGuid().ToString("N");
 
@@ -108,7 +116,7 @@ internal static class ReplicaCommitBatchKit
     {
         var writes = new Task[count];
         for (var i = 0; i < writes.Length; i++)
-            writes[i] = SetAsync(committer, "k" + int.CreateChecked(i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), cancellationToken);
+            writes[i] = SetAsync(committer, "k" + int.CreateChecked(i + 1).ToString(CultureInfo.InvariantCulture), cancellationToken);
 
         return writes;
     }
@@ -122,7 +130,8 @@ internal static class ReplicaCommitBatchKit
         return local;
     }
 
-    internal static Task SetAsync(ReplicaGroupCommitter committer, string key, CancellationToken cancellationToken) => SetAsync(committer, key, NewOperationId(), cancellationToken);
+    internal static Task SetAsync(ReplicaGroupCommitter committer, string key, CancellationToken cancellationToken) =>
+        SetAsync(committer, key, NewOperationId(), cancellationToken);
 
     internal static Task SetAsync(ReplicaGroupCommitter committer, string key, string operationId, CancellationToken cancellationToken) =>
         committer.CommitSetAsync(operationId, Cache, key, Entry(), cancellationToken);

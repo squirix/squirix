@@ -8,6 +8,7 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
+using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
 using TUnit.Assertions;
@@ -17,7 +18,10 @@ using TUnit.Mocks;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
-/// <summary>Two owners start their groups against each other: the calls that wake one another stay bounded, and a cluster whose members are all up still seeds without the clock moving.</summary>
+/// <summary>
+/// Two owners start their groups against each other: the calls that wake one another stay bounded, and a cluster whose members are all up still seeds without the clock
+/// moving.
+/// </summary>
 [Immutable]
 public sealed class ReplicaGroupBootstrapPeersTests : ServerUnitTestBase
 {
@@ -28,29 +32,28 @@ public sealed class ReplicaGroupBootstrapPeersTests : ServerUnitTestBase
     /// <summary>The committers of a node that leads no group, which the service has nothing to wake in.</summary>
     private static readonly ReplicaGroupCommitters NoLedGroups = new([], "n0", INodeLocator.Mock(MockBehavior.Strict).Object, TimeProvider.System);
 
-    /// <summary>
-    /// Two owners that both wait for a third member that is down call each other once: a call of a peer that is not the member waited for wakes
-    /// nobody, however many times the peers call, and the clock does not move.
-    /// </summary>
+    /// <summary>The arrival of the last member wakes both owners, and both seed their groups, with no clock advance.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task OwnersWaitingForThirdMemberStayQuiet(CancellationToken cancellationToken)
+    public async Task LastMemberArrivalSeedsBothOwners(CancellationToken cancellationToken)
     {
-        using var firstDir = new TempDirectory("squirix-bootstrap-peers-down-1");
-        using var secondDir = new TempDirectory("squirix-bootstrap-peers-down-2");
+        using var firstDir = new TempDirectory("squirix-bootstrap-peers-seed-1");
+        using var secondDir = new TempDirectory("squirix-bootstrap-peers-seed-2");
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var network = new PeerBootstrapNetwork(Reported(Fingerprint));
         await using var first = await CreateAsync(firstDir, "n1", (network, clock, ["n1", "n2", "n3"]), cancellationToken);
         await using var second = await CreateAsync(secondDir, "n2", (network, clock, ["n1", "n2", "n3"]), cancellationToken);
         await first.StartAsync(cancellationToken);
         await second.StartAsync(cancellationToken);
-
         await network.WaitForStatusCallsAsync("n1", 2, cancellationToken);
         await network.WaitForStatusCallsAsync("n2", 2, cancellationToken);
-        await first.StopAsync(cancellationToken);
-        await second.StopAsync(cancellationToken);
 
-        _ = await Assert.That((network.StatusCallsOf("n1"), network.StatusCallsOf("n2"))).IsEqualTo((2, 2));
+        network.Arrive("n3");
+        await first.Completion.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        await second.Completion.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That((await first.Log.GetStatusAsync(cancellationToken)).MemberState).IsEqualTo(GroupMemberState.Complete);
+        _ = await Assert.That((await second.Log.GetStatusAsync(cancellationToken)).MemberState).IsEqualTo(GroupMemberState.Complete);
         _ = await Assert.That(clock.GetUtcNow()).IsEqualTo(DateTimeOffset.UnixEpoch);
     }
 
@@ -78,34 +81,37 @@ public sealed class ReplicaGroupBootstrapPeersTests : ServerUnitTestBase
         _ = await Assert.That(clock.GetUtcNow()).IsEqualTo(DateTimeOffset.UnixEpoch);
     }
 
-    /// <summary>The arrival of the last member wakes both owners, and both seed their groups, with no clock advance.</summary>
+    /// <summary>
+    /// Two owners that both wait for a third member that is down call each other once: a call of a peer that is not the member waited for wakes
+    /// nobody, however many times the peers call, and the clock does not move.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task LastMemberArrivalSeedsBothOwners(CancellationToken cancellationToken)
+    public async Task OwnersWaitingForThirdMemberStayQuiet(CancellationToken cancellationToken)
     {
-        using var firstDir = new TempDirectory("squirix-bootstrap-peers-seed-1");
-        using var secondDir = new TempDirectory("squirix-bootstrap-peers-seed-2");
+        using var firstDir = new TempDirectory("squirix-bootstrap-peers-down-1");
+        using var secondDir = new TempDirectory("squirix-bootstrap-peers-down-2");
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var network = new PeerBootstrapNetwork(Reported(Fingerprint));
         await using var first = await CreateAsync(firstDir, "n1", (network, clock, ["n1", "n2", "n3"]), cancellationToken);
         await using var second = await CreateAsync(secondDir, "n2", (network, clock, ["n1", "n2", "n3"]), cancellationToken);
         await first.StartAsync(cancellationToken);
         await second.StartAsync(cancellationToken);
+
         await network.WaitForStatusCallsAsync("n1", 2, cancellationToken);
         await network.WaitForStatusCallsAsync("n2", 2, cancellationToken);
+        await first.StopAsync(cancellationToken);
+        await second.StopAsync(cancellationToken);
 
-        network.Arrive("n3");
-        await first.Completion.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-        await second.Completion.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That((await first.Log.GetStatusAsync(cancellationToken)).MemberState).IsEqualTo(GroupMemberState.Complete);
-        _ = await Assert.That((await second.Log.GetStatusAsync(cancellationToken)).MemberState).IsEqualTo(GroupMemberState.Complete);
+        _ = await Assert.That((network.StatusCallsOf("n1"), network.StatusCallsOf("n2"))).IsEqualTo((2, 2));
         _ = await Assert.That(clock.GetUtcNow()).IsEqualTo(DateTimeOffset.UnixEpoch);
     }
 
-    private static ReplicaMemberStatus Reported(byte[] fingerprint) => new(GroupMemberState.Unseeded, true, fingerprint, 1UL, string.Empty);
-
-    private static async Task<Owner> CreateAsync(string dir, string groupId, (PeerBootstrapNetwork Network, FakeTimeProvider Clock, string[] Members) world, CancellationToken cancellationToken)
+    private static async Task<Owner> CreateAsync(
+        string dir,
+        string groupId,
+        (PeerBootstrapNetwork Network, FakeTimeProvider Clock, string[] Members) world,
+        CancellationToken cancellationToken)
     {
         var log = new FollowerLog(dir, groupId, GroupComposition.Create(groupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
         await log.OpenAsync(cancellationToken);
@@ -113,9 +119,15 @@ public sealed class ReplicaGroupBootstrapPeersTests : ServerUnitTestBase
         world.Network.Up(groupId, contact);
         var header = new ReplicaRpcHeader(groupId, Fingerprint, 1UL, 0UL, string.Empty, groupId);
         var bootstrap = new ReplicaGroupBootstrap(log, world.Network.GatewayOf(groupId), world.Members, in header, TimeSpan.FromHours(1));
-        var service = new ReplicaGroupBootstrapService(bootstrap, (contact, AlreadyStarted, NoLedGroups, new ReplicaApplySignal()), NullLogger<ReplicaGroupBootstrapService>.Instance, world.Clock);
+        var service = new ReplicaGroupBootstrapService(
+            bootstrap,
+            (contact, AlreadyStarted, NoLedGroups, new ReplicaApplySignal()),
+            NullLogger<ReplicaGroupBootstrapService>.Instance,
+            world.Clock);
         return new Owner(log, service);
     }
+
+    private static ReplicaMemberStatus Reported(byte[] fingerprint) => new(GroupMemberState.Unseeded, true, fingerprint, 1UL, string.Empty);
 
     /// <summary>An owner under test: its log and the service of its first start.</summary>
     [Immutable]

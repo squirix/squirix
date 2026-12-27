@@ -21,12 +21,6 @@ internal sealed class ParkingClock : TimeProvider
     public override long TimestampFrequency => _inner.TimestampFrequency;
 
     /// <inheritdoc />
-    public override DateTimeOffset GetUtcNow() => _inner.GetUtcNow();
-
-    /// <inheritdoc />
-    public override long GetTimestamp() => _inner.GetTimestamp();
-
-    /// <inheritdoc />
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
         var timer = _inner.CreateTimer(callback, state, dueTime, period);
@@ -42,6 +36,12 @@ internal sealed class ParkingClock : TimeProvider
 
         return timer;
     }
+
+    /// <inheritdoc />
+    public override long GetTimestamp() => _inner.GetTimestamp();
+
+    /// <inheritdoc />
+    public override DateTimeOffset GetUtcNow() => _inner.GetUtcNow();
 
     /// <summary>Returns a task that completes once at least <paramref name="count" /> timers were created on the clock.</summary>
     /// <param name="count">The number of timers to wait for.</param>

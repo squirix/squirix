@@ -24,6 +24,63 @@ public sealed class RoutingDeadlineTests : DisposableServerUnitTestBase
 
     private readonly Meter _testMeter = new("test-routing-deadline");
 
+    /// <summary>The per-attempt timeout runs on the policy clock, with no real delay.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AttemptTimeoutRunsOnPolicyClock(CancellationToken cancellationToken)
+    {
+        var clock = new WallSteppedClock();
+        await using var policy = CreatePolicy(clock, new CallPolicyTimeouts(TimeSpan.FromHours(1), TimeSpan.Zero, TimeSpan.Zero), 1, peer: "attempt-clock");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var call = policy.ExecuteAsync(entered, static (signal, ct) => BlockUntilCanceledAsync(signal, ct), cancellationToken).AsTask();
+        await entered.Task.WaitAsync(Bound, TimeProvider.System, cancellationToken);
+        var pending = !call.IsCompleted;
+        clock.Advance(TimeSpan.FromHours(1));
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<ServerCallException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(pending).IsTrue();
+    }
+
+    /// <summary>The operation budget expires on the clock its deadline was pushed with, with no real delay.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task BudgetExpiresOnPushClock(CancellationToken cancellationToken)
+    {
+        var clock = new WallSteppedClock();
+        await using var policy = CreatePolicy(clock, new CallPolicyTimeouts(TimeSpan.FromHours(2), TimeSpan.Zero, TimeSpan.Zero), 1, peer: "budget-clock");
+        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + TimeSpan.FromHours(1), clock);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var call = policy.ExecuteAsync(entered, static (signal, ct) => BlockUntilCanceledAsync(signal, ct), cancellationToken, deadline).AsTask();
+        await entered.Task.WaitAsync(Bound, TimeProvider.System, cancellationToken);
+        clock.StepWallClock(TimeSpan.FromHours(2));
+        var pendingAfterStep = !call.IsCompleted;
+        clock.Advance(TimeSpan.FromHours(1));
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(pendingAfterStep).IsTrue();
+        _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
+    }
+
+    /// <summary>The budget counts down on the clock its deadline was pushed with, even when the policy runs on another clock.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task BudgetFollowsPushClock(CancellationToken cancellationToken)
+    {
+        var pushClock = new WallSteppedClock();
+        await using var policy = CreatePolicy(TimeProvider.System, new CallPolicyTimeouts(TimeSpan.FromHours(2), TimeSpan.Zero, TimeSpan.Zero), 1, peer: "budget-push-clock");
+        var deadline = ServerDeadlineBudget.Start(pushClock.GetUtcNow().UtcDateTime + TimeSpan.FromHours(1), pushClock);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var call = policy.ExecuteAsync(entered, static (signal, ct) => BlockUntilCanceledAsync(signal, ct), cancellationToken, deadline).AsTask();
+        await entered.Task.WaitAsync(Bound, TimeProvider.System, cancellationToken);
+        pushClock.Advance(TimeSpan.FromHours(1));
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
+    }
+
     /// <summary>The reroute budget and the transport retry loop observe the same absolute deadline.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <remarks>
@@ -122,63 +179,6 @@ public sealed class RoutingDeadlineTests : DisposableServerUnitTestBase
         _ = await Assert.That(transportBudget.Remaining).IsEqualTo(TimeSpan.FromMinutes(50));
     }
 
-    /// <summary>The operation budget expires on the clock its deadline was pushed with, with no real delay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task BudgetExpiresOnPushClock(CancellationToken cancellationToken)
-    {
-        var clock = new WallSteppedClock();
-        await using var policy = CreatePolicy(clock, new CallPolicyTimeouts(TimeSpan.FromHours(2), TimeSpan.Zero, TimeSpan.Zero), 1, peer: "budget-clock");
-        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + TimeSpan.FromHours(1), clock);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var call = policy.ExecuteAsync(entered, static (signal, ct) => BlockUntilCanceledAsync(signal, ct), cancellationToken, deadline).AsTask();
-        await entered.Task.WaitAsync(Bound, TimeProvider.System, cancellationToken);
-        clock.StepWallClock(TimeSpan.FromHours(2));
-        var pendingAfterStep = !call.IsCompleted;
-        clock.Advance(TimeSpan.FromHours(1));
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(pendingAfterStep).IsTrue();
-        _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
-    }
-
-    /// <summary>The budget counts down on the clock its deadline was pushed with, even when the policy runs on another clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task BudgetFollowsPushClock(CancellationToken cancellationToken)
-    {
-        var pushClock = new WallSteppedClock();
-        await using var policy = CreatePolicy(TimeProvider.System, new CallPolicyTimeouts(TimeSpan.FromHours(2), TimeSpan.Zero, TimeSpan.Zero), 1, peer: "budget-push-clock");
-        var deadline = ServerDeadlineBudget.Start(pushClock.GetUtcNow().UtcDateTime + TimeSpan.FromHours(1), pushClock);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var call = policy.ExecuteAsync(entered, static (signal, ct) => BlockUntilCanceledAsync(signal, ct), cancellationToken, deadline).AsTask();
-        await entered.Task.WaitAsync(Bound, TimeProvider.System, cancellationToken);
-        pushClock.Advance(TimeSpan.FromHours(1));
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
-    }
-
-    /// <summary>The per-attempt timeout runs on the policy clock, with no real delay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task AttemptTimeoutRunsOnPolicyClock(CancellationToken cancellationToken)
-    {
-        var clock = new WallSteppedClock();
-        await using var policy = CreatePolicy(clock, new CallPolicyTimeouts(TimeSpan.FromHours(1), TimeSpan.Zero, TimeSpan.Zero), 1, peer: "attempt-clock");
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var call = policy.ExecuteAsync(entered, static (signal, ct) => BlockUntilCanceledAsync(signal, ct), cancellationToken).AsTask();
-        await entered.Task.WaitAsync(Bound, TimeProvider.System, cancellationToken);
-        var pending = !call.IsCompleted;
-        clock.Advance(TimeSpan.FromHours(1));
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<ServerCallException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(pending).IsTrue();
-    }
-
     /// <inheritdoc />
     protected override void DisposeManaged() => _testMeter.Dispose();
 
@@ -189,12 +189,8 @@ public sealed class RoutingDeadlineTests : DisposableServerUnitTestBase
         return 0;
     }
 
-    private ServerCallPolicy CreatePolicy(
-        TimeProvider timeProvider,
-        CallPolicyTimeouts? timeouts = null,
-        int maxAttempts = 3,
-        int maxConcurrentPerPeer = 64,
-        string? peer = null) => new(
+    private ServerCallPolicy
+        CreatePolicy(TimeProvider timeProvider, CallPolicyTimeouts? timeouts = null, int maxAttempts = 3, int maxConcurrentPerPeer = 64, string? peer = null) => new(
         new ServerCallPolicyInstrumentation(new ServerCallPolicyMetrics(_testMeter), new ServerRpcTimeoutMetrics(_testMeter)),
         timeProvider,
         maxAttempts,

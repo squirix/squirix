@@ -1,6 +1,6 @@
 {
-  "baselineTag": "binary-transport@bf7199cc0",
-  "baselineCommit": "bf7199cc0c195de55e1d611129c9142553194ff2",
+  "baselineTag": "develop@f3603553338e",
+  "baselineCommit": "f3603553338e75728f1a79f49c2928e88410b94e",
   "timeTolerance": 0.1,
   "allocationTolerance": 0.1,
   "maxRelativeStandardError": 0.05,

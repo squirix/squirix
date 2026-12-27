@@ -23,27 +23,9 @@ public sealed class JournalAppendGateTests : IsolatedStorageTestBase
     /// <summary>The message the journal refuses an append with when its caller does not hold the mutation gate.</summary>
     internal const string GateRefusalMessage = "journal appends must hold the mutation gate (ExecuteUnderSnapshotBarrierAsync).";
 
-    private static readonly CacheKey Key = CacheKey.Default("a");
-
     private static readonly TimeSpan HolderEnterTimeout = TimeSpan.FromSeconds(10);
 
-    /// <summary>Every cache mutation appender refuses a caller outside the gate, and no sequence or frame is left behind.</summary>
-    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task UngatedAppendIsRefused(bool groupCommit, CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
-        var sequence = journal.Journal.NextSequence;
-
-        await AssertEveryAppendRefusedAsync(journal.Journal, default, cancellationToken);
-        await journal.ShutdownAsync();
-
-        _ = await Assert.That(journal.Journal.NextSequence).IsEqualTo(sequence);
-        _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEmpty();
-    }
+    private static readonly CacheKey Key = CacheKey.Default("a");
 
     /// <summary>
     /// While one flow holds the gate, an append from another flow is refused, whether it presents the ownership of its own barrier that
@@ -107,6 +89,24 @@ public sealed class JournalAppendGateTests : IsolatedStorageTestBase
         await journal.ShutdownAsync();
 
         _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(Key.ToString());
+    }
+
+    /// <summary>Every cache mutation appender refuses a caller outside the gate, and no sequence or frame is left behind.</summary>
+    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task UngatedAppendIsRefused(bool groupCommit, CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
+        var sequence = journal.Journal.NextSequence;
+
+        await AssertEveryAppendRefusedAsync(journal.Journal, default, cancellationToken);
+        await journal.ShutdownAsync();
+
+        _ = await Assert.That(journal.Journal.NextSequence).IsEqualTo(sequence);
+        _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEmpty();
     }
 
     /// <summary>Asserts that every cache mutation appender refuses <paramref name="ownership" />.</summary>

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Threading;
@@ -24,7 +25,11 @@ internal static class FollowerLogSnapshot
             lastIncludedIndex,
             lastIncludedIndex,
             outcomes,
-            capturedUtc);
+            capturedUtc)
+        {
+            VotingConfiguration = journal.Voting.At(lastIncludedIndex),
+            RetryCheckpoint = owner.Idempotency.RetryHistory.Capture(),
+        };
     }
 
     /// <summary>Captures the durable prefix and its offsets while the log gate is held.</summary>
@@ -54,13 +59,54 @@ internal static class FollowerLogSnapshot
 
         var afterSnapshot = index == owner.LastLogIndex ? owner.LogLength : journal.EntryOffsets[index + 1UL].Offset;
         var removedBytes = start - GroupLogSlots.HeaderSize;
-        var snapshot = BuildSnapshot(journal, owner, index) with
+        var image = journal.RangeCluster is { } cluster ? CaptureRange(journal, owner, index, cluster) : BuildSnapshot(journal, owner, index);
+        if (image == null)
+            return (GroupCompactionOutcome.NotReady, null);
+
+        var snapshot = image.Value with
         {
             WalPosition = (journal.LogGeneration, afterSnapshot, removedBytes > 0 ? afterSnapshot - removedBytes : 0L,
                 index > previous ? journal.EntryOffsets[index].Offset - removedBytes : 0L, 0UL),
         };
 
         return (GroupCompactionOutcome.Compacted, new GroupSnapshotCompaction(snapshot, previous, start, owner.Meta.CurrentTerm));
+    }
+
+    internal static GroupSnapshot? CaptureRange(FollowerLogJournal journal, IFollowerLogContext owner, ulong index, Guid cluster, bool forTransfer = false)
+    {
+        var capture = journal.RangeCapture;
+        if (capture == null || journal.Voting.At(index) is not { } voting)
+            return null;
+
+        var bytes = capture(index);
+        if (bytes.IsEmpty)
+            return null;
+
+        var stable = bytes.ToArray();
+        var image = RangeGroupImage.Unpack(stable);
+        var term = journal.EntryOffsets.TryGetValue(index, out var location) ? location.Term : journal.SnapshotBaseline.LastIncludedTerm;
+        if (image.Cluster != cluster || !string.Equals(image.Group.ToString("N"), owner.GroupId, StringComparison.Ordinal) || image.Applied.Index != index ||
+            image.Applied.Term != term || image.Configuration != voting.Index || (forTransfer ? image.Restore().BlocksTransfer(index) : image.Restore().Pins(index)))
+            return null;
+
+        var receipts = new Dictionary<(string Scope, string Id), GroupIdempotencyRecord>();
+        foreach (var receipt in image.Receipts)
+            receipts.Add((receipt.OperationScope, receipt.OperationId), receipt);
+
+        DateTime captured;
+        foreach (var outcome in owner.Idempotency.ExportResolved(out captured, index))
+        {
+            if (!receipts.TryGetValue((outcome.OperationScope, outcome.OperationId), out var retained) || retained.LogIndex != outcome.LogIndex || retained.Term != outcome.Term ||
+                retained.Kind != outcome.Kind || !retained.OperationFingerprint.Span.SequenceEqual(outcome.OperationFingerprint.Span) ||
+                !retained.OutcomePayload.Span.SequenceEqual(outcome.OutcomePayload.Span) || !retained.RoutingKey.Span.SequenceEqual(outcome.RoutingKey.Span))
+                return null;
+        }
+
+        return new GroupSnapshot(owner.GroupId, owner.Meta.TopologyFingerprint, owner.Meta.ConfigurationGeneration, term, index, index, [], captured)
+        {
+            VotingConfiguration = voting,
+            RangeImage = stable,
+        };
     }
 
     /// <summary>Publishes a prepared generation and preserves the current tail, including frames appended during preparation.</summary>
@@ -222,7 +268,11 @@ internal static class FollowerLogSnapshot
             lastIncludedIndex,
             lastIncludedIndex,
             outcomes,
-            capturedUtc);
+            capturedUtc)
+        {
+            VotingConfiguration = journal.Voting.At(lastIncludedIndex),
+            RetryCheckpoint = owner.Idempotency.RetryHistory.Capture(),
+        };
     }
 
     private static async Task<GroupCompactionResult> CompactAsync(
@@ -244,9 +294,7 @@ internal static class FollowerLogSnapshot
         if (RefuseCompactionSnapshot(owner, journal, in snapshotValue) is { } refusal)
             return new GroupCompactionResult(false, null, refusal);
 
-        var included = snapshotValue.LastIncludedIndex;
-
-        journal.AdvanceBaseline(new SnapshotBaseline(included, snapshotValue.LastIncludedTerm));
+        journal.AdvanceBaseline(SnapshotBaseline.From(in snapshotValue));
         var removedBytes = retained.Offset - GroupLogSlots.HeaderSize;
         await RetainWalAsync(journal, owner, retained, removedBytes, snapshotValue, preparedWal, cancellationToken).ConfigureAwait(false);
 
@@ -263,7 +311,7 @@ internal static class FollowerLogSnapshot
         Guid preparedWal = default)
     {
         var snapshot = capture.Snapshot;
-        owner.RestoreBaseline(new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm));
+        owner.RestoreBaseline(SnapshotBaseline.From(in snapshot));
         var compacted = await CompactAsync(journal, owner, (capture.RetainedOffset, capture.PreviousIndex + 1UL), verified, preparedWal, cancellationToken).ConfigureAwait(false);
         return compacted.Success ? GroupCompactionOutcome.Compacted : GroupCompactionOutcome.NotReady;
     }
@@ -312,7 +360,10 @@ internal static class FollowerLogSnapshot
         // so outcomes recorded while the snapshot was published cannot fail the log here.
         try
         {
-            owner.Idempotency.RestoreFromSnapshot(snapshot.CommittedOutcomes, snapshot.CapturedUtc, snapshot.LastIncludedIndex, owner.LastLogIndex);
+            var range = snapshot.RangeImage.IsEmpty ? null : RangeGroupImage.Unpack(snapshot.RangeImage.Span);
+            owner.Idempotency.RestoreFromSnapshot(range?.Receipts ?? snapshot.CommittedOutcomes, snapshot.CapturedUtc, snapshot.LastIncludedIndex, owner.LastLogIndex);
+            if (range == null)
+                owner.Idempotency.RetryHistory.Merge(snapshot.RetryCheckpoint.Span);
         }
         catch
         {

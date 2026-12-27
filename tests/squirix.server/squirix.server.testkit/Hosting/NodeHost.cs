@@ -4,7 +4,9 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.MemoryPressure;
 using Squirix.Server.Node.Observability.Metrics;
 using Squirix.Server.TestKit.Networking;
 
@@ -17,7 +19,7 @@ internal static class NodeHost
         var services = TestNodeBuilder.CreateServices(options.ConsoleLogging);
 
         var configureArgs = new CompositionArgsConfigurator(options, cluster);
-        await TestNodeServices.ConfigureBuilderAsync(services, cluster, configureArgs.Configure, cancellationToken).ConfigureAwait(false);
+        await TransportFixture.ConfigureBuilderAsync(services, cluster, configureArgs.Configure, cancellationToken).ConfigureAwait(false);
 
         configureArgs.ConfigureServices(services);
 
@@ -28,7 +30,8 @@ internal static class NodeHost
             InFlightRequestTracker.AddTo(services);
 
         var app = services.BuildNode();
-        await SquirixServer.ApplicationHandle.StartWithRollbackAsync(app, static (node, token) => ServerHostingComposition.OpenStorageAsync(node.Services, token), cancellationToken).ConfigureAwait(false);
+        await SquirixServer.ApplicationHandle.StartWithRollbackAsync(app, static (node, token) => TransportFixture.OpenStorageAsync(node.Services, token), cancellationToken)
+                           .ConfigureAwait(false);
         return app;
     }
 
@@ -46,7 +49,8 @@ internal static class NodeHost
 
         internal void Configure(CompositionArgs args)
         {
-            args.RespUri = _options.Resp?.ToListenUri(_cluster.Uri);
+            args.RespUri = _options.DynamicGenesis?.RequireMember(_cluster.NodeId).RespAddress ?? _options.Resp?.ToListenUri(_cluster.Uri);
+            args.DynamicGenesis = _options.DynamicGenesis;
             args.ManagementUri = _options.ManagementUri ?? new Uri("https://127.0.0.1:0");
             args.ServerCertificate = _options.ServerCertificate ?? DevelopmentCertificate.Shared;
             args.WaitForRecovery = _options.WaitForRecovery;
@@ -57,8 +61,8 @@ internal static class NodeHost
             args.MemoryPressureOptions = _options.MemoryPressureOptions;
             if (_options.EvictionBudgetBytes is { } budget)
             {
-                args.Eviction = new Core.EvictionOptions { EvictOnMemoryPressure = true };
-                args.MemoryPressureOptions = new Node.MemoryPressure.PressureOptions { MaxEstimatedCacheBytes = budget, MemoryAccountingEnabled = true };
+                args.Eviction = new EvictionOptions { EvictOnMemoryPressure = true };
+                args.MemoryPressureOptions = new PressureOptions { MaxEstimatedCacheBytes = budget, MemoryAccountingEnabled = true };
             }
 
             args.SecurityOptions = _options.SecurityOptions;

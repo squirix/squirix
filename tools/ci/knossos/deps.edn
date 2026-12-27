@@ -1,0 +1,3 @@
+{:paths []
+ :deps {org.clojure/clojure {:mvn/version "1.12.4"}
+        knossos/knossos {:mvn/version "0.3.15"}}}

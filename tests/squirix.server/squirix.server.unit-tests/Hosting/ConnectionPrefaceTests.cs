@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -16,6 +17,7 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.UnitTests.Hosting.ConnectionPrefaceTransport;
 
 namespace Squirix.Server.UnitTests.Hosting;
 
@@ -23,13 +25,66 @@ namespace Squirix.Server.UnitTests.Hosting;
 [Immutable]
 public sealed class ConnectionPrefaceTests
 {
-    /// <summary>Incomplete framing is aborted at the handshake deadline before HTTP admission.</summary>
+    /// <summary>A full batch may complete work before the pump handles input EOF.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task IncompleteHeaderTimesOut()
+    public async Task BinaryInputEofWaitsForAnOccupiedSlot(CancellationToken cancellationToken)
     {
-        var clock = new FakeTimeProvider();
+        const int pendingCalls = 16;
         await using var connection = new ProbeConnection();
-        _ = await connection.Incoming.Writer.WriteAsync(new ReadOnlyMemory<byte>([83, 81, 65, 85]), connection.ConnectionClosed);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(5));
+        var input = connection.Incoming.Writer;
+        for (var id = 1; id <= pendingCalls; id++)
+        {
+            Frames.WriteRequest(input.GetSpan(Frames.RequestBytes), id, 0, 1);
+            input.Advance(Frames.RequestBytes);
+        }
+
+        _ = await input.FlushAsync(stop.Token);
+        await input.CompleteAsync();
+        var reply = new TaskCompletionSource<BinaryResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dispatched = 0;
+        var allDispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pump = new ConnectionPump(
+            connection.Transport,
+            connection.Abort,
+            (_, _, _, _) =>
+            {
+                if (Interlocked.Increment(ref dispatched) == pendingCalls)
+                    allDispatched.SetResult();
+                return new ValueTask<BinaryResponse>(reply.Task);
+            },
+            NullLogger.Instance,
+            TimeProvider.System,
+            connection.ConnectionClosed);
+        var processing = pump.RunAsync(stop.Token);
+        try
+        {
+            await allDispatched.Task.WaitAsync(stop.Token);
+            _ = await Assert.That(dispatched).IsEqualTo(pendingCalls);
+            _ = await Assert.That(connection.Aborted).IsFalse();
+        }
+        finally
+        {
+            reply.SetResult(default);
+            await processing.WaitAsync(stop.Token);
+        }
+    }
+
+    /// <summary>A complete token is consumed before capacity rejection, without entering the JWT validator.</summary>
+    [Test]
+    public async Task BusyConsumesCompletePayload()
+    {
+        await using var provider = new TestServiceCollection().BuildServiceProvider();
+        var options = new JwtValidationOptions();
+        using var validator = new NativeConnectionAuthenticationValidator(() => options, TimeProvider.System, provider);
+        await using var connection = new ProbeConnection();
+        var header = GC.AllocateUninitializedArray<byte>(8);
+        ConnectionAuthenticationProtocol.WriteRequestHeader(header, 1);
+        _ = await connection.Incoming.Writer.WriteAsync(header, connection.ConnectionClosed);
+        _ = await connection.Incoming.Writer.WriteAsync(new ReadOnlyMemory<byte>([120]), connection.ConnectionClosed);
+        var held = HoldPermits(validator, 256);
         var admitted = false;
         var middleware = new ConnectionAuthenticationMiddleware(
             _ =>
@@ -37,13 +92,28 @@ public sealed class ConnectionPrefaceTests
                 admitted = true;
                 return Task.CompletedTask;
             },
-            null,
-            clock);
-        var processing = middleware.OnConnectionAsync(connection.Native);
-        clock.Advance(TimeSpan.FromSeconds(5));
-        await processing;
-        _ = await Assert.That(connection.Aborted).IsTrue();
+            validator,
+            TimeProvider.System);
+        try
+        {
+            await middleware.OnConnectionAsync(connection.Native);
+        }
+        finally
+        {
+            ReleasePermits(validator, held);
+        }
+
+        _ = await Assert.That(held).IsEqualTo(256);
+        _ = await Assert.That(await ReadStatusAsync(connection)).IsEqualTo(ConnectionAuthenticationProtocol.Busy);
         _ = await Assert.That(admitted).IsFalse();
+        var unread = 0L;
+        if (connection.Incoming.Reader.TryRead(out var remaining))
+        {
+            unread = remaining.Buffer.Length;
+            connection.Incoming.Reader.AdvanceTo(remaining.Buffer.End);
+        }
+
+        _ = await Assert.That(unread).IsEqualTo(0);
     }
 
     /// <summary>An incomplete binary request body closes the connection at the read deadline without dispatching the request.</summary>
@@ -92,300 +162,87 @@ public sealed class ConnectionPrefaceTests
         }
     }
 
-    /// <summary>A ready reply is published before waiting for an incomplete following body.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>Incomplete framing is aborted at the handshake deadline before HTTP admission.</summary>
     [Test]
-    public async Task ReadyReplyPrecedesIncompleteBody(CancellationToken cancellationToken)
+    public async Task IncompleteHeaderTimesOut()
     {
         var clock = new FakeTimeProvider();
         await using var connection = new ProbeConnection();
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        stop.CancelAfter(TimeSpan.FromSeconds(10));
-        var bytes = connection.Incoming.Writer.GetMemory((2 * Frames.RequestBytes) + 1);
-        Frames.WriteRequest(bytes.Span, 1, 0, 1);
-        Frames.WriteRequest(bytes.Span[Frames.RequestBytes..], 2, 2, 1);
-        bytes.Span[2 * Frames.RequestBytes] = 0;
-        connection.Incoming.Writer.Advance((2 * Frames.RequestBytes) + 1);
-        _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
-        var dispatched = 0;
-        var pump = new ConnectionPump(
-            connection.Transport,
-            connection.Abort,
-            (_, _, _, _) =>
+        _ = await connection.Incoming.Writer.WriteAsync(new ReadOnlyMemory<byte>([83, 81, 65, 85]), connection.ConnectionClosed);
+        var admitted = false;
+        var middleware = new ConnectionAuthenticationMiddleware(
+            _ =>
             {
-                dispatched++;
-                return ValueTask.FromResult(default(BinaryResponse));
+                admitted = true;
+                return Task.CompletedTask;
             },
-            NullLogger.Instance,
-            clock,
-            connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
-        try
-        {
-            var result = await connection.Outgoing.Reader.ReadAtLeastAsync(Frames.ReplyBytes, stop.Token);
-            var id = ReadReply(result.Buffer, 0).Id;
-            connection.Outgoing.Reader.AdvanceTo(result.Buffer.GetPosition(Frames.ReplyBytes));
-            _ = await Assert.That(id).IsEqualTo(1);
-            _ = await Assert.That(dispatched).IsEqualTo(1);
-            _ = await Assert.That(processing.IsCompleted).IsFalse();
-
-            clock.Advance(RpcAttemptTimeout.OperationDeadline);
-            await processing.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
-            _ = await Assert.That(connection.Aborted).IsTrue();
-            _ = await Assert.That(dispatched).IsEqualTo(1);
-        }
-        finally
-        {
-            await stop.CancelAsync();
-            await processing;
-        }
+            null,
+            clock);
+        var processing = middleware.OnConnectionAsync(connection.Native);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await processing;
+        _ = await Assert.That(connection.Aborted).IsTrue();
+        _ = await Assert.That(admitted).IsFalse();
     }
 
-    /// <summary>Ready replies share a flush while another request from the same input waits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>Invalid size and unsupported version produce a strict negative acknowledgement.</summary>
+    /// <param name="unsupportedVersion">Whether the peer uses an unsupported version instead of an oversized payload.</param>
     [Test]
-    public async Task ReadyRepliesBatchAroundSlowCall(CancellationToken cancellationToken)
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task InvalidHeaderReceivesAcknowledgement(bool unsupportedVersion)
     {
         await using var connection = new ProbeConnection();
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        stop.CancelAfter(TimeSpan.FromSeconds(10));
-        var output = new FlushProbe(connection.Outgoing.Writer);
-        connection.Transport = new TransportPipe(connection.Incoming.Reader, output);
-        var delayed = new TaskCompletionSource<BinaryResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var control = (System.Runtime.CompilerServices.Unsafe.BitCast<BinaryOperation, int>(BinaryOperation.GetDistributed) << 16) | 1;
-        for (var id = 1; id <= 3; id++)
-        {
-            Frames.WriteRequest(connection.Incoming.Writer.GetSpan(Frames.RequestBytes), id, 0, control);
-            connection.Incoming.Writer.Advance(Frames.RequestBytes);
-        }
-
-        _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
-        var pump = new ConnectionPump(
-            connection.Transport,
-            connection.Abort,
-            (frame, _, _, _) => frame.Id == 2 ? new ValueTask<BinaryResponse>(delayed.Task) : ValueTask.FromResult(default(BinaryResponse)),
-            NullLogger.Instance,
-            TimeProvider.System,
-            connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
-        try
-        {
-            var ready = await connection.Outgoing.Reader.ReadAtLeastAsync(2 * Frames.ReplyBytes, stop.Token);
-            var ids = (ReadReply(ready.Buffer, 0).Id, ReadReply(ready.Buffer, Frames.ReplyBytes).Id);
-            connection.Outgoing.Reader.AdvanceTo(ready.Buffer.GetPosition(2 * Frames.ReplyBytes));
-            _ = await Assert.That(ids).IsEqualTo((1, 3));
-            _ = await Assert.That(output.Count).IsEqualTo(1);
-
-            _ = delayed.TrySetResult(default);
-            var later = await connection.Outgoing.Reader.ReadAtLeastAsync(Frames.ReplyBytes, stop.Token);
-            var id = ReadReply(later.Buffer, 0).Id;
-            connection.Outgoing.Reader.AdvanceTo(later.Buffer.GetPosition(Frames.ReplyBytes));
-            _ = await Assert.That(id).IsEqualTo(2);
-            _ = await Assert.That(output.Count).IsEqualTo(2);
-        }
-        finally
-        {
-            _ = delayed.TrySetResult(default);
-            await stop.CancelAsync();
-            await processing;
-        }
-    }
-
-    /// <summary>The writer finishes a retained batch even while the input is idle.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReadyBatchSpansTwoFlushes(CancellationToken cancellationToken)
-    {
-        await using var connection = new ProbeConnection();
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        stop.CancelAfter(TimeSpan.FromSeconds(10));
-        var output = new FlushProbe(connection.Outgoing.Writer);
-        connection.Transport = new TransportPipe(connection.Incoming.Reader, output);
-        for (var id = 1; id <= 2; id++)
-        {
-            Frames.WriteRequest(connection.Incoming.Writer.GetSpan(Frames.RequestBytes), id, 0, 1);
-            connection.Incoming.Writer.Advance(Frames.RequestBytes);
-        }
-
-        _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
-        var large = new GetDistributedAsyncResponse { Found = true, Value = new byte[Frames.MaxBatch * Frames.MaxBatchBytes] };
-        var pump = new ConnectionPump(
-            connection.Transport,
-            connection.Abort,
-            (frame, _, _, _) => ValueTask.FromResult(frame.Id == 1 ? new BinaryResponse(FrameStatus.Ok, large) : default),
-            NullLogger.Instance,
-            TimeProvider.System,
-            connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
-        try
-        {
-            var firstLength = Frames.ReplyBytes + large.CalculateSize();
-            var first = await connection.Outgoing.Reader.ReadAtLeastAsync(firstLength, stop.Token);
-            var firstId = ReadReply(first.Buffer, 0).Id;
-            connection.Outgoing.Reader.AdvanceTo(first.Buffer.GetPosition(firstLength));
-            var second = await connection.Outgoing.Reader.ReadAtLeastAsync(Frames.ReplyBytes, stop.Token);
-            var ids = (firstId, ReadReply(second.Buffer, 0).Id);
-            connection.Outgoing.Reader.AdvanceTo(second.Buffer.GetPosition(Frames.ReplyBytes));
-
-            _ = await Assert.That(ids).IsEqualTo((1, 2));
-            _ = await Assert.That(output.Count).IsEqualTo(2);
-        }
-        finally
-        {
-            await stop.CancelAsync();
-            await processing;
-        }
-    }
-
-    /// <summary>A full batch may complete work before the pump handles input EOF.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task BinaryInputEofWaitsForAnOccupiedSlot(CancellationToken cancellationToken)
-    {
-        const int pendingCalls = 16;
-        await using var connection = new ProbeConnection();
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        stop.CancelAfter(TimeSpan.FromSeconds(5));
-        var input = connection.Incoming.Writer;
-        for (var id = 1; id <= pendingCalls; id++)
-        {
-            Frames.WriteRequest(input.GetSpan(Frames.RequestBytes), id, 0, 1);
-            input.Advance(Frames.RequestBytes);
-        }
-
-        _ = await input.FlushAsync(stop.Token);
-        await input.CompleteAsync();
-        var reply = new TaskCompletionSource<BinaryResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var dispatched = 0;
-        var allDispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var pump = new ConnectionPump(
-            connection.Transport,
-            connection.Abort,
-            (_, _, _, _) =>
+        var header = GC.AllocateUninitializedArray<byte>(8);
+        ConnectionAuthenticationProtocol.WriteRequestHeader(header, 1);
+        if (unsupportedVersion)
+            header[4] = 2;
+        else
+            header[6] = 255;
+        _ = await connection.Incoming.Writer.WriteAsync(header, connection.ConnectionClosed);
+        var admitted = false;
+        var middleware = new ConnectionAuthenticationMiddleware(
+            _ =>
             {
-                if (Interlocked.Increment(ref dispatched) == pendingCalls)
-                    allDispatched.SetResult();
-                return new ValueTask<BinaryResponse>(reply.Task);
+                admitted = true;
+                return Task.CompletedTask;
             },
-            NullLogger.Instance,
-            TimeProvider.System,
-            connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
-        try
-        {
-            await allDispatched.Task.WaitAsync(stop.Token);
-            _ = await Assert.That(dispatched).IsEqualTo(pendingCalls);
-            _ = await Assert.That(connection.Aborted).IsFalse();
-        }
-        finally
-        {
-            reply.SetResult(default);
-            await processing.WaitAsync(stop.Token);
-        }
+            null,
+            TimeProvider.System);
+        await middleware.OnConnectionAsync(connection.Native);
+        var status = await ReadStatusAsync(connection);
+        _ = await Assert.That(status).IsEqualTo(unsupportedVersion ? ConnectionAuthenticationProtocol.UnsupportedVersion : ConnectionAuthenticationProtocol.InvalidCredentials);
+        _ = await Assert.That(admitted).IsFalse();
     }
 
-    /// <summary>Already queued Get calls drain after the endpoint stops accepting new requests.</summary>
-    /// <param name="requests">The number of queued Get requests.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>Malformed UTF-8 is an explicit credential denial rather than an ambiguous transport failure.</summary>
     [Test]
-    [Arguments(3)]
-    [Arguments(4)]
-    public async Task QueuedBinaryGetsDrainOnGracefulShutdown(int requests, CancellationToken cancellationToken)
+    public async Task InvalidUtf8ReceivesCredentialDenial()
     {
-        var control = (System.Runtime.CompilerServices.Unsafe.BitCast<BinaryOperation, int>(BinaryOperation.GetDistributed) << 16) | 1;
+        await using var provider = new TestServiceCollection().BuildServiceProvider();
+        var options = new JwtValidationOptions();
+        using var validator = new NativeConnectionAuthenticationValidator(() => options, TimeProvider.System, provider);
         await using var connection = new ProbeConnection();
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        using var guard = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        guard.CancelAfter(TimeSpan.FromSeconds(5));
-        var input = connection.Incoming.Writer;
-        for (var id = 1; id <= requests; id++)
-        {
-            Frames.WriteRequest(input.GetSpan(Frames.RequestBytes), id, 0, control);
-            input.Advance(Frames.RequestBytes);
-        }
-
-        _ = await input.FlushAsync(guard.Token);
-        var pump = new ConnectionPump(
-            connection.Transport,
-            connection.Abort,
-            async (frame, _, _, _) =>
+        var header = GC.AllocateUninitializedArray<byte>(8);
+        ConnectionAuthenticationProtocol.WriteRequestHeader(header, 1);
+        _ = await connection.Incoming.Writer.WriteAsync(header, connection.ConnectionClosed);
+        _ = await connection.Incoming.Writer.WriteAsync(new ReadOnlyMemory<byte>([255]), connection.ConnectionClosed);
+        var admitted = false;
+        var middleware = new ConnectionAuthenticationMiddleware(
+            _ =>
             {
-                if (frame.Id == 1)
-                    await stop.CancelAsync().ConfigureAwait(false);
-
-                return new BinaryResponse(FrameStatus.Ok);
+                admitted = true;
+                return Task.CompletedTask;
             },
-            NullLogger.Instance,
-            TimeProvider.System,
-            connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
-        try
-        {
-            var output = connection.Outgoing.Reader;
-            var totalSize = requests * Frames.ReplyBytes;
-            var result = await output.ReadAtLeastAsync(totalSize, guard.Token);
-            var ok = System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(FrameStatus.Ok);
-            var successfulIds = new HashSet<int>();
-            for (var i = 0; i < requests; i++)
-            {
-                var (id, size, status) = ReadReply(result.Buffer, i * Frames.ReplyBytes);
-                if (size == 0 && status == ok && id > 0 && id <= requests)
-                    _ = successfulIds.Add(id);
-            }
-
-            output.AdvanceTo(result.Buffer.GetPosition(totalSize));
-            await processing.WaitAsync(guard.Token);
-            _ = await Assert.That(successfulIds.Count).IsEqualTo(requests);
-            _ = await Assert.That(connection.Aborted).IsFalse();
-        }
-        finally
-        {
-            await stop.CancelAsync();
-            await processing.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, CancellationToken.None);
-        }
-    }
-
-    /// <summary>A split header resumes when exactly its remaining bytes arrive.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SplitBinaryHeaderResumesAfterFirstReply(CancellationToken cancellationToken)
-    {
-        await using var connection = new ProbeConnection();
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        stop.CancelAfter(TimeSpan.FromSeconds(5));
-        var pump = new ConnectionPump(
-            connection.Transport,
-            connection.Abort,
-            static (_, _, _, _) => ValueTask.FromResult(default(BinaryResponse)),
-            NullLogger.Instance,
-            TimeProvider.System,
-            connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
-        try
-        {
-            const int split = Frames.RequestBytes / 2;
-            var requests = GC.AllocateUninitializedArray<byte>(2 * Frames.RequestBytes);
-            Frames.WriteRequest(requests, 1, 0, 1);
-            Frames.WriteRequest(requests.AsSpan(Frames.RequestBytes), 2, 0, 1);
-            var input = connection.Incoming.Writer;
-            var output = connection.Outgoing.Reader;
-            _ = await input.WriteAsync(requests.AsMemory(0, Frames.RequestBytes + split), stop.Token);
-            var first = await output.ReadAtLeastAsync(Frames.ReplyBytes, stop.Token);
-            var firstId = ReadReply(first.Buffer, 0).Id;
-            output.AdvanceTo(first.Buffer.GetPosition(Frames.ReplyBytes));
-            _ = await Assert.That(firstId).IsEqualTo(1);
-
-            _ = await input.WriteAsync(requests.AsMemory(Frames.RequestBytes + split), stop.Token);
-            var second = await output.ReadAtLeastAsync(Frames.ReplyBytes, stop.Token);
-            var secondId = ReadReply(second.Buffer, 0).Id;
-            output.AdvanceTo(second.Buffer.GetPosition(Frames.ReplyBytes));
-            _ = await Assert.That(secondId).IsEqualTo(2);
-        }
-        finally
-        {
-            await stop.CancelAsync();
-            await processing;
-        }
+            validator,
+            TimeProvider.System);
+        await middleware.OnConnectionAsync(connection.Native);
+        _ = await Assert.That(await ReadStatusAsync(connection)).IsEqualTo(ConnectionAuthenticationProtocol.InvalidCredentials);
+        _ = await Assert.That(admitted).IsFalse();
+        _ = await Assert.That(connection.Aborted).IsFalse();
+        var available = HoldPermits(validator, 257);
+        ReleasePermits(validator, available);
+        _ = await Assert.That(available).IsEqualTo(256);
     }
 
     /// <summary>A body larger than the pipe window is consumed incrementally, preserving the next frame.</summary>
@@ -452,139 +309,6 @@ public sealed class ConnectionPrefaceTests
         }
     }
 
-    /// <summary>Invalid size and unsupported version produce a strict negative acknowledgement.</summary>
-    /// <param name="unsupportedVersion">Whether the peer uses an unsupported version instead of an oversized payload.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task InvalidHeaderReceivesAcknowledgement(bool unsupportedVersion)
-    {
-        await using var connection = new ProbeConnection();
-        var header = GC.AllocateUninitializedArray<byte>(8);
-        ConnectionAuthenticationProtocol.WriteRequestHeader(header, 1);
-        if (unsupportedVersion)
-            header[4] = 2;
-        else
-            header[6] = 255;
-        _ = await connection.Incoming.Writer.WriteAsync(header, connection.ConnectionClosed);
-        var admitted = false;
-        var middleware = new ConnectionAuthenticationMiddleware(
-            _ =>
-            {
-                admitted = true;
-                return Task.CompletedTask;
-            },
-            null,
-            TimeProvider.System);
-        await middleware.OnConnectionAsync(connection.Native);
-        var status = await ReadStatusAsync(connection);
-        _ = await Assert.That(status).IsEqualTo(unsupportedVersion ? ConnectionAuthenticationProtocol.UnsupportedVersion : ConnectionAuthenticationProtocol.InvalidCredentials);
-        _ = await Assert.That(admitted).IsFalse();
-    }
-
-    /// <summary>Malformed UTF-8 is an explicit credential denial rather than an ambiguous transport failure.</summary>
-    [Test]
-    public async Task InvalidUtf8ReceivesCredentialDenial()
-    {
-        await using var provider = new TestServiceCollection().BuildServiceProvider();
-        var options = new JwtValidationOptions();
-        using var validator = new NativeConnectionAuthenticationValidator(() => options, TimeProvider.System, provider);
-        await using var connection = new ProbeConnection();
-        var header = GC.AllocateUninitializedArray<byte>(8);
-        ConnectionAuthenticationProtocol.WriteRequestHeader(header, 1);
-        _ = await connection.Incoming.Writer.WriteAsync(header, connection.ConnectionClosed);
-        _ = await connection.Incoming.Writer.WriteAsync(new ReadOnlyMemory<byte>([255]), connection.ConnectionClosed);
-        var admitted = false;
-        var middleware = new ConnectionAuthenticationMiddleware(
-            _ =>
-            {
-                admitted = true;
-                return Task.CompletedTask;
-            },
-            validator,
-            TimeProvider.System);
-        await middleware.OnConnectionAsync(connection.Native);
-        _ = await Assert.That(await ReadStatusAsync(connection)).IsEqualTo(ConnectionAuthenticationProtocol.InvalidCredentials);
-        _ = await Assert.That(admitted).IsFalse();
-        _ = await Assert.That(connection.Aborted).IsFalse();
-        var available = HoldPermits(validator, 257);
-        ReleasePermits(validator, available);
-        _ = await Assert.That(available).IsEqualTo(256);
-    }
-
-    /// <summary>A peer waiting for its token body cannot occupy the final validation slot.</summary>
-    [Test]
-    public async Task StalledBodyLeavesValidationAvailable()
-    {
-        await using var provider = new TestServiceCollection().BuildServiceProvider();
-        var options = new JwtValidationOptions();
-        var clock = new FakeTimeProvider();
-        using var validator = new NativeConnectionAuthenticationValidator(() => options, clock, provider);
-        await using var connection = new ProbeConnection();
-        var header = GC.AllocateUninitializedArray<byte>(8);
-        ConnectionAuthenticationProtocol.WriteRequestHeader(header, 1);
-        _ = await connection.Incoming.Writer.WriteAsync(header, connection.ConnectionClosed);
-        var held = HoldPermits(validator, 255);
-        var middleware = new ConnectionAuthenticationMiddleware(static _ => Task.CompletedTask, validator, clock);
-        var processing = middleware.OnConnectionAsync(connection.Native);
-        var available = validator.TryEnter();
-        if (available)
-            validator.Exit();
-        clock.Advance(TimeSpan.FromSeconds(5));
-        await processing;
-        ReleasePermits(validator, held);
-        _ = await Assert.That(held).IsEqualTo(255);
-        _ = await Assert.That(available).IsTrue();
-        _ = await Assert.That(connection.Aborted).IsTrue();
-        var restored = HoldPermits(validator, 257);
-        ReleasePermits(validator, restored);
-        _ = await Assert.That(restored).IsEqualTo(256);
-    }
-
-    /// <summary>A complete token is consumed before capacity rejection, without entering the JWT validator.</summary>
-    [Test]
-    public async Task BusyConsumesCompletePayload()
-    {
-        await using var provider = new TestServiceCollection().BuildServiceProvider();
-        var options = new JwtValidationOptions();
-        using var validator = new NativeConnectionAuthenticationValidator(() => options, TimeProvider.System, provider);
-        await using var connection = new ProbeConnection();
-        var header = GC.AllocateUninitializedArray<byte>(8);
-        ConnectionAuthenticationProtocol.WriteRequestHeader(header, 1);
-        _ = await connection.Incoming.Writer.WriteAsync(header, connection.ConnectionClosed);
-        _ = await connection.Incoming.Writer.WriteAsync(new ReadOnlyMemory<byte>([120]), connection.ConnectionClosed);
-        var held = HoldPermits(validator, 256);
-        var admitted = false;
-        var middleware = new ConnectionAuthenticationMiddleware(
-            _ =>
-            {
-                admitted = true;
-                return Task.CompletedTask;
-            },
-            validator,
-            TimeProvider.System);
-        try
-        {
-            await middleware.OnConnectionAsync(connection.Native);
-        }
-        finally
-        {
-            ReleasePermits(validator, held);
-        }
-
-        _ = await Assert.That(held).IsEqualTo(256);
-        _ = await Assert.That(await ReadStatusAsync(connection)).IsEqualTo(ConnectionAuthenticationProtocol.Busy);
-        _ = await Assert.That(admitted).IsFalse();
-        var unread = 0L;
-        if (connection.Incoming.Reader.TryRead(out var remaining))
-        {
-            unread = remaining.Buffer.Length;
-            connection.Incoming.Reader.AdvanceTo(remaining.Buffer.End);
-        }
-
-        _ = await Assert.That(unread).IsEqualTo(0);
-    }
-
     /// <summary>Ordinary HTTP/2 retains the complete original preface for the next middleware without an authentication reply.</summary>
     [Test]
     public async Task OrdinaryHttp2PrefacePassesThrough()
@@ -621,18 +345,290 @@ public sealed class ConnectionPrefaceTests
         _ = await Assert.That(replyBytes).IsEqualTo(0);
     }
 
+    /// <summary>Already queued Get calls drain after the endpoint stops accepting new requests.</summary>
+    /// <param name="requests">The number of queued Get requests.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(3)]
+    [Arguments(4)]
+    public async Task QueuedBinaryGetsDrainOnGracefulShutdown(int requests, CancellationToken cancellationToken)
+    {
+        var control = (Unsafe.BitCast<BinaryOperation, int>(BinaryOperation.GetDistributed) << 16) | 1;
+        await using var connection = new ProbeConnection();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var guard = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        guard.CancelAfter(TimeSpan.FromSeconds(5));
+        var input = connection.Incoming.Writer;
+        for (var id = 1; id <= requests; id++)
+        {
+            Frames.WriteRequest(input.GetSpan(Frames.RequestBytes), id, 0, control);
+            input.Advance(Frames.RequestBytes);
+        }
+
+        _ = await input.FlushAsync(guard.Token);
+        var pump = new ConnectionPump(
+            connection.Transport,
+            connection.Abort,
+            async (frame, _, _, _) =>
+            {
+                if (frame.Id == 1)
+                    await stop.CancelAsync().ConfigureAwait(false);
+
+                return new BinaryResponse(FrameStatus.Ok);
+            },
+            NullLogger.Instance,
+            TimeProvider.System,
+            connection.ConnectionClosed);
+        var processing = pump.RunAsync(stop.Token);
+        try
+        {
+            var output = connection.Outgoing.Reader;
+            var totalSize = requests * Frames.ReplyBytes;
+            var result = await output.ReadAtLeastAsync(totalSize, guard.Token);
+            var ok = Unsafe.BitCast<FrameStatus, int>(FrameStatus.Ok);
+            var successfulIds = new HashSet<int>();
+            for (var i = 0; i < requests; i++)
+            {
+                var (id, size, status) = ReadReply(result.Buffer, i * Frames.ReplyBytes);
+                if (size == 0 && status == ok && id > 0 && id <= requests)
+                    _ = successfulIds.Add(id);
+            }
+
+            output.AdvanceTo(result.Buffer.GetPosition(totalSize));
+            await processing.WaitAsync(guard.Token);
+            _ = await Assert.That(successfulIds.Count).IsEqualTo(requests);
+            _ = await Assert.That(connection.Aborted).IsFalse();
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await processing.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, CancellationToken.None);
+        }
+    }
+
+    /// <summary>The writer finishes a retained batch even while the input is idle.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReadyBatchSpansTwoFlushes(CancellationToken cancellationToken)
+    {
+        await using var connection = new ProbeConnection();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(10));
+        var output = new FlushProbe(connection.Outgoing.Writer);
+        connection.Transport = new TransportPipe(connection.Incoming.Reader, output);
+        for (var id = 1; id <= 2; id++)
+        {
+            Frames.WriteRequest(connection.Incoming.Writer.GetSpan(Frames.RequestBytes), id, 0, 1);
+            connection.Incoming.Writer.Advance(Frames.RequestBytes);
+        }
+
+        _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
+        var large = new GetDistributedAsyncResponse { Found = true, Value = new byte[Frames.MaxBatch * Frames.MaxBatchBytes] };
+        var pump = new ConnectionPump(
+            connection.Transport,
+            connection.Abort,
+            (frame, _, _, _) => ValueTask.FromResult(frame.Id == 1 ? new BinaryResponse(FrameStatus.Ok, large) : default),
+            NullLogger.Instance,
+            TimeProvider.System,
+            connection.ConnectionClosed);
+        var processing = pump.RunAsync(stop.Token);
+        try
+        {
+            var firstLength = Frames.ReplyBytes + large.CalculateSize();
+            var first = await connection.Outgoing.Reader.ReadAtLeastAsync(firstLength, stop.Token);
+            var firstId = ReadReply(first.Buffer, 0).Id;
+            connection.Outgoing.Reader.AdvanceTo(first.Buffer.GetPosition(firstLength));
+            var second = await connection.Outgoing.Reader.ReadAtLeastAsync(Frames.ReplyBytes, stop.Token);
+            var ids = (firstId, ReadReply(second.Buffer, 0).Id);
+            connection.Outgoing.Reader.AdvanceTo(second.Buffer.GetPosition(Frames.ReplyBytes));
+
+            _ = await Assert.That(ids).IsEqualTo((1, 2));
+            _ = await Assert.That(output.Count).IsEqualTo(2);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await processing;
+        }
+    }
+
+    /// <summary>Ready replies share a flush while another request from the same input waits.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReadyRepliesBatchAroundSlowCall(CancellationToken cancellationToken)
+    {
+        await using var connection = new ProbeConnection();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(10));
+        var output = new FlushProbe(connection.Outgoing.Writer);
+        connection.Transport = new TransportPipe(connection.Incoming.Reader, output);
+        var delayed = new TaskCompletionSource<BinaryResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var control = (Unsafe.BitCast<BinaryOperation, int>(BinaryOperation.GetDistributed) << 16) | 1;
+        for (var id = 1; id <= 3; id++)
+        {
+            Frames.WriteRequest(connection.Incoming.Writer.GetSpan(Frames.RequestBytes), id, 0, control);
+            connection.Incoming.Writer.Advance(Frames.RequestBytes);
+        }
+
+        _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
+        var pump = new ConnectionPump(
+            connection.Transport,
+            connection.Abort,
+            (frame, _, _, _) => frame.Id == 2 ? new ValueTask<BinaryResponse>(delayed.Task) : ValueTask.FromResult(default(BinaryResponse)),
+            NullLogger.Instance,
+            TimeProvider.System,
+            connection.ConnectionClosed);
+        var processing = pump.RunAsync(stop.Token);
+        try
+        {
+            var ready = await connection.Outgoing.Reader.ReadAtLeastAsync(2 * Frames.ReplyBytes, stop.Token);
+            var ids = (ReadReply(ready.Buffer, 0).Id, ReadReply(ready.Buffer, Frames.ReplyBytes).Id);
+            connection.Outgoing.Reader.AdvanceTo(ready.Buffer.GetPosition(2 * Frames.ReplyBytes));
+            _ = await Assert.That(ids).IsEqualTo((1, 3));
+            _ = await Assert.That(output.Count).IsEqualTo(1);
+
+            _ = delayed.TrySetResult(default);
+            var later = await connection.Outgoing.Reader.ReadAtLeastAsync(Frames.ReplyBytes, stop.Token);
+            var id = ReadReply(later.Buffer, 0).Id;
+            connection.Outgoing.Reader.AdvanceTo(later.Buffer.GetPosition(Frames.ReplyBytes));
+            _ = await Assert.That(id).IsEqualTo(2);
+            _ = await Assert.That(output.Count).IsEqualTo(2);
+        }
+        finally
+        {
+            _ = delayed.TrySetResult(default);
+            await stop.CancelAsync();
+            await processing;
+        }
+    }
+
+    /// <summary>A ready reply is published before waiting for an incomplete following body.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReadyReplyPrecedesIncompleteBody(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider();
+        await using var connection = new ProbeConnection();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(10));
+        var bytes = connection.Incoming.Writer.GetMemory((2 * Frames.RequestBytes) + 1);
+        Frames.WriteRequest(bytes.Span, 1, 0, 1);
+        Frames.WriteRequest(bytes.Span[Frames.RequestBytes..], 2, 2, 1);
+        bytes.Span[2 * Frames.RequestBytes] = 0;
+        connection.Incoming.Writer.Advance((2 * Frames.RequestBytes) + 1);
+        _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
+        var dispatched = 0;
+        var pump = new ConnectionPump(
+            connection.Transport,
+            connection.Abort,
+            (_, _, _, _) =>
+            {
+                dispatched++;
+                return ValueTask.FromResult(default(BinaryResponse));
+            },
+            NullLogger.Instance,
+            clock,
+            connection.ConnectionClosed);
+        var processing = pump.RunAsync(stop.Token);
+        try
+        {
+            var result = await connection.Outgoing.Reader.ReadAtLeastAsync(Frames.ReplyBytes, stop.Token);
+            var id = ReadReply(result.Buffer, 0).Id;
+            connection.Outgoing.Reader.AdvanceTo(result.Buffer.GetPosition(Frames.ReplyBytes));
+            _ = await Assert.That(id).IsEqualTo(1);
+            _ = await Assert.That(dispatched).IsEqualTo(1);
+            _ = await Assert.That(processing.IsCompleted).IsFalse();
+
+            clock.Advance(RpcAttemptTimeout.OperationDeadline);
+            await processing.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+            _ = await Assert.That(connection.Aborted).IsTrue();
+            _ = await Assert.That(dispatched).IsEqualTo(1);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await processing;
+        }
+    }
+
+    /// <summary>A split header resumes when exactly its remaining bytes arrive.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SplitBinaryHeaderResumesAfterFirstReply(CancellationToken cancellationToken)
+    {
+        await using var connection = new ProbeConnection();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(5));
+        var pump = new ConnectionPump(
+            connection.Transport,
+            connection.Abort,
+            static (_, _, _, _) => ValueTask.FromResult(default(BinaryResponse)),
+            NullLogger.Instance,
+            TimeProvider.System,
+            connection.ConnectionClosed);
+        var processing = pump.RunAsync(stop.Token);
+        try
+        {
+            const int split = Frames.RequestBytes / 2;
+            var requests = GC.AllocateUninitializedArray<byte>(2 * Frames.RequestBytes);
+            Frames.WriteRequest(requests, 1, 0, 1);
+            Frames.WriteRequest(requests.AsSpan(Frames.RequestBytes), 2, 0, 1);
+            var input = connection.Incoming.Writer;
+            var output = connection.Outgoing.Reader;
+            _ = await input.WriteAsync(requests.AsMemory(0, Frames.RequestBytes + split), stop.Token);
+            var first = await output.ReadAtLeastAsync(Frames.ReplyBytes, stop.Token);
+            var firstId = ReadReply(first.Buffer, 0).Id;
+            output.AdvanceTo(first.Buffer.GetPosition(Frames.ReplyBytes));
+            _ = await Assert.That(firstId).IsEqualTo(1);
+
+            _ = await input.WriteAsync(requests.AsMemory(Frames.RequestBytes + split), stop.Token);
+            var second = await output.ReadAtLeastAsync(Frames.ReplyBytes, stop.Token);
+            var secondId = ReadReply(second.Buffer, 0).Id;
+            output.AdvanceTo(second.Buffer.GetPosition(Frames.ReplyBytes));
+            _ = await Assert.That(secondId).IsEqualTo(2);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await processing;
+        }
+    }
+
+    /// <summary>A peer waiting for its token body cannot occupy the final validation slot.</summary>
+    [Test]
+    public async Task StalledBodyLeavesValidationAvailable()
+    {
+        await using var provider = new TestServiceCollection().BuildServiceProvider();
+        var options = new JwtValidationOptions();
+        var clock = new FakeTimeProvider();
+        using var validator = new NativeConnectionAuthenticationValidator(() => options, clock, provider);
+        await using var connection = new ProbeConnection();
+        var header = GC.AllocateUninitializedArray<byte>(8);
+        ConnectionAuthenticationProtocol.WriteRequestHeader(header, 1);
+        _ = await connection.Incoming.Writer.WriteAsync(header, connection.ConnectionClosed);
+        var held = HoldPermits(validator, 255);
+        var middleware = new ConnectionAuthenticationMiddleware(static _ => Task.CompletedTask, validator, clock);
+        var processing = middleware.OnConnectionAsync(connection.Native);
+        var available = validator.TryEnter();
+        if (available)
+            validator.Exit();
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await processing;
+        ReleasePermits(validator, held);
+        _ = await Assert.That(held).IsEqualTo(255);
+        _ = await Assert.That(available).IsTrue();
+        _ = await Assert.That(connection.Aborted).IsTrue();
+        var restored = HoldPermits(validator, 257);
+        ReleasePermits(validator, restored);
+        _ = await Assert.That(restored).IsEqualTo(256);
+    }
+
     private static int HoldPermits(NativeConnectionAuthenticationValidator validator, int maximum)
     {
         var held = 0;
         while (held < maximum && validator.TryEnter())
             held++;
         return held;
-    }
-
-    private static void ReleasePermits(NativeConnectionAuthenticationValidator validator, int held)
-    {
-        for (var i = 0; i < held; i++)
-            validator.Exit();
     }
 
     private static bool MatchesHttp2Preface(in ReadOnlySequence<byte> buffer)
@@ -642,15 +638,6 @@ public sealed class ConnectionPrefaceTests
         Span<byte> actual = stackalloc byte[24];
         buffer.Slice(0, 24).CopyTo(actual);
         return actual.SequenceEqual("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"u8);
-    }
-
-    private static async Task<byte> ReadStatusAsync(ProbeConnection connection)
-    {
-        var result = await connection.Outgoing.Reader.ReadAtLeastAsync(8, connection.ConnectionClosed);
-        var buffer = result.Buffer;
-        var status = ParseStatus(in buffer);
-        connection.Outgoing.Reader.AdvanceTo(result.Buffer.End);
-        return status;
     }
 
     private static byte ParseStatus(in ReadOnlySequence<byte> buffer)
@@ -667,50 +654,19 @@ public sealed class ConnectionPrefaceTests
         return Frames.ReadReply(header);
     }
 
-    internal sealed class ProbeConnection : IAsyncDisposable
+    private static async Task<byte> ReadStatusAsync(ProbeConnection connection)
     {
-        internal ProbeConnection(PipeOptions? inputOptions = null)
-        {
-            Incoming = new Pipe(inputOptions ?? PipeOptions.Default);
-            Transport = new TransportPipe(Incoming.Reader, Outgoing.Writer);
-            Native = new SessionConnection("preface", Transport, null, null, CancellationToken.None, CancellationToken.None);
-        }
-
-        internal Pipe Incoming { get; }
-
-        internal Pipe Outgoing { get; } = new();
-
-        internal SessionConnection Native { get; }
-
-        internal IDuplexPipe Transport { get; set; }
-
-        internal CancellationToken ConnectionClosed => Native.ConnectionClosed;
-
-        internal bool Aborted => Native.ConnectionClosed.IsCancellationRequested;
-
-        public async ValueTask DisposeAsync()
-        {
-            await Incoming.Writer.CompleteAsync();
-            await Incoming.Reader.CompleteAsync();
-            await Outgoing.Writer.CompleteAsync();
-            await Outgoing.Reader.CompleteAsync();
-            Native.Dispose();
-        }
-
-        internal void Abort() => Native.Abort();
+        var result = await connection.Outgoing.Reader.ReadAtLeastAsync(8, connection.ConnectionClosed);
+        var buffer = result.Buffer;
+        var status = ParseStatus(in buffer);
+        connection.Outgoing.Reader.AdvanceTo(result.Buffer.End);
+        return status;
     }
 
-    internal sealed class TransportPipe : IDuplexPipe
+    private static void ReleasePermits(NativeConnectionAuthenticationValidator validator, int held)
     {
-        internal TransportPipe(PipeReader input, PipeWriter output)
-        {
-            Input = input;
-            Output = output;
-        }
-
-        public PipeReader Input { get; }
-
-        public PipeWriter Output { get; }
+        for (var i = 0; i < held; i++)
+            validator.Exit();
     }
 
     private sealed class FlushProbe : PipeWriter
@@ -727,10 +683,6 @@ public sealed class ConnectionPrefaceTests
 
         public override void Advance(int bytes) => _inner.Advance(bytes);
 
-        public override Memory<byte> GetMemory(int sizeHint = 0) => _inner.GetMemory(sizeHint);
-
-        public override Span<byte> GetSpan(int sizeHint = 0) => _inner.GetSpan(sizeHint);
-
         public override void CancelPendingFlush() => _inner.CancelPendingFlush();
 
         public override void Complete(Exception? exception = null) => _inner.Complete(exception);
@@ -740,5 +692,9 @@ public sealed class ConnectionPrefaceTests
             _ = Interlocked.Increment(ref _count);
             return _inner.FlushAsync(cancellationToken);
         }
+
+        public override Memory<byte> GetMemory(int sizeHint = 0) => _inner.GetMemory(sizeHint);
+
+        public override Span<byte> GetSpan(int sizeHint = 0) => _inner.GetSpan(sizeHint);
     }
 }

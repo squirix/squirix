@@ -1,15 +1,11 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Attributes;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Replication;
-using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
-using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
@@ -19,325 +15,276 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Observability;
 
-/// <summary>Verifies offline replica diagnostics report fingerprint mismatch and group lag.</summary>
-[Immutable]
+/// <summary>Verifies the read-only catalog doctor against durable identities and group metadata.</summary>
 public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
 {
-    /// <summary>Verifies the public doctor facade builds a report from server options.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>A joined node checks only groups assigned to it by the current catalog.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task PublicFacadeBuildsReport(CancellationToken cancellationToken)
+    public async Task JoinedNodeUsesCurrentAssignments(CancellationToken token)
     {
-        using var dir = new TempDirectory("squirix-doctor-facade");
+        using var dir = new TempDirectory("doctor-joined");
+        var manifest = Manifest();
+        using var volume = await RangeVolume.OpenAsync(dir, manifest.ClusterId, token);
+        var store = new CatalogJoinStore(volume.DataDirectory, true);
+        var request = await store.PrepareAsync(manifest.ClusterId, Node("n4") with { Incarnation = Guid.Empty }, token, 3);
+        var (members, admission) = CatalogMembership.Bootstrap(manifest, 1).ApplyAdmission(request, "n4", 2);
+        var local = RangeGroupAllocation.CreateOnline(manifest.ClusterId, Guid.NewGuid(), "n4", ["n2", "n3", "n4"]);
+        var other = RangeGroupAdmission.Initial(manifest)[0];
+        var groups = new CatalogGroupDirectory([new CatalogGroupPlacement(other, 4, null, 0), new CatalogGroupPlacement(local, 5, null, 0)], members, 5);
+        var budget = manifest.PlacementBudget!;
+        var extended = budget with { Hosts = budget.Hosts.Add(Host(request.Node) with { EnrolledAt = 3, Foreground = new RangeForegroundBudget(100, 0, 100, 10) }) };
+        var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 5, members) { Groups = groups, Ranges = Ranges(manifest, extended) };
+        _ = await store.CompleteAsync(
+            new CatalogJoinReply(CatalogJoinStatus.Accepted, admission, manifest, CatalogCheckpointStore.Pack(checkpoint))
+            {
+                Agreement = request.Agreement,
+            },
+            token);
+        await WriteGroupMetadataAsync(volume.DataDirectory, local.StorageId, Convert.FromHexString(CatalogGenesisStore.ComputeDigest(manifest)), 1, token);
 
-        var report = await ReplicaDoctor.BuildReportAsync(CreateOptions(), dir, cancellationToken);
-
-        _ = await Assert.That(report.HasMismatch).IsFalse();
-        _ = await Assert.That(string.Join('\n', report.Lines)).Contains("not activated", StringComparison.Ordinal);
-    }
-
-    /// <summary>Verifies missing report inputs are rejected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RejectsNullArguments(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-doctor-guards");
-        const string? missingHex = null;
-        const IReadOnlyList<string>? missingGroups = null;
-        _ = await NodeAsyncAssert.ThrowsAsync<ArgumentNullException>(ReplicaDoctorReportBuilder.BuildAsync(missingHex!, 5, 2, ["n1"], dir, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAsync<ArgumentNullException>(ReplicaDoctorReportBuilder.BuildAsync(ExpectedHex(), 5, 2, missingGroups!, dir, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
-
-    /// <summary>Verifies an aligned stamp and generation report a match without mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReportsAlignedTopologyAsMatch(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-doctor-match");
-        var options = CreateOptions();
-        var mtls = new MtlsOptions();
-        await PublishStampAsync(dir, CorrectFingerprintBytes(options, mtls), 5, 2, cancellationToken);
-
-        var report = await BuildReportAsync(options, mtls, dir, cancellationToken);
-
-        _ = await Assert.That(report.HasMismatch).IsFalse();
+        var options = Options("none", manifest);
+        options.NodeId = "n4";
+        var report = await ReplicaDoctor.BuildReportAsync(options, dir, token);
         var text = string.Join('\n', report.Lines);
-        _ = await Assert.That(text).Contains("fingerprint match", StringComparison.Ordinal);
-        _ = await Assert.That(text).Contains("generation match", StringComparison.Ordinal);
-        _ = await Assert.That(text).Contains("replica count match", StringComparison.Ordinal);
+        _ = await Assert.That(report.HasMismatch).IsFalse();
+        _ = await Assert.That(text).Contains(local.StorageId, StringComparison.Ordinal);
+        _ = await Assert.That(text).DoesNotContain(other.StorageId, StringComparison.Ordinal);
+        _ = await Assert.That(text).DoesNotContain(CatalogLogCommand.GroupId, StringComparison.Ordinal);
+
+        File.Delete(Path.Join(volume.DataDirectory, CatalogJoinStore.RequestName));
+        _ = await Assert.That((await ReplicaDoctor.BuildReportAsync(options, dir, token)).HasMismatch).IsTrue();
     }
 
-    /// <summary>Verifies a corrupt stamp reports an unreadable identity as mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>Bootstrap and data groups are identified by their actual catalog IDs.</summary>
+    /// <param name="fault">The fault introduced after bootstrapping.</param>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task ReportsCorruptStampAsMismatch(CancellationToken cancellationToken)
+    [Arguments("none")]
+    [Arguments("wrong-node")]
+    [Arguments("wrong-cluster")]
+    [Arguments("wrong-factor")]
+    [Arguments("fingerprint")]
+    [Arguments("generation")]
+    [Arguments("swapped")]
+    [Arguments("corrupt")]
+    [Arguments("missing")]
+    [Arguments("standalone")]
+    [Arguments("learner")]
+    [Arguments("conflicting-learner")]
+    [Arguments("foreign-budget")]
+    [Arguments("foreign-descriptor")]
+    [Arguments("unknown-format")]
+    [Arguments("unknown-checkpoint")]
+    [Arguments("missing-descriptor")]
+    public async Task ReadsAssignedGroups(string fault, CancellationToken token)
     {
-        using var dir = new TempDirectory("squirix-doctor-corrupt");
-        var store = new ActivatedTopologyStampStore(dir);
-        await File.WriteAllTextAsync(store.StampPath, "corrupt", cancellationToken);
+        using var dir = new TempDirectory("doctor-catalog");
+        var manifest = Manifest();
+        using var volume = await RangeVolume.OpenAsync(dir, manifest.ClusterId, token);
+        var data = volume.DataDirectory;
+        var file = await new CatalogGenesisStore(data).AuthorizeAsync("n1", manifest, token);
+        var members = CatalogMembership.Bootstrap(manifest, 1);
+        var plan = RangeGroupAdmission.Initial(manifest)[0];
+        var groups = new CatalogGroupDirectory([new CatalogGroupPlacement(plan, 2, null, 0)], members, 2);
+        var view = new CatalogCheckpoint(manifest.ClusterId, 2, members) { Groups = groups, Ranges = Ranges(manifest) };
+        var store = new CatalogCheckpointStore(data, rangeFormat: true);
+        if (string.Equals(fault, "foreign-budget", StringComparison.Ordinal))
+            view = view with { Ranges = Ranges(manifest, manifest.PlacementBudget! with { GroupLimit = 255 }) };
+        if (string.Equals(fault, "conflicting-learner", StringComparison.Ordinal))
+            await new CatalogCheckpointStore(data, CatalogCheckpointStore.LearnerName, true).WriteAsync(view with { Groups = null }, token);
 
-        var report = await BuildReportAsync(CreateOptions(), new MtlsOptions(), dir, cancellationToken);
-
-        _ = await Assert.That(report.HasMismatch).IsTrue();
-        _ = await Assert.That(string.Join('\n', report.Lines)).Contains("UNREADABLE", StringComparison.Ordinal);
-    }
-
-    /// <summary>Verifies a stamped fingerprint disagreeing with settings reports mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReportsFingerprintMismatch(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-doctor-mismatch");
-        var options = CreateOptions();
-        var mtls = new MtlsOptions();
-        await PublishStampAsync(dir, WrongFingerprintBytes(options, mtls), 5, 2, cancellationToken);
-
-        var report = await BuildReportAsync(options, mtls, dir, cancellationToken);
-
-        _ = await Assert.That(report.HasMismatch).IsTrue();
-        _ = await Assert.That(string.Join('\n', report.Lines)).Contains("fingerprint MISMATCH", StringComparison.Ordinal);
-        _ = await Assert.That(string.Join('\n', report.Lines)).Contains("group 'n1': no durable state", StringComparison.Ordinal);
-        _ = await Assert.That(string.Join('\n', report.Lines)).Contains("group 'n2': no durable state", StringComparison.Ordinal);
-    }
-
-    /// <summary>Verifies a stamped generation disagreeing with settings reports mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReportsGenerationMismatch(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-doctor-generation");
-        var options = CreateOptions();
-        var mtls = new MtlsOptions();
-        await PublishStampAsync(dir, CorrectFingerprintBytes(options, mtls), 6, 2, cancellationToken);
-
-        var report = await BuildReportAsync(options, mtls, dir, cancellationToken);
-
-        _ = await Assert.That(report.HasMismatch).IsTrue();
-        _ = await Assert.That(string.Join('\n', report.Lines)).Contains("generation MISMATCH", StringComparison.Ordinal);
-    }
-
-    /// <summary>Verifies durable group metadata reports term, commit, applied lag, and mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReportsGroupFingerprintMismatch(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-doctor-group");
-        var options = CreateOptions();
-        var mtls = new MtlsOptions();
-        await PublishStampAsync(dir, CorrectFingerprintBytes(options, mtls), 5, 2, cancellationToken);
-        await WriteGroupMetadataAsync(dir, "n1", new ReadOnlyMemory<byte>(WrongFingerprintBytes(options, mtls)), 5, cancellationToken);
-
-        var beforePaths = Directory.GetFiles(dir, "*", SearchOption.AllDirectories);
-        Array.Sort(beforePaths, StringComparer.Ordinal);
-        var beforeContents = new string[beforePaths.Length];
-        for (var i = 0; i < beforePaths.Length; i++)
-            beforeContents[i] = Convert.ToHexString(await File.ReadAllBytesAsync(beforePaths[i], cancellationToken));
-
-        var report = await BuildReportAsync(options, mtls, dir, cancellationToken);
-
-        _ = await Assert.That(report.HasMismatch).IsTrue();
-        var text = string.Join('\n', report.Lines);
-        _ = await Assert.That(text).Contains("group 'n1': term 9 commit 10 applied 7 apply-lag 3 fingerprint MISMATCH generation match member complete", StringComparison.Ordinal);
-        _ = await Assert.That(text).Contains("fingerprint MISMATCH", StringComparison.Ordinal);
-        _ = await Assert.That(text).Contains("generation match", StringComparison.Ordinal);
-        _ = await Assert.That(text).Contains("group 'n2': no durable state", StringComparison.Ordinal);
-
-        // Diagnostics are read-only: the durable file set and contents are unchanged.
-        var afterPaths = Directory.GetFiles(dir, "*", SearchOption.AllDirectories);
-        Array.Sort(afterPaths, StringComparer.Ordinal);
-        _ = await Assert.That(afterPaths.Length).IsEqualTo(beforePaths.Length);
-        for (var i = 0; i < afterPaths.Length; i++)
+        if (string.Equals(fault, "learner", StringComparison.Ordinal))
         {
-            _ = await Assert.That(afterPaths[i]).IsEqualTo(beforePaths[i]);
-            _ = await Assert.That(Convert.ToHexString(await File.ReadAllBytesAsync(afterPaths[i], cancellationToken))).IsEqualTo(beforeContents[i]);
+            await store.WriteAsync(view with { Revision = 1, Groups = null }, token);
+            store = new CatalogCheckpointStore(data, CatalogCheckpointStore.LearnerName, true);
+        }
+
+        await store.WriteAsync(view, token);
+        var digest = Convert.FromHexString(file.Digest);
+        await WriteGroupMetadataAsync(data, CatalogLogCommand.GroupId, digest, 1, token);
+        if (string.Equals(fault, "fingerprint", StringComparison.Ordinal))
+            digest[0] ^= 1;
+        if (!string.Equals(fault, "missing", StringComparison.Ordinal))
+            await WriteGroupMetadataAsync(data, plan.StorageId, digest, string.Equals(fault, "generation", StringComparison.Ordinal) ? 2UL : 1UL, token);
+
+        var path = GroupStoragePaths.GetMetadataPath(data, plan.StorageId);
+        await DamageMetadataAsync(path, data, fault, token);
+
+        volume.Dispose();
+        await DamageVolumeAsync(dir, data, fault, manifest, view, token);
+
+        var options = Options(fault, manifest);
+        var before = await SnapshotAsync(dir, token);
+        var report = await ReplicaDoctor.BuildReportAsync(options, dir, token);
+        _ = await Assert.That(await SnapshotAsync(dir, token)).IsEqualTo(before);
+        _ = await Assert.That(report.HasMismatch).IsEqualTo(fault is not ("none" or "learner"));
+        if (!report.HasMismatch)
+        {
+            var text = string.Join('\n', report.Lines);
+            _ = await Assert.That(text).Contains($"group '{plan.StorageId}': term 9 commit 10 applied 7 apply-lag 3", StringComparison.Ordinal);
+            _ = await Assert.That(text).Contains("group 'cluster-catalog'", StringComparison.Ordinal);
+            _ = await Assert.That(text).DoesNotContain("group 'n1'", StringComparison.Ordinal);
+        }
+
+        await AssertMetadataAsync(path, fault, token);
+    }
+
+    /// <summary>A legacy stamp always prevents a clean diagnosis.</summary>
+    /// <param name="corrupt">Whether to damage the stamp.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RejectsLegacyStamp(bool corrupt, CancellationToken token)
+    {
+        using var dir = new TempDirectory("doctor-legacy");
+        var store = new ActivatedTopologyStampStore(dir);
+        await store.PublishAsync(new ActivatedTopologyStamp { Generation = 5, Fingerprint = new byte[32], ReplicaCount = 3 }, token);
+        if (corrupt)
+            await File.WriteAllBytesAsync(store.StampPath, [1], token);
+
+        var before = await SnapshotAsync(dir, token);
+        var report = await ReplicaDoctor.BuildReportAsync(new SquirixServerOptions(), dir, token);
+        _ = await Assert.That(report.HasMismatch).IsTrue();
+        _ = await Assert.That((await ReplicaDoctor.BuildReportAsync(Options("none", Manifest()), dir, token)).HasMismatch).IsTrue();
+        _ = await Assert.That(await SnapshotAsync(dir, token)).IsEqualTo(before);
+    }
+
+    /// <summary>A root-level catalog is never a range volume, even with compatible genesis bytes.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task RejectsUnmarkedCatalogWithoutWrites(CancellationToken token)
+    {
+        using var root = new TempDirectory("doctor-unmarked");
+        var manifest = Manifest();
+        _ = await new CatalogGenesisStore(root).AuthorizeAsync("n1", manifest, token);
+        var before = await SnapshotAsync(root, token);
+        _ = await Assert.That((await ReplicaDoctor.BuildReportAsync(Options("none", manifest), root, token)).HasMismatch).IsTrue();
+        _ = await Assert.That((await ReplicaDoctor.BuildReportAsync(new SquirixServerOptions(), root, token)).HasMismatch).IsTrue();
+        _ = await Assert.That(await SnapshotAsync(root, token)).IsEqualTo(before);
+    }
+
+    /// <summary>A standalone directory has no implicit replica group.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task StandaloneDoesNotActivate(CancellationToken token)
+    {
+        using var dir = new TempDirectory("doctor-standalone");
+        var report = await ReplicaDoctor.BuildReportAsync(new SquirixServerOptions(), dir, token);
+        _ = await Assert.That(report.HasMismatch).IsFalse();
+        _ = await Assert.That(Directory.GetFiles(dir)).IsEmpty();
+    }
+
+    private static async Task AssertMetadataAsync(string path, string fault, CancellationToken token)
+    {
+        if (string.Equals(fault, "missing", StringComparison.Ordinal))
+            _ = await Assert.That(File.Exists(path)).IsFalse();
+        if (string.Equals(fault, "corrupt", StringComparison.Ordinal))
+        {
+            var bytes = await File.ReadAllBytesAsync(path, token);
+            _ = await Assert.That(bytes.AsSpan().SequenceEqual(new byte[] { 0, 1 })).IsTrue();
         }
     }
 
-    /// <summary>Verifies a missing stamp reports an inactive replica set without mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReportsMissingStampAsInactive(CancellationToken cancellationToken)
+    private static async Task DamageMetadataAsync(string path, string data, string fault, CancellationToken token)
     {
-        using var dir = new TempDirectory("squirix-doctor-inactive");
-        var options = CreateOptions();
-
-        var report = await BuildReportAsync(options, new MtlsOptions(), dir, cancellationToken);
-
-        _ = await Assert.That(report.HasMismatch).IsFalse();
-        _ = await Assert.That(string.Join('\n', report.Lines)).Contains("not activated", StringComparison.Ordinal);
+        if (string.Equals(fault, "swapped", StringComparison.Ordinal))
+            File.Copy(GroupStoragePaths.GetMetadataPath(data, CatalogLogCommand.GroupId), path, true);
+        if (string.Equals(fault, "corrupt", StringComparison.Ordinal))
+            await File.WriteAllBytesAsync(path, [0, 1], token);
     }
 
-    /// <summary>Verifies a stamped replica count disagreeing with settings reports mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReportsReplicaCountMismatch(CancellationToken cancellationToken)
+    private static async Task DamageVolumeAsync(string dir, string data, string fault, GenesisManifest manifest, CatalogCheckpoint view, CancellationToken token)
     {
-        using var dir = new TempDirectory("squirix-doctor-count");
-        var options = CreateOptions();
-        var mtls = new MtlsOptions();
-        await PublishStampAsync(dir, CorrectFingerprintBytes(options, mtls), 5, 3, cancellationToken);
+        var marker = Path.Join(dir, RangeVolume.DescriptorName);
+        if (string.Equals(fault, "missing-descriptor", StringComparison.Ordinal))
+            File.Delete(marker);
+        if (string.Equals(fault, "foreign-descriptor", StringComparison.Ordinal))
+            await File.WriteAllBytesAsync(marker, RangeVolume.Agreement(Guid.NewGuid()), token);
+        if (string.Equals(fault, "unknown-format", StringComparison.Ordinal))
+        {
+            var descriptor = RangeVolume.Agreement(manifest.ClusterId);
+            descriptor[4] = byte.MaxValue;
+            await File.WriteAllBytesAsync(marker, descriptor, token);
+        }
 
-        var report = await BuildReportAsync(options, mtls, dir, cancellationToken);
-
-        _ = await Assert.That(report.HasMismatch).IsTrue();
-        _ = await Assert.That(string.Join('\n', report.Lines)).Contains("replica count MISMATCH", StringComparison.Ordinal);
+        if (string.Equals(fault, "unknown-checkpoint", StringComparison.Ordinal))
+        {
+            var bytes = CatalogCheckpointStore.Pack(view);
+            bytes[4] = byte.MaxValue;
+            await File.WriteAllBytesAsync(Path.Join(data, CatalogCheckpointStore.FirstName), bytes, token);
+        }
     }
 
-    /// <summary>Verifies journal state under an RF=1 configuration stays an inactive replica set without mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReportsRfOneJournalAtRfOneAsInactive(CancellationToken cancellationToken)
+    private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) => new(
+        node.NodeId,
+        node.Incarnation,
+        node.NodeId,
+        node.NodeId,
+        true,
+        64,
+        32,
+        new RangePlacementResources(100, 100, 100, 100, 100),
+        default,
+        new RangePlacementResources(1, 1, 1, 1, 1));
+
+    private static GenesisManifest Manifest()
     {
-        using var dir = new TempDirectory("squirix-doctor-rf1-journal-rf1");
-        await File.WriteAllBytesAsync(Path.Join(dir, $"{FilePrefixes.Journal}000001{FileExtensions.Journal}"), [1], cancellationToken);
-
-        var (hasMismatch, lines) = await ReplicaDoctorReportBuilder.BuildAsync(ExpectedHex(), 5, 1, ["n1"], dir, cancellationToken);
-
-        _ = await Assert.That(hasMismatch).IsFalse();
-        _ = await Assert.That(string.Join('\n', lines)).Contains("topology stamp: not activated", StringComparison.Ordinal);
+        var nodes = new[] { Node("n1"), Node("n2"), Node("n3") };
+        return new GenesisManifest(GenesisManifest.RangeVersion, Guid.NewGuid(), [.. nodes])
+        {
+            InitialGroups = 1,
+            PlacementBudget = new RangePlacementBudget(1, 3, 256, 3, 2, [Host(nodes[0]), Host(nodes[1]), Host(nodes[2])]),
+        }.Canonicalize();
     }
 
-    /// <summary>Verifies unstamped RF=1 journal state under an RF&gt;1 configuration reports the startup refusal as mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReportsRfOneJournalStateAsMismatch(CancellationToken cancellationToken)
+    private static CatalogNodeIdentity Node(string id) => new(id, Guid.NewGuid(), new Uri($"https://{id}:5001"), new Uri($"https://{id}:6001"), new Uri($"rediss://{id}:7001"));
+
+    private static SquirixServerOptions Options(string fault, GenesisManifest manifest)
     {
-        using var dir = new TempDirectory("squirix-doctor-rf1-journal");
-        await File.WriteAllBytesAsync(Path.Join(dir, $"{FilePrefixes.Journal}000001{FileExtensions.Journal}"), [1], cancellationToken);
-
-        var report = await BuildReportAsync(CreateOptions(), new MtlsOptions(), dir, cancellationToken);
-
-        _ = await Assert.That(report.HasMismatch).IsTrue();
-        var text = string.Join('\n', report.Lines);
-        _ = await Assert.That(text).Contains(
-            "topology stamp: MISSING while the data directory holds durable cache journal state " +
-            "(last used by an RF=1 node; moving RF=1 data to RF>1 is not supported, so RF>1 startup is refused)",
-            StringComparison.Ordinal);
-        _ = await Assert.That(text).DoesNotContain("not activated", StringComparison.Ordinal);
+        var options = new SquirixServerOptions
+        {
+            ClusterId = string.Equals(fault, "wrong-cluster", StringComparison.Ordinal) ? Guid.NewGuid().ToString("D") : manifest.ClusterId.ToString("D"),
+            NodeId = string.Equals(fault, "wrong-node", StringComparison.Ordinal) ? "n2" : "n1",
+            ReplicaCount = string.Equals(fault, "wrong-factor", StringComparison.Ordinal) ? 5 : 3,
+            PersistenceEnabled = true,
+            ReplicationEnabled = true,
+            QuorumReadsEnabled = true,
+            AutomaticFailoverEnabled = true,
+        };
+        return string.Equals(fault, "standalone", StringComparison.Ordinal) ? new SquirixServerOptions() : options;
     }
 
-    /// <summary>Verifies a stamp under an RF=1 configuration reports the startup refusal as mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReportsRfOneOnStampedDirAsMismatch(CancellationToken cancellationToken)
+    private static RangeCatalogState Ranges(GenesisManifest manifest, RangePlacementBudget? budget = null) => new(
+        0,
+        [],
+        new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])
+        {
+            Budget = budget ?? manifest.PlacementBudget,
+            NamespaceQuota = RangeNamespaceQuota.From(manifest),
+        });
+
+    private static async Task<string> SnapshotAsync(string directory, CancellationToken token)
     {
-        using var dir = new TempDirectory("squirix-doctor-rf1-stamped");
-        var options = CreateOptions();
-        var mtls = new MtlsOptions();
-        await PublishStampAsync(dir, CorrectFingerprintBytes(options, mtls), 5, 2, cancellationToken);
+        var entries = Directory.GetFileSystemEntries(directory, "*", SearchOption.AllDirectories);
+        Array.Sort(entries, StringComparer.Ordinal);
+        var contents = new StringBuilder();
+        foreach (var entry in entries)
+        {
+            _ = contents.Append(entry).Append(':');
+            if (File.Exists(entry))
+                _ = contents.Append(Convert.ToHexString(await File.ReadAllBytesAsync(entry, token)));
+            _ = contents.AppendLine();
+        }
 
-        var (hasMismatch, lines) = await ReplicaDoctorReportBuilder.BuildAsync(ExpectedHex(), 5, 1, ["n1"], dir, cancellationToken);
-
-        _ = await Assert.That(hasMismatch).IsTrue();
-        var text = string.Join('\n', lines);
-        _ = await Assert.That(text).Contains(
-            "topology stamp: MISMATCH (activated for replica count 2, generation 5; starting it as RF=1 is not supported, so RF=1 startup is refused)",
-            StringComparison.Ordinal);
-        _ = await Assert.That(text).DoesNotContain("replica count match", StringComparison.Ordinal);
+        return contents.ToString();
     }
 
-    /// <summary>Verifies undecodable group metadata reports an unreadable group as mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReportsUnreadableGroupMetadata(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-doctor-unreadable");
-        var options = CreateOptions();
-        var mtls = new MtlsOptions();
-        await PublishStampAsync(dir, CorrectFingerprintBytes(options, mtls), 5, 2, cancellationToken);
-        _ = Directory.CreateDirectory(GroupStoragePaths.GetGroupDirectory(dir, "n1"));
-        await File.WriteAllBytesAsync(GroupStoragePaths.GetMetadataPath(dir, "n1"), ReadOnlyMemory<byte>.Of(1, 2, 3), cancellationToken);
-
-        var report = await BuildReportAsync(options, mtls, dir, cancellationToken);
-
-        _ = await Assert.That(report.HasMismatch).IsTrue();
-        _ = await Assert.That(string.Join('\n', report.Lines)).Contains("group 'n1': metadata UNREADABLE", StringComparison.Ordinal);
-    }
-
-    /// <summary>Builds a replica doctor report from server options.</summary>
-    /// <param name="options">The server options.</param>
-    /// <param name="mtls">The mutual TLS options.</param>
-    /// <param name="dir">The replica working directory.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    private static async Task<ReplicaDoctorReport> BuildReportAsync(SquirixServerOptions options, MtlsOptions mtls, string dir, CancellationToken cancellationToken)
-    {
-        var topology = Configurator.ToClusterConfig(options);
-        var groupIds = new string[topology.Peers.Count];
-        for (var i = 0; i < groupIds.Length; i++)
-            groupIds[i] = topology.Peers[i].NodeId;
-
-        var (hasMismatch, lines) = await ReplicaDoctorReportBuilder.BuildAsync(
-            TopologyFingerprint.CreateFromTopology(topology, mtls).ToString(),
-            topology.ConfigurationGeneration,
-            topology.ReplicaCount,
-            groupIds,
-            dir,
-            cancellationToken);
-        return new ReplicaDoctorReport(hasMismatch, lines);
-    }
-
-    private static byte[] CorrectFingerprintBytes(SquirixServerOptions options, MtlsOptions mtls)
-    {
-        var fingerprint = TopologyFingerprint.CreateFromTopology(Configurator.ToClusterConfig(options), mtls);
-        var bytes = new byte[fingerprint.Bytes.Length];
-        fingerprint.Bytes.CopyTo(bytes);
-        return bytes;
-    }
-
-    private static SquirixServerOptions CreateOptions() => new()
-    {
-        ClusterId = "doctor-c",
-        NodeId = "n1",
-        Uri = new Uri("https://localhost:6121"),
-        ReplicaCount = 2,
-        ConfigurationGeneration = 5,
-        PersistenceEnabled = true,
-        ReplicationEnabled = true,
-        Peers =
-        [
-            new SquirixServerPeerOptions { NodeId = "n1", Uri = new Uri("https://localhost:6121") },
-            new SquirixServerPeerOptions { NodeId = "n2", Uri = new Uri("https://localhost:6122") },
-        ],
-    };
-
-    private static string ExpectedHex()
-    {
-        var options = CreateOptions();
-        var topology = Configurator.ToClusterConfig(options);
-        return TopologyFingerprint.CreateFromTopology(topology, new MtlsOptions()).ToString();
-    }
-
-    /// <summary>Publishes an activated topology stamp for the replica directory.</summary>
-    /// <param name="dir">The replica working directory.</param>
-    /// <param name="fingerprint">The topology fingerprint bytes.</param>
-    /// <param name="generation">The configuration generation.</param>
-    /// <param name="replicaCount">The replica count.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    private static Task PublishStampAsync(string dir, byte[] fingerprint, ulong generation, int replicaCount, CancellationToken cancellationToken)
-    {
-        var store = new ActivatedTopologyStampStore(dir);
-        return store.PublishAsync(
-            new ActivatedTopologyStamp { Generation = generation, Fingerprint = new ReadOnlyMemory<byte>(fingerprint), ReplicaCount = replicaCount },
-            cancellationToken);
-    }
-
-    /// <summary>Writes group log metadata for the replica directory.</summary>
-    /// <param name="dir">The replica working directory.</param>
-    /// <param name="groupId">The group identifier.</param>
-    /// <param name="fingerprint">The topology fingerprint.</param>
-    /// <param name="generation">The configuration generation.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     private static Task WriteGroupMetadataAsync(string dir, string groupId, ReadOnlyMemory<byte> fingerprint, ulong generation, CancellationToken cancellationToken)
     {
         var meta = new GroupLogMetadata(groupId, fingerprint, generation, 9, string.Empty, 10, 7, GroupMemberState.Complete, false);
         _ = Directory.CreateDirectory(GroupStoragePaths.GetGroupDirectory(dir, groupId));
         return GroupMetadataFile.WriteAsync(GroupStoragePaths.GetMetadataPath(dir, groupId), in meta, cancellationToken);
-    }
-
-    private static byte[] WrongFingerprintBytes(SquirixServerOptions options, MtlsOptions mtls)
-    {
-        var bytes = CorrectFingerprintBytes(options, mtls);
-        bytes[0] ^= 0xFF;
-        return bytes;
     }
 }

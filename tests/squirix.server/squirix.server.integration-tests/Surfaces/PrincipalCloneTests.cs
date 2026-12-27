@@ -114,7 +114,8 @@ public sealed class PrincipalCloneTests : ServerSurfaceTestBase
         {
             _probe.RecordEntry();
             var principal = context.User!;
-            if (_probe.CheckPolicy && (principal.IsInRole("admin") || principal.HasClaim("permission", "grant") || !string.Equals(principal.FindFirst("permission")?.Value, "grant", StringComparison.Ordinal)))
+            if (_probe.CheckPolicy && (principal.IsInRole("admin") || principal.HasClaim("permission", "grant") ||
+                                       !string.Equals(principal.FindFirst("permission")?.Value, "grant", StringComparison.Ordinal)))
                 _probe.RecordError();
         }
     }
@@ -173,7 +174,11 @@ public sealed class PrincipalCloneTests : ServerSurfaceTestBase
             _mode = mode;
         }
 
-        public ValueTask<ClaimsPrincipal?> OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, IClientConnection? connection, CancellationToken cancellationToken)
+        public ValueTask<ClaimsPrincipal?> OnValidatedAsync(
+            ClaimsPrincipal principal,
+            IServiceProvider services,
+            IClientConnection? connection,
+            CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (_probe.AllowControl)

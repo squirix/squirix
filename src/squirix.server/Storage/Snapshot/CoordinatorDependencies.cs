@@ -7,12 +7,7 @@ namespace Squirix.Server.Storage.Snapshot;
 [Immutable]
 internal sealed class CoordinatorDependencies
 {
-    internal CoordinatorDependencies(
-        ISnapshotEntryCapture entryCapture,
-        ISnapshotWriter snapWriter,
-        Ledger manifestStore,
-        string nodeId,
-        ISnapshotTelemetry telemetry)
+    internal CoordinatorDependencies(ISnapshotEntryCapture entryCapture, ISnapshotWriter snapWriter, Ledger manifestStore, string nodeId, ISnapshotTelemetry telemetry)
     {
         ArgumentNullException.ThrowIfNull(entryCapture);
         ArgumentNullException.ThrowIfNull(snapWriter);

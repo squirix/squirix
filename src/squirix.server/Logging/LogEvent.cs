@@ -9,8 +9,8 @@ namespace Squirix.Server.Logging;
 /// <summary>Describes a typed node event and its ordered structured fields.</summary>
 internal sealed class LogEvent
 {
-    private readonly string[] _names;
     private readonly CompositeFormat _format;
+    private readonly string[] _names;
 
     internal LogEvent(int id, string name, string template)
     {
@@ -45,21 +45,11 @@ internal sealed class LogEvent
         _names = [.. names];
     }
 
+    internal int FieldCount => _names.Length;
+
     internal ServerLogEventId Id { get; }
 
     internal string Template { get; }
-
-    internal int FieldCount => _names.Length;
-
-    internal void Write<T>(IServerLogger logger, ServerLogLevel level, Exception? exception, T values, object? scope = null)
-        where T : struct, ITuple
-    {
-        var state = new LogEventState<T>(this, values);
-        if (scope == null)
-            logger.Log(level, Id, state, exception, static (entry, _) => entry.ToString());
-        else
-            logger.LogWithScope(level, Id, state, exception, static (entry, _) => entry.ToString(), scope);
-    }
 
     internal string FieldName(int index) => _names[index];
 
@@ -74,5 +64,15 @@ internal sealed class LogEvent
             printable[i] = values[i] ?? "(null)";
 
         return new StringBuilder(Template.Length).AppendFormat(CultureInfo.InvariantCulture, _format, printable).ToString();
+    }
+
+    internal void Write<T>(IServerLogger logger, ServerLogLevel level, Exception? exception, T values, object? scope = null)
+        where T : struct, ITuple
+    {
+        var state = new LogEventState<T>(this, values);
+        if (scope == null)
+            logger.Log(level, Id, state, exception, static (entry, _) => entry.ToString());
+        else
+            logger.LogWithScope(level, Id, state, exception, static (entry, _) => entry.ToString(), scope);
     }
 }

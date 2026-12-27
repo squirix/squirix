@@ -67,7 +67,11 @@ internal sealed class MemoryPressureMetrics
         if (!_catalog.TryCreateInstruments())
             return;
 
-        _ = _meter.CreateObservableGauge("squirix_cache_estimated_bytes", ObserveEstimatedBytes, "By", "Approximate total estimated bytes of the entries the node holds, follower copies included");
+        _ = _meter.CreateObservableGauge(
+            "squirix_cache_estimated_bytes",
+            ObserveEstimatedBytes,
+            "By",
+            "Approximate total estimated bytes of the entries the node holds, follower copies included");
 
         _ = _meter.CreateObservableGauge(
             "squirix_cache_entries",

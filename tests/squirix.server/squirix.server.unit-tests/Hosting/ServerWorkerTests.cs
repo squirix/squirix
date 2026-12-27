@@ -16,32 +16,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 /// <summary>Exercises supervision of a running node service.</summary>
 public sealed class ServerWorkerTests
 {
-    /// <summary>A worker failure logs its original cause and requests shutdown, including cancellation the node did not request.</summary>
-    /// <param name="unexpectedCancellation">Whether the worker reports unexpected cancellation.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task WorkerFailureRequestsShutdown(bool unexpectedCancellation, CancellationToken cancellationToken)
-    {
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Exception failure = unexpectedCancellation ? new OperationCanceledException("worker cancelled") : new InvalidOperationException("worker failed");
-        var log = new EventRecordingLogger();
-        var components = new NodeServices();
-        _ = components.Own<IServerLoggerFactory>(_ => new FixedLoggerFactory(log));
-        _ = components.RunService(_ => new FaultingWorker(release.Task, failure));
-        await using var app = ServerApplication.Build(components);
-        await app.StartAsync(cancellationToken);
-        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var registration = app.Services.Require<INodeLifetime>().ApplicationStopping.Register(stopped.SetResult);
-
-        release.SetResult();
-        await stopped.Task.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-        await app.StopAsync(cancellationToken);
-
-        _ = await Assert.That(log.Find(3090)?.Cause).IsSameReferenceAs(failure);
-    }
-
     /// <summary>Direct disposal must let an in-flight apply finish before releasing its store.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -129,6 +103,32 @@ public sealed class ServerWorkerTests
             _ = await Assert.That(await drained.Task.WaitAsync(token)).IsTrue();
     }
 
+    /// <summary>A worker failure logs its original cause and requests shutdown, including cancellation the node did not request.</summary>
+    /// <param name="unexpectedCancellation">Whether the worker reports unexpected cancellation.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WorkerFailureRequestsShutdown(bool unexpectedCancellation, CancellationToken cancellationToken)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Exception failure = unexpectedCancellation ? new OperationCanceledException("worker cancelled") : new InvalidOperationException("worker failed");
+        var log = new EventRecordingLogger();
+        var components = new NodeServices();
+        _ = components.Own<IServerLoggerFactory>(_ => new FixedLoggerFactory(log));
+        _ = components.RunService(_ => new FaultingWorker(release.Task, failure));
+        await using var app = ServerApplication.Build(components);
+        await app.StartAsync(cancellationToken);
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = app.Services.Require<INodeLifetime>().ApplicationStopping.Register(stopped.SetResult);
+
+        release.SetResult();
+        await stopped.Task.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+        await app.StopAsync(cancellationToken);
+
+        _ = await Assert.That(log.Find(3090)?.Cause).IsSameReferenceAs(failure);
+    }
+
     private static ServerApplication BuildApplyingNode(TimeProvider clock, IServerLogger log, TaskCompletionSource<bool> drained)
     {
         var components = new NodeServices();
@@ -154,43 +154,6 @@ public sealed class ServerWorkerTests
         // Advancing the clock invokes the blocking log sink synchronously.
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         clock.Advance(TimeSpan.FromSeconds(1));
-    }
-
-    private sealed class BlockingLogger : IServerLogger
-    {
-        private readonly ManualResetEventSlim _release;
-
-        internal BlockingLogger(ManualResetEventSlim release)
-        {
-            _release = release;
-        }
-
-        internal EventRecordingLogger Recording { get; } = new();
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(ServerLogLevel logLevel) => true;
-
-        public void Log<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-        {
-            Recording.Log(logLevel, eventId, state, exception, formatter);
-            if (logLevel == ServerLogLevel.Error)
-                _release.Wait();
-        }
-    }
-
-    private sealed class Store : IDisposable
-    {
-        internal bool Disposed { get; private set; }
-
-        internal TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public void Dispose()
-        {
-            Disposed = true;
-            Released.SetResult();
-        }
     }
 
     private sealed class ApplyingWorker : NodeWorkerBase
@@ -220,10 +183,34 @@ public sealed class ServerWorkerTests
         }
     }
 
+    private sealed class BlockingLogger : IServerLogger
+    {
+        private readonly ManualResetEventSlim _release;
+
+        internal BlockingLogger(ManualResetEventSlim release)
+        {
+            _release = release;
+        }
+
+        internal EventRecordingLogger Recording { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(ServerLogLevel logLevel) => true;
+
+        public void Log<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            Recording.Log(logLevel, eventId, state, exception, formatter);
+            if (logLevel == ServerLogLevel.Error)
+                _release.Wait();
+        }
+    }
+
     private sealed class FaultingWorker : NodeWorkerBase
     {
-        private readonly Task _release;
         private readonly Exception _failure;
+        private readonly Task _release;
 
         internal FaultingWorker(Task release, Exception failure)
         {
@@ -235,6 +222,19 @@ public sealed class ServerWorkerTests
         {
             await _release.WaitAsync(stoppingToken).ConfigureAwait(false);
             throw _failure;
+        }
+    }
+
+    private sealed class Store : IDisposable
+    {
+        internal bool Disposed { get; private set; }
+
+        internal TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Dispose()
+        {
+            Disposed = true;
+            Released.SetResult();
         }
     }
 }

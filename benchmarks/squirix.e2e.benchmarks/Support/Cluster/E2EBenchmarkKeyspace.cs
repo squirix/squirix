@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Text;
 using Squirix.Attributes;
 using Squirix.E2EBenchmarks.Scenarios;
 using Squirix.Server.TestKit;
@@ -38,7 +36,7 @@ internal sealed class E2EBenchmarkKeyspace
         if (topology is BenchmarkTopology.SingleNode)
             return CreateSequential("single", LargeKeyCount, HotKeyCount);
 
-        var owner = KeyOwner.TwoNode;
+        var owner = new TestKeyOwnerHelper(["nodeA", "nodeB"]);
         return topology switch
         {
             BenchmarkTopology.TwoNodeLocalOwner => CreateOwned(cacheName, owner, "nodeA", "local"),
@@ -68,7 +66,7 @@ internal sealed class E2EBenchmarkKeyspace
         return keys;
     }
 
-    private static E2EBenchmarkKeyspace CreateOwned(string cacheName, KeyOwner owner, string nodeId, string prefix)
+    private static E2EBenchmarkKeyspace CreateOwned(string cacheName, TestKeyOwnerHelper owner, string nodeId, string prefix)
     {
         var hit = owner.FindKeysOwnedBy(cacheName, nodeId, LargeKeyCount, $"{prefix}:hit");
         var miss = owner.FindKeysOwnedBy(cacheName, nodeId, LargeKeyCount, $"{prefix}:miss");
@@ -88,7 +86,7 @@ internal sealed class E2EBenchmarkKeyspace
         return new E2EBenchmarkKeyspace(hit, miss, add, hot, expiring);
     }
 
-    private static E2EBenchmarkKeyspace CreateUniform(string cacheName, KeyOwner owner, string prefix, int count)
+    private static E2EBenchmarkKeyspace CreateUniform(string cacheName, TestKeyOwnerHelper owner, string prefix, int count)
     {
         var nodeA = owner.FindKeysOwnedBy(cacheName, "nodeA", count / 2, $"{prefix}:a");
         var nodeB = owner.FindKeysOwnedBy(cacheName, "nodeB", count / 2, $"{prefix}:b");
@@ -111,155 +109,5 @@ internal sealed class E2EBenchmarkKeyspace
         }
 
         return result;
-    }
-
-    /// <summary>Mirrors the Squirix consistent-hash owner selection for benchmark setup.</summary>
-    [Immutable]
-    private sealed class KeyOwner
-    {
-        internal static readonly KeyOwner TwoNode = new(["nodeA", "nodeB"]);
-
-        private readonly (ulong Hash, string Node)[] _ring;
-
-        private KeyOwner(ReadOnlySpan<string> nodeIds, int virtualNodes = 128)
-        {
-            var uniqueNodes = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var nodeId in nodeIds)
-            {
-                if (!string.IsNullOrWhiteSpace(nodeId))
-                    _ = uniqueNodes.Add(nodeId);
-            }
-
-            if (uniqueNodes.Count == 0)
-                throw new ArgumentException("At least one node is required.", nameof(nodeIds));
-
-            var nodes = new string[uniqueNodes.Count];
-            uniqueNodes.CopyTo(nodes);
-
-            var ring = new (ulong Hash, string Node)[nodes.Length * virtualNodes];
-            var writeIndex = 0;
-            for (var nodeIndex = 0; nodeIndex < nodes.Length; nodeIndex++)
-            {
-                var node = nodes[nodeIndex];
-                for (var vnode = 0; vnode < virtualNodes; vnode++)
-                    ring[writeIndex++] = (HashVNode(node, vnode), node);
-            }
-
-            Array.Sort(ring, static (a, b) => a.Hash.CompareTo(b.Hash));
-            _ring = ring;
-        }
-
-        internal string[] FindKeysOwnedBy(string cacheName, string ownerId, int count, string prefix)
-        {
-            var keys = new string[count];
-            var found = 0;
-            for (var i = 0; i < 200_000 && found < count; i++)
-            {
-                var candidate = NodeInvariantIndexStrings.FormatPrefixed(prefix, i);
-                if (string.Equals(GetOwner(cacheName, candidate), ownerId, StringComparison.Ordinal))
-                    keys[found++] = candidate;
-            }
-
-            return found == count ? keys : throw new InvalidOperationException("Unable to find enough benchmark keys owned by the requested node.");
-        }
-
-        private static int CountDigits(int value)
-        {
-            var digits = 1;
-            while (value >= 10)
-            {
-                value /= 10;
-                digits++;
-            }
-
-            return digits;
-        }
-
-        private static ulong HashBytes(ReadOnlySpan<byte> bytes) => RingHash.Hash(bytes);
-
-        private static ulong HashCacheRouteKey(string cacheName, string key)
-        {
-            var canonical = string.IsNullOrWhiteSpace(cacheName) ? "default" : cacheName;
-            var byteCount = checked(CountDigits(canonical.Length) + 1 + Encoding.UTF8.GetByteCount(canonical) + 1 + Encoding.UTF8.GetByteCount(key));
-            if (byteCount <= 512)
-            {
-                Span<byte> buffer = stackalloc byte[byteCount];
-                WriteRouteKey(canonical, key, buffer);
-                return HashBytes(buffer);
-            }
-
-            var owned = new byte[byteCount];
-            WriteRouteKey(canonical, key, owned);
-            return HashBytes(owned);
-        }
-
-        private static ulong HashVNode(string node, int index)
-        {
-            var byteCount = checked(Encoding.UTF8.GetByteCount(node) + 1 + CountDigits(index));
-            if (byteCount <= 512)
-            {
-                Span<byte> buffer = stackalloc byte[byteCount];
-                return HashBytes(WriteVNodeKey(node, index, buffer));
-            }
-
-            var owned = new byte[byteCount];
-            return HashBytes(WriteVNodeKey(node, index, owned));
-        }
-
-        private static int WriteNonNegativeIntUtf8(int value, Span<byte> destination)
-        {
-            var digitsUtf8 = "0123456789"u8;
-            var digits = CountDigits(value);
-            for (var i = digits - 1; i >= 0; i--)
-            {
-                destination[i] = digitsUtf8[value % 10];
-                value /= 10;
-            }
-
-            return digits;
-        }
-
-        private static void WriteRouteKey(string canonical, string key, Span<byte> buffer)
-        {
-            const byte colon = 58;
-            const byte unitSeparator = 0x1F;
-            var written = WriteNonNegativeIntUtf8(canonical.Length, buffer);
-            buffer[written++] = colon;
-            written += Encoding.UTF8.GetBytes(canonical, buffer[written..]);
-            buffer[written++] = unitSeparator;
-            _ = Encoding.UTF8.GetBytes(key, buffer[written..]);
-        }
-
-        private static ReadOnlySpan<byte> WriteVNodeKey(string node, int index, Span<byte> buffer)
-        {
-            const byte hash = 35;
-            var written = Encoding.UTF8.GetBytes(node, buffer);
-            buffer[written++] = hash;
-            written += WriteNonNegativeIntUtf8(index, buffer[written..]);
-            return buffer[..written];
-        }
-
-        private int FindFirstGreaterOrEqual(ulong hash)
-        {
-            var lo = 0;
-            var hi = _ring.Length - 1;
-            while (lo <= hi)
-            {
-                var mid = (lo + hi) >> 1;
-                if (_ring[mid].Hash < hash)
-                    lo = mid + 1;
-                else
-                    hi = mid - 1;
-            }
-
-            return lo == _ring.Length ? 0 : lo;
-        }
-
-        private string GetOwner(string cacheName, string key)
-        {
-            var hash = HashCacheRouteKey(cacheName, key);
-            var idx = FindFirstGreaterOrEqual(hash);
-            return _ring[idx].Node;
-        }
     }
 }

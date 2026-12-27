@@ -53,7 +53,14 @@ public sealed class JournalGroupCommitSealTests : IsolatedStorageTestBase
         var options = CreateOptions();
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         using var writer = new FlushSegmentWriter(new IOException("simulated fsync failure"));
-        await using var journal = new JournalCoordinator(options, await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken), manifestStore, new AsyncManualResetEvent(true), writer, NullLoggerFactory.Instance, TimeProvider.System);
+        await using var journal = new JournalCoordinator(
+            options,
+            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
+            manifestStore,
+            new AsyncManualResetEvent(true),
+            writer,
+            NullLoggerFactory.Instance,
+            TimeProvider.System);
         await journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), Payload, cancellationToken);
         var parked = CommitAsync(journal);
 
@@ -71,7 +78,14 @@ public sealed class JournalGroupCommitSealTests : IsolatedStorageTestBase
         var options = CreateOptions();
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         using var writer = new FlushSegmentWriter();
-        await using var journal = new JournalCoordinator(options, await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken), manifestStore, new AsyncManualResetEvent(true), writer, NullLoggerFactory.Instance, TimeProvider.System);
+        await using var journal = new JournalCoordinator(
+            options,
+            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
+            manifestStore,
+            new AsyncManualResetEvent(true),
+            writer,
+            NullLoggerFactory.Instance,
+            TimeProvider.System);
         await journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), Payload, cancellationToken);
         var parked = CommitAsync(journal);
         _ = await Assert.That(parked.IsCompleted).IsFalse();

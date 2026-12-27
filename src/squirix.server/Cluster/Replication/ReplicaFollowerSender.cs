@@ -32,7 +32,10 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
     /// </summary>
     internal static readonly TimeSpan CommitIndexDebounce = TimeSpan.FromMilliseconds(50);
 
-    /// <summary>The longest wait before a request that carried a commit index is tried again after it failed or was refused; the wait doubles from <see cref="CommitIndexDebounce" /> up to it.</summary>
+    /// <summary>
+    /// The longest wait before a request that carried a commit index is tried again after it failed or was refused; the wait doubles from <see cref="CommitIndexDebounce" /> up
+    /// to it.
+    /// </summary>
     internal static readonly TimeSpan CommitIndexRetryCap = TimeSpan.FromSeconds(2);
 
     private const string BacklogFullMessage = "follower append backlog full";
@@ -104,13 +107,13 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         }
     }
 
-    /// <summary>Gets a value indicating whether the sender is closed.</summary>
-    internal bool IsClosed
+    /// <summary>Gets a value indicating whether pending replication bytes occupy at least half of the sender budget.</summary>
+    internal bool HasBacklogPressure
     {
         get
         {
             lock (_sync)
-                return _closed;
+                return _backlog.PendingBytes >= Limits.MaxPendingBytes / 2;
         }
     }
 
@@ -124,6 +127,16 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         }
     }
 
+    /// <summary>Gets a value indicating whether the sender is closed.</summary>
+    internal bool IsClosed
+    {
+        get
+        {
+            lock (_sync)
+                return _closed;
+        }
+    }
+
     /// <summary>Initializes the backlog and request size limits; <see cref="ReplicaFollowerSenderLimits" /> defaults unless set.</summary>
     internal ReplicaFollowerSenderLimits Limits { private get; init; } = new();
 
@@ -133,7 +146,10 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
     /// <summary>Initializes the slot of the follower in its group, handed to <see cref="ReplyObserver" />; zero unless set.</summary>
     internal int ReplicaIndex { private get; init; }
 
-    /// <summary>Initializes the owner callback that receives, with <see cref="ReplicaIndex" />, every follower reply to a live append, a heartbeat, or a catch-up request; it must not throw or wait.</summary>
+    /// <summary>
+    /// Initializes the owner callback that receives, with <see cref="ReplicaIndex" />, every follower reply to a live append, a heartbeat, or a catch-up request; it must not
+    /// throw or wait.
+    /// </summary>
     internal Action<int, FollowerLogAppendResult>? ReplyObserver { private get; init; }
 
     /// <summary>Initializes the longest wait on dispose for the request in flight; 30 seconds unless set.</summary>
@@ -240,22 +256,6 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         return new ReplicaFollowerCatchUp(this, NodeId);
     }
 
-    /// <summary>Acquires the sender only if no live request or catch-up lease already owns it.</summary>
-    /// <returns>The lease, or <see langword="null" /> when the sender is busy.</returns>
-    /// <exception cref="ObjectDisposedException">The sender is closed or draining.</exception>
-    internal ReplicaFollowerCatchUp? LeaseIfIdle()
-    {
-        lock (_sync)
-        {
-            ObjectDisposedException.ThrowIf(_closed || Draining, this);
-            if (_leaseDone != null || _loopDone != null)
-                return null;
-
-            _leaseDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            return new ReplicaFollowerCatchUp(this, NodeId);
-        }
-    }
-
     /// <summary>Stops admitting entries and waits until the ones already queued, and the request in flight, have been answered.</summary>
     /// <param name="budget">The longest wait; entries still queued after it are left for <see cref="DisposeAsync" /> to fail.</param>
     /// <returns>A task that completes when the sender is idle or the budget elapsed.</returns>
@@ -290,7 +290,8 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         var started = TimeProvider.System.GetTimestamp();
 
         // A wait that runs out of budget leaves the rest to the dispose that follows.
-        if (lease != null && await lease.WaitAsync(budget, TimeProvider.System, CancellationToken.None).CaptureFailureAsync(static ex => ex is TimeoutException).ConfigureAwait(false) != null)
+        if (lease != null && await lease.WaitAsync(budget, TimeProvider.System, CancellationToken.None).CaptureFailureAsync(static ex => ex is TimeoutException)
+                                        .ConfigureAwait(false) != null)
             return;
 
         Task? loop;
@@ -384,6 +385,22 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
             StartLoop(started);
 
         return completion.Task;
+    }
+
+    /// <summary>Acquires the sender only if no live request or catch-up lease already owns it.</summary>
+    /// <returns>The lease, or <see langword="null" /> when the sender is busy.</returns>
+    /// <exception cref="ObjectDisposedException">The sender is closed or draining.</exception>
+    internal ReplicaFollowerCatchUp? LeaseIfIdle()
+    {
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_closed || Draining, this);
+            if (_leaseDone != null || _loopDone != null)
+                return null;
+
+            _leaseDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return new ReplicaFollowerCatchUp(this, NodeId);
+        }
     }
 
     /// <summary>Records a commit index the follower must learn, which an append carries or, failing that, one empty append after a quiet period.</summary>
@@ -572,10 +589,11 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
     private sealed class Backlog
     {
         private readonly Queue<PendingAppend> _pending = new();
-        private long _pendingBytes;
 
         /// <summary>Gets the number of waiting entries.</summary>
         internal int Count => _pending.Count;
+
+        internal long PendingBytes { get; private set; }
 
         /// <summary>Acknowledges entries the follower already holds, without a request.</summary>
         /// <param name="entries">The entries.</param>
@@ -628,7 +646,7 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         {
             PendingAppend[] abandoned = [.. _pending];
             _pending.Clear();
-            _pendingBytes = 0;
+            PendingBytes = 0;
             return abandoned;
         }
 
@@ -637,7 +655,7 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         internal void Enqueue(PendingAppend item)
         {
             _pending.Enqueue(item);
-            _pendingBytes += item.Bytes;
+            PendingBytes += item.Bytes;
         }
 
         /// <summary>Tells whether the backlog refuses one more entry: it is at its entry limit, or the entry would pass its byte limit while others wait.</summary>
@@ -645,7 +663,7 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         /// <param name="maxEntries">The most entries waiting.</param>
         /// <param name="maxBytes">The most canonical payload bytes waiting; a single larger entry is still accepted while nothing else waits.</param>
         /// <returns><see langword="true" /> when the entry does not fit.</returns>
-        internal bool IsFullFor(PendingAppend item, int maxEntries, long maxBytes) => _pending.Count >= maxEntries || (_pending.Count > 0 && _pendingBytes + item.Bytes > maxBytes);
+        internal bool IsFullFor(PendingAppend item, int maxEntries, long maxBytes) => _pending.Count >= maxEntries || (_pending.Count > 0 && PendingBytes + item.Bytes > maxBytes);
 
         /// <summary>Takes the next request: the first waiting entry and those after it that directly continue it, within the batch limits.</summary>
         /// <param name="maxEntries">The most entries one request carries.</param>
@@ -697,7 +715,7 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         private PendingAppend Take()
         {
             var item = _pending.Dequeue();
-            _pendingBytes -= item.Bytes;
+            PendingBytes -= item.Bytes;
             return item;
         }
     }
@@ -821,7 +839,11 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
                 else
                 {
                     using (ExecutionContext.SuppressFlow())
-                        _timer = _owner.TimeProvider.CreateTimer(static state => (state as CommitIndexDelivery)?.OnTimer(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                        _timer = _owner.TimeProvider.CreateTimer(
+                            static state => (state as CommitIndexDelivery)?.OnTimer(),
+                            this,
+                            Timeout.InfiniteTimeSpan,
+                            Timeout.InfiniteTimeSpan);
                 }
             }
 
@@ -831,8 +853,7 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
 
         /// <summary>Builds the empty append that carries the commit index still to deliver.</summary>
         /// <returns>The heartbeat.</returns>
-        private FollowerBatch Heartbeat() =>
-            new([], _owner._header.LeaderNodeId, _owner._header.Term, _owner._lastEnqueuedIndex, _owner._lastEnqueuedTerm, _target);
+        private FollowerBatch Heartbeat() => new([], _owner._header.LeaderNodeId, _owner._header.Term, _owner._lastEnqueuedIndex, _owner._lastEnqueuedTerm, _target);
 
         private void OnTimer()
         {
@@ -906,11 +927,12 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
             try
             {
                 var result = await AppendAsync(request, CancellationToken.None).ConfigureAwait(false);
-                accepted = result.Success;
-                Backlog.Complete(batch, in result, _owner.NodeId);
+                var appendResult = ValidateAppend(in request, in result);
+                accepted = appendResult.Success;
+                Backlog.Complete(batch, in appendResult, _owner.NodeId);
 
                 // After the entries are answered: an observer that throws faults only this request task, never an acknowledged entry.
-                _owner.ReplyObserver?.Invoke(_owner.ReplicaIndex, result);
+                _owner.ReplyObserver?.Invoke(_owner.ReplicaIndex, appendResult);
             }
             finally
             {
@@ -928,7 +950,8 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         {
             try
             {
-                var result = await AppendAsync(batch, cancellationToken).ConfigureAwait(false);
+                var reply = await AppendAsync(batch, cancellationToken).ConfigureAwait(false);
+                var result = ValidateAppend(in batch, in reply);
 
                 // A follower under catch-up gets no heartbeat: its catch-up replies are its contact with the leader. An accepted one also delivered
                 // the commit index it carried and ends the backoff of the refusals before it.
@@ -958,7 +981,8 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
             var accepted = false;
             try
             {
-                var result = await AppendAsync(heartbeat, CancellationToken.None).ConfigureAwait(false);
+                var reply = await AppendAsync(heartbeat, CancellationToken.None).ConfigureAwait(false);
+                var result = ValidateAppend(in heartbeat, in reply);
                 accepted = result.Success;
                 _owner.ReplyObserver?.Invoke(_owner.ReplicaIndex, result);
             }
@@ -967,6 +991,24 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
                 lock (_owner._sync)
                     _owner._commit.Note(heartbeat.LeaderCommitIndex, accepted);
             }
+        }
+
+        /// <summary>
+        /// Catch-up also acknowledges queued writes when the lease ends. Both paths need the
+        /// requested term and a durable prefix covering every entry before crediting the queue.
+        /// </summary>
+        /// <param name="batch">The entries offered by the leader.</param>
+        /// <param name="result">The resulting observation.</param>
+        /// <returns>The result of validating the append.</returns>
+        private static FollowerLogAppendResult ValidateAppend(in FollowerBatch batch, in FollowerLogAppendResult result)
+        {
+            if (result.HasForeignLogTerm(batch.LeaderTerm))
+                return result with { Success = false, RefusalCode = FollowerLogRefusal.StaleTerm };
+            if (!result.Success)
+                return result;
+
+            var required = batch.Entries.Count == 0 ? batch.PrevLogIndex : batch.Entries[^1].LogIndex;
+            return result.LastLogIndex < required ? result with { Success = false, RefusalCode = FollowerLogRefusal.LogMismatch } : result;
         }
 
         /// <summary>Sends one append request bounded by the append timeout and canceled when the sender closes.</summary>

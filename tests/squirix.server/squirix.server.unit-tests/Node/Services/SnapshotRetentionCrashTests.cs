@@ -182,7 +182,13 @@ public sealed class SnapshotRetentionCrashTests : DisposableServerUnitTestBase
 
     private static Task RunRecoveryAsync(RecoveryScenarioBuilder scenario, Ledger ledger, CancellationToken cancellationToken)
     {
-        var dependencies = new RecoveryDependencies<object?>(OptionsOf(scenario), ledger, scenario.Cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), TimeProvider.System);
+        var dependencies = new RecoveryDependencies<object?>(
+            OptionsOf(scenario),
+            ledger,
+            scenario.Cache,
+            new AsyncManualResetEvent(true),
+            StoreFactory.CreateReader(),
+            TimeProvider.System);
         return new RecoveryService<object?>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<object?>>.Instance, dependencies).StartAsync(cancellationToken);
     }
 

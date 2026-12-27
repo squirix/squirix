@@ -15,21 +15,6 @@ public sealed class QuiescenceGateTests : ServerUnitTestBase
 {
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
-    /// <summary>An open gate admits an operation and tracks it until it exits.</summary>
-    /// <returns>An asynchronous operation.</returns>
-    [Test]
-    public async Task OpenGateAdmitsAndTracks()
-    {
-        var gate = new QuiescenceGate();
-
-        _ = await Assert.That(gate.TryEnter()).IsTrue();
-        _ = await Assert.That(gate.HasPending).IsTrue();
-
-        gate.Exit();
-
-        _ = await Assert.That(gate.HasPending).IsFalse();
-    }
-
     /// <summary>A closed gate refuses admission and does not count the refused operation.</summary>
     /// <returns>An asynchronous operation.</returns>
     [Test]
@@ -40,6 +25,24 @@ public sealed class QuiescenceGateTests : ServerUnitTestBase
 
         _ = await Assert.That(gate.TryEnter()).IsFalse();
         _ = await Assert.That(gate.HasPending).IsFalse();
+
+        gate.Open();
+
+        _ = await Assert.That(gate.TryEnter()).IsTrue();
+        gate.Exit();
+    }
+
+    /// <summary>Closings nest: the gate admits again only after every closer opened it.</summary>
+    /// <returns>An asynchronous operation.</returns>
+    [Test]
+    public async Task ClosingsNest()
+    {
+        var gate = new QuiescenceGate();
+        gate.Close();
+        gate.Close();
+        gate.Open();
+
+        _ = await Assert.That(gate.TryEnter()).IsFalse();
 
         gate.Open();
 
@@ -64,19 +67,29 @@ public sealed class QuiescenceGateTests : ServerUnitTestBase
         gate.Open();
     }
 
-    /// <summary>Closings nest: the gate admits again only after every closer opened it.</summary>
+    /// <summary>An open gate admits an operation and tracks it until it exits.</summary>
     /// <returns>An asynchronous operation.</returns>
     [Test]
-    public async Task ClosingsNest()
+    public async Task OpenGateAdmitsAndTracks()
     {
         var gate = new QuiescenceGate();
-        gate.Close();
-        gate.Close();
-        gate.Open();
 
-        _ = await Assert.That(gate.TryEnter()).IsFalse();
+        _ = await Assert.That(gate.TryEnter()).IsTrue();
+        _ = await Assert.That(gate.HasPending).IsTrue();
 
-        gate.Open();
+        gate.Exit();
+
+        _ = await Assert.That(gate.HasPending).IsFalse();
+    }
+
+    /// <summary>Opening a gate that is not closed is a programming error.</summary>
+    /// <returns>An asynchronous operation.</returns>
+    [Test]
+    public async Task OpenWithoutCloseThrows()
+    {
+        var gate = new QuiescenceGate();
+
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(gate, static g => g.Open());
 
         _ = await Assert.That(gate.TryEnter()).IsTrue();
         gate.Exit();
@@ -117,18 +130,5 @@ public sealed class QuiescenceGateTests : ServerUnitTestBase
         _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(wait.AsTask(), StallTimeout, TimeProvider.System, cancellationToken);
         _ = await Assert.That(gate.TryEnter()).IsFalse();
         gate.Open();
-    }
-
-    /// <summary>Opening a gate that is not closed is a programming error.</summary>
-    /// <returns>An asynchronous operation.</returns>
-    [Test]
-    public async Task OpenWithoutCloseThrows()
-    {
-        var gate = new QuiescenceGate();
-
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(gate, static g => g.Open());
-
-        _ = await Assert.That(gate.TryEnter()).IsTrue();
-        gate.Exit();
     }
 }

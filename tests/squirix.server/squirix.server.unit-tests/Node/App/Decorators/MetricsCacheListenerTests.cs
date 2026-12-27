@@ -24,6 +24,44 @@ namespace Squirix.Server.UnitTests.Node.App.Decorators;
 [Immutable]
 public sealed class MetricsCacheListenerTests : ServerUnitTestBase
 {
+    /// <summary>Classified errors keep their identity and are recorded once when observed.</summary>
+    /// <param name="enabled">Whether a counter listener is attached.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task FailureKeepsIdentity(bool enabled, CancellationToken cancellationToken)
+    {
+        using var meter = new Meter("cache-listener-error");
+        var results = new List<string>();
+        var failure = new TimeoutException("inner deadline");
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.SetEntryAsync("op", new CacheKey("cache", "key"), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync((_, _, _, _, _) => ValueTask.FromException(failure));
+        var cache = new MetricsCacheDecorator<string>(inner.Object, new CacheMetrics(meter));
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, current) =>
+            {
+                if (enabled && ReferenceEquals(instrument.Meter, meter) && instrument is Counter<long>)
+                    current.EnableMeasurementEvents(instrument);
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) => results.Add(Tag(tags, "result")));
+        listener.Start();
+
+        var thrown = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(
+            cache.SetEntryAsync("op", new CacheKey("cache", "key"), new NodeCacheEntry<string>("v"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(thrown).IsSameReferenceAs(failure);
+        _ = await Assert.That(results.Count).IsEqualTo(enabled ? 1 : 0);
+        if (enabled)
+            _ = await Assert.That(results[0]).IsEqualTo(CacheOperationResults.DeadlineExceeded);
+    }
+
     /// <summary>Either instrument alone enables observation, and removing both restores pass-through.</summary>
     /// <param name="flags">One for the counter, two for the histogram or three for both.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -87,40 +125,6 @@ public sealed class MetricsCacheListenerTests : ServerUnitTestBase
         _ = await Assert.That(durations.Count).IsEqualTo((flags & 2) != 0 ? 3 : 0);
     }
 
-    /// <summary>Classified errors keep their identity and are recorded once when observed.</summary>
-    /// <param name="enabled">Whether a counter listener is attached.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task FailureKeepsIdentity(bool enabled, CancellationToken cancellationToken)
-    {
-        using var meter = new Meter("cache-listener-error");
-        var results = new List<string>();
-        var failure = new TimeoutException("inner deadline");
-        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.SetEntryAsync("op", new CacheKey("cache", "key"), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-                 .ReturnsAsync((_, _, _, _, _) => ValueTask.FromException(failure));
-        var cache = new MetricsCacheDecorator<string>(inner.Object, new CacheMetrics(meter));
-        using var listener = new MeterListener
-        {
-            InstrumentPublished = (instrument, current) =>
-            {
-                if (enabled && ReferenceEquals(instrument.Meter, meter) && instrument is Counter<long>)
-                    current.EnableMeasurementEvents(instrument);
-            },
-        };
-        listener.SetMeasurementEventCallback<long>((_, _, tags, _) => results.Add(Tag(tags, "result")));
-        listener.Start();
-
-        var thrown = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(cache.SetEntryAsync("op", new CacheKey("cache", "key"), new NodeCacheEntry<string>("v"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(thrown).IsSameReferenceAs(failure);
-        _ = await Assert.That(results.Count).IsEqualTo(enabled ? 1 : 0);
-        if (enabled)
-            _ = await Assert.That(results[0]).IsEqualTo(CacheOperationResults.DeadlineExceeded);
-    }
-
     /// <summary>Observation waits for an asynchronous result and does not consume it more than once.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -129,7 +133,8 @@ public sealed class MetricsCacheListenerTests : ServerUnitTestBase
         using var meter = new Meter("cache-listener-pending");
         var completion = new TaskCompletionSource<NodeCacheValueResult<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetValueAsync(new CacheKey("cache", "key"), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(new ValueTask<NodeCacheValueResult<string>>(completion.Task));
+        _ = inner.GetValueAsync(new CacheKey("cache", "key"), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(new ValueTask<NodeCacheValueResult<string>>(completion.Task));
         var cache = new MetricsCacheDecorator<string>(inner.Object, new CacheMetrics(meter));
         var counts = new List<long>();
         using var listener = new MeterListener

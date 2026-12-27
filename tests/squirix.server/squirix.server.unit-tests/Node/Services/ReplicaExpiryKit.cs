@@ -26,6 +26,16 @@ internal static class ReplicaExpiryKit
 
     private static readonly TimeSpan ShutdownBudget = TimeSpan.FromSeconds(5);
 
+    internal static async Task<int> CountExpireRecordsAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken)
+    {
+        var records = await RecordsAsync(registry, cancellationToken);
+        var count = 0;
+        for (var i = 0; i < records.Count; i++)
+            count += string.Equals(records[i].MutationKind, ReplicaMutationKinds.Expire, StringComparison.Ordinal) ? 1 : 0;
+
+        return count;
+    }
+
     internal static (string CacheName, string Key)[] KeysOf(int count)
     {
         var keys = new (string CacheName, string Key)[count];
@@ -44,6 +54,19 @@ internal static class ReplicaExpiryKit
         return names;
     }
 
+    internal static async Task<List<ReplicaLogRecord>> RecordsAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken)
+    {
+        if (!registry.TryGetLog("n1", out var log))
+            throw new InvalidOperationException("The owned group log is not open.");
+
+        var read = await log.ReadEntriesAsync(1, 256, cancellationToken);
+        var records = new List<ReplicaLogRecord>(read.Entries.Count);
+        foreach (var entry in read.Entries)
+            records.Add(ReplicaLogCodec.DecodeBorrowed(entry.Payload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The log entry must decode.")));
+
+        return records;
+    }
+
     /// <summary>Writes the keys with a time to live and moves the clock past it, so every one of them is expired.</summary>
     /// <param name="leader">The leader.</param>
     /// <param name="clock">The decision clock of the leader.</param>
@@ -56,29 +79,6 @@ internal static class ReplicaExpiryKit
             await leader.Committer.CommitSetAsync(NewOperationId(), CacheName, key, new NodeCacheEntry<StoredValue>(StoredValue.FromText(key), 1, null, Ttl), cancellationToken);
 
         clock.Advance(Ttl);
-    }
-
-    internal static async Task<int> CountExpireRecordsAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken)
-    {
-        var records = await RecordsAsync(registry, cancellationToken);
-        var count = 0;
-        for (var i = 0; i < records.Count; i++)
-            count += string.Equals(records[i].MutationKind, ReplicaMutationKinds.Expire, StringComparison.Ordinal) ? 1 : 0;
-
-        return count;
-    }
-
-    internal static async Task<List<ReplicaLogRecord>> RecordsAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken)
-    {
-        if (!registry.TryGetLog("n1", out var log))
-            throw new InvalidOperationException("The owned group log is not open.");
-
-        var read = await log.ReadEntriesAsync(1, 256, cancellationToken);
-        var records = new List<ReplicaLogRecord>(read.Entries.Count);
-        foreach (var entry in read.Entries)
-            records.Add(ReplicaLogCodec.DecodeBorrowed(entry.Payload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The log entry must decode.")));
-
-        return records;
     }
 
     /// <summary>The owner of group n1 over an open registry: a committed-records cache and a committer on one fake clock.</summary>

@@ -17,9 +17,9 @@ namespace Squirix.Server.UnitTests.Hosting;
 /// <summary>Verifies that a node whose loopback listen address cannot be bound fails startup.</summary>
 public sealed class LoopbackBindFailureTests
 {
-    private const string NodeId = "nodeA";
-    private const string ClientAuthenticationUsage = "1.3.6.1.5.5.7.3.2";
     private const int CertificateValidityDays = 1;
+    private const string ClientAuthenticationUsage = "1.3.6.1.5.5.7.3.2";
+    private const string NodeId = "nodeA";
 
     /// <summary>A bind failure that is not an address-in-use error on an IP literal listen address fails node start instead of leaving the node serving elsewhere.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -64,6 +64,8 @@ public sealed class LoopbackBindFailureTests
             _phases = phases;
         }
 
+        public void Dispose() => _phases.Add("disposed");
+
         public Task StartAsync(CancellationToken cancellationToken)
         {
             _phases.Add("started");
@@ -76,7 +78,5 @@ public sealed class LoopbackBindFailureTests
             _phases.Add("stopped");
             return Task.CompletedTask;
         }
-
-        public void Dispose() => _phases.Add("disposed");
     }
 }

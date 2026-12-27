@@ -18,9 +18,8 @@ namespace Squirix.E2ETests.Fixtures;
 [Immutable]
 internal sealed class HostedCluster : IAsyncDisposable
 {
-    private static readonly string[] SingleNodeIds = ["nodeA"];
-
     private static readonly string[] FiveNodeIds = ["nodeA", "nodeB", "nodeC", "nodeD", "nodeE"];
+    private static readonly string[] SingleNodeIds = ["nodeA"];
 
     private static readonly SemaphoreSlim StartupGate = new(ClusterStartupLimit.MaxConcurrentHostStartups, ClusterStartupLimit.MaxConcurrentHostStartups);
     private static readonly string[] ThreeNodeIds = ["nodeA", "nodeB", "nodeC"];
@@ -35,11 +34,11 @@ internal sealed class HostedCluster : IAsyncDisposable
         Cluster = cluster;
     }
 
-    /// <summary>Gets the underlying test cluster, for the testkit probes that read node state.</summary>
-    internal TestCluster<ClusterStartOptions> Cluster { get; }
-
     /// <summary>Gets the number of clients <see cref="ConnectClientAsync" /> opened and the cluster still holds.</summary>
     internal int ClientCount => _clients.Count;
+
+    /// <summary>Gets the underlying test cluster, for the testkit probes that read node state.</summary>
+    internal TestCluster<ClusterStartOptions> Cluster { get; }
 
     public async ValueTask DisposeAsync()
     {
@@ -57,18 +56,6 @@ internal sealed class HostedCluster : IAsyncDisposable
         await Cluster.DisposeAsync();
     }
 
-    internal static ValueTask<HostedCluster> StartSingleNodeAsync(
-        string? name = null,
-        TestNodeSecurityOptions? security = null,
-        bool persistence = false,
-        TimeProvider? timeProvider = null,
-        Action<string, TestServiceCollection>? configure = null,
-        CancellationToken cancellationToken = default)
-    {
-        var options = new MultiNodeStartOptions { Security = security, TimeProvider = timeProvider, ServicesConfigure = configure };
-        return StartAsync(SingleNodeIds, options, name, persistence, cancellationToken);
-    }
-
     /// <summary>Starts a five-node cluster for RF=5 and wide-topology failover scenarios.</summary>
     /// <param name="testName">Label used when creating a persistence temp directory.</param>
     /// <param name="options">Replica count, failover, clock, fabric, security, and mTLS profile overrides.</param>
@@ -80,6 +67,18 @@ internal sealed class HostedCluster : IAsyncDisposable
         MultiNodeStartOptions? options = null,
         bool usePersistence = false,
         CancellationToken cancellationToken = default) => StartAsync(FiveNodeIds, options, testName, usePersistence, cancellationToken);
+
+    internal static ValueTask<HostedCluster> StartSingleNodeAsync(
+        string? name = null,
+        TestNodeSecurityOptions? security = null,
+        bool persistence = false,
+        TimeProvider? timeProvider = null,
+        Action<string, TestServiceCollection>? configure = null,
+        CancellationToken cancellationToken = default)
+    {
+        var options = new MultiNodeStartOptions { Security = security, TimeProvider = timeProvider, ServicesConfigure = configure };
+        return StartAsync(SingleNodeIds, options, name, persistence, cancellationToken);
+    }
 
     /// <summary>Starts a three-node cluster for RF=3 quorum scenarios.</summary>
     /// <param name="testName">Label used when creating a persistence temp directory.</param>
@@ -117,6 +116,19 @@ internal sealed class HostedCluster : IAsyncDisposable
         return client;
     }
 
+    /// <summary>Disposes the clients <see cref="ConnectClientAsync" /> opened after the first given number of them, so a long test does not hold one pair per step.</summary>
+    /// <param name="keep">The number of the oldest clients to keep, as <see cref="ClientCount" /> reported it earlier.</param>
+    /// <returns>A task that completes once the newer clients are disposed.</returns>
+    internal async ValueTask DisposeClientsAfterAsync(int keep)
+    {
+        for (var i = _clients.Count - 1; i >= keep; i--)
+        {
+            var client = _clients[i];
+            _clients.RemoveAt(i);
+            await client.DisposeAsync();
+        }
+    }
+
     /// <summary>Gets a typed cache facade through the node's cluster-owned client, connecting it on first use.</summary>
     /// <remarks>
     /// The client belongs to the node: <see cref="StopNodeAsync" /> and <see cref="RestartNodeAsync" /> dispose it
@@ -137,22 +149,9 @@ internal sealed class HostedCluster : IAsyncDisposable
         return await client.GetCacheAsync<T>(cacheName, cancellationToken);
     }
 
-    /// <summary>Disposes the clients <see cref="ConnectClientAsync" /> opened after the first given number of them, so a long test does not hold one pair per step.</summary>
-    /// <param name="keep">The number of the oldest clients to keep, as <see cref="ClientCount" /> reported it earlier.</param>
-    /// <returns>A task that completes once the newer clients are disposed.</returns>
-    internal async ValueTask DisposeClientsAfterAsync(int keep)
-    {
-        for (var i = _clients.Count - 1; i >= keep; i--)
-        {
-            var client = _clients[i];
-            _clients.RemoveAt(i);
-            await client.DisposeAsync();
-        }
-    }
+    internal Uri GetManagementUri(string nodeId) => Cluster[nodeId].ManagementUri;
 
     internal Uri GetUri(string nodeId) => Cluster[nodeId].Uri;
-
-    internal Uri GetManagementUri(string nodeId) => Cluster[nodeId].ManagementUri;
 
     /// <summary>Gets a value indicating whether a running node opened the internode mTLS listener.</summary>
     /// <param name="nodeId">Node identifier.</param>
@@ -247,6 +246,9 @@ internal sealed class HostedCluster : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         startOptions?.EnsureElectionClocks(nodeIds);
+#if SQUIRIX_RPC_TRACE
+        RpcTrace.Start();
+#endif
 
         // Cap concurrent cluster startups process-wide: cold Debug host builds and certificate
         // setup are CPU-heavy, and a thundering herd at session start pushes single
@@ -255,7 +257,12 @@ internal sealed class HostedCluster : IAsyncDisposable
         await StartupGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            return await StartCoreAsync(nodeIds, startOptions, testName, usePersistence, cancellationToken).ConfigureAwait(false);
+            var hosted = await StartCoreAsync(nodeIds, startOptions, testName, usePersistence, cancellationToken).ConfigureAwait(false);
+#if SQUIRIX_RPC_TRACE
+            foreach (var node in nodeIds)
+                RpcTrace.Record(testName ?? "fixture", hosted.GetUri(node).Port, -1, 0);
+#endif
+            return hosted;
         }
         finally
         {

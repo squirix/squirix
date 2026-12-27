@@ -1,31 +1,35 @@
 using System;
+using System.IO;
 using Squirix.Server.Logging;
+using Squirix.Server.TestKit.Diagnostics;
 
 namespace Squirix.Server.TestKit.Logging;
 
-/// <summary>Writes debug and higher node events to the console when enabled for a test host.</summary>
+/// <summary>Writes debug and higher node events to the test output when enabled for a test host.</summary>
 internal sealed class TestHostLoggerFactory : IServerLoggerFactory
 {
-    private readonly bool _consoleLogging;
+    private readonly TextWriter? _output;
 
     internal TestHostLoggerFactory(bool consoleLogging = true)
     {
-        _consoleLogging = consoleLogging;
+        _output = consoleLogging ? TestLog.Output : null;
     }
 
-    public IServerLogger CreateLogger(string categoryName) => _consoleLogging ? new ConsoleLogger(categoryName) : NullLogger.Instance;
+    public IServerLogger CreateLogger(string categoryName) => _output != null ? new TestLogger(categoryName, _output) : NullLogger.Instance;
 
     public void Dispose()
     {
     }
 
-    private sealed class ConsoleLogger : IServerLogger
+    private sealed class TestLogger : IServerLogger
     {
         private readonly string _categoryName;
+        private readonly TextWriter _output;
 
-        internal ConsoleLogger(string categoryName)
+        internal TestLogger(string categoryName, TextWriter output)
         {
             _categoryName = categoryName;
+            _output = output;
         }
 
         public IDisposable? BeginScope<TState>(TState state)
@@ -36,7 +40,7 @@ internal sealed class TestHostLoggerFactory : IServerLoggerFactory
         public void Log<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
             if (IsEnabled(logLevel))
-                Console.WriteLine($"{logLevel}: {_categoryName}[{eventId.Id}] {formatter(state, exception)}{(exception == null ? null : $"{Environment.NewLine}{exception}")}");
+                _output.WriteLine($"{logLevel}: {_categoryName}[{eventId.Id}] {formatter(state, exception)}{(exception == null ? null : $"{Environment.NewLine}{exception}")}");
         }
     }
 }

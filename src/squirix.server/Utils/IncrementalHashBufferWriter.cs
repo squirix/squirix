@@ -5,10 +5,10 @@ using System.Security.Cryptography;
 namespace Squirix.Server.Utils;
 
 /// <summary>
-/// An <see cref="IBufferWriter{T}"/> that feeds every advanced byte into an <see cref="IncrementalHash"/> and keeps only one fixed-size pooled chunk,
+/// An <see cref="IBufferWriter{T}" /> that feeds every advanced byte into an <see cref="IncrementalHash" /> and keeps only one fixed-size pooled chunk,
 /// so a message of any size is hashed without a message-sized buffer.
 /// </summary>
-/// <remarks>The writer owns the pooled chunk and returns it on <see cref="Dispose"/>; it does not own the hash. It is not thread-safe.</remarks>
+/// <remarks>The writer owns the pooled chunk and returns it on <see cref="Dispose" />; it does not own the hash. It is not thread-safe.</remarks>
 internal sealed class IncrementalHashBufferWriter : IBufferWriter<byte>, IDisposable
 {
     /// <summary>The size of the pooled chunk handed to the serializer; below the large object heap threshold.</summary>
@@ -17,7 +17,7 @@ internal sealed class IncrementalHashBufferWriter : IBufferWriter<byte>, IDispos
     private readonly IncrementalHash _hash;
     private byte[]? _chunk;
 
-    /// <summary>Initializes a new instance of the <see cref="IncrementalHashBufferWriter"/> class.</summary>
+    /// <summary>Initializes a new instance of the <see cref="IncrementalHashBufferWriter" /> class.</summary>
     /// <param name="hash">The hash that receives the written bytes.</param>
     internal IncrementalHashBufferWriter(IncrementalHash hash)
     {

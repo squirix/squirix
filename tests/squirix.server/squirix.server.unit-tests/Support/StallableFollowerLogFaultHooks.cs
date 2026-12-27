@@ -14,10 +14,10 @@ namespace Squirix.Server.UnitTests.Support;
 [ThreadSafe]
 internal sealed class StallableFollowerLogFaultHooks : IFollowerLogFaultHooks, IDisposable
 {
-    private const int Idle = 0;
-    private const int FrameArmed = 1;
-    private const int MetaArmed = 2;
     private const int Fired = 3;
+    private const int FrameArmed = 1;
+    private const int Idle = 0;
+    private const int MetaArmed = 2;
 
     private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -74,6 +74,10 @@ internal sealed class StallableFollowerLogFaultHooks : IFollowerLogFaultHooks, I
     {
     }
 
+    /// <summary>Arms a one-shot failure of the next frames append before it is scheduled, as when the log was already closed.</summary>
+    /// <param name="failure">The failure thrown on the appending thread; nothing reaches the storage.</param>
+    internal void FailNextFrameScheduling(Exception failure) => Volatile.Write(ref _schedulingFailure, failure);
+
     /// <summary>Releases the parked pool thread, which then finishes its write normally.</summary>
     internal void Release() => _release.Set();
 
@@ -84,10 +88,6 @@ internal sealed class StallableFollowerLogFaultHooks : IFollowerLogFaultHooks, I
         Volatile.Write(ref _lateFailure, failure);
         _release.Set();
     }
-
-    /// <summary>Arms a one-shot failure of the next frames append before it is scheduled, as when the log was already closed.</summary>
-    /// <param name="failure">The failure thrown on the appending thread; nothing reaches the storage.</param>
-    internal void FailNextFrameScheduling(Exception failure) => Volatile.Write(ref _schedulingFailure, failure);
 
     /// <summary>Arms the stall for the next frame write, before its flush.</summary>
     internal void StallNextFrameWrite() => Volatile.Write(ref _state, FrameArmed);

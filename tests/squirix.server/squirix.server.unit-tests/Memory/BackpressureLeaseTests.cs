@@ -20,6 +20,22 @@ public sealed class BackpressureLeaseTests : DisposableServerUnitTestBase
 {
     private readonly Meter _testMeter = new("test");
 
+    /// <summary>Verifies a copy of a lease disposed after the original also fails loudly.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CopiedLeaseDisposeAfterOriginalThrows(CancellationToken cancellationToken)
+    {
+        using var gate = CreateGate();
+        var (_, lease) = await gate.AcquireAsync("grpc", "get", "grpc:client-a", cancellationToken);
+        var copy = lease;
+        lease.Dispose();
+
+        var failure = NodeExceptionAssert.For<InvalidOperationException>().Throws(copy, static c => c.Dispose());
+
+        _ = await Assert.That(failure).IsNotNull();
+        _ = await Assert.That(gate.InFlight).IsEqualTo(0);
+    }
+
     /// <summary>Verifies a lease value disposed twice fails loudly and leaves the gate capacity intact.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -43,22 +59,6 @@ public sealed class BackpressureLeaseTests : DisposableServerUnitTestBase
         _ = await Assert.That(gate.InFlight).IsEqualTo(0);
     }
 
-    /// <summary>Verifies a copy of a lease disposed after the original also fails loudly.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CopiedLeaseDisposeAfterOriginalThrows(CancellationToken cancellationToken)
-    {
-        using var gate = CreateGate();
-        var (_, lease) = await gate.AcquireAsync("grpc", "get", "grpc:client-a", cancellationToken);
-        var copy = lease;
-        lease.Dispose();
-
-        var failure = NodeExceptionAssert.For<InvalidOperationException>().Throws(copy, static c => c.Dispose());
-
-        _ = await Assert.That(failure).IsNotNull();
-        _ = await Assert.That(gate.InFlight).IsEqualTo(0);
-    }
-
     /// <summary>Verifies the empty lease releases nothing, however often it is disposed.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -79,15 +79,14 @@ public sealed class BackpressureLeaseTests : DisposableServerUnitTestBase
         _ = await Assert.That(gate.InFlight).IsEqualTo(0);
     }
 
-    private AdmissionGate CreateGate() =>
-        new(
-            new AdmissionOptions
-            {
-                MaxInFlight = 1,
-                MaxQueue = 0,
-                SlowdownThreshold = 1,
-                MaxSlowdownDelay = TimeSpan.Zero,
-            },
-            new BackpressureMetrics(_testMeter),
-            new FakeTimeProvider());
+    private AdmissionGate CreateGate() => new(
+        new AdmissionOptions
+        {
+            MaxInFlight = 1,
+            MaxQueue = 0,
+            SlowdownThreshold = 1,
+            MaxSlowdownDelay = TimeSpan.Zero,
+        },
+        new BackpressureMetrics(_testMeter),
+        new FakeTimeProvider());
 }

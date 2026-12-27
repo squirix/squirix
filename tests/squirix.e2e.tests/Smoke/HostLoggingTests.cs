@@ -18,10 +18,10 @@ namespace Squirix.E2ETests.Smoke;
 public sealed class HostLoggingTests
 {
     private const int DefaultConfig = 0;
-    private const int FileConfig = 1;
-    private const int EnvironmentFileConfig = 2;
     private const int EnvironmentConfig = 3;
+    private const int EnvironmentFileConfig = 2;
     private const int EnvironmentOverFileConfig = 4;
+    private const int FileConfig = 1;
 
     /// <summary>Verifies defaults work outside the binary directory and user settings retain higher priority.</summary>
     /// <param name="configuration">The user configuration to apply.</param>
@@ -74,10 +74,7 @@ public sealed class HostLoggingTests
 
         if (configuration == EnvironmentFileConfig)
         {
-            await WriteLoggingSettingsAsync(
-                start.WorkingDirectory,
-                """{"LogLevel":{"Squirix.Server.Adapters.Endpoint.NativeManagementEndpoint":"Warning"}}""",
-                cancellationToken);
+            await WriteLoggingSettingsAsync(start.WorkingDirectory, """{"LogLevel":{"Squirix.Server.Adapters.Endpoint.NativeManagementEndpoint":"Warning"}}""", cancellationToken);
             await File.WriteAllTextAsync(
                 Path.Join(start.WorkingDirectory, "appsettings.Production.json"),
                 """{"Logging":{"LogLevel":{"Squirix.Server.Adapters.Endpoint.NativeManagementEndpoint":"Information"}}}""",

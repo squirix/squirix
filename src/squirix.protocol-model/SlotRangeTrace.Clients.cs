@@ -5,13 +5,8 @@ namespace Squirix.ProtocolModel;
 
 public sealed partial class SlotRangeTrace
 {
-    private readonly Dictionary<(int Slot, string Cache, string Key), string> _values = [];
     private readonly Dictionary<int, ulong> _frozen = [];
-
-    internal SlotRangeObservation Current(int slot) => _slots[slot];
-
-    internal bool Freeze(int slot, ulong attempt) =>
-        attempt != 0 && _slots[slot].Attempt == attempt && _frozen.TryAdd(slot, attempt);
+    private readonly Dictionary<(int Slot, string Cache, string Key), string> _values = [];
 
     /// <summary>Checks stable full-slot barriers. A decision alone cannot authorize target access.</summary>
     /// <param name="operation">The completed client observation.</param>
@@ -46,4 +41,8 @@ public sealed partial class SlotRangeTrace
                 return false;
         }
     }
+
+    internal SlotRangeObservation Current(int slot) => _slots[slot];
+
+    internal bool Freeze(int slot, ulong attempt) => attempt != 0 && _slots[slot].Attempt == attempt && _frozen.TryAdd(slot, attempt);
 }

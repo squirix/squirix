@@ -37,74 +37,25 @@ public sealed class GroupOutcomeByteBoundTests : ServerUnitTestBase
         _ = await Assert.That(state.OutcomeBytes).IsEqualTo(Convert.ToInt64(withOutcomes - without) + pin);
     }
 
-    /// <summary>Every path that removes a record gives its bytes back: a release of a pin, a release of the tail, and expiry.</summary>
+    /// <summary>An outcome that does not fit the byte bound evicts the oldest outcomes past the minimum retention, oldest first, until it fits.</summary>
     [Test]
-    public async Task RemovalsGiveBytesBack()
+    public async Task ByteBoundEvictsOldestFirst()
     {
         var clock = new FakeTimeProvider(Epoch);
-        var state = new GroupIdempotencyState(RoomyCapacity, Retention, clock, Floor);
-        Resolve(state, Id(1), 1UL, PayloadBytes);
-        Resolve(state, Id(2), 2UL, PayloadBytes);
-        _ = Pin(state, Id(3), 3UL, PayloadBytes);
-        var full = state.OutcomeBytes;
+        var state = Bounded(clock);
+        for (var i = 1; i <= OutcomesInBound; i++)
+        {
+            Resolve(state, Id(i), Convert.ToUInt64(i), PayloadBytes);
+            clock.Advance(TimeSpan.FromSeconds(10));
+        }
 
-        _ = state.TryReleaseUnresolved(Scope, Id(3), 3UL, 1UL);
-        var afterPinRelease = state.OutcomeBytes;
-        _ = state.ReleaseFromIndex(2UL);
-        var afterTailRelease = state.OutcomeBytes;
-        clock.Advance(Retention);
-        state.Expire();
+        clock.Advance(Floor);
+        Resolve(state, Id(4), 4UL, PayloadBytes);
 
-        _ = await Assert.That((full, afterPinRelease, afterTailRelease)).IsEqualTo((OutcomeSize * 3, OutcomeSize * 2, OutcomeSize));
-        _ = await Assert.That(state.OutcomeBytes).IsEqualTo(0L);
-    }
-
-    /// <summary>A pin moved to new coordinates keeps its charge, and a pin of a kind that answers no retry is charged nothing.</summary>
-    [Test]
-    public async Task MovedAndExemptPinsChargeOnce()
-    {
-        var clock = new FakeTimeProvider(Epoch);
-        var state = new GroupIdempotencyState(RoomyCapacity, Retention, clock, Floor);
-        _ = Pin(state, Id(1), 1UL, PayloadBytes);
-        _ = Pin(state, Id(1), 2UL, PayloadBytes);
-        _ = state.Reserve("expire", Id(2), [1], GroupRecordKind.Expiration, 3UL, 1UL, new GroupReserveOptions(false, PayloadBytes));
-        _ = state.Reserve("system", Id(3), [1], GroupRecordKind.LeaderTerm, 4UL, 1UL, GroupReserveKit.Logged);
-        var pinned = state.OutcomeBytes;
-        _ = state.TryResolve(Scope, Id(1), new byte[PayloadBytes], 2UL, 1UL);
-
-        _ = await Assert.That((pinned, state.OutcomeBytes)).IsEqualTo((OutcomeSize, OutcomeSize));
-    }
-
-    /// <summary>A pin keeps the charge it was reserved with when it is reserved again, and its resolution charges the outcome it resolved with.</summary>
-    /// <param name="resolvedPayload">The payload the operation resolves with, larger or smaller than the one it was reserved for.</param>
-    [Test]
-    [Arguments(300)]
-    [Arguments(10)]
-    public async Task ResolutionChargesActualOutcome(int resolvedPayload)
-    {
-        var clock = new FakeTimeProvider(Epoch);
-        var state = new GroupIdempotencyState(RoomyCapacity, Retention, clock, Floor);
-        _ = Pin(state, Id(1), 1UL, PayloadBytes);
-        _ = Pin(state, Id(1), 2UL, resolvedPayload);
-        var moved = state.OutcomeBytes;
-        _ = state.TryResolve(Scope, Id(1), new byte[resolvedPayload], 2UL, 1UL);
-
-        _ = await Assert.That(moved).IsEqualTo(OutcomeSize);
-        _ = await Assert.That(state.OutcomeBytes).IsEqualTo(GroupSnapshotStore.OutcomeEncodedLength(Scope, Id(1), 1, resolvedPayload));
-    }
-
-    /// <summary>A charged pin released with the truncated tail gives its bytes back.</summary>
-    [Test]
-    public async Task TailReleaseReturnsPinCharge()
-    {
-        var clock = new FakeTimeProvider(Epoch);
-        var state = new GroupIdempotencyState(RoomyCapacity, Retention, clock, Floor);
-        _ = Pin(state, Id(1), 5UL, PayloadBytes);
-        var pinned = state.OutcomeBytes;
-
-        var released = state.ReleaseFromIndex(5UL);
-
-        _ = await Assert.That((pinned, released, state.OutcomeBytes)).IsEqualTo((OutcomeSize, 1, 0L));
+        _ = await Assert.That((Lookup(state, Id(1)), Lookup(state, Id(2)), Lookup(state, Id(3)), Lookup(state, Id(4)))).IsEqualTo(
+            (GroupIdempotencyLookup.Miss, GroupIdempotencyLookup.Found, GroupIdempotencyLookup.Found, GroupIdempotencyLookup.Found));
+        _ = await Assert.That(state.OutcomeBytes).IsEqualTo(OutcomeSize * OutcomesInBound);
+        _ = await Assert.That(state.CapacityEvictions).IsEqualTo(1L);
     }
 
     /// <summary>An applied outcome that replaces the pin of its identity is charged once.</summary>
@@ -146,44 +97,52 @@ public sealed class GroupOutcomeByteBoundTests : ServerUnitTestBase
         _ = await Assert.That(state.OutcomeBytes).IsEqualTo(OutcomeSize * OutcomesInBound);
     }
 
-    /// <summary>An outcome that does not fit the byte bound evicts the oldest outcomes past the minimum retention, oldest first, until it fits.</summary>
+    /// <summary>An applied entry trims the oldest outcomes past the minimum retention to fit the byte bound, and keeps the younger ones.</summary>
     [Test]
-    public async Task ByteBoundEvictsOldestFirst()
+    public async Task FollowerTrimsBytesPastFloorOnly()
     {
         var clock = new FakeTimeProvider(Epoch);
         var state = Bounded(clock);
-        for (var i = 1; i <= OutcomesInBound; i++)
-        {
-            Resolve(state, Id(i), Convert.ToUInt64(i), PayloadBytes);
-            clock.Advance(TimeSpan.FromSeconds(10));
-        }
+        state.MarkOutcomesRebuilt();
 
-        clock.Advance(Floor);
-        Resolve(state, Id(4), 4UL, PayloadBytes);
+        Commit(state, clock, Id(1), 1UL, TimeSpan.FromMinutes(5));
+        Commit(state, clock, Id(2), 2UL, TimeSpan.FromMinutes(3));
+        Commit(state, clock, Id(3), 3UL, TimeSpan.FromSeconds(30));
+        Commit(state, clock, Id(4), 4UL, TimeSpan.FromSeconds(20));
+        var afterFour = (Lookup(state, Id(1)), Lookup(state, Id(2)), state.OutcomeBytes);
+        Commit(state, clock, Id(5), 5UL, TimeSpan.FromSeconds(10));
+        Commit(state, clock, Id(6), 6UL, TimeSpan.FromSeconds(5));
 
-        _ = await Assert.That((Lookup(state, Id(1)), Lookup(state, Id(2)), Lookup(state, Id(3)), Lookup(state, Id(4))))
-                        .IsEqualTo((GroupIdempotencyLookup.Miss, GroupIdempotencyLookup.Found, GroupIdempotencyLookup.Found, GroupIdempotencyLookup.Found));
-        _ = await Assert.That(state.OutcomeBytes).IsEqualTo(OutcomeSize * OutcomesInBound);
-        _ = await Assert.That(state.CapacityEvictions).IsEqualTo(1L);
+        _ = await Assert.That(afterFour).IsEqualTo((GroupIdempotencyLookup.Miss, GroupIdempotencyLookup.Found, OutcomeSize * OutcomesInBound));
+        _ = await Assert.That(Lookup(state, Id(2))).IsEqualTo(GroupIdempotencyLookup.Miss);
+        _ = await Assert.That((Lookup(state, Id(3)), Lookup(state, Id(4)), Lookup(state, Id(5)), Lookup(state, Id(6)))).IsEqualTo(
+            (GroupIdempotencyLookup.Found, GroupIdempotencyLookup.Found, GroupIdempotencyLookup.Found, GroupIdempotencyLookup.Found));
+        _ = await Assert.That(state.OutcomeBytes).IsEqualTo(OutcomeSize * 4);
     }
 
-    /// <summary>With every outcome younger than the minimum retention a new operation is refused for bytes, and admitted once the oldest passes it.</summary>
+    /// <summary>A pin moved to new coordinates keeps its charge, and a pin of a kind that answers no retry is charged nothing.</summary>
     [Test]
-    public async Task YoungOutcomesRefuseUntilFloor()
+    public async Task MovedAndExemptPinsChargeOnce()
     {
         var clock = new FakeTimeProvider(Epoch);
-        var state = Bounded(clock);
-        for (var i = 1; i <= OutcomesInBound; i++)
-            Resolve(state, Id(i), Convert.ToUInt64(i), PayloadBytes);
+        var state = new GroupIdempotencyState(RoomyCapacity, Retention, clock, Floor);
+        _ = Pin(state, Id(1), 1UL, PayloadBytes);
+        _ = Pin(state, Id(1), 2UL, PayloadBytes);
+        _ = state.Reserve("expire", Id(2), [1], GroupRecordKind.Expiration, 3UL, 1UL, new GroupReserveOptions(false, PayloadBytes));
+        _ = state.Reserve("system", Id(3), [1], GroupRecordKind.LeaderTerm, 4UL, 1UL, GroupReserveKit.Logged);
+        var pinned = state.OutcomeBytes;
+        _ = state.TryResolve(Scope, Id(1), new byte[PayloadBytes], 2UL, 1UL);
 
-        var refused = Pin(state, Id(4), 4UL, PayloadBytes);
-        clock.Advance(Floor);
-        var admitted = Pin(state, Id(4), 4UL, PayloadBytes);
+        _ = await Assert.That((pinned, state.OutcomeBytes)).IsEqualTo((OutcomeSize, OutcomeSize));
+    }
 
-        _ = await Assert.That(refused).IsEqualTo(GroupIdempotencyReserveResult.CapacityExceeded);
-        _ = await Assert.That(admitted).IsEqualTo(GroupIdempotencyReserveResult.Success);
-        _ = await Assert.That(Lookup(state, Id(1))).IsEqualTo(GroupIdempotencyLookup.Miss);
-        _ = await Assert.That(state.CapacityEvictions).IsEqualTo(1L);
+    /// <summary>A byte bound that is not positive is rejected.</summary>
+    [Test]
+    public void NonPositiveBoundIsRejected()
+    {
+        var clock = new FakeTimeProvider(Epoch);
+
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(clock, static time => _ = new GroupIdempotencyState(1, Retention, time, Floor, 0L));
     }
 
     /// <summary>
@@ -212,36 +171,77 @@ public sealed class GroupOutcomeByteBoundTests : ServerUnitTestBase
         _ = await Assert.That(state.OutcomeBytes).IsEqualTo(OutcomeSize);
     }
 
-    /// <summary>An applied entry trims the oldest outcomes past the minimum retention to fit the byte bound, and keeps the younger ones.</summary>
+    /// <summary>Every path that removes a record gives its bytes back: a release of a pin, a release of the tail, and expiry.</summary>
     [Test]
-    public async Task FollowerTrimsBytesPastFloorOnly()
+    public async Task RemovalsGiveBytesBack()
+    {
+        var clock = new FakeTimeProvider(Epoch);
+        var state = new GroupIdempotencyState(RoomyCapacity, Retention, clock, Floor);
+        Resolve(state, Id(1), 1UL, PayloadBytes);
+        Resolve(state, Id(2), 2UL, PayloadBytes);
+        _ = Pin(state, Id(3), 3UL, PayloadBytes);
+        var full = state.OutcomeBytes;
+
+        _ = state.TryReleaseUnresolved(Scope, Id(3), 3UL, 1UL);
+        var afterPinRelease = state.OutcomeBytes;
+        _ = state.ReleaseFromIndex(2UL);
+        var afterTailRelease = state.OutcomeBytes;
+        clock.Advance(Retention);
+        state.Expire();
+
+        _ = await Assert.That((full, afterPinRelease, afterTailRelease)).IsEqualTo((OutcomeSize * 3, OutcomeSize * 2, OutcomeSize));
+        _ = await Assert.That(state.OutcomeBytes).IsEqualTo(0L);
+    }
+
+    /// <summary>A pin keeps the charge it was reserved with when it is reserved again, and its resolution charges the outcome it resolved with.</summary>
+    /// <param name="resolvedPayload">The payload the operation resolves with, larger or smaller than the one it was reserved for.</param>
+    [Test]
+    [Arguments(300)]
+    [Arguments(10)]
+    public async Task ResolutionChargesActualOutcome(int resolvedPayload)
+    {
+        var clock = new FakeTimeProvider(Epoch);
+        var state = new GroupIdempotencyState(RoomyCapacity, Retention, clock, Floor);
+        _ = Pin(state, Id(1), 1UL, PayloadBytes);
+        _ = Pin(state, Id(1), 2UL, resolvedPayload);
+        var moved = state.OutcomeBytes;
+        _ = state.TryResolve(Scope, Id(1), new byte[resolvedPayload], 2UL, 1UL);
+
+        _ = await Assert.That(moved).IsEqualTo(OutcomeSize);
+        _ = await Assert.That(state.OutcomeBytes).IsEqualTo(GroupSnapshotStore.OutcomeEncodedLength(Scope, Id(1), 1, resolvedPayload));
+    }
+
+    /// <summary>A charged pin released with the truncated tail gives its bytes back.</summary>
+    [Test]
+    public async Task TailReleaseReturnsPinCharge()
+    {
+        var clock = new FakeTimeProvider(Epoch);
+        var state = new GroupIdempotencyState(RoomyCapacity, Retention, clock, Floor);
+        _ = Pin(state, Id(1), 5UL, PayloadBytes);
+        var pinned = state.OutcomeBytes;
+
+        var released = state.ReleaseFromIndex(5UL);
+
+        _ = await Assert.That((pinned, released, state.OutcomeBytes)).IsEqualTo((OutcomeSize, 1, 0L));
+    }
+
+    /// <summary>With every outcome younger than the minimum retention a new operation is refused for bytes, and admitted once the oldest passes it.</summary>
+    [Test]
+    public async Task YoungOutcomesRefuseUntilFloor()
     {
         var clock = new FakeTimeProvider(Epoch);
         var state = Bounded(clock);
-        state.MarkOutcomesRebuilt();
+        for (var i = 1; i <= OutcomesInBound; i++)
+            Resolve(state, Id(i), Convert.ToUInt64(i), PayloadBytes);
 
-        Commit(state, clock, Id(1), 1UL, TimeSpan.FromMinutes(5));
-        Commit(state, clock, Id(2), 2UL, TimeSpan.FromMinutes(3));
-        Commit(state, clock, Id(3), 3UL, TimeSpan.FromSeconds(30));
-        Commit(state, clock, Id(4), 4UL, TimeSpan.FromSeconds(20));
-        var afterFour = (Lookup(state, Id(1)), Lookup(state, Id(2)), state.OutcomeBytes);
-        Commit(state, clock, Id(5), 5UL, TimeSpan.FromSeconds(10));
-        Commit(state, clock, Id(6), 6UL, TimeSpan.FromSeconds(5));
+        var refused = Pin(state, Id(4), 4UL, PayloadBytes);
+        clock.Advance(Floor);
+        var admitted = Pin(state, Id(4), 4UL, PayloadBytes);
 
-        _ = await Assert.That(afterFour).IsEqualTo((GroupIdempotencyLookup.Miss, GroupIdempotencyLookup.Found, OutcomeSize * OutcomesInBound));
-        _ = await Assert.That(Lookup(state, Id(2))).IsEqualTo(GroupIdempotencyLookup.Miss);
-        _ = await Assert.That((Lookup(state, Id(3)), Lookup(state, Id(4)), Lookup(state, Id(5)), Lookup(state, Id(6))))
-                        .IsEqualTo((GroupIdempotencyLookup.Found, GroupIdempotencyLookup.Found, GroupIdempotencyLookup.Found, GroupIdempotencyLookup.Found));
-        _ = await Assert.That(state.OutcomeBytes).IsEqualTo(OutcomeSize * 4);
-    }
-
-    /// <summary>A byte bound that is not positive is rejected.</summary>
-    [Test]
-    public void NonPositiveBoundIsRejected()
-    {
-        var clock = new FakeTimeProvider(Epoch);
-
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(clock, static time => _ = new GroupIdempotencyState(1, Retention, time, Floor, 0L));
+        _ = await Assert.That(refused).IsEqualTo(GroupIdempotencyReserveResult.CapacityExceeded);
+        _ = await Assert.That(admitted).IsEqualTo(GroupIdempotencyReserveResult.Success);
+        _ = await Assert.That(Lookup(state, Id(1))).IsEqualTo(GroupIdempotencyLookup.Miss);
+        _ = await Assert.That(state.CapacityEvictions).IsEqualTo(1L);
     }
 
     private static GroupSnapshot Snapshot(IReadOnlyList<GroupIdempotencyRecord> outcomes, DateTime capturedUtc) =>

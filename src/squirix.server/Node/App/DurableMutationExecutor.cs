@@ -34,17 +34,6 @@ internal sealed class DurableMutationExecutor
     /// <summary>Gets the number of keys currently held or awaited by keyed cache operations.</summary>
     internal int HeldKeyCount => _keyLocks.Count;
 
-    internal async ValueTask<TResult> ReadUnderMutationLockAsync<TState, TResult>(
-        CacheKey key,
-        TState state,
-        Func<TState, CacheKey, CancellationToken, ValueTask<TResult>> read,
-        CancellationToken cancellationToken)
-    {
-        // A read must not observe the old deadline crossing while a replacement waits for its durable flush.
-        using var lease = await _keyLocks.LockAsync(MutationLockKey(key), cancellationToken).ConfigureAwait(false);
-        return await read(state, key, cancellationToken).ConfigureAwait(false);
-    }
-
     internal ValueTask<TResult> ExecuteAsync<TState, TResult>(
         CacheKey conflictKey,
         Func<TState, CancellationToken, ValueTask<DurableMutationCondition<TResult>>> precondition,
@@ -62,7 +51,30 @@ internal sealed class DurableMutationExecutor
         return ExecuteKeyedAsync(MutationLockKey(conflictKey), precondition, pipeline, replicaApply, scope, cancellationToken);
     }
 
-    private CacheKey MutationLockKey(CacheKey key) => _serializeNamespace ? key with { Key = string.Empty } : key;
+    internal async ValueTask<TResult> ReadUnderMutationLockAsync<TState, TResult>(
+        CacheKey key,
+        TState state,
+        Func<TState, CacheKey, CancellationToken, ValueTask<TResult>> read,
+        CancellationToken cancellationToken)
+    {
+        // A read must not observe the old deadline crossing while a replacement waits for its durable flush.
+        using var lease = await _keyLocks.LockAsync(MutationLockKey(key), cancellationToken).ConfigureAwait(false);
+        return await read(state, key, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<TResult> ApplyAfterRingEntryAsync<TState, TResult>(TState state, Func<TState, CancellationToken, ValueTask<TResult>> applyMemory)
+    {
+        try
+        {
+            return await applyMemory(state, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Memory can no longer match the journal, and a retry would apply the frame twice: fail-stop instead.
+            _journal.FailJournalPipeline(new InvalidOperationException("memory apply failed after its journal frame entered the ring.", ex));
+            throw;
+        }
+    }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<TResult> ExecuteKeyedAsync<TState, TResult>(
@@ -106,14 +118,13 @@ internal sealed class DurableMutationExecutor
 
                 // The apply slot stays held across the wait above, so a snapshot cut waits for this write and covers it.
                 var result = await _journal.ExecuteUnderSnapshotBarrierAsync(
-                        new KeyedApplyWithState<TState, TResult>(this, state, pipeline.State, pipeline.ApplyMemory),
-                        static (s, _, _) =>
-                        {
-                            s.ExecutionState.MemoryApplyStarted = true;
-                            return s.Mutator.ApplyAfterRingEntryAsync(s.State, s.ApplyMemory);
-                        },
-                        CancellationToken.None)
-                    .ConfigureAwait(false);
+                    new KeyedApplyWithState<TState, TResult>(this, state, pipeline.State, pipeline.ApplyMemory),
+                    static (s, _, _) =>
+                    {
+                        s.ExecutionState.MemoryApplyStarted = true;
+                        return s.Mutator.ApplyAfterRingEntryAsync(s.State, s.ApplyMemory);
+                    },
+                    CancellationToken.None).ConfigureAwait(false);
                 pipeline.AfterApply?.Invoke(pipeline.State, result); // outside the gate, apply slot still held
                 return result;
             }
@@ -130,42 +141,7 @@ internal sealed class DurableMutationExecutor
         }
     }
 
-    /// <summary>
-    /// Logs why a mutation whose frame entered the ring ended before its memory apply, and returns the stable commit-unknown contract (gRPC
-    /// Unavailable with COMMIT_OUTCOME_UNKNOWN) for the caller.
-    /// </summary>
-    /// <param name="cause">Shutdown or journal failure that ended the wait.</param>
-    /// <param name="scope">Explicit request log correlation context.</param>
-    /// <returns>The exception to throw instead of <paramref name="cause" />.</returns>
-    /// <remarks>The frame may be durable while this process never applied it, and a restart replays it, so the caller must not see a definite failure.</remarks>
-    private SquirixException ReportCommitOutcomeUnknown(Exception cause, object? scope)
-    {
-        StorageLog.DurableMutationOutcomeUnknown(_logger, cause, scope);
-        return ServerOpContract.CommitOutcomeUnknown();
-    }
-
-    private async ValueTask<TResult> ApplyAfterRingEntryAsync<TState, TResult>(TState state, Func<TState, CancellationToken, ValueTask<TResult>> applyMemory)
-    {
-        try
-        {
-            return await applyMemory(state, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            // Memory can no longer match the journal, and a retry would apply the frame twice: fail-stop instead.
-            _journal.FailJournalPipeline(new InvalidOperationException("memory apply failed after its journal frame entered the ring.", ex));
-            throw;
-        }
-    }
-
-    private ValueTask<DurableMutationPlan<TResult>> PrepareUnderBarrierAsync<TState, TResult>(
-        KeyedExecutionState state,
-        Func<TState, CancellationToken, ValueTask<DurableMutationCondition<TResult>>> precondition,
-        DurableMutationPipeline<TState, TResult> pipeline,
-        CancellationToken cancellationToken) => _journal.ExecuteAppendBarrierAsync(
-        new KeyedPrepareWithPipelineState<TState, TResult>(this, state, precondition, pipeline.State, pipeline.AppendJournal),
-        static (s, ownership, ct) => s.Mutator.PrepareKeyedPlanCoreAsync(s.ExecutionState, s.Precondition, s.State, s.AppendJournal, ownership, ct),
-        cancellationToken);
+    private CacheKey MutationLockKey(CacheKey key) => _serializeNamespace ? key with { Key = string.Empty } : key;
 
     private async ValueTask<DurableMutationPlan<TResult>> PrepareKeyedPlanCoreAsync<TState, TResult>(
         KeyedExecutionState state,
@@ -216,6 +192,29 @@ internal sealed class DurableMutationExecutor
             RollbackKeyedBarrierState(state);
             throw;
         }
+    }
+
+    private ValueTask<DurableMutationPlan<TResult>> PrepareUnderBarrierAsync<TState, TResult>(
+        KeyedExecutionState state,
+        Func<TState, CancellationToken, ValueTask<DurableMutationCondition<TResult>>> precondition,
+        DurableMutationPipeline<TState, TResult> pipeline,
+        CancellationToken cancellationToken) => _journal.ExecuteAppendBarrierAsync(
+        new KeyedPrepareWithPipelineState<TState, TResult>(this, state, precondition, pipeline.State, pipeline.AppendJournal),
+        static (s, ownership, ct) => s.Mutator.PrepareKeyedPlanCoreAsync(s.ExecutionState, s.Precondition, s.State, s.AppendJournal, ownership, ct),
+        cancellationToken);
+
+    /// <summary>
+    /// Logs why a mutation whose frame entered the ring ended before its memory apply, and returns the stable commit-unknown contract (gRPC
+    /// Unavailable with COMMIT_OUTCOME_UNKNOWN) for the caller.
+    /// </summary>
+    /// <param name="cause">Shutdown or journal failure that ended the wait.</param>
+    /// <param name="scope">Explicit request log correlation context.</param>
+    /// <returns>The exception to throw instead of <paramref name="cause" />.</returns>
+    /// <remarks>The frame may be durable while this process never applied it, and a restart replays it, so the caller must not see a definite failure.</remarks>
+    private SquirixException ReportCommitOutcomeUnknown(Exception cause, object? scope)
+    {
+        StorageLog.DurableMutationOutcomeUnknown(_logger, cause, scope);
+        return ServerOpContract.CommitOutcomeUnknown();
     }
 
     private void RollbackKeyedBarrierState(KeyedExecutionState state)

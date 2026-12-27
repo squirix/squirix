@@ -17,6 +17,44 @@ public sealed class ReplicaCommitQueueTests : ServerUnitTestBase
 {
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>Cancellation racing promotion leaves no queued node and preserves the winning state.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CancelAndPromoteRaceTest(CancellationToken cancellationToken)
+    {
+        for (var i = 0; i < 128; i++)
+        {
+            var queue = new ReplicaCommitQueue();
+            _ = queue.Enter(Request("leader"));
+            var request = Request("next");
+            _ = queue.Enter(request);
+            CancelAndPromote(queue, request);
+            _ = await Assert.That(request.QueueNode).IsNull();
+            if (!request.IsCanceled())
+                _ = await Assert.That(await request.AwaitLeadershipAsync(cancellationToken)).IsTrue();
+        }
+    }
+
+    /// <summary>Canceled payloads are released before the leading commit finishes.</summary>
+    [Test]
+    public async Task CanceledPayloadsAreReleasedTest()
+    {
+        var queue = new ReplicaCommitQueue();
+        _ = queue.Enter(Request("leader"));
+        var references = QueueCanceledPayloads(queue);
+#pragma warning disable S1215 // Forced collection checks retained payloads while the queue stays alive.
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
+#pragma warning restore S1215
+        var retained = CountAlive(references);
+        _ = await Assert.That(retained).IsEqualTo(0);
+        queue.HandOver();
+#pragma warning disable S1215 // Forced collection checks payload release after the queue is drained.
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
+#pragma warning restore S1215
+        _ = await Assert.That(CountAlive(references)).IsEqualTo(0);
+        GC.KeepAlive(queue);
+    }
+
     /// <summary>The first write leads and is not queued; the next ones queue behind it.</summary>
     [Test]
     public async Task FirstWriteLeadsAndOthersQueue()
@@ -62,22 +100,19 @@ public sealed class ReplicaCommitQueueTests : ServerUnitTestBase
         _ = await Assert.That(queue.Enter(Request("b"))).IsTrue();
     }
 
-    /// <summary>A write is taken or canceled, never both: the first move from the queue wins.</summary>
+    /// <summary>A caller that gives up while its write is queued leaves the queue with a cancellation.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task TakeAndCancelExcludeEachOther()
+    public async Task QueuedWriteCancelsWithItsCaller(CancellationToken cancellationToken)
     {
-        var taken = Request("a");
-        var canceled = Request("b");
+        var request = Request("a");
+        using var giveUp = new CancellationTokenSource();
+        var waiting = request.AwaitLeadershipAsync(giveUp.Token);
 
-        var takenWins = taken.TryTake();
-        var cancelAfterTake = taken.TryCancel();
-        var canceledWins = canceled.TryCancel();
-        var takeAfterCancel = canceled.TryTake();
+        await giveUp.CancelAsync();
 
-        _ = await Assert.That(takenWins).IsTrue();
-        _ = await Assert.That(cancelAfterTake).IsFalse();
-        _ = await Assert.That(canceledWins).IsTrue();
-        _ = await Assert.That(takeAfterCancel).IsFalse();
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(waiting, StallTimeout, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(request.IsCanceled()).IsTrue();
     }
 
     /// <summary>Removing the head removes only the request the leader took: another head, or an empty queue, is left as it is.</summary>
@@ -103,6 +138,42 @@ public sealed class ReplicaCommitQueueTests : ServerUnitTestBase
         _ = await Assert.That(queue.PeekLive()).IsNull();
     }
 
+    /// <summary>A request handed back to the head of the queue is queued again, so the next batch or a disposal decides it.</summary>
+    [Test]
+    public async Task RestoredRequestIsQueuedAgain()
+    {
+        var queue = new ReplicaCommitQueue();
+        var back = Request("b");
+        _ = queue.Enter(Request("a"));
+        _ = queue.Enter(back);
+        _ = back.TryTake();
+
+        var restored = queue.Restore(back);
+        var all = queue.TakeAll();
+
+        _ = await Assert.That(restored).IsTrue();
+        _ = await Assert.That(all.Count).IsEqualTo(1);
+        _ = await Assert.That(all[0]).IsSameReferenceAs(back);
+    }
+
+    /// <summary>A write is taken or canceled, never both: the first move from the queue wins.</summary>
+    [Test]
+    public async Task TakeAndCancelExcludeEachOther()
+    {
+        var taken = Request("a");
+        var canceled = Request("b");
+
+        var takenWins = taken.TryTake();
+        var cancelAfterTake = taken.TryCancel();
+        var canceledWins = canceled.TryCancel();
+        var takeAfterCancel = canceled.TryTake();
+
+        _ = await Assert.That(takenWins).IsTrue();
+        _ = await Assert.That(cancelAfterTake).IsFalse();
+        _ = await Assert.That(canceledWins).IsTrue();
+        _ = await Assert.That(takeAfterCancel).IsFalse();
+    }
+
     /// <summary>A request a leader took is not returned by the disposal that takes the queue, and the leader may neither hand it back nor remove it.</summary>
     [Test]
     public async Task TakenRequestStaysWithItsLeader()
@@ -125,39 +196,6 @@ public sealed class ReplicaCommitQueueTests : ServerUnitTestBase
         _ = await Assert.That(queue.Enter(Request("d"))).IsTrue();
     }
 
-    /// <summary>A request handed back to the head of the queue is queued again, so the next batch or a disposal decides it.</summary>
-    [Test]
-    public async Task RestoredRequestIsQueuedAgain()
-    {
-        var queue = new ReplicaCommitQueue();
-        var back = Request("b");
-        _ = queue.Enter(Request("a"));
-        _ = queue.Enter(back);
-        _ = back.TryTake();
-
-        var restored = queue.Restore(back);
-        var all = queue.TakeAll();
-
-        _ = await Assert.That(restored).IsTrue();
-        _ = await Assert.That(all.Count).IsEqualTo(1);
-        _ = await Assert.That(all[0]).IsSameReferenceAs(back);
-    }
-
-    /// <summary>A caller that gives up while its write is queued leaves the queue with a cancellation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task QueuedWriteCancelsWithItsCaller(CancellationToken cancellationToken)
-    {
-        var request = Request("a");
-        using var giveUp = new CancellationTokenSource();
-        var waiting = request.AwaitLeadershipAsync(giveUp.Token);
-
-        await giveUp.CancelAsync();
-
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(waiting, StallTimeout, TimeProvider.System, cancellationToken);
-        _ = await Assert.That(request.IsCanceled()).IsTrue();
-    }
-
     /// <summary>A caller that gives up after a leader took its write keeps waiting for the leader's decision instead of leaving.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -173,26 +211,6 @@ public sealed class ReplicaCommitQueueTests : ServerUnitTestBase
 
         _ = await Assert.That(await waiting.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken)).IsFalse();
         _ = await Assert.That(request.IsCanceled()).IsFalse();
-    }
-
-    /// <summary>Canceled payloads are released before the leading commit finishes.</summary>
-    [Test]
-    public async Task CanceledPayloadsAreReleasedTest()
-    {
-        var queue = new ReplicaCommitQueue();
-        _ = queue.Enter(Request("leader"));
-        var references = QueueCanceledPayloads(queue);
-#pragma warning disable S1215 // Forced collection checks retained payloads while the queue stays alive.
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
-#pragma warning restore S1215
-        var retained = CountAlive(references);
-        _ = await Assert.That(retained).IsEqualTo(0);
-        queue.HandOver();
-#pragma warning disable S1215 // Forced collection checks payload release after the queue is drained.
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
-#pragma warning restore S1215
-        _ = await Assert.That(CountAlive(references)).IsEqualTo(0);
-        GC.KeepAlive(queue);
     }
 
     /// <summary>Removing a canceled middle request preserves the order of live requests.</summary>
@@ -219,22 +237,25 @@ public sealed class ReplicaCommitQueueTests : ServerUnitTestBase
         _ = await Assert.That(queue.PeekLive()).IsSameReferenceAs(last);
     }
 
-    /// <summary>Cancellation racing promotion leaves no queued node and preserves the winning state.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CancelAndPromoteRaceTest(CancellationToken cancellationToken)
-    {
-        for (var i = 0; i < 128; i++)
+    private static void CancelAndPromote(ReplicaCommitQueue queue, ReplicaCommitRequestBase request) => Parallel.Invoke(
+        () =>
         {
-            var queue = new ReplicaCommitQueue();
-            _ = queue.Enter(Request("leader"));
-            var request = Request("next");
-            _ = queue.Enter(request);
-            CancelAndPromote(queue, request);
-            _ = await Assert.That(request.QueueNode).IsNull();
-            if (!request.IsCanceled())
-                _ = await Assert.That(await request.AwaitLeadershipAsync(cancellationToken)).IsTrue();
+            _ = request.TryCancel();
+            queue.RemoveCanceled(request);
+        },
+        queue.HandOver);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CountAlive(WeakReference[] references)
+    {
+        var count = 0;
+        foreach (var reference in references)
+        {
+            if (reference.IsAlive)
+                count++;
         }
+
+        return count;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -256,27 +277,6 @@ public sealed class ReplicaCommitQueueTests : ServerUnitTestBase
         }
 
         return references;
-    }
-
-    private static void CancelAndPromote(ReplicaCommitQueue queue, ReplicaCommitRequestBase request) => Parallel.Invoke(
-        () =>
-        {
-            _ = request.TryCancel();
-            queue.RemoveCanceled(request);
-        },
-        queue.HandOver);
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int CountAlive(WeakReference[] references)
-    {
-        var count = 0;
-        foreach (var reference in references)
-        {
-            if (reference.IsAlive)
-                count++;
-        }
-
-        return count;
     }
 
     private static ReplicaStateCommitRequest<int> Request(string key) => new(

@@ -18,30 +18,6 @@ public sealed class ReplicaMemberPressureTests : ServerUnitTestBase
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(1);
 
-    /// <summary>No member is flagged before the first reply.</summary>
-    [Test]
-    public async Task StartsEmpty()
-    {
-        var pressure = Create(new FakeTimeProvider());
-
-        _ = await Assert.That(pressure.IsAnyFresh()).IsFalse();
-        _ = await Assert.That(pressure.NeedsRefresh()).IsFalse();
-    }
-
-    /// <summary>A flagged reply makes the group pressured until a reply of the same member clears it.</summary>
-    [Test]
-    public async Task ReplyWithoutFlagClears()
-    {
-        var pressure = Create(new FakeTimeProvider());
-
-        pressure.Observe(1, true);
-        var flagged = pressure.IsAnyFresh();
-        pressure.Observe(1, false);
-
-        _ = await Assert.That(flagged).IsTrue();
-        _ = await Assert.That(pressure.IsAnyFresh()).IsFalse();
-    }
-
     /// <summary>A flag lapses after its lifetime, so a member that stopped replying does not block the group.</summary>
     [Test]
     public async Task FlagLapsesAfterLifetime()
@@ -92,6 +68,16 @@ public sealed class ReplicaMemberPressureTests : ServerUnitTestBase
         _ = await Assert.That(otherLapsed).IsFalse();
     }
 
+    /// <summary>A lifetime that is not positive is refused.</summary>
+    [Test]
+    public Task NonPositiveLifetimeIsRefused()
+    {
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
+            new FakeTimeProvider(),
+            static clock => _ = new ReplicaMemberPressure("n1", TimeSpan.Zero, clock, NullLogger.Instance));
+        return Task.CompletedTask;
+    }
+
     /// <summary>A flag asks for a refresh once it is older than half its lifetime, and a younger flag of another slot defers it.</summary>
     [Test]
     public async Task OldFlagNeedsRefresh()
@@ -112,6 +98,20 @@ public sealed class ReplicaMemberPressureTests : ServerUnitTestBase
         _ = await Assert.That(pressure.NeedsRefresh()).IsFalse().Because("A lapsed flag needs no refresh: the group fails open.");
     }
 
+    /// <summary>A flagged reply makes the group pressured until a reply of the same member clears it.</summary>
+    [Test]
+    public async Task ReplyWithoutFlagClears()
+    {
+        var pressure = Create(new FakeTimeProvider());
+
+        pressure.Observe(1, true);
+        var flagged = pressure.IsAnyFresh();
+        pressure.Observe(1, false);
+
+        _ = await Assert.That(flagged).IsTrue();
+        _ = await Assert.That(pressure.IsAnyFresh()).IsFalse();
+    }
+
     /// <summary>A reply from a slot outside the group is ignored.</summary>
     [Test]
     public async Task SlotOutsideGroupIsIgnored()
@@ -124,14 +124,14 @@ public sealed class ReplicaMemberPressureTests : ServerUnitTestBase
         _ = await Assert.That(pressure.IsAnyFresh()).IsFalse();
     }
 
-    /// <summary>A lifetime that is not positive is refused.</summary>
+    /// <summary>No member is flagged before the first reply.</summary>
     [Test]
-    public Task NonPositiveLifetimeIsRefused()
+    public async Task StartsEmpty()
     {
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
-            new FakeTimeProvider(),
-            static clock => _ = new ReplicaMemberPressure("n1", TimeSpan.Zero, clock, NullLogger.Instance));
-        return Task.CompletedTask;
+        var pressure = Create(new FakeTimeProvider());
+
+        _ = await Assert.That(pressure.IsAnyFresh()).IsFalse();
+        _ = await Assert.That(pressure.NeedsRefresh()).IsFalse();
     }
 
     private static ReplicaMemberPressure Create(FakeTimeProvider clock) => new("n1", Lifetime, clock, NullLogger.Instance);

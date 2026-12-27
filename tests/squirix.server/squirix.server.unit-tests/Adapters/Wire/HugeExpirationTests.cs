@@ -22,35 +22,35 @@ namespace Squirix.Server.UnitTests.Adapters.Wire;
 /// <summary>A relative expiration up to TimeSpan.MaxValue reaches the cache unchanged.</summary>
 public sealed class HugeExpirationTests : DisposableServerUnitTestBase
 {
+    private const string CacheName = "c";
+    private const long FourMillionDaysTicks = 4_000_000L * TimeSpan.TicksPerDay;
+    private const string Key = "k";
     private const string OperationId = "0123456789abcdef0123456789abcdef";
     private const string Self = "node-a";
-    private const string CacheName = "c";
-    private const string Key = "k";
-    private const long FourMillionDaysTicks = 4_000_000L * TimeSpan.TicksPerDay;
 
     private readonly Meter _testMeter = new("test-huge-expiration");
 
-    /// <summary>Touch with an extended expiration reaches the cache with the exact duration.</summary>
+    /// <summary>TryAddEntry with an extended expiration reaches the cache with the exact duration.</summary>
     /// <param name="ticks">The expiration in ticks.</param>
     [Test]
     [Arguments(FourMillionDaysTicks)]
     [Arguments(long.MaxValue)]
-    public async Task TouchPreservesExpiration(long ticks)
+    public async Task AddEntryPreservesExpiration(long ticks)
     {
         TimeSpan? seen = null;
         var api = ICacheApi<StoredValue>.Mock(MockBehavior.Strict);
-        _ = api.TouchAsync(string.Empty, Key, Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-            .ReturnsAsync((_, _, expiration, _, _) =>
-            {
-                seen = expiration;
-                return ValueTask.FromResult(true);
-            });
+        _ = api.TryAddEntryAsync(string.Empty, Key, Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+               .ReturnsAsync((_, _, entry, _, _) =>
+                {
+                    seen = entry.Expiration;
+                    return ValueTask.FromResult(true);
+                });
 
-        var response = await CreateAdapter(api.Object).Mutations.TouchAsync(
-            new TouchAsyncRequest { CacheName = CacheName, Key = Key, OperationId = OperationId, Expiration = TimeSpan.FromTicks(ticks) },
+        var response = await CreateAdapter(api.Object).Mutations.AddEntryIfAbsentAsync(
+            new TryAddEntryAsyncRequest { CacheName = CacheName, Key = Key, OperationId = OperationId, Entry = CreateEntry(TimeSpan.FromTicks(ticks)) },
             CancellationToken.None);
 
-        _ = await Assert.That(response.Found).IsTrue();
+        _ = await Assert.That(response.Added).IsTrue();
         _ = await Assert.That(seen).IsEqualTo(TimeSpan.FromTicks(ticks));
     }
 
@@ -64,11 +64,11 @@ public sealed class HugeExpirationTests : DisposableServerUnitTestBase
         TimeSpan? seen = null;
         var api = ICacheApi<StoredValue>.Mock(MockBehavior.Strict);
         _ = api.SetEntryAsync(string.Empty, Key, Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-            .ReturnsAsync((_, _, entry, _, _) =>
-            {
-                seen = entry.Expiration;
-                return ValueTask.CompletedTask;
-            });
+               .ReturnsAsync((_, _, entry, _, _) =>
+                {
+                    seen = entry.Expiration;
+                    return ValueTask.CompletedTask;
+                });
 
         _ = await CreateAdapter(api.Object).Mutations.SetEntryAsync(
             new SetEntryAsyncRequest { CacheName = CacheName, Key = Key, OperationId = OperationId, Entry = CreateEntry(TimeSpan.FromTicks(ticks)) },
@@ -77,34 +77,31 @@ public sealed class HugeExpirationTests : DisposableServerUnitTestBase
         _ = await Assert.That(seen).IsEqualTo(TimeSpan.FromTicks(ticks));
     }
 
-    /// <summary>TryAddEntry with an extended expiration reaches the cache with the exact duration.</summary>
+    /// <summary>Touch with an extended expiration reaches the cache with the exact duration.</summary>
     /// <param name="ticks">The expiration in ticks.</param>
     [Test]
     [Arguments(FourMillionDaysTicks)]
     [Arguments(long.MaxValue)]
-    public async Task AddEntryPreservesExpiration(long ticks)
+    public async Task TouchPreservesExpiration(long ticks)
     {
         TimeSpan? seen = null;
         var api = ICacheApi<StoredValue>.Mock(MockBehavior.Strict);
-        _ = api.TryAddEntryAsync(string.Empty, Key, Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-            .ReturnsAsync((_, _, entry, _, _) =>
-            {
-                seen = entry.Expiration;
-                return ValueTask.FromResult(true);
-            });
+        _ = api.TouchAsync(string.Empty, Key, Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync((_, _, expiration, _, _) =>
+        {
+            seen = expiration;
+            return ValueTask.FromResult(true);
+        });
 
-        var response = await CreateAdapter(api.Object).Mutations.AddEntryIfAbsentAsync(
-            new TryAddEntryAsyncRequest { CacheName = CacheName, Key = Key, OperationId = OperationId, Entry = CreateEntry(TimeSpan.FromTicks(ticks)) },
+        var response = await CreateAdapter(api.Object).Mutations.TouchAsync(
+            new TouchAsyncRequest { CacheName = CacheName, Key = Key, OperationId = OperationId, Expiration = TimeSpan.FromTicks(ticks) },
             CancellationToken.None);
 
-        _ = await Assert.That(response.Added).IsTrue();
+        _ = await Assert.That(response.Found).IsTrue();
         _ = await Assert.That(seen).IsEqualTo(TimeSpan.FromTicks(ticks));
     }
 
     /// <inheritdoc />
     protected override void DisposeManaged() => _testMeter.Dispose();
-
-    private static CacheEntryWire CreateEntry(TimeSpan expiration) => new() { Value = JsonValueKit.Wire("{\"__v\":\"v\"}"), Expiration = expiration };
 
     private static RoutedCacheOperations<StoredValue> CreateAdapter(ICacheApi<StoredValue> api)
     {
@@ -127,4 +124,6 @@ public sealed class HugeExpirationTests : DisposableServerUnitTestBase
             false,
             TimeProvider.System);
     }
+
+    private static CacheEntryWire CreateEntry(TimeSpan expiration) => new() { Value = JsonValueKit.Wire("{\"__v\":\"v\"}"), Expiration = expiration };
 }

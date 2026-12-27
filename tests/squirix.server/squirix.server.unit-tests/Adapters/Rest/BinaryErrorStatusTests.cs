@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Requests;
@@ -18,18 +19,18 @@ public sealed class BinaryErrorStatusTests : ServerUnitTestBase
     /// <summary>Gets theory rows for the explicit binary error status switch arms.</summary>
     public static IEnumerable<(SquirixErrorCode Code, int ExpectedStatus)> StatusCodeCases()
     {
-        yield return (SquirixErrorCode.InvalidCacheKey, System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(FrameStatus.InvalidArgument));
-        yield return (SquirixErrorCode.InvalidEntryTags, System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(FrameStatus.InvalidArgument));
-        yield return (SquirixErrorCode.OperationIdRequired, System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(FrameStatus.InvalidArgument));
-        yield return (SquirixErrorCode.OperationIdInvalidFormat, System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(FrameStatus.InvalidArgument));
-        yield return (SquirixErrorCode.OperationIdTooLong, System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(FrameStatus.InvalidArgument));
-        yield return (SquirixErrorCode.OperationIdReuseMismatch, System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(FrameStatus.FailedPrecondition));
-        yield return (SquirixErrorCode.PayloadTooLarge, System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(FrameStatus.ResourceExhausted));
-        yield return (SquirixErrorCode.TooManyRequests, System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(FrameStatus.ResourceExhausted));
-        yield return (SquirixErrorCode.MemoryPressure, System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(FrameStatus.ResourceExhausted));
-        yield return (SquirixErrorCode.JournalDiskQuota, System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(FrameStatus.ResourceExhausted));
-        yield return (SquirixErrorCode.CommitOutcomeUnknown, System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(FrameStatus.Unavailable));
-        yield return (SquirixErrorCode.None, System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(FrameStatus.Internal));
+        yield return (SquirixErrorCode.InvalidCacheKey, Unsafe.BitCast<FrameStatus, int>(FrameStatus.InvalidArgument));
+        yield return (SquirixErrorCode.InvalidEntryTags, Unsafe.BitCast<FrameStatus, int>(FrameStatus.InvalidArgument));
+        yield return (SquirixErrorCode.OperationIdRequired, Unsafe.BitCast<FrameStatus, int>(FrameStatus.InvalidArgument));
+        yield return (SquirixErrorCode.OperationIdInvalidFormat, Unsafe.BitCast<FrameStatus, int>(FrameStatus.InvalidArgument));
+        yield return (SquirixErrorCode.OperationIdTooLong, Unsafe.BitCast<FrameStatus, int>(FrameStatus.InvalidArgument));
+        yield return (SquirixErrorCode.OperationIdReuseMismatch, Unsafe.BitCast<FrameStatus, int>(FrameStatus.FailedPrecondition));
+        yield return (SquirixErrorCode.PayloadTooLarge, Unsafe.BitCast<FrameStatus, int>(FrameStatus.ResourceExhausted));
+        yield return (SquirixErrorCode.TooManyRequests, Unsafe.BitCast<FrameStatus, int>(FrameStatus.ResourceExhausted));
+        yield return (SquirixErrorCode.MemoryPressure, Unsafe.BitCast<FrameStatus, int>(FrameStatus.ResourceExhausted));
+        yield return (SquirixErrorCode.JournalDiskQuota, Unsafe.BitCast<FrameStatus, int>(FrameStatus.ResourceExhausted));
+        yield return (SquirixErrorCode.CommitOutcomeUnknown, Unsafe.BitCast<FrameStatus, int>(FrameStatus.Unavailable));
+        yield return (SquirixErrorCode.None, Unsafe.BitCast<FrameStatus, int>(FrameStatus.Internal));
     }
 
     /// <summary>Maps each rewritten status arm to the expected binary status.</summary>
@@ -42,6 +43,6 @@ public sealed class BinaryErrorStatusTests : ServerUnitTestBase
         var exception = new SquirixException(code, "ErrorName", "detail");
         var result = BinaryResponse.FromError(exception);
 
-        _ = await Assert.That(System.Runtime.CompilerServices.Unsafe.BitCast<FrameStatus, int>(result.Status)).IsEqualTo(expectedStatus);
+        _ = await Assert.That(Unsafe.BitCast<FrameStatus, int>(result.Status)).IsEqualTo(expectedStatus);
     }
 }

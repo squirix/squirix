@@ -15,11 +15,7 @@ internal static class ErrorContractTestKit
     /// <param name="expectedCode">Expected stable squirix error code.</param>
     /// <param name="expectedPublicCode">Expected public error token.</param>
     /// <param name="expectedDetail">Expected bounded detail text.</param>
-    internal static async Task AssertResourceExhaustedGrpcMappingAsync(
-        SquirixException contract,
-        SquirixErrorCode expectedCode,
-        string expectedPublicCode,
-        string expectedDetail)
+    internal static async Task AssertResourceExhaustedGrpcMappingAsync(SquirixException contract, SquirixErrorCode expectedCode, string expectedPublicCode, string expectedDetail)
     {
         ArgumentNullException.ThrowIfNull(contract);
 

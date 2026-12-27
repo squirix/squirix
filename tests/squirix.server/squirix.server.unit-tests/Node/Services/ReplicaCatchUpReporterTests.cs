@@ -25,60 +25,17 @@ public sealed class ReplicaCatchUpReporterTests : ServerUnitTestBase
     private const int InterruptedEventId = 4025;
     private const int StoppedEventId = 4023;
 
-    /// <summary>A follower left out by the same outcome on every pass is warned about once, and again after it was admitted in between.</summary>
+    /// <summary>Every outcome has its own name, and the incomplete outcome is named incomplete.</summary>
     [Test]
-    public async Task RepeatedOutcomeIsWarnedOnce()
+    public async Task EveryOutcomeHasItsOwnName()
     {
-        var log = new EventRecordingLogger();
-        var reporter = new ReplicaCatchUpReporter("n1", log, null);
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var outcomes = Enum.GetValues<ReplicaCatchUpOutcome>();
+        foreach (var outcome in outcomes)
+            _ = names.Add(ReplicaCatchUpOutcomeNames.Of(outcome));
 
-        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Compacted), false);
-        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Compacted), false);
-        reporter.Report(1, "n2", Result(ReplicaCatchUpOutcome.Compacted), false);
-        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.CaughtUp), true);
-        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Compacted), false);
-
-        _ = await Assert.That(log.Count(CompactedEventId)).IsEqualTo(3);
-        _ = await Assert.That(log.Count(CaughtUpEventId)).IsEqualTo(1);
-        _ = await Assert.That(log.Find(CompactedEventId)?.Level).IsEqualTo(ServerLogLevel.Warning);
-    }
-
-    /// <summary>An unreachable follower, and a caught-up one that was not admitted, are logged at debug level on every pass.</summary>
-    [Test]
-    public async Task TransientOutcomesAreDebugOnly()
-    {
-        var log = new EventRecordingLogger();
-        var reporter = new ReplicaCatchUpReporter("n1", log, null);
-
-        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Unreachable), false);
-        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Unreachable), false);
-        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.CaughtUp), false);
-        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.StaleTerm), false);
-
-        _ = await Assert.That(log.Count(InterruptedEventId)).IsEqualTo(3);
-        _ = await Assert.That(log.Find(InterruptedEventId)?.Level).IsEqualTo(ServerLogLevel.Debug);
-        _ = await Assert.That(log.FindMessage(StoppedEventId)).Contains("stale_term");
-    }
-
-    /// <summary>Every session is counted under the owner node and group with its outcome name.</summary>
-    [Test]
-    public async Task SessionsAreCountedByOutcome()
-    {
-        using var meter = new Meter("Squirix");
-        var counted = new ConcurrentDictionary<string, long>(StringComparer.Ordinal);
-        using var listener = new MeterListener();
-        listener.InstrumentPublished = CountBySession(meter, counted, out var measured);
-        listener.SetMeasurementEventCallback(measured);
-        listener.Start();
-        var reporter = new ReplicaCatchUpReporter("n1", new EventRecordingLogger(), new ReplicaCatchUpMetrics(meter));
-
-        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Compacted), false);
-        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Compacted), false);
-        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.CaughtUp), true);
-
-        _ = await Assert.That(counted["n1/n1/compacted"]).IsEqualTo(2L);
-        _ = await Assert.That(counted["n1/n1/caught_up"]).IsEqualTo(1L);
-        _ = await Assert.That(counted.Count).IsEqualTo(2);
+        _ = await Assert.That(names.Count).IsEqualTo(outcomes.Length);
+        _ = await Assert.That(ReplicaCatchUpOutcomeNames.Of(ReplicaCatchUpOutcome.Incomplete)).IsEqualTo("incomplete");
     }
 
     /// <summary>An incomplete copy is warned about once as a stopped catch-up and counted on every session under its own outcome label.</summary>
@@ -103,38 +60,79 @@ public sealed class ReplicaCatchUpReporterTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync(["incomplete", "incomplete"], outcomes.ToArray(), StringComparer.Ordinal);
     }
 
-    /// <summary>Every outcome has its own name, and the incomplete outcome is named incomplete.</summary>
+    /// <summary>A follower left out by the same outcome on every pass is warned about once, and again after it was admitted in between.</summary>
     [Test]
-    public async Task EveryOutcomeHasItsOwnName()
+    public async Task RepeatedOutcomeIsWarnedOnce()
     {
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        var outcomes = Enum.GetValues<ReplicaCatchUpOutcome>();
-        foreach (var outcome in outcomes)
-            _ = names.Add(ReplicaCatchUpOutcomeNames.Of(outcome));
+        var log = new EventRecordingLogger();
+        var reporter = new ReplicaCatchUpReporter("n1", log, null);
 
-        _ = await Assert.That(names.Count).IsEqualTo(outcomes.Length);
-        _ = await Assert.That(ReplicaCatchUpOutcomeNames.Of(ReplicaCatchUpOutcome.Incomplete)).IsEqualTo("incomplete");
+        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Compacted), false);
+        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Compacted), false);
+        reporter.Report(1, "n2", Result(ReplicaCatchUpOutcome.Compacted), false);
+        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.CaughtUp), true);
+        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Compacted), false);
+
+        _ = await Assert.That(log.Count(CompactedEventId)).IsEqualTo(3);
+        _ = await Assert.That(log.Count(CaughtUpEventId)).IsEqualTo(1);
+        _ = await Assert.That(log.Find(CompactedEventId)?.Level).IsEqualTo(ServerLogLevel.Warning);
     }
 
-    private static ReplicaCatchUpResult Result(ReplicaCatchUpOutcome outcome) => new(outcome, 0, 0, 0, 0, 1);
+    /// <summary>Every session is counted under the owner node and group with its outcome name.</summary>
+    [Test]
+    public async Task SessionsAreCountedByOutcome()
+    {
+        using var meter = new Meter("Squirix");
+        var counted = new ConcurrentDictionary<string, long>(StringComparer.Ordinal);
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = CountBySession(meter, counted, out var measured);
+        listener.SetMeasurementEventCallback(measured);
+        listener.Start();
+        var reporter = new ReplicaCatchUpReporter("n1", new EventRecordingLogger(), new ReplicaCatchUpMetrics(meter));
+
+        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Compacted), false);
+        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Compacted), false);
+        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.CaughtUp), true);
+
+        _ = await Assert.That(counted["n1/n1/compacted"]).IsEqualTo(2L);
+        _ = await Assert.That(counted["n1/n1/caught_up"]).IsEqualTo(1L);
+        _ = await Assert.That(counted.Count).IsEqualTo(2);
+    }
+
+    /// <summary>An unreachable follower, and a caught-up one that was not admitted, are logged at debug level on every pass.</summary>
+    [Test]
+    public async Task TransientOutcomesAreDebugOnly()
+    {
+        var log = new EventRecordingLogger();
+        var reporter = new ReplicaCatchUpReporter("n1", log, null);
+
+        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Unreachable), false);
+        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.Unreachable), false);
+        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.CaughtUp), false);
+        reporter.Report(2, "n3", Result(ReplicaCatchUpOutcome.StaleTerm), false);
+
+        _ = await Assert.That(log.Count(InterruptedEventId)).IsEqualTo(3);
+        _ = await Assert.That(log.Find(InterruptedEventId)?.Level).IsEqualTo(ServerLogLevel.Debug);
+        _ = await Assert.That(log.FindMessage(StoppedEventId)).Contains("stale_term");
+    }
 
     private static Action<Instrument, MeterListener> CountBySession(Meter meter, ConcurrentDictionary<string, long> counted, out MeasurementCallback<long> measured)
     {
         measured = (_, value, tags, _) =>
+        {
+            string? node = null, group = null, outcome = null;
+            foreach (var tag in tags)
             {
-                string? node = null, group = null, outcome = null;
-                foreach (var tag in tags)
-                {
-                    if (string.Equals(tag.Key, "node", StringComparison.Ordinal))
-                        node = tag.Value as string;
-                    else if (string.Equals(tag.Key, "group", StringComparison.Ordinal))
-                        group = tag.Value as string;
-                    else if (string.Equals(tag.Key, "outcome", StringComparison.Ordinal))
-                        outcome = tag.Value as string;
-                }
+                if (string.Equals(tag.Key, "node", StringComparison.Ordinal))
+                    node = tag.Value as string;
+                else if (string.Equals(tag.Key, "group", StringComparison.Ordinal))
+                    group = tag.Value as string;
+                else if (string.Equals(tag.Key, "outcome", StringComparison.Ordinal))
+                    outcome = tag.Value as string;
+            }
 
-                _ = counted.AddOrUpdate($"{node}/{group}/{outcome}", static (_, added) => added, static (_, sum, added) => sum + added, value);
-            };
+            _ = counted.AddOrUpdate($"{node}/{group}/{outcome}", static (_, added) => added, static (_, sum, added) => sum + added, value);
+        };
         return (instrument, target) =>
         {
             if (ReferenceEquals(instrument.Meter, meter) && string.Equals(instrument.Name, "squirix_replication_catch_up_sessions_total", StringComparison.Ordinal))
@@ -145,17 +143,19 @@ public sealed class ReplicaCatchUpReporterTests : ServerUnitTestBase
     private static Action<Instrument, MeterListener> RecordOutcomes(Meter meter, ConcurrentQueue<string> outcomes, out MeasurementCallback<long> measured)
     {
         measured = (_, _, tags, _) =>
+        {
+            foreach (var tag in tags)
             {
-                foreach (var tag in tags)
-                {
-                    if (string.Equals(tag.Key, "outcome", StringComparison.Ordinal) && tag.Value is string outcome)
-                        outcomes.Enqueue(outcome);
-                }
-            };
+                if (string.Equals(tag.Key, "outcome", StringComparison.Ordinal) && tag.Value is string outcome)
+                    outcomes.Enqueue(outcome);
+            }
+        };
         return (instrument, target) =>
         {
             if (ReferenceEquals(instrument.Meter, meter) && string.Equals(instrument.Name, "squirix_replication_catch_up_sessions_total", StringComparison.Ordinal))
                 target.EnableMeasurementEvents(instrument);
         };
     }
+
+    private static ReplicaCatchUpResult Result(ReplicaCatchUpOutcome outcome) => new(outcome, 0, 0, 0, 0, 1);
 }

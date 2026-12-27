@@ -65,19 +65,6 @@ public sealed class ReplicaEntryEncodingTests : ServerUnitTestBase
             _ = await Assert.That(decoded.Tags!["tag"]).IsEqualTo("value");
     }
 
-    /// <summary>A destination longer than the measured entry cannot expose an unwritten suffix.</summary>
-    [Test]
-    public async Task OwnedEncodingRejectsLengthMismatch()
-    {
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("value"));
-        var measured = JournalEntryPayload.PrepareEncode(entry);
-        var wrong = JournalEntryPayload.PrepareEncode(entry, measured.EncodedLength + 1);
-
-        var error = NodeExceptionAssert.For<InvalidOperationException>().Throws(wrong, static candidate => _ = JournalEntryPayload.EncodeOwned(in candidate));
-
-        _ = await Assert.That(error.Message).Contains("measured", StringComparison.Ordinal);
-    }
-
     /// <summary>Encoding does not expose the source bytes or share a mutable destination across calls.</summary>
     [Test]
     public async Task EncodingOwnsItsOutput()
@@ -93,5 +80,18 @@ public sealed class ReplicaEntryEncodingTests : ServerUnitTestBase
         _ = await Assert.That(JournalEntryPayload.TryDecode<StoredValue>(first, out var decoded, out _)).IsTrue();
         var stored = StoredValueProbe.Binary(decoded!.Value);
         await SequenceAssert.EqualAsync(new byte[] { 1, 2, 3, 4 }, stored);
+    }
+
+    /// <summary>A destination longer than the measured entry cannot expose an unwritten suffix.</summary>
+    [Test]
+    public async Task OwnedEncodingRejectsLengthMismatch()
+    {
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("value"));
+        var measured = JournalEntryPayload.PrepareEncode(entry);
+        var wrong = JournalEntryPayload.PrepareEncode(entry, measured.EncodedLength + 1);
+
+        var error = NodeExceptionAssert.For<InvalidOperationException>().Throws(wrong, static candidate => _ = JournalEntryPayload.EncodeOwned(in candidate));
+
+        _ = await Assert.That(error.Message).Contains("measured", StringComparison.Ordinal);
     }
 }

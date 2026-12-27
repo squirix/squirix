@@ -28,13 +28,114 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
 {
     private const int CommitUnknownEventId = 1015;
 
+    private static readonly string KeyA = CacheKey.Default("a").ToString();
+
+    private static readonly string KeyW = CacheKey.Default("w").ToString();
+
     private static readonly TimeSpan ShutdownBudget = TimeSpan.FromMilliseconds(250);
 
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
-    private static readonly string KeyA = CacheKey.Default("a").ToString();
+    /// <summary>Another key enters the journal during a stalled write without either mutation applying before durability.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OtherKeyQueuesDuringStalledWrite(CancellationToken cancellationToken)
+    {
+        await using var journal = await CreateWarmJournalAsync(cancellationToken);
+        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var memory = new AppliedKeys();
+        journal.Writer.Write.Arm();
+        var first = memory.PutAsync(executor, journal.Journal, "a", cancellationToken);
+        Task<int> second;
+        try
+        {
+            await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            var before = journal.Journal.NextSequence;
+            second = memory.PutAsync(executor, journal.Journal, "b", cancellationToken);
+            await journal.Journal.WaitUntilAsync(j => j.NextSequence > before, StallTimeout, TimeProvider.System, cancellationToken);
 
-    private static readonly string KeyW = CacheKey.Default("w").ToString();
+            // Once the second sequence is allocated, taking the gate proves that its frame was published.
+            using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            bound.CancelAfter(StallTimeout);
+            using var gate = await journal.Journal.MutationGate.LockAsync(bound.Token);
+            _ = await Assert.That(first.IsCompleted || second.IsCompleted).IsFalse();
+            _ = await Assert.That(memory.Snapshot).IsEmpty();
+        }
+        finally
+        {
+            journal.Writer.Write.Release();
+        }
+
+        _ = await Task.WhenAll(first, second).WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        await journal.ShutdownAsync();
+        var keyB = CacheKey.Default("b").ToString();
+        _ = await Assert.That(memory.Snapshot).IsEqualTo(StallableJournal.Describe([KeyA, keyB]));
+        _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyA, keyB, KeyW]));
+    }
+
+    /// <summary>
+    /// A write ack fault after the enqueue releases the key lock and the in-flight apply slot exactly once, so the next mutation of the
+    /// same key runs and is applied instead of waiting forever.
+    /// </summary>
+    /// <param name="groupCommit">Whether the journal runs in group commit mode instead of flushing per write.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PostEnqueueFaultReleasesKey(bool groupCommit, CancellationToken cancellationToken)
+    {
+        await using var journal = new PostEnqueueFaultJournal(groupCommit);
+        var memory = new AppliedKeys();
+        var executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance);
+
+        var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            memory.PutAsync(executor, journal, "a", cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var applied = await memory.PutAsync(executor, journal, "a", cancellationToken);
+
+        _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+        _ = await Assert.That(applied).IsEqualTo(1);
+        _ = await Assert.That(memory.Snapshot).IsEqualTo(KeyA);
+        _ = await Assert.That(journal.InFlightApplyGate.HasPending).IsFalse();
+    }
+
+    /// <summary>
+    /// A failure latched before the frame is enqueued leaves nothing that may become durable: the caller keeps the definite failure, it is
+    /// not reported as commit-unknown, and no in-flight apply is left behind.
+    /// </summary>
+    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PreEnqueueFaultStaysDefinite(bool groupCommit, CancellationToken cancellationToken)
+    {
+        var log = new EventRecordingLogger();
+        await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
+        var reason = new IOException("journal device lost");
+
+        // The latch lands under the mutation gate, after admission and before the append reaches the ring.
+        var put = new DurableMutationExecutor(journal.Journal, log).ExecuteAsync(
+            CacheKey.Default("a"),
+            static (s, _) =>
+            {
+                s.Journal.FailJournalPipeline(s.Reason);
+                return new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply());
+            },
+            new DurableMutationPipeline<(IJournalCoordinator Journal, IOException Reason), int>(
+                (journal.Journal, reason),
+                static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), ct),
+                static (_, _) => ValueTask.FromResult(1)),
+            cancellationToken).AsTask();
+        var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(put, StallTimeout, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(error).IsTypeOf<InvalidOperationException>().Because(error.ToString());
+        _ = await Assert.That(error.InnerException).IsSameReferenceAs(reason);
+        _ = await Assert.That(log.Find(CommitUnknownEventId)).IsNull();
+        _ = await Assert.That(journal.Journal.InFlightApplyGate.HasPending).IsFalse();
+    }
 
     /// <summary>Independent frames queued behind a stalled writer are combined into fewer file writes.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -81,43 +182,6 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
         _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(StallableJournal.Describe([.. keys, KeyW]));
     }
 
-    /// <summary>Another key enters the journal during a stalled write without either mutation applying before durability.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OtherKeyQueuesDuringStalledWrite(CancellationToken cancellationToken)
-    {
-        await using var journal = await CreateWarmJournalAsync(cancellationToken);
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
-        var memory = new AppliedKeys();
-        journal.Writer.Write.Arm();
-        var first = memory.PutAsync(executor, journal.Journal, "a", cancellationToken);
-        Task<int> second;
-        try
-        {
-            await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            var before = journal.Journal.NextSequence;
-            second = memory.PutAsync(executor, journal.Journal, "b", cancellationToken);
-            await journal.Journal.WaitUntilAsync(j => j.NextSequence > before, StallTimeout, TimeProvider.System, cancellationToken);
-
-            // Once the second sequence is allocated, taking the gate proves that its frame was published.
-            using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            bound.CancelAfter(StallTimeout);
-            using var gate = await journal.Journal.MutationGate.LockAsync(bound.Token);
-            _ = await Assert.That(first.IsCompleted || second.IsCompleted).IsFalse();
-            _ = await Assert.That(memory.Snapshot).IsEmpty();
-        }
-        finally
-        {
-            journal.Writer.Write.Release();
-        }
-
-        _ = await Task.WhenAll(first, second).WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        await journal.ShutdownAsync();
-        var keyB = CacheKey.Default("b").ToString();
-        _ = await Assert.That(memory.Snapshot).IsEqualTo(StallableJournal.Describe([KeyA, keyB]));
-        _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyA, keyB, KeyW]));
-    }
-
     /// <summary>
     /// A frame the journal thread dequeued but could not write yet has its caller faulted commit-unknown by the stop, but the frame stays
     /// accepted: once the write is released it is written and replayed, so an acknowledged frame is never silently lost.
@@ -137,40 +201,6 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
 
         _ = await Assert.That(memory.Snapshot).IsEmpty();
         _ = await Assert.That(replayed).IsEqualTo(StallableJournal.Describe([KeyA, KeyW]));
-    }
-
-    /// <summary>
-    /// A frame whose write reached the file before the disk hung is on disk when disposal faults its caller, so a crash at that point
-    /// replays it, and the released write keeps it.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task WrittenFrameOutlivesWriteAckFault(CancellationToken cancellationToken)
-    {
-        await using var journal = await CreateWarmJournalAsync(cancellationToken);
-        var memory = new AppliedKeys();
-        journal.Writer.AfterWrite.Arm();
-        var put = memory.PutAsync(new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance), journal.Journal, "a", cancellationToken);
-        await journal.Writer.AfterWrite.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-
-        string crashImage;
-        try
-        {
-            _ = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(journal.StopStalledAsync(), StallTimeout, TimeProvider.System, cancellationToken);
-            var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(put, StallTimeout, TimeProvider.System, cancellationToken);
-            _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
-            crashImage = journal.ReadStampedPuts(cancellationToken);
-        }
-        finally
-        {
-            await journal.ReclaimLeakedAsync(StallTimeout);
-        }
-
-        var replayed = journal.Recover(string.Empty, 0, cancellationToken);
-
-        _ = await Assert.That(crashImage).IsEqualTo(StallableJournal.Describe([KeyA, KeyW]));
-        _ = await Assert.That(replayed).IsEqualTo(StallableJournal.Describe([KeyA, KeyW]));
-        _ = await Assert.That(memory.Snapshot).IsEmpty();
     }
 
     /// <summary>
@@ -212,63 +242,37 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>
-    /// A write ack fault after the enqueue releases the key lock and the in-flight apply slot exactly once, so the next mutation of the
-    /// same key runs and is applied instead of waiting forever.
+    /// A frame whose write reached the file before the disk hung is on disk when disposal faults its caller, so a crash at that point
+    /// replays it, and the released write keeps it.
     /// </summary>
-    /// <param name="groupCommit">Whether the journal runs in group commit mode instead of flushing per write.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task PostEnqueueFaultReleasesKey(bool groupCommit, CancellationToken cancellationToken)
+    public async Task WrittenFrameOutlivesWriteAckFault(CancellationToken cancellationToken)
     {
-        await using var journal = new PostEnqueueFaultJournal(groupCommit);
+        await using var journal = await CreateWarmJournalAsync(cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance);
+        journal.Writer.AfterWrite.Arm();
+        var put = memory.PutAsync(new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance), journal.Journal, "a", cancellationToken);
+        await journal.Writer.AfterWrite.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
 
-        var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(memory.PutAsync(executor, journal, "a", cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var applied = await memory.PutAsync(executor, journal, "a", cancellationToken);
+        string crashImage;
+        try
+        {
+            _ = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(journal.StopStalledAsync(), StallTimeout, TimeProvider.System, cancellationToken);
+            var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(put, StallTimeout, TimeProvider.System, cancellationToken);
+            _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+            crashImage = journal.ReadStampedPuts(cancellationToken);
+        }
+        finally
+        {
+            await journal.ReclaimLeakedAsync(StallTimeout);
+        }
 
-        _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
-        _ = await Assert.That(applied).IsEqualTo(1);
-        _ = await Assert.That(memory.Snapshot).IsEqualTo(KeyA);
-        _ = await Assert.That(journal.InFlightApplyGate.HasPending).IsFalse();
-    }
+        var replayed = journal.Recover(string.Empty, 0, cancellationToken);
 
-    /// <summary>
-    /// A failure latched before the frame is enqueued leaves nothing that may become durable: the caller keeps the definite failure, it is
-    /// not reported as commit-unknown, and no in-flight apply is left behind.
-    /// </summary>
-    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task PreEnqueueFaultStaysDefinite(bool groupCommit, CancellationToken cancellationToken)
-    {
-        var log = new EventRecordingLogger();
-        await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
-        var reason = new IOException("journal device lost");
-
-        // The latch lands under the mutation gate, after admission and before the append reaches the ring.
-        var put = new DurableMutationExecutor(journal.Journal, log).ExecuteAsync(
-            CacheKey.Default("a"),
-            static (s, _) =>
-            {
-                s.Journal.FailJournalPipeline(s.Reason);
-                return new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply());
-            },
-            new DurableMutationPipeline<(IJournalCoordinator Journal, IOException Reason), int>(
-                (journal.Journal, reason),
-                static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), ct),
-                static (_, _) => ValueTask.FromResult(1)),
-            cancellationToken).AsTask();
-        var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(put, StallTimeout, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(error).IsTypeOf<InvalidOperationException>().Because(error.ToString());
-        _ = await Assert.That(error.InnerException).IsSameReferenceAs(reason);
-        _ = await Assert.That(log.Find(CommitUnknownEventId)).IsNull();
-        _ = await Assert.That(journal.Journal.InFlightApplyGate.HasPending).IsFalse();
+        _ = await Assert.That(crashImage).IsEqualTo(StallableJournal.Describe([KeyA, KeyW]));
+        _ = await Assert.That(replayed).IsEqualTo(StallableJournal.Describe([KeyA, KeyW]));
+        _ = await Assert.That(memory.Snapshot).IsEmpty();
     }
 
     /// <summary>Disposes over the stuck write, then releases it and joins the leaked journal thread so the data directory can be replayed.</summary>
@@ -347,11 +351,15 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
 
         public long UsedBytes => 0;
 
-        public ValueTask AppendPutWithEvictionAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, string evictedKey, CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
-
         public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, CancellationToken cancellationToken) =>
             Interlocked.Exchange(ref _faultNextPut, 0) == 1 ? WriteAckFaultAsync() : ValueTask.CompletedTask;
+
+        public ValueTask AppendPutWithEvictionAsync(
+            JournalAppendContext ownership,
+            CacheKey key,
+            ReadOnlyMemory<byte> entryBytes,
+            string evictedKey,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public ValueTask AppendRemoveAsync(JournalAppendContext ownership, CacheKey key, CancellationToken cancellationToken) => throw new NotSupportedException();
 
@@ -386,8 +394,6 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
         public ValueTask WaitForStartupAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
         private static ValueTask WriteAckFaultAsync() => ValueTask.FromException(
-            new JournalPostEnqueueFaultException(
-                JournalPostEnqueueFaultException.WriteAckFaultedMessage,
-                new ObjectDisposedException(nameof(PostEnqueueFaultJournal))));
+            new JournalPostEnqueueFaultException(JournalPostEnqueueFaultException.WriteAckFaultedMessage, new ObjectDisposedException(nameof(PostEnqueueFaultJournal))));
     }
 }

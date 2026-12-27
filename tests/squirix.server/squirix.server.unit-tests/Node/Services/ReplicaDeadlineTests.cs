@@ -23,43 +23,6 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
     private const string Key = "k";
     private static readonly TimeSpan Expiration = TimeSpan.FromMinutes(5);
 
-    /// <summary>A prepared Touch carries the absolute deadline, prepare time plus the expiration, instead of the relative expiration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task TouchRecordCarriesAbsoluteDeadline(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider();
-        var prepared = clock.GetUtcNow().UtcDateTime;
-        var cache = NewCache(clock);
-        var factory = new ReplicaMutationFactory(cache, "g1", 1UL, clock, NullLogger.Instance);
-        await ApplyAsync(cache, factory.PrepareSet("op-0", CacheName, Key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1") }, 1UL), cancellationToken);
-
-        var touch = Decode(await factory.PrepareTouchAsync("op-1", CacheName, Key, Expiration, 2UL, cancellationToken));
-
-        _ = await Assert.That(touch.ExpiresUtcTicks).IsEqualTo(prepared.Add(Expiration).Ticks);
-    }
-
-    /// <summary>A Touch applied later than its prepare keeps the pinned deadline instead of extending it from the apply time.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task TouchAppliesPinnedDeadline(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider();
-        var cache = NewCache(clock);
-        var factory = new ReplicaMutationFactory(cache, "g1", 1UL, clock, NullLogger.Instance);
-        await ApplyAsync(cache, factory.PrepareSet("op-1", CacheName, Key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1") }, 1UL), cancellationToken);
-        var deadline = clock.GetUtcNow().UtcDateTime.Add(Expiration);
-        var touch = await factory.PrepareTouchAsync("op-2", CacheName, Key, Expiration, 2UL, cancellationToken);
-
-        clock.Advance(TimeSpan.FromMinutes(2));
-        await ApplyAsync(cache, touch, cancellationToken);
-        clock.Advance(TimeSpan.FromMinutes(2));
-        await ApplyAsync(cache, touch, cancellationToken);
-
-        var entry = await cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(entry?.ExpiresUtc).IsEqualTo(deadline);
-    }
-
     /// <summary>A Touch applied after its pinned deadline writes that deadline, so the entry is expired instead of being kept alive from the apply time.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -76,40 +39,6 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
 
         var read = await cache.GetValueAsync(new CacheKey(CacheName, Key), cancellationToken);
         _ = await Assert.That(read.Found).IsFalse().Because("A Touch whose deadline passed must expire the entry, not leave it untouched.");
-    }
-
-    /// <summary>A retry of a Touch prepared at a later time keeps the operation fingerprint: the deadline is not part of the operation identity.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task TouchFingerprintIgnoresPrepareTime(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider();
-        var cache = NewCache(clock);
-        var factory = new ReplicaMutationFactory(cache, "g1", 1UL, clock, NullLogger.Instance);
-        await ApplyAsync(cache, factory.PrepareSet("op-0", CacheName, Key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1") }, 1UL), cancellationToken);
-
-        var first = await factory.PrepareTouchAsync("op-1", CacheName, Key, Expiration, 1UL, cancellationToken);
-        clock.Advance(TimeSpan.FromHours(1));
-        var retry = await factory.PrepareTouchAsync("op-1", CacheName, Key, Expiration, 1UL, cancellationToken);
-
-        _ = await Assert.That(retry.OperationFingerprint.Span.SequenceEqual(first.OperationFingerprint.Span)).IsTrue();
-        _ = await Assert.That(Decode(retry).ExpiresUtcTicks).IsNotEqualTo(Decode(first).ExpiresUtcTicks);
-    }
-
-    /// <summary>The same operation identifier touching with another expiration has another fingerprint, so it is reported as a mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task TouchFingerprintCoversExpiration(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider();
-        var cache = NewCache(clock);
-        var factory = new ReplicaMutationFactory(cache, "g1", 1UL, clock, NullLogger.Instance);
-        await ApplyAsync(cache, factory.PrepareSet("op-0", CacheName, Key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1") }, 1UL), cancellationToken);
-
-        var shorter = await factory.PrepareTouchAsync("op-1", CacheName, Key, TimeSpan.FromMinutes(5), 2UL, cancellationToken);
-        var longer = await factory.PrepareTouchAsync("op-1", CacheName, Key, TimeSpan.FromHours(1), 2UL, cancellationToken);
-
-        _ = await Assert.That(longer.OperationFingerprint.Span.SequenceEqual(shorter.OperationFingerprint.Span)).IsFalse();
     }
 
     /// <summary>A Set or TryAdd with a relative expiration, applied twice with time advanced in between, sets the same deadline both times.</summary>
@@ -147,8 +76,18 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
         var now = clock.GetUtcNow().UtcDateTime;
         var factory = new ReplicaMutationFactory(NewCache(clock), "g1", 1UL, clock, NullLogger.Instance);
 
-        var absoluteFirst = factory.PrepareSet("op-1", CacheName, Key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1"), ExpiresUtc = now.AddMinutes(2), Expiration = Expiration }, 1UL);
-        var relativeFirst = factory.PrepareSet("op-2", CacheName, Key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1"), ExpiresUtc = now.AddHours(1), Expiration = Expiration }, 2UL);
+        var absoluteFirst = factory.PrepareSet(
+            "op-1",
+            CacheName,
+            Key,
+            new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1"), ExpiresUtc = now.AddMinutes(2), Expiration = Expiration },
+            1UL);
+        var relativeFirst = factory.PrepareSet(
+            "op-2",
+            CacheName,
+            Key,
+            new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1"), ExpiresUtc = now.AddHours(1), Expiration = Expiration },
+            2UL);
         var never = factory.PrepareSet("op-3", CacheName, Key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1") }, 3UL);
 
         _ = await Assert.That(Decode(absoluteFirst).ExpiresUtcTicks).IsEqualTo(now.AddMinutes(2).Ticks);
@@ -156,11 +95,83 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
         _ = await Assert.That(Decode(never).ExpiresUtcTicks).IsEqualTo(0L);
     }
 
+    /// <summary>A Touch applied later than its prepare keeps the pinned deadline instead of extending it from the apply time.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task TouchAppliesPinnedDeadline(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider();
+        var cache = NewCache(clock);
+        var factory = new ReplicaMutationFactory(cache, "g1", 1UL, clock, NullLogger.Instance);
+        await ApplyAsync(cache, factory.PrepareSet("op-1", CacheName, Key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1") }, 1UL), cancellationToken);
+        var deadline = clock.GetUtcNow().UtcDateTime.Add(Expiration);
+        var touch = await factory.PrepareTouchAsync("op-2", CacheName, Key, Expiration, 2UL, cancellationToken);
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+        await ApplyAsync(cache, touch, cancellationToken);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        await ApplyAsync(cache, touch, cancellationToken);
+
+        var entry = await cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken);
+        _ = await Assert.That(entry?.ExpiresUtc).IsEqualTo(deadline);
+    }
+
+    /// <summary>The same operation identifier touching with another expiration has another fingerprint, so it is reported as a mismatch.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task TouchFingerprintCoversExpiration(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider();
+        var cache = NewCache(clock);
+        var factory = new ReplicaMutationFactory(cache, "g1", 1UL, clock, NullLogger.Instance);
+        await ApplyAsync(cache, factory.PrepareSet("op-0", CacheName, Key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1") }, 1UL), cancellationToken);
+
+        var shorter = await factory.PrepareTouchAsync("op-1", CacheName, Key, TimeSpan.FromMinutes(5), 2UL, cancellationToken);
+        var longer = await factory.PrepareTouchAsync("op-1", CacheName, Key, TimeSpan.FromHours(1), 2UL, cancellationToken);
+
+        _ = await Assert.That(longer.OperationFingerprint.Span.SequenceEqual(shorter.OperationFingerprint.Span)).IsFalse();
+    }
+
+    /// <summary>A retry of a Touch prepared at a later time keeps the operation fingerprint: the deadline is not part of the operation identity.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task TouchFingerprintIgnoresPrepareTime(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider();
+        var cache = NewCache(clock);
+        var factory = new ReplicaMutationFactory(cache, "g1", 1UL, clock, NullLogger.Instance);
+        await ApplyAsync(cache, factory.PrepareSet("op-0", CacheName, Key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1") }, 1UL), cancellationToken);
+
+        var first = await factory.PrepareTouchAsync("op-1", CacheName, Key, Expiration, 1UL, cancellationToken);
+        clock.Advance(TimeSpan.FromHours(1));
+        var retry = await factory.PrepareTouchAsync("op-1", CacheName, Key, Expiration, 1UL, cancellationToken);
+
+        _ = await Assert.That(retry.OperationFingerprint.Span.SequenceEqual(first.OperationFingerprint.Span)).IsTrue();
+        _ = await Assert.That(Decode(retry).ExpiresUtcTicks).IsNotEqualTo(Decode(first).ExpiresUtcTicks);
+    }
+
+    /// <summary>A prepared Touch carries the absolute deadline, prepare time plus the expiration, instead of the relative expiration.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task TouchRecordCarriesAbsoluteDeadline(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider();
+        var prepared = clock.GetUtcNow().UtcDateTime;
+        var cache = NewCache(clock);
+        var factory = new ReplicaMutationFactory(cache, "g1", 1UL, clock, NullLogger.Instance);
+        await ApplyAsync(cache, factory.PrepareSet("op-0", CacheName, Key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1") }, 1UL), cancellationToken);
+
+        var touch = Decode(await factory.PrepareTouchAsync("op-1", CacheName, Key, Expiration, 2UL, cancellationToken));
+
+        _ = await Assert.That(touch.ExpiresUtcTicks).IsEqualTo(prepared.Add(Expiration).Ticks);
+    }
+
     private static Task ApplyAsync(IRequestCache<StoredValue> cache, PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
         ReplicaCacheApplier.ApplyAsync(cache, Decode(mutation), cancellationToken);
 
-    private static ReplicaLogRecord Decode(PreparedReplicaMutation mutation) =>
-        ReplicaLogCodec.DecodeBorrowed(mutation.CanonicalPayload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record must decode."));
+    private static ReplicaLogRecord Decode(PreparedReplicaMutation mutation) => ReplicaLogCodec.DecodeBorrowed(mutation.CanonicalPayload) ??
+                                                                                ThrowHelper.Throw<ReplicaLogRecord>(
+                                                                                    new InvalidOperationException("The prepared record must decode."));
 
     private static RequestCacheAdapter<StoredValue> NewCache(TimeProvider clock)
     {

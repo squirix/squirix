@@ -16,17 +16,17 @@ using Squirix.Testing;
 namespace Squirix.E2EBenchmarks.Cache;
 
 /// <summary>
-///     End-to-end benchmarks for many keys expiring at once on one replicated group over a two-node RF=2 cluster. Reads of the expired keys and
-///     writes to the same group run concurrently; the wall time to clear the burst shows whether the group serializes one commit per key.
-///     SetAsync latency during the burst is printed when the run ends.
+/// End-to-end benchmarks for many keys expiring at once on one replicated group over a two-node RF=2 cluster. Reads of the expired keys and
+/// writes to the same group run concurrently; the wall time to clear the burst shows whether the group serializes one commit per key.
+/// SetAsync latency during the burst is printed when the run ends.
 /// </summary>
 [BenchmarkCategory("e2e", "replication", "expiration")]
 public class ReplicaExpiryBurstBenchmarks : IAsyncDisposable
 {
     private const int ConcurrentWrites = 64;
-    private const int SeedParallelism = 32;
     private const int P99Percent = 99;
     private const int PercentBase = 100;
+    private const int SeedParallelism = 32;
     private static readonly TimeSpan KeyTimeToLive = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan PastKeyTimeToLive = TimeSpan.FromMilliseconds(750);
 
@@ -71,6 +71,10 @@ public class ReplicaExpiryBurstBenchmarks : IAsyncDisposable
 
         return Task.WhenAll(tasks);
     }
+
+    /// <summary>Moves the latencies of the finished iteration into the run-wide sample list.</summary>
+    [IterationCleanup]
+    public void CollectSetLatencies() => _setLatenciesMs.AddRange(_iterationLatenciesMs);
 
     /// <summary>Seeds keys with one short time to live and waits until all of them are expired, outside the measured body.</summary>
     [IterationSetup]
@@ -127,15 +131,19 @@ public class ReplicaExpiryBurstBenchmarks : IAsyncDisposable
         GC.SuppressFinalize(this);
     }
 
-    /// <summary>Moves the latencies of the finished iteration into the run-wide sample list.</summary>
-    [IterationCleanup]
-    public void CollectSetLatencies() => _setLatenciesMs.AddRange(_iterationLatenciesMs);
-
-    private async Task TimedSetAsync(ICache<string> cache, string key, int slot)
+    private async Task DisposeClusterAsync()
     {
-        var start = Stopwatch.GetTimestamp();
-        await cache.SetAsync(key, "v", cancellationToken: CancellationToken.None).ConfigureAwait(false);
-        _iterationLatenciesMs[slot] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        if (_client != null)
+            await _client.DisposeAsync().ConfigureAwait(false);
+        _client = null;
+        _cache = null;
+
+        if (_cluster != null)
+            await _cluster.DisposeAsync().ConfigureAwait(false);
+        _cluster = null;
+
+        _dir?.Dispose();
+        _dir = null;
     }
 
     private void PrintSetLatency()
@@ -156,24 +164,16 @@ public class ReplicaExpiryBurstBenchmarks : IAsyncDisposable
                 $"// SetAsync during burst (ExpiringKeys={ExpiringKeys}): samples={samples.Length} mean={sum / samples.Length:F2} ms p99={samples[p99Index]:F2} ms max={samples[^1]:F2} ms"));
     }
 
-    private async Task DisposeClusterAsync()
-    {
-        if (_client != null)
-            await _client.DisposeAsync().ConfigureAwait(false);
-        _client = null;
-        _cache = null;
-
-        if (_cluster != null)
-            await _cluster.DisposeAsync().ConfigureAwait(false);
-        _cluster = null;
-
-        _dir?.Dispose();
-        _dir = null;
-    }
-
     private ClusterStartOptions StartOptions(string node) => new()
     {
         ReplicaCount = 2,
         DataDir = PathKit.Combine(_dir!, node),
     };
+
+    private async Task TimedSetAsync(ICache<string> cache, string key, int slot)
+    {
+        var start = Stopwatch.GetTimestamp();
+        await cache.SetAsync(key, "v", cancellationToken: CancellationToken.None).ConfigureAwait(false);
+        _iterationLatenciesMs[slot] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+    }
 }

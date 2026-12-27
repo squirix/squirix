@@ -13,6 +13,17 @@ namespace Squirix.Server.UnitTests.Hosting;
 /// <summary>The test election timing refuses settings the elections cannot run with.</summary>
 public sealed class TestElectionTimingTests
 {
+    /// <summary>A negative jitter is refused.</summary>
+    [Test]
+    public async Task NegativeJitterIsRefused()
+    {
+        var timing = new TestElectionTiming { MaxJitter = TimeSpan.FromMilliseconds(-1) };
+
+        var refused = NodeExceptionAssert.For<InvalidOperationException>().Throws(timing, static t => _ = t.ToOptions("node-a"));
+
+        _ = await Assert.That(refused.Message).Contains("non-negative jitter", StringComparison.Ordinal);
+    }
+
     /// <summary>The product defaults of the testkit equal the defaults of the election timer options.</summary>
     [Test]
     public async Task ProductDefaultsMatchElectionOptions()
@@ -35,17 +46,6 @@ public sealed class TestElectionTimingTests
         var refused = NodeExceptionAssert.For<InvalidOperationException>().Throws(timing, static t => _ = t.ToOptions("node-a"));
 
         _ = await Assert.That(refused.Message).Contains("heartbeat below the election timeout", StringComparison.Ordinal);
-    }
-
-    /// <summary>A negative jitter is refused.</summary>
-    [Test]
-    public async Task NegativeJitterIsRefused()
-    {
-        var timing = new TestElectionTiming { MaxJitter = TimeSpan.FromMilliseconds(-1) };
-
-        var refused = NodeExceptionAssert.For<InvalidOperationException>().Throws(timing, static t => _ = t.ToOptions("node-a"));
-
-        _ = await Assert.That(refused.Message).Contains("non-negative jitter", StringComparison.Ordinal);
     }
 
     /// <summary>An unbounded wait for a leader is refused, as the product refuses it.</summary>

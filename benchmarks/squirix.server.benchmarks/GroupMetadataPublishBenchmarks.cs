@@ -18,9 +18,9 @@ namespace Squirix.Server.Benchmarks;
 [SimpleJob(warmupCount: 2, iterationCount: 5)]
 public class GroupMetadataPublishBenchmarks
 {
+    private const int BlockBytes = 4096;
     private const string GroupId = "grp-bench";
     private const int OperationsPerInvoke = 200;
-    private const int BlockBytes = 4096;
 
     private readonly byte[] _block = new byte[BlockBytes];
     private TempDirectory? _dir;

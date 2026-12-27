@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.E2ETests.Fixtures;
+using Squirix.RegisterTestKit;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Transport;
@@ -30,53 +31,11 @@ public sealed class ReplicaFactorFailoverTests
     /// </summary>
     private static readonly TimeSpan Watch = TestElectionTiming.ProductDefaults.Round * WatchedRounds;
 
-    /// <summary>The longest a refused call may take: the 15 s operation deadline of the SDK plus 5 s.</summary>
-    private static readonly TimeSpan RefusalBound = TimeSpan.FromSeconds(20);
-
     /// <summary>Cancels a call that neither succeeds nor fails, well past <see cref="RefusalBound" />, so a hang fails the bound instead of the test timeout.</summary>
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(45);
 
-    /// <summary>
-    /// After the mirror of an RF=2 pair stops, no term rises over three election rounds: the survivor keeps leading its own group and never
-    /// takes over the other. It still serves its committed value locally, and refuses writes to both groups within the deadline.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
-    public async Task RfTwoDoesNotFailOverAfterOneMemberStops(CancellationToken cancellationToken)
-    {
-        var rounds = new ElectionRoundCounter();
-        await using var cluster = await HostedCluster.StartTwoNodeAsync(Options(2, rounds), nameof(RfTwoDoesNotFailOverAfterOneMemberStops), true, cancellationToken);
-        var client = await cluster.ConnectClientAsync("nodeA", cancellationToken);
-        var cache = await client.GetCacheAsync<long>(CacheName, cancellationToken);
-        var kept = KeyOwnerHelper.TwoNode.FindKeyOwnedBy(CacheName, "nodeA", "rf2-kept");
-        var lost = KeyOwnerHelper.TwoNode.FindKeyOwnedBy(CacheName, "nodeB", "rf2-lost");
-        await cache.SetAsync(kept, 1L, cancellationToken: cancellationToken);
-        await cache.SetAsync(lost, 1L, cancellationToken: cancellationToken);
-        var probe = new ClusterLeaderProbe<ClusterStartOptions>(cluster.Cluster);
-
-        await cluster.StopNodeAsync("nodeB");
-        var watch = Task.WhenAll(
-            probe.AssertNoElectionAsync("nodeA", Watch, cancellationToken),
-            probe.AssertNoElectionAsync("nodeB", Watch, false, cancellationToken));
-        var local = await cache.GetValueAsync(kept, cancellationToken);
-        var (keptFailure, keptElapsed) = await RefuseAsync((Cache: cache, Key: kept), static (s, token) => s.Cache.SetAsync(s.Key, 2L, cancellationToken: token), cancellationToken);
-        var (lostFailure, lostElapsed) = await RefuseAsync((Cache: cache, Key: lost), static (s, token) => s.Cache.SetAsync(s.Key, 2L, cancellationToken: token), cancellationToken);
-        await watch;
-
-        // The refusals may outlast the watch: observe once more, so authority gained during them is counted and checked as well.
-        _ = probe.Ledger("nodeA").Observe();
-        _ = probe.Ledger("nodeB").Observe();
-        _ = await Assert.That(local).IsEqualTo(new CacheValueResult<long>(true, 1L));
-        _ = await Assert.That(keptElapsed).IsLessThanOrEqualTo(RefusalBound).Because(keptFailure.ToString());
-        _ = await Assert.That(IsRefusal(keptFailure)).IsTrue().Because(keptFailure.ToString());
-        _ = await Assert.That(lostElapsed).IsLessThanOrEqualTo(RefusalBound).Because(lostFailure.ToString());
-        _ = await Assert.That(IsRefusal(lostFailure)).IsTrue().Because(lostFailure.ToString());
-        _ = await Assert.That(probe.Ledger("nodeA").Terms).IsEqualTo(1);
-        _ = await Assert.That(probe.Ledger("nodeB").Terms).IsEqualTo(0);
-        _ = await Assert.That(PreVoteRoundsOf(rounds, ["nodeA", "nodeB"], ["nodeA", "nodeB"])).IsEqualTo(0);
-    }
+    /// <summary>The longest a refused call may take: the 15 s operation deadline of the SDK plus 5 s.</summary>
+    private static readonly TimeSpan RefusalBound = TimeSpan.FromSeconds(20);
 
     /// <summary>
     /// After the owner of an RF=1 group stops, no node takes its group over: its keys are refused within the deadline, while the keys of the
@@ -85,7 +44,6 @@ public sealed class ReplicaFactorFailoverTests
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     public async Task RfOneHasNoElectionPath(CancellationToken cancellationToken)
     {
         var rounds = new ElectionRoundCounter();
@@ -102,11 +60,11 @@ public sealed class ReplicaFactorFailoverTests
         await cluster.StopNodeAsync("nodeA");
         var watch = probe.AssertNoElectionAsync("nodeA", Watch, false, cancellationToken);
         var unaffected = workload.RunAsync(100, 100, cancellationToken);
-        var (writeFailure, writeElapsed) = await RefuseAsync((Cache: cache, Key: lost), static (s, token) => s.Cache.SetAsync(s.Key, 2L, cancellationToken: token), cancellationToken);
-        var (readFailure, readElapsed) = await RefuseAsync(
+        var (writeFailure, writeElapsed) = await RefuseAsync(
             (Cache: cache, Key: lost),
-            static async (s, token) => _ = await s.Cache.GetValueAsync(s.Key, token),
+            static (s, token) => s.Cache.SetAsync(s.Key, 2L, cancellationToken: token),
             cancellationToken);
+        var (readFailure, readElapsed) = await RefuseAsync((Cache: cache, Key: lost), static async (s, token) => _ = await s.Cache.GetValueAsync(s.Key, token), cancellationToken);
         await Task.WhenAll(unaffected, watch);
 
         _ = probe.Ledger("nodeA").Observe();
@@ -121,12 +79,59 @@ public sealed class ReplicaFactorFailoverTests
         _ = await Assert.That(PreVoteRoundsOf(rounds, ["nodeA", "nodeB", "nodeC"], ["nodeA", "nodeB", "nodeC"])).IsEqualTo(0);
     }
 
+    /// <summary>
+    /// After the mirror of an RF=2 pair stops, no term rises over three election rounds: the survivor keeps leading its own group and never
+    /// takes over the other. It still serves its committed value locally, and refuses writes to both groups within the deadline.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(120_000)]
+    public async Task RfTwoDoesNotFailOverAfterOneMemberStops(CancellationToken cancellationToken)
+    {
+        var rounds = new ElectionRoundCounter();
+        await using var cluster = await HostedCluster.StartTwoNodeAsync(Options(2, rounds), nameof(RfTwoDoesNotFailOverAfterOneMemberStops), true, cancellationToken);
+        var client = await cluster.ConnectClientAsync("nodeA", cancellationToken);
+        var cache = await client.GetCacheAsync<long>(CacheName, cancellationToken);
+        var kept = KeyOwnerHelper.TwoNode.FindKeyOwnedBy(CacheName, "nodeA", "rf2-kept");
+        var lost = KeyOwnerHelper.TwoNode.FindKeyOwnedBy(CacheName, "nodeB", "rf2-lost");
+        await cache.SetAsync(kept, 1L, cancellationToken: cancellationToken);
+        await cache.SetAsync(lost, 1L, cancellationToken: cancellationToken);
+        var probe = new ClusterLeaderProbe<ClusterStartOptions>(cluster.Cluster);
+
+        await cluster.StopNodeAsync("nodeB");
+        var watch = Task.WhenAll(probe.AssertNoElectionAsync("nodeA", Watch, cancellationToken), probe.AssertNoElectionAsync("nodeB", Watch, false, cancellationToken));
+        var local = await cache.GetValueAsync(kept, cancellationToken);
+        var (keptFailure, keptElapsed) = await RefuseAsync(
+            (Cache: cache, Key: kept),
+            static (s, token) => s.Cache.SetAsync(s.Key, 2L, cancellationToken: token),
+            cancellationToken);
+        var (lostFailure, lostElapsed) = await RefuseAsync(
+            (Cache: cache, Key: lost),
+            static (s, token) => s.Cache.SetAsync(s.Key, 2L, cancellationToken: token),
+            cancellationToken);
+        await watch;
+
+        // The refusals may outlast the watch: observe once more, so authority gained during them is counted and checked as well.
+        _ = probe.Ledger("nodeA").Observe();
+        _ = probe.Ledger("nodeB").Observe();
+        _ = await Assert.That(local).IsEqualTo(new CacheValueResult<long>(true, 1L));
+        _ = await Assert.That(keptElapsed).IsLessThanOrEqualTo(RefusalBound).Because(keptFailure.ToString());
+        _ = await Assert.That(IsRefusal(keptFailure)).IsTrue().Because(keptFailure.ToString());
+        _ = await Assert.That(lostElapsed).IsLessThanOrEqualTo(RefusalBound).Because(lostFailure.ToString());
+        _ = await Assert.That(IsRefusal(lostFailure)).IsTrue().Because(lostFailure.ToString());
+        _ = await Assert.That(probe.Ledger("nodeA").Terms).IsEqualTo(1);
+        _ = await Assert.That(probe.Ledger("nodeB").Terms).IsEqualTo(0);
+        _ = await Assert.That(PreVoteRoundsOf(rounds, ["nodeA", "nodeB"], ["nodeA", "nodeB"])).IsEqualTo(0);
+    }
+
     /// <summary>Tells whether a failure is a product refusal: an RPC status or an unknown commit outcome, not a client-side cancellation.</summary>
     /// <param name="failure">The failure of the call.</param>
     /// <returns><see langword="true" /> when the product refused the call.</returns>
-    private static bool IsRefusal(Exception failure) => failure is SquirixTransportException { StatusCode: not CacheTransportStatusCode.Cancelled } or CommitOutcomeUnknownException;
+    private static bool IsRefusal(Exception failure) =>
+        failure is SquirixTransportException { StatusCode: not CacheTransportStatusCode.Cancelled } or CommitOutcomeUnknownException;
 
-    private static MultiNodeStartOptions Options(int replicaCount, ElectionRoundCounter rounds) => new() { ReplicaCount = replicaCount, ServicesConfigure = (_, services) => rounds.Register(services) };
+    private static MultiNodeStartOptions Options(int replicaCount, ElectionRoundCounter rounds) =>
+        new() { ReplicaCount = replicaCount, ServicesConfigure = (_, services) => rounds.Register(services) };
 
     /// <summary>Counts the pre-vote rounds the given nodes ran in the given groups.</summary>
     /// <param name="rounds">The counter registered on every node.</param>
@@ -149,12 +154,19 @@ public sealed class ReplicaFactorFailoverTests
     /// <param name="call">The call.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The failure and the time from the start of the call to its failure.</returns>
-    private static async Task<(Exception Failure, TimeSpan Elapsed)> RefuseAsync<TState>(TState state, Func<TState, CancellationToken, Task> call, CancellationToken cancellationToken)
+    private static async Task<(Exception Failure, TimeSpan Elapsed)> RefuseAsync<TState>(
+        TState state,
+        Func<TState, CancellationToken, Task> call,
+        CancellationToken cancellationToken)
     {
         using var guard = new CancellationTokenSource(HangGuard);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, guard.Token);
         var started = Stopwatch.GetTimestamp();
-        var failure = await NodeAsyncAssert.ThrowsOneOfAsync<CommitOutcomeUnknownException, SquirixTransportException>(call(state, linked.Token), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsOneOfAsync<CommitOutcomeUnknownException, SquirixTransportException>(
+            call(state, linked.Token),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         return (failure, Stopwatch.GetElapsedTime(started));
     }
 }

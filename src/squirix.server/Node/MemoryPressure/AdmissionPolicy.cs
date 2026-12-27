@@ -23,7 +23,9 @@ internal static class AdmissionPolicy
             (true, true) => AdmissionRejection.UnknownSize,
             (true, false) => AdmissionRejection.None,
             (false, true) => AdmissionRejection.CriticalPressure,
-            (false, false) => evaluator.Evaluate(AddSaturating(currentBytes, boundedGrowth)) == PressureLevel.Critical ? AdmissionRejection.EstimatedLimit : AdmissionRejection.None,
+            (false, false) => evaluator.Evaluate(AddSaturating(currentBytes, boundedGrowth)) == PressureLevel.Critical
+                ? AdmissionRejection.EstimatedLimit
+                : AdmissionRejection.None,
         };
     }
 

@@ -12,14 +12,6 @@ internal readonly struct WireBodyParser<T>
         _decode = decode;
     }
 
-    internal T ParseFrom(ReadOnlySpan<byte> bytes, WireNameCache? names = null)
-    {
-        var reader = new WireReader(bytes, names: names);
-        return Decode(ref reader);
-    }
-
-    internal T ParseFrom(byte[] buffer, int offset, int length) => ParseFrom(buffer.AsSpan(offset, length));
-
     /// <summary>Decodes a message that borrows byte fields from the caller's frame.</summary>
     /// <param name="frame">Memory kept alive and unchanged throughout consumption of this message.</param>
     /// <returns>The decoded message.</returns>
@@ -29,6 +21,14 @@ internal readonly struct WireBodyParser<T>
         var reader = new WireReader(frame.Span, frame, names);
         return Decode(ref reader);
     }
+
+    internal T ParseFrom(ReadOnlySpan<byte> bytes, WireNameCache? names = null)
+    {
+        var reader = new WireReader(bytes, names: names);
+        return Decode(ref reader);
+    }
+
+    internal T ParseFrom(byte[] buffer, int offset, int length) => ParseFrom(buffer.AsSpan(offset, length));
 
     private T Decode(ref WireReader reader)
     {

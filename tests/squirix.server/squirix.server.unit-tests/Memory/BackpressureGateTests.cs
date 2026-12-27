@@ -48,6 +48,143 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
         _ = await Assert.That(sink.HasEvent("squirix_backpressure_bypass_total", ("transport", "rest"), ("op", "insert"))).IsTrue();
     }
 
+    /// <summary>Verifies admission succeeds immediately while slots are available.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AcquireSucceedsWithFreeCapacity(CancellationToken cancellationToken)
+    {
+        using var gate = new AdmissionGate(
+            new AdmissionOptions
+            {
+                MaxInFlight = 2,
+                MaxQueue = 1,
+                SlowdownThreshold = 2,
+                MaxSlowdownDelay = TimeSpan.Zero,
+                MaxQueueWait = TimeSpan.FromMilliseconds(200),
+            },
+            new BackpressureMetrics(_testMeter),
+            TimeProvider.System);
+
+        var (decision, lease) = await gate.AcquireAsync("grpc", "get", "grpc:client-a", cancellationToken);
+        using (lease)
+        {
+            _ = await Assert.That(decision.IsAccepted).IsTrue();
+            _ = await Assert.That(decision.RejectReason).IsNull();
+        }
+    }
+
+    /// <summary>Verifies a failed queued admission gives its per-client reservation back, so the client can acquire again.</summary>
+    /// <param name="scenario">The way the queued admission fails.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments("cancellation")]
+    [Arguments("queue_full")]
+    [Arguments("queue_wait_timeout")]
+    public async Task ClientReservationReleasedOnFailure(string scenario, CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider();
+        using var gate = new AdmissionGate(
+            new AdmissionOptions
+            {
+                MaxInFlight = 1,
+                MaxQueue = string.Equals(scenario, "queue_full", StringComparison.Ordinal) ? 0 : 1,
+                SlowdownThreshold = 1,
+                MaxSlowdownDelay = TimeSpan.Zero,
+                MaxQueueWait = TimeSpan.FromMinutes(1),
+                PerClientMaxInFlight = 1,
+            },
+            new BackpressureMetrics(_testMeter),
+            clock);
+        var held = (await gate.AcquireAsync("rest", "get", "rest:client-b", cancellationToken)).Lease;
+        using var cts = new CancellationTokenSource();
+        var failing = gate.AcquireAsync("rest", "get", "rest:client-a", cts.Token).AsTask();
+
+        string? rejectReason = null;
+        if (string.Equals(scenario, "cancellation", StringComparison.Ordinal))
+        {
+            _ = await Assert.That(failing.IsCompleted).IsFalse();
+            await cts.CancelAsync();
+            await failing.WaitUntilAsync(static t => t.IsCompleted, cancellationToken);
+            _ = await Assert.That(failing.IsCanceled).IsTrue();
+        }
+        else
+        {
+            if (string.Equals(scenario, "queue_wait_timeout", StringComparison.Ordinal))
+            {
+                _ = await Assert.That(failing.IsCompleted).IsFalse();
+                clock.Advance(TimeSpan.FromMinutes(1));
+            }
+
+            var (decision, failedLease) = await failing.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+            failedLease.Dispose();
+            rejectReason = decision.RejectReason;
+        }
+
+        held.Dispose();
+        var (retry, retryLease) = await gate.AcquireAsync("rest", "get", "rest:client-a", cancellationToken);
+        retryLease.Dispose();
+
+        _ = await Assert.That(rejectReason).IsEqualTo(string.Equals(scenario, "cancellation", StringComparison.Ordinal) ? null : scenario);
+        _ = await Assert.That(retry.IsAccepted).IsTrue();
+    }
+
+    /// <summary>Verifies concurrent acquire and release does not exceed configured in-flight capacity.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ConcurrencyCannotExceedConfiguredCap(CancellationToken cancellationToken)
+    {
+        const int maxInFlight = 3;
+        var backpressureOptions = new AdmissionOptions
+        {
+            MaxInFlight = maxInFlight,
+            MaxQueue = 64,
+            SlowdownThreshold = maxInFlight,
+            MaxSlowdownDelay = TimeSpan.Zero,
+            MaxQueueWait = TimeSpan.FromSeconds(2),
+        };
+        using var gate = new AdmissionGate(backpressureOptions, new BackpressureMetrics(_testMeter), new FakeTimeProvider());
+        IBackpressureGate gateForClients = gate;
+        var current = new int[1];
+        var observedMax = new int[1];
+        var clients = new Task[24];
+        for (var i = 0; i < clients.Length; i++)
+            clients[i] = RunClientAsync(gateForClients, i, current, observedMax, cancellationToken);
+
+        var runClients = Task.WhenAll(clients);
+
+        await runClients;
+
+        _ = await Assert.That(observedMax[0] <= maxInFlight).IsTrue();
+    }
+
+    /// <summary>Verifies internal owner-routed calls still count against the node rate limit.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task InternalClientHitsNodeRateLimit(CancellationToken cancellationToken)
+    {
+        using var gate = new AdmissionGate(
+            new AdmissionOptions
+            {
+                MaxInFlight = 4,
+                MaxQueue = 0,
+                SlowdownThreshold = 4,
+                MaxSlowdownDelay = TimeSpan.Zero,
+                PerClientMaxInFlight = 1,
+                NodeRateLimitPerSecond = 1,
+                NodeRateLimitBurst = 1,
+            },
+            new BackpressureMetrics(_testMeter),
+            new FakeTimeProvider());
+
+        var (first, firstLease) = await gate.AcquireAsync("grpc", "get", ClientIds.InternalOwner, cancellationToken);
+        firstLease.Dispose();
+        var (second, secondLease) = await gate.AcquireAsync("grpc", "get", ClientIds.InternalOwner, cancellationToken);
+        secondLease.Dispose();
+
+        _ = await Assert.That(first.IsAccepted).IsTrue();
+        _ = await Assert.That(second.RejectReason).IsEqualTo("node_rate_limit");
+    }
+
     /// <summary>Verifies internal owner-routed calls are exempt from per-client limits but still count against node capacity.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -86,88 +223,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
         _ = await Assert.That(lastRejectReason).IsEqualTo("forwarded_no_slot");
     }
 
-    /// <summary>Verifies internal owner-routed calls still count against the node rate limit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task InternalClientHitsNodeRateLimit(CancellationToken cancellationToken)
-    {
-        using var gate = new AdmissionGate(
-            new AdmissionOptions
-            {
-                MaxInFlight = 4,
-                MaxQueue = 0,
-                SlowdownThreshold = 4,
-                MaxSlowdownDelay = TimeSpan.Zero,
-                PerClientMaxInFlight = 1,
-                NodeRateLimitPerSecond = 1,
-                NodeRateLimitBurst = 1,
-            },
-            new BackpressureMetrics(_testMeter),
-            new FakeTimeProvider());
-
-        var (first, firstLease) = await gate.AcquireAsync("grpc", "get", ClientIds.InternalOwner, cancellationToken);
-        firstLease.Dispose();
-        var (second, secondLease) = await gate.AcquireAsync("grpc", "get", ClientIds.InternalOwner, cancellationToken);
-        secondLease.Dispose();
-
-        _ = await Assert.That(first.IsAccepted).IsTrue();
-        _ = await Assert.That(second.RejectReason).IsEqualTo("node_rate_limit");
-    }
-
-    /// <summary>Verifies an external client id containing the reserved owner id is still limited per client.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PrefixedInternalClientStillRateLimited(CancellationToken cancellationToken)
-    {
-        using var gate = new AdmissionGate(
-            new AdmissionOptions
-            {
-                MaxInFlight = 4,
-                MaxQueue = 0,
-                SlowdownThreshold = 4,
-                MaxSlowdownDelay = TimeSpan.Zero,
-                PerClientRateLimitPerSecond = 1,
-                PerClientRateLimitBurst = 1,
-            },
-            new BackpressureMetrics(_testMeter),
-            new FakeTimeProvider());
-        const string clientId = "jwt:internal";
-
-        var (first, firstLease) = await gate.AcquireAsync("grpc", "get", clientId, cancellationToken);
-        firstLease.Dispose();
-        var (second, secondLease) = await gate.AcquireAsync("grpc", "get", clientId, cancellationToken);
-        secondLease.Dispose();
-
-        _ = await Assert.That(clientId).IsEqualTo("jwt:internal");
-        _ = await Assert.That(first.IsAccepted).IsTrue();
-        _ = await Assert.That(second.RejectReason).IsEqualTo("client_rate_limit");
-    }
-
-    /// <summary>Verifies admission succeeds immediately while slots are available.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task AcquireSucceedsWithFreeCapacity(CancellationToken cancellationToken)
-    {
-        using var gate = new AdmissionGate(
-            new AdmissionOptions
-            {
-                MaxInFlight = 2,
-                MaxQueue = 1,
-                SlowdownThreshold = 2,
-                MaxSlowdownDelay = TimeSpan.Zero,
-                MaxQueueWait = TimeSpan.FromMilliseconds(200),
-            },
-            new BackpressureMetrics(_testMeter),
-            TimeProvider.System);
-
-        var (decision, lease) = await gate.AcquireAsync("grpc", "get", "grpc:client-a", cancellationToken);
-        using (lease)
-        {
-            _ = await Assert.That(decision.IsAccepted).IsTrue();
-            _ = await Assert.That(decision.RejectReason).IsNull();
-        }
-    }
-
     /// <summary>Verifies releasing a lease after the gate was disposed does not throw and keeps the in-flight gauge consistent.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -189,68 +244,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
 
         gate.Dispose();
         lease.Dispose();
-    }
-
-    /// <summary>Verifies a request queued when the gate is disposed is rejected promptly instead of failing with a disposal error or waiting out the queue budget.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task QueuedRequestIsRejectedOnGateDispose(CancellationToken cancellationToken)
-    {
-        using var meter = new Meter("Squirix");
-        using var sink = new MeasurementSink(meter);
-        var gate = new AdmissionGate(
-            new AdmissionOptions
-            {
-                MaxInFlight = 1,
-                MaxQueue = 1,
-                SlowdownThreshold = 1,
-                MaxSlowdownDelay = TimeSpan.Zero,
-                MaxQueueWait = TimeSpan.FromMinutes(1),
-            },
-            new BackpressureMetrics(meter),
-            TimeProvider.System);
-        var (_, held) = await gate.AcquireAsync("rest", "get", "rest:client-a", cancellationToken);
-        var queued = gate.AcquireAsync("rest", "get", "rest:client-b", cancellationToken).AsTask();
-        _ = await Assert.That(queued.IsCompleted).IsFalse();
-
-        gate.Dispose();
-        gate.Dispose();
-        var (decision, lease) = await queued.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-        lease.Dispose();
-        held.Dispose();
-
-        _ = await Assert.That(decision.IsAccepted).IsFalse();
-        _ = await Assert.That(decision.RejectReason).IsEqualTo("gate_disposed");
-        _ = await Assert.That(sink.HasEvent("squirix_backpressure_reject_total", ("transport", "rest"), ("op", "get"), ("reason", "gate_disposed"))).IsTrue();
-    }
-
-    /// <summary>Verifies concurrent acquire and release does not exceed configured in-flight capacity.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ConcurrencyCannotExceedConfiguredCap(CancellationToken cancellationToken)
-    {
-        const int maxInFlight = 3;
-        var backpressureOptions = new AdmissionOptions
-        {
-            MaxInFlight = maxInFlight,
-            MaxQueue = 64,
-            SlowdownThreshold = maxInFlight,
-            MaxSlowdownDelay = TimeSpan.Zero,
-            MaxQueueWait = TimeSpan.FromSeconds(2),
-        };
-        using var gate = new AdmissionGate(backpressureOptions, new BackpressureMetrics(_testMeter), new FakeTimeProvider());
-        IBackpressureGate gateForClients = gate;
-        var current = new int[1];
-        var observedMax = new int[1];
-        var clients = new Task[24];
-        for (var i = 0; i < clients.Length; i++)
-            clients[i] = RunClientAsync(gateForClients, i, current, observedMax, cancellationToken);
-
-        var runClients = Task.WhenAll(clients);
-
-        await runClients;
-
-        _ = await Assert.That(observedMax[0] <= maxInFlight).IsTrue();
     }
 
     /// <summary>Verifies a lease releases the client entry it acquired, so a replacement entry keeps its own in-flight count and per-client limit.</summary>
@@ -298,6 +291,35 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
         _ = await Assert.That(slowedDecision.IsAccepted).IsTrue();
         _ = await Assert.That(fourthDecision.IsAccepted).IsTrue();
         _ = await Assert.That(fifthDecision.RejectReason).IsEqualTo("client_concurrency_limit");
+    }
+
+    /// <summary>Verifies an external client id containing the reserved owner id is still limited per client.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PrefixedInternalClientStillRateLimited(CancellationToken cancellationToken)
+    {
+        using var gate = new AdmissionGate(
+            new AdmissionOptions
+            {
+                MaxInFlight = 4,
+                MaxQueue = 0,
+                SlowdownThreshold = 4,
+                MaxSlowdownDelay = TimeSpan.Zero,
+                PerClientRateLimitPerSecond = 1,
+                PerClientRateLimitBurst = 1,
+            },
+            new BackpressureMetrics(_testMeter),
+            new FakeTimeProvider());
+        const string clientId = "jwt:internal";
+
+        var (first, firstLease) = await gate.AcquireAsync("grpc", "get", clientId, cancellationToken);
+        firstLease.Dispose();
+        var (second, secondLease) = await gate.AcquireAsync("grpc", "get", clientId, cancellationToken);
+        secondLease.Dispose();
+
+        _ = await Assert.That(clientId).IsEqualTo("jwt:internal");
+        _ = await Assert.That(first.IsAccepted).IsTrue();
+        _ = await Assert.That(second.RejectReason).IsEqualTo("client_rate_limit");
     }
 
     /// <summary>Verifies a request arriving while all slots are taken and the queue is full is rejected immediately as queue full.</summary>
@@ -435,59 +457,37 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
         _ = await Assert.That(sink.HasEvent("squirix_backpressure_queue_cancellations_total", ("transport", "rest"), ("op", "remove"))).IsTrue();
     }
 
-    /// <summary>Verifies a failed queued admission gives its per-client reservation back, so the client can acquire again.</summary>
-    /// <param name="scenario">The way the queued admission fails.</param>
+    /// <summary>Verifies a request queued when the gate is disposed is rejected promptly instead of failing with a disposal error or waiting out the queue budget.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Arguments("cancellation")]
-    [Arguments("queue_full")]
-    [Arguments("queue_wait_timeout")]
-    public async Task ClientReservationReleasedOnFailure(string scenario, CancellationToken cancellationToken)
+    public async Task QueuedRequestIsRejectedOnGateDispose(CancellationToken cancellationToken)
     {
-        var clock = new FakeTimeProvider();
-        using var gate = new AdmissionGate(
+        using var meter = new Meter("Squirix");
+        using var sink = new MeasurementSink(meter);
+        var gate = new AdmissionGate(
             new AdmissionOptions
             {
                 MaxInFlight = 1,
-                MaxQueue = string.Equals(scenario, "queue_full", StringComparison.Ordinal) ? 0 : 1,
+                MaxQueue = 1,
                 SlowdownThreshold = 1,
                 MaxSlowdownDelay = TimeSpan.Zero,
                 MaxQueueWait = TimeSpan.FromMinutes(1),
-                PerClientMaxInFlight = 1,
             },
-            new BackpressureMetrics(_testMeter),
-            clock);
-        var held = (await gate.AcquireAsync("rest", "get", "rest:client-b", cancellationToken)).Lease;
-        using var cts = new CancellationTokenSource();
-        var failing = gate.AcquireAsync("rest", "get", "rest:client-a", cts.Token).AsTask();
+            new BackpressureMetrics(meter),
+            TimeProvider.System);
+        var (_, held) = await gate.AcquireAsync("rest", "get", "rest:client-a", cancellationToken);
+        var queued = gate.AcquireAsync("rest", "get", "rest:client-b", cancellationToken).AsTask();
+        _ = await Assert.That(queued.IsCompleted).IsFalse();
 
-        string? rejectReason = null;
-        if (string.Equals(scenario, "cancellation", StringComparison.Ordinal))
-        {
-            _ = await Assert.That(failing.IsCompleted).IsFalse();
-            await cts.CancelAsync();
-            await failing.WaitUntilAsync(static t => t.IsCompleted, cancellationToken);
-            _ = await Assert.That(failing.IsCanceled).IsTrue();
-        }
-        else
-        {
-            if (string.Equals(scenario, "queue_wait_timeout", StringComparison.Ordinal))
-            {
-                _ = await Assert.That(failing.IsCompleted).IsFalse();
-                clock.Advance(TimeSpan.FromMinutes(1));
-            }
-
-            var (decision, failedLease) = await failing.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-            failedLease.Dispose();
-            rejectReason = decision.RejectReason;
-        }
-
+        gate.Dispose();
+        gate.Dispose();
+        var (decision, lease) = await queued.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+        lease.Dispose();
         held.Dispose();
-        var (retry, retryLease) = await gate.AcquireAsync("rest", "get", "rest:client-a", cancellationToken);
-        retryLease.Dispose();
 
-        _ = await Assert.That(rejectReason).IsEqualTo(string.Equals(scenario, "cancellation", StringComparison.Ordinal) ? null : scenario);
-        _ = await Assert.That(retry.IsAccepted).IsTrue();
+        _ = await Assert.That(decision.IsAccepted).IsFalse();
+        _ = await Assert.That(decision.RejectReason).IsEqualTo("gate_disposed");
+        _ = await Assert.That(sink.HasEvent("squirix_backpressure_reject_total", ("transport", "rest"), ("op", "get"), ("reason", "gate_disposed"))).IsTrue();
     }
 
     /// <inheritdoc />

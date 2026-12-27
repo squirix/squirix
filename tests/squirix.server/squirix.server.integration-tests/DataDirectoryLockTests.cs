@@ -18,35 +18,10 @@ namespace Squirix.Server.IntegrationTests;
 public sealed class DataDirectoryLockTests : NodeIntegrationTestBase
 {
     private const string CacheName = "default";
+    private const string FirstScope = "data-dir-lock-first";
     private const string RefusedScope = "data-dir-lock-refused";
     private const string ReplicatedScope = "data-dir-lock-replicated";
-    private const string FirstScope = "data-dir-lock-first";
     private const string SecondScope = "data-dir-lock-second";
-
-    /// <summary>A second host on the data directory of a running host fails to start while the first keeps serving, and the directory is free after the first stops.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SecondHostOnHeldDirectoryFails(CancellationToken cancellationToken)
-    {
-        await using var first = await StartClusterAsync("node-a", new IntegrationStartOptions { UsePersistence = true, ExtraScope = FirstScope }, cancellationToken);
-        var dataDir = first["node-a"].DataDir;
-        var shared = new PersistenceOptions { DataDir = dataDir };
-        var secondOptions = new IntegrationStartOptions { PersistenceOptions = shared, CleanTestDir = false, ExtraScope = SecondScope };
-
-        var refused = NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(StartSecondAsync(secondOptions, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var ex = await refused;
-        _ = await Assert.That(ex.Message).Contains("in use by another node");
-
-        var cache = first["node-a"].GetCache<StoredValue>(CacheName);
-        var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("value-1"), Version = 1 };
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, "held-dir-key"), entry, cancellationToken);
-
-        await first.StopNodeAsync("node-a");
-        await JournalSegmentLeaseWait.WaitForReleasedAsync(dataDir, cancellationToken);
-        await using var restarted = await StartClusterAsync("node-a", new IntegrationStartOptions { PersistenceOptions = shared, CleanTestDir = false, ExtraScope = SecondScope }, cancellationToken);
-
-        _ = await Assert.That(restarted["node-a"].DataDir).IsEqualTo(dataDir);
-    }
 
     /// <summary>A replicated host refused on a held directory creates nothing in it: no stamp, no temp file, no group storage.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -63,7 +38,11 @@ public sealed class DataDirectoryLockTests : NodeIntegrationTestBase
             ExtraScope = ReplicatedScope,
         };
 
-        var refused = NodeAsyncAssert.ThrowsAsync<InvalidOperationException, TestCluster<IntegrationStartOptions>>(StartClusterAsync("node-a", "node-b", options, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = NodeAsyncAssert.ThrowsAsync<InvalidOperationException, TestCluster<IntegrationStartOptions>>(
+            StartClusterAsync("node-a", "node-b", options, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         var ex = await refused;
 
         _ = await Assert.That(ex.Message).Contains("another node");
@@ -85,12 +64,48 @@ public sealed class DataDirectoryLockTests : NodeIntegrationTestBase
 
         // An RF=1 start on a directory activated for replication is refused after the lock is taken.
         var wrong = new IntegrationStartOptions { ReplicaCount = 1, UsePersistence = true, CleanTestDir = false, ExtraScope = RefusedScope };
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(cluster.StartNodeAsync("node-a", wrong, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
+            cluster.StartNodeAsync("node-a", wrong, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         var right = new IntegrationStartOptions { ReplicaCount = 2, UsePersistence = true, CleanTestDir = false, ExtraScope = RefusedScope };
         var restarted = await cluster.StartNodeAsync("node-a", right, cancellationToken);
 
         _ = await Assert.That(restarted.DataDir).IsEqualTo(dataDir);
+    }
+
+    /// <summary>A second host on the data directory of a running host fails to start while the first keeps serving, and the directory is free after the first stops.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SecondHostOnHeldDirectoryFails(CancellationToken cancellationToken)
+    {
+        await using var first = await StartClusterAsync("node-a", new IntegrationStartOptions { UsePersistence = true, ExtraScope = FirstScope }, cancellationToken);
+        var dataDir = first["node-a"].DataDir;
+        var shared = new PersistenceOptions { DataDir = dataDir };
+        var secondOptions = new IntegrationStartOptions { PersistenceOptions = shared, CleanTestDir = false, ExtraScope = SecondScope };
+
+        var refused = NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            StartSecondAsync(secondOptions, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var ex = await refused;
+        _ = await Assert.That(ex.Message).Contains("in use by another node");
+
+        var cache = first["node-a"].GetCache<StoredValue>(CacheName);
+        var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("value-1"), Version = 1 };
+        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, "held-dir-key"), entry, cancellationToken);
+
+        await first.StopNodeAsync("node-a");
+        await JournalSegmentLeaseWait.WaitForReleasedAsync(dataDir, cancellationToken);
+        await using var restarted = await StartClusterAsync(
+            "node-a",
+            new IntegrationStartOptions { PersistenceOptions = shared, CleanTestDir = false, ExtraScope = SecondScope },
+            cancellationToken);
+
+        _ = await Assert.That(restarted["node-a"].DataDir).IsEqualTo(dataDir);
     }
 
     private async Task StartSecondAsync(IntegrationStartOptions options, CancellationToken cancellationToken)

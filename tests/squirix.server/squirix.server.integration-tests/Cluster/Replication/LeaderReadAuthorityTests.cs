@@ -46,7 +46,11 @@ public sealed class LeaderReadAuthorityTests : NodeIntegrationTestBase
 
         var cache = nodeA.GetCache<StoredValue>("leader-read");
         var key = nodeA.FindKeyOwnedBy("leader-read", "node-a");
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey("leader-read", key), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v") }, cancellationToken);
+        await cache.SetEntryAsync(
+            Guid.NewGuid().ToString("N"),
+            new CacheKey("leader-read", key),
+            new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v") },
+            cancellationToken);
 
         await cluster.StopNodeAsync("node-b");
 

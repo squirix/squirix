@@ -22,6 +22,34 @@ internal static class PackedValue
         _ => throw new InvalidOperationException("Unknown slot value kind."),
     };
 
+    internal static SlotValue Read(ReadOnlySpan<byte> source)
+    {
+        var kind = Unsafe.BitCast<long, SlotValueKind>(source[0]);
+        var body = source[1..];
+        return kind switch
+        {
+            SlotValueKind.Null => default,
+            SlotValueKind.Boolean => SlotValue.FromBoolean(body[0] != 0),
+            SlotValueKind.Integer => SlotValue.FromInteger(BinaryPrimitives.ReadInt64LittleEndian(body)),
+            SlotValueKind.Double => SlotValue.FromDouble(BinaryPrimitives.ReadDoubleLittleEndian(body)),
+            SlotValueKind.Text => SlotValue.FromText(ReadOwnedBlob(body)),
+            SlotValueKind.Binary => SlotValue.FromBinary(ReadOwnedBlob(body)),
+            SlotValueKind.Json => SlotValue.FromJson(ReadOwnedBlob(body)),
+            _ => throw new InvalidOperationException("Unknown packed slot value tag."),
+        };
+    }
+
+    internal static SlotValue ReadRecord(in SlotValue record, int offset)
+    {
+        var source = record.Memory.Span[offset..];
+        var kind = Unsafe.BitCast<long, SlotValueKind>(source[0]);
+        if (kind is not (SlotValueKind.Text or SlotValueKind.Binary or SlotValueKind.Json))
+            return Read(source);
+
+        var length = source[1];
+        return length == LongLength ? record.ReadSlice(kind, offset + 6, BinaryPrimitives.ReadInt32LittleEndian(source[2..])) : record.ReadSlice(kind, offset + 2, length);
+    }
+
     internal static void Write(Span<byte> destination, in SlotValue value)
     {
         var kind = value.Kind;
@@ -48,37 +76,15 @@ internal static class PackedValue
         }
     }
 
-    internal static SlotValue Read(ReadOnlySpan<byte> source)
-    {
-        var kind = Unsafe.BitCast<long, SlotValueKind>(source[0]);
-        var body = source[1..];
-        return kind switch
-        {
-            SlotValueKind.Null => default,
-            SlotValueKind.Boolean => SlotValue.FromBoolean(body[0] != 0),
-            SlotValueKind.Integer => SlotValue.FromInteger(BinaryPrimitives.ReadInt64LittleEndian(body)),
-            SlotValueKind.Double => SlotValue.FromDouble(BinaryPrimitives.ReadDoubleLittleEndian(body)),
-            SlotValueKind.Text => SlotValue.FromText(ReadOwnedBlob(body)),
-            SlotValueKind.Binary => SlotValue.FromBinary(ReadOwnedBlob(body)),
-            SlotValueKind.Json => SlotValue.FromJson(ReadOwnedBlob(body)),
-            _ => throw new InvalidOperationException("Unknown packed slot value tag."),
-        };
-    }
-
-    internal static SlotValue ReadRecord(in SlotValue record, int offset)
-    {
-        var source = record.Memory.Span[offset..];
-        var kind = Unsafe.BitCast<long, SlotValueKind>(source[0]);
-        if (kind is not (SlotValueKind.Text or SlotValueKind.Binary or SlotValueKind.Json))
-            return Read(source);
-
-        var length = source[1];
-        return length == LongLength
-            ? record.ReadSlice(kind, offset + 6, BinaryPrimitives.ReadInt32LittleEndian(source[2..]))
-            : record.ReadSlice(kind, offset + 2, length);
-    }
-
     private static int BlobSize(int length) => checked(2 + length + (length < LongLength ? 0 : sizeof(int)));
+
+    private static byte[] ReadOwnedBlob(ReadOnlySpan<byte> body)
+    {
+        var bytes = body[0] == LongLength ? body.Slice(5, BinaryPrimitives.ReadInt32LittleEndian(body[1..])) : body.Slice(1, body[0]);
+        var owned = GC.AllocateUninitializedArray<byte>(bytes.Length);
+        bytes.CopyTo(owned);
+        return owned;
+    }
 
     private static void WriteBlob(Span<byte> destination, ReadOnlySpan<byte> bytes)
     {
@@ -92,15 +98,5 @@ internal static class PackedValue
         destination[0] = LongLength;
         BinaryPrimitives.WriteInt32LittleEndian(destination[1..], bytes.Length);
         bytes.CopyTo(destination[5..]);
-    }
-
-    private static byte[] ReadOwnedBlob(ReadOnlySpan<byte> body)
-    {
-        var bytes = body[0] == LongLength
-            ? body.Slice(5, BinaryPrimitives.ReadInt32LittleEndian(body[1..]))
-            : body.Slice(1, body[0]);
-        var owned = GC.AllocateUninitializedArray<byte>(bytes.Length);
-        bytes.CopyTo(owned);
-        return owned;
     }
 }

@@ -23,8 +23,7 @@ internal sealed class RetentionCleanupReadinessCheck : IReadinessCheck
     }
 
     /// <inheritdoc />
-    public Task<ReadinessResult> CheckHealthAsync(CancellationToken cancellationToken) =>
-        _cleanup.IsDegraded ? DegradedResultAsync() : ReadyResult;
+    public Task<ReadinessResult> CheckHealthAsync(CancellationToken cancellationToken) => _cleanup.IsDegraded ? DegradedResultAsync() : ReadyResult;
 
     private Task<ReadinessResult> DegradedResultAsync() => Task.FromResult(
         ReadinessResult.Unhealthy(

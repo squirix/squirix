@@ -27,6 +27,11 @@ internal sealed class ScriptedStatusGateway : IReplicaBootstrapGateway
     public Task<ReplicaBootstrapOfferResult> OfferAsync(string nodeId, ReplicaRpcHeader header, CancellationToken cancellationToken) =>
         throw new NotSupportedException("A term ceiling makes no offers.");
 
+    /// <summary>Scripts a member that refuses to report its status.</summary>
+    /// <param name="nodeId">The member.</param>
+    /// <param name="term">The term the refusal carries.</param>
+    internal void Refuse(string nodeId, ulong term) => _statuses[nodeId] = new ReplicaMemberStatus(null, false, ReadOnlyMemory<byte>.Empty, 0UL, RefusalCodes.NotReady, term);
+
     /// <summary>Scripts the answer of a member that reports its copy.</summary>
     /// <param name="nodeId">The member.</param>
     /// <param name="state">The state of its copy.</param>
@@ -34,9 +39,8 @@ internal sealed class ScriptedStatusGateway : IReplicaBootstrapGateway
     internal void Set(string nodeId, GroupMemberState state, ulong term) =>
         _statuses[nodeId] = new ReplicaMemberStatus(state, true, ReadOnlyMemory<byte>.Empty, 0UL, string.Empty, term);
 
-    /// <summary>Scripts a member that refuses to report its status.</summary>
-    /// <param name="nodeId">The member.</param>
-    /// <param name="term">The term the refusal carries.</param>
-    internal void Refuse(string nodeId, ulong term) =>
-        _statuses[nodeId] = new ReplicaMemberStatus(null, false, ReadOnlyMemory<byte>.Empty, 0UL, RefusalCodes.NotReady, term);
+    /// <summary>Scripts a status with explicit topology and leadership evidence.</summary>
+    /// <param name="nodeId">The responding member.</param>
+    /// <param name="status">Its observed state.</param>
+    internal void Set(string nodeId, in ReplicaMemberStatus status) => _statuses[nodeId] = status;
 }

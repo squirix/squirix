@@ -20,6 +20,93 @@ namespace Squirix.Server.UnitTests.Hosting;
 [Immutable]
 public sealed class BackpressureHostingTests : IsolatedStorageTestBase
 {
+    /// <summary>A per-client limit set on the public options switches the host to per-caller client ids.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ClientLimitResolvesCallerIds(CancellationToken cancellationToken)
+    {
+        await using var app = await BuildAppAsync(static backpressure => backpressure.PerClientMaxInFlight = 4, cancellationToken);
+
+        var resolver = app.Services.GetRequiredService<IBackpressureClientIdResolver>();
+
+        _ = await Assert.That(resolver).IsTypeOf<BinaryClientIdResolver>();
+    }
+
+    /// <summary>A rate-only per-client limit also switches the host to per-caller client ids.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ClientRateLimitResolvesCallerIds(CancellationToken cancellationToken)
+    {
+        await using var app = await BuildAppAsync(
+            static backpressure =>
+            {
+                backpressure.PerClientRateLimitPerSecond = 5;
+                backpressure.PerClientRateLimitBurst = 5;
+            },
+            cancellationToken);
+
+        var resolver = app.Services.GetRequiredService<IBackpressureClientIdResolver>();
+
+        _ = await Assert.That(resolver).IsTypeOf<BinaryClientIdResolver>();
+    }
+
+    /// <summary>Without a per-client limit the host shares one client id.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DefaultsShareOneClientId(CancellationToken cancellationToken)
+    {
+        await using var app = await BuildAppAsync(static _ => { }, cancellationToken);
+
+        var resolver = app.Services.GetRequiredService<IBackpressureClientIdResolver>();
+
+        _ = await Assert.That(resolver).IsSameReferenceAs(SharedClientIdResolver.Instance);
+    }
+
+    /// <summary>Invalid backpressure options fail the public hosting entry point.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task InvalidBackpressureFailsHosting(CancellationToken cancellationToken)
+    {
+        var services = TestNodeBuilder.CreateServices();
+        var operation = services.ConfigureNodeAsync(
+            static options =>
+            {
+                options.Uri = new Uri(NodeInvariantIndexStrings.FormatHttpsOrigin("localhost", ListenPortPool.ServerUnitTests.AllocatePort()));
+                options.Backpressure.MaxInFlight = 0;
+            },
+            loadDiscoveredSettings: false,
+            cancellationToken: cancellationToken);
+
+        var ex = await NodeAsyncAssert.ThrowsAsync<ArgumentException>(operation, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(ex.Message).Contains("MaxInFlight", StringComparison.Ordinal);
+    }
+
+    /// <summary>A node rate limit set on the public options rejects requests once its burst is spent, for every client.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task NodeRateLimitAppliesToHost(CancellationToken cancellationToken)
+    {
+        await using var app = await BuildAppAsync(
+            static backpressure =>
+            {
+                backpressure.MaxQueue = 0;
+                backpressure.MaxSlowdownDelay = TimeSpan.Zero;
+                backpressure.NodeRateLimitPerSecond = 1;
+                backpressure.NodeRateLimitBurst = 1;
+            },
+            cancellationToken);
+        var gate = app.Services.GetRequiredService<IBackpressureGate>();
+
+        var (firstDecision, firstLease) = await gate.AcquireAsync("grpc", "get", "jwt:client-a", cancellationToken);
+        firstLease.Dispose();
+        var (limitedDecision, limitedLease) = await gate.AcquireAsync("grpc", "get", "jwt:client-b", cancellationToken);
+        limitedLease.Dispose();
+
+        _ = await Assert.That(firstDecision.IsAccepted).IsTrue();
+        _ = await Assert.That(limitedDecision.RejectReason).IsEqualTo("node_rate_limit");
+    }
+
     /// <summary>Per-client limits set on the public options reject the offending client while another client is admitted.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -75,93 +162,6 @@ public sealed class BackpressureHostingTests : IsolatedStorageTestBase
         _ = await Assert.That(firstDecision.IsAccepted).IsTrue();
         _ = await Assert.That(limitedDecision.RejectReason).IsEqualTo("client_rate_limit");
         _ = await Assert.That(otherDecision.IsAccepted).IsTrue();
-    }
-
-    /// <summary>A node rate limit set on the public options rejects requests once its burst is spent, for every client.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task NodeRateLimitAppliesToHost(CancellationToken cancellationToken)
-    {
-        await using var app = await BuildAppAsync(
-            static backpressure =>
-            {
-                backpressure.MaxQueue = 0;
-                backpressure.MaxSlowdownDelay = TimeSpan.Zero;
-                backpressure.NodeRateLimitPerSecond = 1;
-                backpressure.NodeRateLimitBurst = 1;
-            },
-            cancellationToken);
-        var gate = app.Services.GetRequiredService<IBackpressureGate>();
-
-        var (firstDecision, firstLease) = await gate.AcquireAsync("grpc", "get", "jwt:client-a", cancellationToken);
-        firstLease.Dispose();
-        var (limitedDecision, limitedLease) = await gate.AcquireAsync("grpc", "get", "jwt:client-b", cancellationToken);
-        limitedLease.Dispose();
-
-        _ = await Assert.That(firstDecision.IsAccepted).IsTrue();
-        _ = await Assert.That(limitedDecision.RejectReason).IsEqualTo("node_rate_limit");
-    }
-
-    /// <summary>Without a per-client limit the host shares one client id.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DefaultsShareOneClientId(CancellationToken cancellationToken)
-    {
-        await using var app = await BuildAppAsync(static _ => { }, cancellationToken);
-
-        var resolver = app.Services.GetRequiredService<IBackpressureClientIdResolver>();
-
-        _ = await Assert.That(resolver).IsSameReferenceAs(SharedClientIdResolver.Instance);
-    }
-
-    /// <summary>A per-client limit set on the public options switches the host to per-caller client ids.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ClientLimitResolvesCallerIds(CancellationToken cancellationToken)
-    {
-        await using var app = await BuildAppAsync(static backpressure => backpressure.PerClientMaxInFlight = 4, cancellationToken);
-
-        var resolver = app.Services.GetRequiredService<IBackpressureClientIdResolver>();
-
-        _ = await Assert.That(resolver).IsTypeOf<BinaryClientIdResolver>();
-    }
-
-    /// <summary>A rate-only per-client limit also switches the host to per-caller client ids.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ClientRateLimitResolvesCallerIds(CancellationToken cancellationToken)
-    {
-        await using var app = await BuildAppAsync(
-            static backpressure =>
-            {
-                backpressure.PerClientRateLimitPerSecond = 5;
-                backpressure.PerClientRateLimitBurst = 5;
-            },
-            cancellationToken);
-
-        var resolver = app.Services.GetRequiredService<IBackpressureClientIdResolver>();
-
-        _ = await Assert.That(resolver).IsTypeOf<BinaryClientIdResolver>();
-    }
-
-    /// <summary>Invalid backpressure options fail the public hosting entry point.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task InvalidBackpressureFailsHosting(CancellationToken cancellationToken)
-    {
-        var services = TestNodeBuilder.CreateServices();
-        var operation = services.ConfigureNodeAsync(
-            static options =>
-            {
-                options.Uri = new Uri(NodeInvariantIndexStrings.FormatHttpsOrigin("localhost", ListenPortPool.ServerUnitTests.AllocatePort()));
-                options.Backpressure.MaxInFlight = 0;
-            },
-            loadDiscoveredSettings: false,
-            cancellationToken: cancellationToken);
-
-        var ex = await NodeAsyncAssert.ThrowsAsync<ArgumentException>(operation, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(ex.Message).Contains("MaxInFlight", StringComparison.Ordinal);
     }
 
     private static async Task<ServerApplication> BuildAppAsync(Action<SquirixServerBackpressureOptions> configure, CancellationToken cancellationToken)

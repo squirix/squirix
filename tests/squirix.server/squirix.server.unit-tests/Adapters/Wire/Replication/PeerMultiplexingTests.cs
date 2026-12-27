@@ -17,8 +17,64 @@ namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 public sealed class PeerMultiplexingTests
 {
     private const int TestTimeoutMilliseconds = 15_000;
-    private static readonly TimeSpan CompletionTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan BallotTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan CompletionTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>A broken connection fails every outstanding ballot and a replacement starts with no inherited replies.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Timeout(TestTimeoutMilliseconds)]
+    public async Task DisconnectFailsOutstandingBallots(CancellationToken token)
+    {
+        using var peer = new NativePeerFixture();
+        await using var pool = peer.CreatePool();
+        using var lease = pool.LeaseChannel(NativePeerFixture.Node, token);
+        var first = VoteAsync(lease.Client, lease.Token);
+        Task<ReplicaVoteResponse> second;
+        await using (var stream = await peer.AcceptTlsAsync(token))
+        {
+            _ = await NativePeerFixture.ReadFrameAsync(stream, token);
+            second = VoteAsync(lease.Client, lease.Token);
+            _ = await NativePeerFixture.ReadFrameAsync(stream, token);
+        }
+
+        foreach (var pending in new[] { first, second })
+        {
+            var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, CompletionTimeout, TimeProvider.System, token);
+            _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+            _ = await Assert.That(failure.InnerException).IsNull();
+        }
+
+        var fresh = VoteAsync(lease.Client, lease.Token);
+        await using var replacement = await peer.AcceptTlsAsync(token);
+        var (_, _, _, currentId) = await NativePeerFixture.ReadFrameAsync(replacement, token);
+        await ReplyAsync(replacement, currentId, 7, false, token);
+        _ = await Assert.That((await fresh).Granted).IsFalse();
+    }
+
+    /// <summary>A late positive ballot cannot authorize a different round or disconnect another caller.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Timeout(TestTimeoutMilliseconds)]
+    public async Task LateVoteCannotGrantNextRound(CancellationToken token)
+    {
+        using var peer = new NativePeerFixture();
+        await using var pool = peer.CreatePool();
+        using var lease = pool.LeaseChannel(NativePeerFixture.Node, token);
+        using var expired = CancellationTokenSource.CreateLinkedTokenSource(lease.Token);
+        var first = VoteAsync(lease.Client, expired.Token);
+        await using var stream = await peer.AcceptTlsAsync(token);
+        var (_, _, _, aId) = await NativePeerFixture.ReadFrameAsync(stream, token);
+        var second = VoteAsync(lease.Client, lease.Token);
+        var (_, _, _, bId) = await NativePeerFixture.ReadFrameAsync(stream, token);
+        await expired.CancelAsync();
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(first, CompletionTimeout, TimeProvider.System, token);
+        await ReplyAsync(stream, aId, 10, true, token);
+        await ReplyAsync(stream, bId, 11, false, token);
+        var result = await second;
+        _ = await Assert.That((result.Term, result.Granted)).IsEqualTo((11UL, false));
+        _ = await Assert.That(pool.OpenConnections).IsEqualTo(1);
+    }
 
     /// <summary>Two concurrent ballots share a socket even when the second reply arrives first.</summary>
     /// <param name="token">Test cancellation.</param>
@@ -45,30 +101,6 @@ public sealed class PeerMultiplexingTests
         await ReplyAsync(stream, aId, 41, true, token);
         var granted = await first;
         _ = await Assert.That((granted.Term, granted.Granted)).IsEqualTo((41UL, true));
-    }
-
-    /// <summary>A late positive ballot cannot authorize a different round or disconnect another caller.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    [Timeout(TestTimeoutMilliseconds)]
-    public async Task LateVoteCannotGrantNextRound(CancellationToken token)
-    {
-        using var peer = new NativePeerFixture();
-        await using var pool = peer.CreatePool();
-        using var lease = pool.LeaseChannel(NativePeerFixture.Node, token);
-        using var expired = CancellationTokenSource.CreateLinkedTokenSource(lease.Token);
-        var first = VoteAsync(lease.Client, expired.Token);
-        await using var stream = await peer.AcceptTlsAsync(token);
-        var (_, _, _, aId) = await NativePeerFixture.ReadFrameAsync(stream, token);
-        var second = VoteAsync(lease.Client, lease.Token);
-        var (_, _, _, bId) = await NativePeerFixture.ReadFrameAsync(stream, token);
-        await expired.CancelAsync();
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(first, CompletionTimeout, TimeProvider.System, token);
-        await ReplyAsync(stream, aId, 10, true, token);
-        await ReplyAsync(stream, bId, 11, false, token);
-        var result = await second;
-        _ = await Assert.That((result.Term, result.Granted)).IsEqualTo((11UL, false));
-        _ = await Assert.That(pool.OpenConnections).IsEqualTo(1);
     }
 
     /// <summary>A pending state transfer leaves the existing election session free for a second ballot.</summary>
@@ -123,41 +155,16 @@ public sealed class PeerMultiplexingTests
         }
     }
 
-    /// <summary>A broken connection fails every outstanding ballot and a replacement starts with no inherited replies.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    [Timeout(TestTimeoutMilliseconds)]
-    public async Task DisconnectFailsOutstandingBallots(CancellationToken token)
-    {
-        using var peer = new NativePeerFixture();
-        await using var pool = peer.CreatePool();
-        using var lease = pool.LeaseChannel(NativePeerFixture.Node, token);
-        var first = VoteAsync(lease.Client, lease.Token);
-        Task<ReplicaVoteResponse> second;
-        await using (var stream = await peer.AcceptTlsAsync(token))
-        {
-            _ = await NativePeerFixture.ReadFrameAsync(stream, token);
-            second = VoteAsync(lease.Client, lease.Token);
-            _ = await NativePeerFixture.ReadFrameAsync(stream, token);
-        }
+    private static Task ReplyAsync(SslStream stream, long id, ulong term, bool granted, CancellationToken token) => NativePeerFixture.ReplyAsync(
+        stream,
+        new ReplicaVoteResponse { Term = term, Granted = granted }.ToByteArray(),
+        token,
+        id);
 
-        foreach (var pending in new[] { first, second })
-        {
-            var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, CompletionTimeout, TimeProvider.System, token);
-            _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.Unavailable);
-            _ = await Assert.That(failure.InnerException).IsNull();
-        }
-
-        var fresh = VoteAsync(lease.Client, lease.Token);
-        await using var replacement = await peer.AcceptTlsAsync(token);
-        var (_, _, _, currentId) = await NativePeerFixture.ReadFrameAsync(replacement, token);
-        await ReplyAsync(replacement, currentId, 7, false, token);
-        _ = await Assert.That((await fresh).Granted).IsFalse();
-    }
-
-    private static Task<ReplicaVoteResponse> VoteAsync(IPeerClient client, CancellationToken token) =>
-        client.SendElectionAsync(PeerOperation.RequestVote, new ReplicaVoteRequest(), ReplicaVoteResponse.Parser, (BallotTimeout, TimeProvider.System), token);
-
-    private static Task ReplyAsync(SslStream stream, long id, ulong term, bool granted, CancellationToken token) =>
-        NativePeerFixture.ReplyAsync(stream, new ReplicaVoteResponse { Term = term, Granted = granted }.ToByteArray(), token, id);
+    private static Task<ReplicaVoteResponse> VoteAsync(IPeerClient client, CancellationToken token) => client.SendElectionAsync(
+        PeerOperation.RequestVote,
+        new ReplicaVoteRequest(),
+        ReplicaVoteResponse.Parser,
+        (BallotTimeout, TimeProvider.System),
+        token);
 }

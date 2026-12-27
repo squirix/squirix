@@ -40,7 +40,7 @@ internal static class ReplicaGroupCommitterReads
                 throw LeaderRefusal.Create(LeaderRefusal.Classify(in view, self), in view, self, true);
 
             using var bound = new TimedCancellation(election.Options.ElectionTimeout, election.Clock, cancellationToken);
-            ulong readIndex;
+            ulong readIndex = 0;
             var confirmed = false;
             try
             {
@@ -51,7 +51,20 @@ internal static class ReplicaGroupCommitterReads
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
+                ReplicaCommitLog.ReadRefused(
+                    committer.Log,
+                    committer.GroupId,
+                    pipeline.Term,
+                    confirmed ? "apply-timeout" : "read-index-cancelled",
+                    readIndex,
+                    committer.Applier.AppliedIndex);
                 throw confirmed ? ServerOpContract.ReadIndexUnapplied() : ServerOpContract.ReadQuorumUnconfirmed();
+            }
+
+            if (!ReferenceEquals(pipeline, committer.RunningPipeline))
+            {
+                ReplicaCommitLog.ReadRefused(committer.Log, committer.GroupId, pipeline.Term, "pipeline-replaced", readIndex, committer.Applier.AppliedIndex);
+                throw ServerOpContract.ReadQuorumUnconfirmed();
             }
 
             Verify((election, self), pipeline.Term, new LeaderReadState(true, committer.Applier.AppliedIndex, readIndex));

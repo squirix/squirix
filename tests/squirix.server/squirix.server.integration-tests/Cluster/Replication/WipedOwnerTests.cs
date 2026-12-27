@@ -6,6 +6,7 @@ using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Server.TestKit.Replication;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -73,7 +74,12 @@ public sealed class WipedOwnerTests : NodeIntegrationTestBase
     {
         var key = leader.FindKeyOwnedBy(WipedCluster.CacheName, WipedCluster.OwnerId);
         var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("elected"), Version = 1 };
-        return leader.GetRequiredService<ReplicaGroupCommitters>().For(WipedCluster.OwnerId).CommitSetAsync(Guid.NewGuid().ToString("N"), WipedCluster.CacheName, key, entry, cancellationToken);
+        return leader.GetRequiredService<ReplicaGroupCommitters>().For(WipedCluster.OwnerId).CommitSetAsync(
+            Guid.NewGuid().ToString("N"),
+            WipedCluster.CacheName,
+            key,
+            entry,
+            cancellationToken);
     }
 
     /// <summary>Gets the first start of the group a node owns.</summary>

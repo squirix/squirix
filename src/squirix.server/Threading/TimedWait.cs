@@ -17,10 +17,16 @@ internal static class TimedWait
 
     /// <summary>Waits for <paramref name="awaited" /> to complete, the delay to elapse or the token to cancel, without a timer when the task already completed.</summary>
     /// <param name="awaited">The task whose completion is the awaited condition.</param>
-    /// <param name="delay">The longest wait; <see cref="Timeout.InfiniteTimeSpan" /> waits for the task or the cancellation only, and a value above <see cref="MaxDelay" /> is clamped to it.</param>
+    /// <param name="delay">
+    /// The longest wait; <see cref="Timeout.InfiniteTimeSpan" /> waits for the task or the cancellation only, and a value above <see cref="MaxDelay" /> is clamped to
+    /// it.
+    /// </param>
     /// <param name="timeProvider">The time source of the delay.</param>
     /// <param name="cancellationToken">Cancellation token; its cancellation ends the wait with <see cref="TimedWaitResult.Canceled" /> unless the task already completed.</param>
-    /// <returns><see cref="TimedWaitResult.Signaled" /> when the task completed, <see cref="TimedWaitResult.TimedOut" /> when the delay elapsed first, <see cref="TimedWaitResult.Canceled" /> when the token was canceled first.</returns>
+    /// <returns>
+    /// <see cref="TimedWaitResult.Signaled" /> when the task completed, <see cref="TimedWaitResult.TimedOut" /> when the delay elapsed first,
+    /// <see cref="TimedWaitResult.Canceled" /> when the token was canceled first.
+    /// </returns>
     internal static Task<TimedWaitResult> WaitAsync(Task awaited, TimeSpan delay, TimeProvider timeProvider, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(awaited);
@@ -29,13 +35,7 @@ internal static class TimedWait
         // A task that already completed holds the condition, as a canceled token or an elapsed delay never overrides a held condition.
         return awaited.IsCompleted
             ? SignaledTask
-            : WaitAsync(
-                awaited,
-                static (task, token) => task.WaitAsync(token),
-                static task => task.IsCompleted,
-                delay,
-                timeProvider,
-                cancellationToken);
+            : WaitAsync(awaited, static (task, token) => task.WaitAsync(token), static task => task.IsCompleted, delay, timeProvider, cancellationToken);
     }
 
     /// <summary>Waits until the wait ends, the delay elapses or the token is canceled, without throwing on the timeout or the cancellation.</summary>
@@ -43,10 +43,16 @@ internal static class TimedWait
     /// <param name="state">The state passed to <paramref name="start" /> and <paramref name="isDone" />.</param>
     /// <param name="start">Starts the wait; the task it returns must end when the token it receives is canceled.</param>
     /// <param name="isDone">Tells whether the awaited condition holds once the wait ended; it may consume the condition.</param>
-    /// <param name="delay">The longest wait; <see cref="Timeout.InfiniteTimeSpan" /> waits for the condition or the cancellation only, and a value above <see cref="MaxDelay" /> is clamped to it.</param>
+    /// <param name="delay">
+    /// The longest wait; <see cref="Timeout.InfiniteTimeSpan" /> waits for the condition or the cancellation only, and a value above <see cref="MaxDelay" /> is
+    /// clamped to it.
+    /// </param>
     /// <param name="timeProvider">The time source of the delay.</param>
     /// <param name="cancellationToken">Cancellation token; its cancellation ends the wait with <see cref="TimedWaitResult.Canceled" /> unless the condition already holds.</param>
-    /// <returns><see cref="TimedWaitResult.Signaled" /> when the condition holds, <see cref="TimedWaitResult.TimedOut" /> when the delay elapsed first, <see cref="TimedWaitResult.Canceled" /> when the token was canceled first.</returns>
+    /// <returns>
+    /// <see cref="TimedWaitResult.Signaled" /> when the condition holds, <see cref="TimedWaitResult.TimedOut" /> when the delay elapsed first,
+    /// <see cref="TimedWaitResult.Canceled" /> when the token was canceled first.
+    /// </returns>
     internal static async Task<TimedWaitResult> WaitAsync<TState>(
         TState state,
         Func<TState, CancellationToken, Task> start,

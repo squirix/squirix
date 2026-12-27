@@ -22,16 +22,16 @@ namespace Squirix.Testing;
 /// </remarks>
 public static class LoggerArchitectureScanner
 {
-    private const string LoggerInterfaceName = "Microsoft.Extensions.Logging.ILogger";
+    private const string CompilerGeneratedAttributeName = "System.Runtime.CompilerServices.CompilerGeneratedAttribute";
     private const string GenericLoggerInterfaceName = "Microsoft.Extensions.Logging.ILogger`1";
     private const string LoggerFactoryInterfaceName = "Microsoft.Extensions.Logging.ILoggerFactory";
-    private const string LoggerProviderInterfaceName = "Microsoft.Extensions.Logging.ILoggerProvider";
-    private const string NodeLogger = "Squirix.Server.Logging.IServerLogger";
-    private const string NodeGenericLogger = "Squirix.Server.Logging.IServerLogger`1";
-    private const string NodeFactory = "Squirix.Server.Logging.IServerLoggerFactory";
-    private const string NodeEvent = "Squirix.Server.Logging.LogEvent";
+    private const string LoggerInterfaceName = "Microsoft.Extensions.Logging.ILogger";
     private const string LoggerMessageAttributeName = "Microsoft.Extensions.Logging.LoggerMessageAttribute";
-    private const string CompilerGeneratedAttributeName = "System.Runtime.CompilerServices.CompilerGeneratedAttribute";
+    private const string LoggerProviderInterfaceName = "Microsoft.Extensions.Logging.ILoggerProvider";
+    private const string NodeEvent = "Squirix.Server.Logging.LogEvent";
+    private const string NodeFactory = "Squirix.Server.Logging.IServerLoggerFactory";
+    private const string NodeGenericLogger = "Squirix.Server.Logging.IServerLogger`1";
+    private const string NodeLogger = "Squirix.Server.Logging.IServerLogger";
     private const string NullableAttributeName = "System.Runtime.CompilerServices.NullableAttribute";
     private const string NullableContextAttributeName = "System.Runtime.CompilerServices.NullableContextAttribute";
     private const byte NullableFlag = 2;
@@ -42,135 +42,22 @@ public static class LoggerArchitectureScanner
     public static LoggerScanResult Scan(string assemblyPath)
     {
         using var model = AssemblyModel.Load(assemblyPath);
-        return new LoggerScanResult(
-            [.. FindStaticLoggerMembers(model)],
-            [.. FindStaticClassLoggerParameters(model)],
-            [.. FindOptionalLoggers(model)]);
-    }
-
-    /// <summary>Finds every static member that holds or returns a logger type.</summary>
-    /// <param name="model">The loaded assembly model.</param>
-    /// <returns>One description per violation.</returns>
-    private static List<string> FindStaticLoggerMembers(AssemblyModel model)
-    {
-        var violations = new List<string>();
-        foreach (var typeHandle in model.Reader.TypeDefinitions)
-        {
-            if (model.IsCompilerGeneratedType(typeHandle))
-                continue;
-
-            var type = model.Reader.GetTypeDefinition(typeHandle);
-            var typeName = model.NameOf(typeHandle);
-            foreach (var fieldHandle in type.GetFields())
-                FindStaticField(model, fieldHandle, typeName, violations);
-
-            foreach (var propertyHandle in type.GetProperties())
-                FindStaticProperty(model, propertyHandle, typeName, violations);
-
-            foreach (var methodHandle in type.GetMethods())
-                FindStaticMethod(model, methodHandle, typeName, violations);
-        }
-
-        return violations;
-    }
-
-    /// <summary>Finds every static class method that takes an ILogger outside the declared event writers.</summary>
-    /// <param name="model">The loaded assembly model.</param>
-    /// <returns>One description per violation.</returns>
-    private static List<string> FindStaticClassLoggerParameters(AssemblyModel model)
-    {
-        var violations = new List<string>();
-        foreach (var typeHandle in model.Reader.TypeDefinitions)
-        {
-            if (!IsStaticClass(model.Reader.GetTypeDefinition(typeHandle)) || model.IsCompilerGeneratedType(typeHandle))
-                continue;
-
-            var typeName = model.NameOf(typeHandle);
-            foreach (var methodHandle in model.Reader.GetTypeDefinition(typeHandle).GetMethods())
-                FindLoggerParameters(model, methodHandle, typeName, violations);
-        }
-
-        return violations;
-    }
-
-    /// <summary>Finds optional or nullable logger parameters, nullable logger fields and properties, and logger properties with a setter or init accessor.</summary>
-    /// <param name="model">The loaded assembly model.</param>
-    /// <returns>One description per violation.</returns>
-    private static List<string> FindOptionalLoggers(AssemblyModel model)
-    {
-        var violations = new List<string>();
-        foreach (var typeHandle in model.Reader.TypeDefinitions)
-        {
-            if (model.IsCompilerGeneratedType(typeHandle))
-                continue;
-
-            var type = model.Reader.GetTypeDefinition(typeHandle);
-            var typeName = model.NameOf(typeHandle);
-            foreach (var methodHandle in type.GetMethods())
-                FindOptionalParameters(model, typeHandle, methodHandle, typeName, violations);
-
-            foreach (var fieldHandle in type.GetFields())
-                FindNullableField(model, typeHandle, fieldHandle, typeName, violations);
-
-            foreach (var propertyHandle in type.GetProperties())
-                FindNullableOrSettableProperty(model, typeHandle, propertyHandle, typeName, violations);
-        }
-
-        return violations;
-    }
-
-    private static bool IsStaticClass(TypeDefinition type)
-    {
-        const TypeAttributes staticClass = TypeAttributes.Abstract | TypeAttributes.Sealed;
-        return (type.Attributes & staticClass) == staticClass && (type.Attributes & TypeAttributes.Interface) != TypeAttributes.Interface;
-    }
-
-    private static void FindStaticField(AssemblyModel model, FieldDefinitionHandle fieldHandle, string typeName, List<string> violations)
-    {
-        var field = model.Reader.GetFieldDefinition(fieldHandle);
-        var name = model.Reader.GetString(field.Name);
-        if ((field.Attributes & FieldAttributes.Static) != FieldAttributes.Static || IsGeneratedName(name) || model.HasAttribute(field.GetCustomAttributes(), CompilerGeneratedAttributeName))
-            return;
-
-        if (model.IsLogger(field.DecodeSignature(model.Types, null), false))
-            violations.Add($"{typeName}.{name}: a static field must not hold a logger.");
-    }
-
-    private static void FindStaticProperty(AssemblyModel model, PropertyDefinitionHandle propertyHandle, string typeName, List<string> violations)
-    {
-        var property = model.Reader.GetPropertyDefinition(propertyHandle);
-        var accessors = property.GetAccessors();
-        var accessor = accessors.Getter.IsNil ? accessors.Setter : accessors.Getter;
-        if (accessor.IsNil || (model.Reader.GetMethodDefinition(accessor).Attributes & MethodAttributes.Static) != MethodAttributes.Static)
-            return;
-
-        if (model.IsLogger(property.DecodeSignature(model.Types, null).ReturnType, false))
-            violations.Add($"{typeName}.{model.Reader.GetString(property.Name)}: a static property must not hold a logger.");
-    }
-
-    private static void FindStaticMethod(AssemblyModel model, MethodDefinitionHandle methodHandle, string typeName, List<string> violations)
-    {
-        var method = model.Reader.GetMethodDefinition(methodHandle);
-        var name = model.Reader.GetString(method.Name);
-        if ((method.Attributes & MethodAttributes.Static) != MethodAttributes.Static || IsGeneratedName(name) || model.HasAttribute(method.GetCustomAttributes(), CompilerGeneratedAttributeName))
-            return;
-
-        if (model.IsLogger(method.DecodeSignature(model.Types, null).ReturnType, false))
-            violations.Add($"{typeName}.{name}: a static method must not return a logger.");
+        return new LoggerScanResult([.. FindStaticLoggerMembers(model)], [.. FindStaticClassLoggerParameters(model)], [.. FindOptionalLoggers(model)]);
     }
 
     private static void FindLoggerParameters(AssemblyModel model, MethodDefinitionHandle methodHandle, string typeName, List<string> violations)
     {
         var method = model.Reader.GetMethodDefinition(methodHandle);
         var name = model.Reader.GetString(method.Name);
-        if (IsGeneratedName(name) || model.HasAttribute(method.GetCustomAttributes(), CompilerGeneratedAttributeName)
-            || model.HasAttribute(method.GetCustomAttributes(), LoggerMessageAttributeName))
+        if (IsGeneratedName(name) || model.HasAttribute(method.GetCustomAttributes(), CompilerGeneratedAttributeName) ||
+            model.HasAttribute(method.GetCustomAttributes(), LoggerMessageAttributeName))
             return;
 
         var parameterTypes = method.DecodeSignature(model.Types, null).ParameterTypes;
         for (var index = 0; index < parameterTypes.Length; index++)
         {
-            if (model.IsLogger(parameterTypes[index], true) && !(index == 0 && string.Equals(parameterTypes[index], NodeLogger, StringComparison.Ordinal) && model.HasEventDescriptor(method.GetDeclaringType(), name)))
+            if (model.IsLogger(parameterTypes[index], true) && !(index == 0 && string.Equals(parameterTypes[index], NodeLogger, StringComparison.Ordinal) &&
+                                                                 model.HasEventDescriptor(method.GetDeclaringType(), name)))
                 violations.Add($"{typeName}.{name}: a static class must not take a parameter of type {parameterTypes[index]}.");
         }
     }
@@ -205,6 +92,32 @@ public static class LoggerArchitectureScanner
             violations.Add($"{typeName}.{name}: a logger property must not have a setter or init accessor.");
     }
 
+    /// <summary>Finds optional or nullable logger parameters, nullable logger fields and properties, and logger properties with a setter or init accessor.</summary>
+    /// <param name="model">The loaded assembly model.</param>
+    /// <returns>One description per violation.</returns>
+    private static List<string> FindOptionalLoggers(AssemblyModel model)
+    {
+        var violations = new List<string>();
+        foreach (var typeHandle in model.Reader.TypeDefinitions)
+        {
+            if (model.IsCompilerGeneratedType(typeHandle))
+                continue;
+
+            var type = model.Reader.GetTypeDefinition(typeHandle);
+            var typeName = model.NameOf(typeHandle);
+            foreach (var methodHandle in type.GetMethods())
+                FindOptionalParameters(model, typeHandle, methodHandle, typeName, violations);
+
+            foreach (var fieldHandle in type.GetFields())
+                FindNullableField(model, typeHandle, fieldHandle, typeName, violations);
+
+            foreach (var propertyHandle in type.GetProperties())
+                FindNullableOrSettableProperty(model, typeHandle, propertyHandle, typeName, violations);
+        }
+
+        return violations;
+    }
+
     private static void FindOptionalParameters(AssemblyModel model, TypeDefinitionHandle typeHandle, MethodDefinitionHandle methodHandle, string typeName, List<string> violations)
     {
         var method = model.Reader.GetMethodDefinition(methodHandle);
@@ -229,12 +142,99 @@ public static class LoggerArchitectureScanner
         }
     }
 
+    /// <summary>Finds every static class method that takes an ILogger outside the declared event writers.</summary>
+    /// <param name="model">The loaded assembly model.</param>
+    /// <returns>One description per violation.</returns>
+    private static List<string> FindStaticClassLoggerParameters(AssemblyModel model)
+    {
+        var violations = new List<string>();
+        foreach (var typeHandle in model.Reader.TypeDefinitions)
+        {
+            if (!IsStaticClass(model.Reader.GetTypeDefinition(typeHandle)) || model.IsCompilerGeneratedType(typeHandle))
+                continue;
+
+            var typeName = model.NameOf(typeHandle);
+            foreach (var methodHandle in model.Reader.GetTypeDefinition(typeHandle).GetMethods())
+                FindLoggerParameters(model, methodHandle, typeName, violations);
+        }
+
+        return violations;
+    }
+
+    private static void FindStaticField(AssemblyModel model, FieldDefinitionHandle fieldHandle, string typeName, List<string> violations)
+    {
+        var field = model.Reader.GetFieldDefinition(fieldHandle);
+        var name = model.Reader.GetString(field.Name);
+        if ((field.Attributes & FieldAttributes.Static) != FieldAttributes.Static || IsGeneratedName(name) ||
+            model.HasAttribute(field.GetCustomAttributes(), CompilerGeneratedAttributeName))
+            return;
+
+        if (model.IsLogger(field.DecodeSignature(model.Types, null), false))
+            violations.Add($"{typeName}.{name}: a static field must not hold a logger.");
+    }
+
+    /// <summary>Finds every static member that holds or returns a logger type.</summary>
+    /// <param name="model">The loaded assembly model.</param>
+    /// <returns>One description per violation.</returns>
+    private static List<string> FindStaticLoggerMembers(AssemblyModel model)
+    {
+        var violations = new List<string>();
+        foreach (var typeHandle in model.Reader.TypeDefinitions)
+        {
+            if (model.IsCompilerGeneratedType(typeHandle))
+                continue;
+
+            var type = model.Reader.GetTypeDefinition(typeHandle);
+            var typeName = model.NameOf(typeHandle);
+            foreach (var fieldHandle in type.GetFields())
+                FindStaticField(model, fieldHandle, typeName, violations);
+
+            foreach (var propertyHandle in type.GetProperties())
+                FindStaticProperty(model, propertyHandle, typeName, violations);
+
+            foreach (var methodHandle in type.GetMethods())
+                FindStaticMethod(model, methodHandle, typeName, violations);
+        }
+
+        return violations;
+    }
+
+    private static void FindStaticMethod(AssemblyModel model, MethodDefinitionHandle methodHandle, string typeName, List<string> violations)
+    {
+        var method = model.Reader.GetMethodDefinition(methodHandle);
+        var name = model.Reader.GetString(method.Name);
+        if ((method.Attributes & MethodAttributes.Static) != MethodAttributes.Static || IsGeneratedName(name) ||
+            model.HasAttribute(method.GetCustomAttributes(), CompilerGeneratedAttributeName))
+            return;
+
+        if (model.IsLogger(method.DecodeSignature(model.Types, null).ReturnType, false))
+            violations.Add($"{typeName}.{name}: a static method must not return a logger.");
+    }
+
+    private static void FindStaticProperty(AssemblyModel model, PropertyDefinitionHandle propertyHandle, string typeName, List<string> violations)
+    {
+        var property = model.Reader.GetPropertyDefinition(propertyHandle);
+        var accessors = property.GetAccessors();
+        var accessor = accessors.Getter.IsNil ? accessors.Setter : accessors.Getter;
+        if (accessor.IsNil || (model.Reader.GetMethodDefinition(accessor).Attributes & MethodAttributes.Static) != MethodAttributes.Static)
+            return;
+
+        if (model.IsLogger(property.DecodeSignature(model.Types, null).ReturnType, false))
+            violations.Add($"{typeName}.{model.Reader.GetString(property.Name)}: a static property must not hold a logger.");
+    }
+
     private static bool IsGeneratedName(string name) => name.Contains('<', StringComparison.Ordinal);
+
+    private static bool IsStaticClass(TypeDefinition type)
+    {
+        const TypeAttributes staticClass = TypeAttributes.Abstract | TypeAttributes.Sealed;
+        return (type.Attributes & staticClass) == staticClass && (type.Attributes & TypeAttributes.Interface) != TypeAttributes.Interface;
+    }
 
     private sealed class AssemblyModel : IDisposable
     {
-        private readonly PEReader _peReader;
         private readonly Dictionary<string, bool> _implementers;
+        private readonly PEReader _peReader;
 
         private AssemblyModel(PEReader peReader)
         {
@@ -263,32 +263,11 @@ public static class LoggerArchitectureScanner
             throw new InvalidOperationException($"Could not load metadata from '{assemblyPath}'.");
         }
 
-        internal string NameOf(TypeDefinitionHandle handle)
+        internal bool HasAttribute(CustomAttributeHandleCollection attributes, string attributeFullName)
         {
-            var type = Reader.GetTypeDefinition(handle);
-            var name = Reader.GetString(type.Name);
-            var declaring = type.GetDeclaringType();
-            if (!declaring.IsNil)
-                return $"{NameOf(declaring)}/{name}";
-
-            var typeNamespace = Reader.GetString(type.Namespace);
-            return typeNamespace.Length == 0 ? name : $"{typeNamespace}.{name}";
-        }
-
-        internal string NameOf(TypeReferenceHandle handle)
-        {
-            var type = Reader.GetTypeReference(handle);
-            var name = Reader.GetString(type.Name);
-            var typeNamespace = Reader.GetString(type.Namespace);
-            return typeNamespace.Length == 0 ? name : $"{typeNamespace}.{name}";
-        }
-
-        internal bool IsCompilerGeneratedType(TypeDefinitionHandle handle)
-        {
-            for (var current = handle; !current.IsNil; current = Reader.GetTypeDefinition(current).GetDeclaringType())
+            foreach (var handle in attributes)
             {
-                var type = Reader.GetTypeDefinition(current);
-                if (IsGeneratedName(Reader.GetString(type.Name)) || HasAttribute(type.GetCustomAttributes(), CompilerGeneratedAttributeName))
+                if (string.Equals(AttributeName(Reader.GetCustomAttribute(handle)), attributeFullName, StringComparison.Ordinal))
                     return true;
             }
 
@@ -310,8 +289,11 @@ public static class LoggerArchitectureScanner
                 {
                     var field = Reader.GetFieldDefinition(handle);
                     const FieldAttributes descriptor = FieldAttributes.Static | FieldAttributes.InitOnly;
-                    if ((field.Attributes & descriptor) == descriptor && (Reader.StringComparer.Equals(field.Name, fieldName) || Reader.StringComparer.Equals(field.Name, unqualifiedFieldName)) &&
-                        string.Equals(field.DecodeSignature(Types, null), NodeEvent, StringComparison.Ordinal))
+                    if ((field.Attributes & descriptor) == descriptor &&
+                        (Reader.StringComparer.Equals(field.Name, fieldName) || Reader.StringComparer.Equals(field.Name, unqualifiedFieldName)) && string.Equals(
+                            field.DecodeSignature(Types, null),
+                            NodeEvent,
+                            StringComparison.Ordinal))
                         return true;
                 }
             }
@@ -319,11 +301,12 @@ public static class LoggerArchitectureScanner
             return false;
         }
 
-        internal bool HasAttribute(CustomAttributeHandleCollection attributes, string attributeFullName)
+        internal bool IsCompilerGeneratedType(TypeDefinitionHandle handle)
         {
-            foreach (var handle in attributes)
+            for (var current = handle; !current.IsNil; current = Reader.GetTypeDefinition(current).GetDeclaringType())
             {
-                if (string.Equals(AttributeName(Reader.GetCustomAttribute(handle)), attributeFullName, StringComparison.Ordinal))
+                var type = Reader.GetTypeDefinition(current);
+                if (IsGeneratedName(Reader.GetString(type.Name)) || HasAttribute(type.GetCustomAttributes(), CompilerGeneratedAttributeName))
                     return true;
             }
 
@@ -340,8 +323,10 @@ public static class LoggerArchitectureScanner
 
         internal bool IsNullable(CustomAttributeHandleCollection ownAttributes, TypeDefinitionHandle typeHandle, MethodDefinitionHandle methodHandle)
         {
-            if (TryReadNullableFlag(ownAttributes, NullableAttributeName, out var flag)
-                || (!methodHandle.IsNil && TryReadNullableFlag(Reader.GetMethodDefinition(methodHandle).GetCustomAttributes(), NullableContextAttributeName, out flag)))
+            if (TryReadNullableFlag(ownAttributes, NullableAttributeName, out var flag) || (!methodHandle.IsNil && TryReadNullableFlag(
+                    Reader.GetMethodDefinition(methodHandle).GetCustomAttributes(),
+                    NullableContextAttributeName,
+                    out flag)))
                 return flag == NullableFlag;
 
             for (var current = typeHandle; !current.IsNil; current = Reader.GetTypeDefinition(current).GetDeclaringType())
@@ -351,6 +336,26 @@ public static class LoggerArchitectureScanner
             }
 
             return false;
+        }
+
+        internal string NameOf(TypeDefinitionHandle handle)
+        {
+            var type = Reader.GetTypeDefinition(handle);
+            var name = Reader.GetString(type.Name);
+            var declaring = type.GetDeclaringType();
+            if (!declaring.IsNil)
+                return $"{NameOf(declaring)}/{name}";
+
+            var typeNamespace = Reader.GetString(type.Namespace);
+            return typeNamespace.Length == 0 ? name : $"{typeNamespace}.{name}";
+        }
+
+        internal string NameOf(TypeReferenceHandle handle)
+        {
+            var type = Reader.GetTypeReference(handle);
+            var name = Reader.GetString(type.Name);
+            var typeNamespace = Reader.GetString(type.Namespace);
+            return typeNamespace.Length == 0 ? name : $"{typeNamespace}.{name}";
         }
 
         private static void AddDependent(Dictionary<string, List<string>> dependents, string parent, string child)
@@ -367,22 +372,11 @@ public static class LoggerArchitectureScanner
         private static bool TryGetInterfaceKind(string typeName, out bool isInstanceLogger)
         {
             isInstanceLogger = string.Equals(typeName, LoggerInterfaceName, StringComparison.Ordinal) ||
-                               string.Equals(typeName, GenericLoggerInterfaceName, StringComparison.Ordinal) ||
-                               string.Equals(typeName, NodeLogger, StringComparison.Ordinal) ||
+                               string.Equals(typeName, GenericLoggerInterfaceName, StringComparison.Ordinal) || string.Equals(typeName, NodeLogger, StringComparison.Ordinal) ||
                                string.Equals(typeName, NodeGenericLogger, StringComparison.Ordinal);
             return isInstanceLogger || string.Equals(typeName, LoggerFactoryInterfaceName, StringComparison.Ordinal) ||
-                               string.Equals(typeName, LoggerProviderInterfaceName, StringComparison.Ordinal) ||
-                               string.Equals(typeName, NodeFactory, StringComparison.Ordinal);
+                   string.Equals(typeName, LoggerProviderInterfaceName, StringComparison.Ordinal) || string.Equals(typeName, NodeFactory, StringComparison.Ordinal);
         }
-
-        private string NameOfEntity(EntityHandle handle) =>
-            handle.Kind switch
-            {
-                HandleKind.TypeDefinition => NameOf((TypeDefinitionHandle)handle),
-                HandleKind.TypeSpecification => Reader.GetTypeSpecification((TypeSpecificationHandle)handle).DecodeSignature(Types, null),
-                HandleKind.TypeReference => NameOf((TypeReferenceHandle)handle),
-                _ => string.Empty,
-            };
 
         private string AttributeName(CustomAttribute attribute)
         {
@@ -396,27 +390,21 @@ public static class LoggerArchitectureScanner
             return parent.Kind == HandleKind.TypeReference ? NameOf((TypeReferenceHandle)parent) : string.Empty;
         }
 
-        private bool TryReadNullableFlag(CustomAttributeHandleCollection attributes, string attributeFullName, out byte flag)
+        private Dictionary<string, List<string>> CollectDependents()
         {
-            foreach (var handle in attributes)
+            Dictionary<string, List<string>> dependents = [with(StringComparer.Ordinal)];
+            foreach (var typeHandle in Reader.TypeDefinitions)
             {
-                var attribute = Reader.GetCustomAttribute(handle);
-                if (!string.Equals(AttributeName(attribute), attributeFullName, StringComparison.Ordinal))
-                    continue;
+                var type = Reader.GetTypeDefinition(typeHandle);
+                var name = NameOf(typeHandle);
+                foreach (var interfaceHandle in type.GetInterfaceImplementations())
+                    AddDependent(dependents, NameOfEntity(Reader.GetInterfaceImplementation(interfaceHandle).Interface), name);
 
-                var blob = Reader.GetBlobReader(attribute.Value);
-                _ = blob.ReadUInt16();
-
-                // A single-byte argument is followed only by the two-byte named-argument count; otherwise the first byte of the array is the top-level flag.
-                if (blob.RemainingBytes != sizeof(byte) + sizeof(ushort) && blob.ReadInt32() == 0)
-                    continue;
-
-                flag = blob.ReadByte();
-                return true;
+                if (!type.BaseType.IsNil)
+                    AddDependent(dependents, NameOfEntity(type.BaseType), name);
             }
 
-            flag = 0;
-            return false;
+            return dependents;
         }
 
         private void CollectImplementers()
@@ -448,21 +436,35 @@ public static class LoggerArchitectureScanner
             }
         }
 
-        private Dictionary<string, List<string>> CollectDependents()
+        private string NameOfEntity(EntityHandle handle) => handle.Kind switch
         {
-            Dictionary<string, List<string>> dependents = [with(StringComparer.Ordinal)];
-            foreach (var typeHandle in Reader.TypeDefinitions)
-            {
-                var type = Reader.GetTypeDefinition(typeHandle);
-                var name = NameOf(typeHandle);
-                foreach (var interfaceHandle in type.GetInterfaceImplementations())
-                    AddDependent(dependents, NameOfEntity(Reader.GetInterfaceImplementation(interfaceHandle).Interface), name);
+            HandleKind.TypeDefinition => NameOf((TypeDefinitionHandle)handle),
+            HandleKind.TypeSpecification => Reader.GetTypeSpecification((TypeSpecificationHandle)handle).DecodeSignature(Types, null),
+            HandleKind.TypeReference => NameOf((TypeReferenceHandle)handle),
+            _ => string.Empty,
+        };
 
-                if (!type.BaseType.IsNil)
-                    AddDependent(dependents, NameOfEntity(type.BaseType), name);
+        private bool TryReadNullableFlag(CustomAttributeHandleCollection attributes, string attributeFullName, out byte flag)
+        {
+            foreach (var handle in attributes)
+            {
+                var attribute = Reader.GetCustomAttribute(handle);
+                if (!string.Equals(AttributeName(attribute), attributeFullName, StringComparison.Ordinal))
+                    continue;
+
+                var blob = Reader.GetBlobReader(attribute.Value);
+                _ = blob.ReadUInt16();
+
+                // A single-byte argument is followed only by the two-byte named-argument count; otherwise the first byte of the array is the top-level flag.
+                if (blob.RemainingBytes != sizeof(byte) + sizeof(ushort) && blob.ReadInt32() == 0)
+                    continue;
+
+                flag = blob.ReadByte();
+                return true;
             }
 
-            return dependents;
+            flag = 0;
+            return false;
         }
     }
 

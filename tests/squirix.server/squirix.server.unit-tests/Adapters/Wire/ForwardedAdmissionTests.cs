@@ -119,6 +119,13 @@ public sealed class ForwardedAdmissionTests : DisposableServerUnitTestBase
         _meterB.Dispose();
     }
 
+    private static IBackpressureClientIdResolver CreateClientIdResolver()
+    {
+        var expectations = IBackpressureClientIdResolver.Mock(MockBehavior.Strict);
+        _ = expectations.Resolve().Returns(ClientId);
+        return expectations.Object;
+    }
+
     private static AdmissionOptions CreateOptions(int maxInFlight = 1) => new()
     {
         MaxInFlight = maxInFlight,
@@ -127,13 +134,6 @@ public sealed class ForwardedAdmissionTests : DisposableServerUnitTestBase
         MaxSlowdownDelay = TimeSpan.Zero,
         MaxQueueWait = TimeSpan.FromMinutes(1),
     };
-
-    private static IBackpressureClientIdResolver CreateClientIdResolver()
-    {
-        var expectations = IBackpressureClientIdResolver.Mock(MockBehavior.Strict);
-        _ = expectations.Resolve().Returns(ClientId);
-        return expectations.Object;
-    }
 
     private OwnerRpcForwarder CreateForwarder(AdmissionGate entryGate, OwnerGateInvoker invoker, int maxConcurrentPerPeer = 64)
     {
@@ -171,11 +171,11 @@ public sealed class ForwardedAdmissionTests : DisposableServerUnitTestBase
             _finish = finish;
         }
 
-        /// <summary>Gets the reject reason of every owner admission, or <see langword="null" /> when it was accepted, in call order.</summary>
-        internal List<string?> Decisions { get; } = [];
-
         /// <summary>Gets the number of calls that reached this owner.</summary>
         internal int Calls => Volatile.Read(ref _calls);
+
+        /// <summary>Gets the reject reason of every owner admission, or <see langword="null" /> when it was accepted, in call order.</summary>
+        internal List<string?> Decisions { get; } = [];
 
         internal Task Entered => EnteredSource.Task;
 
@@ -200,9 +200,7 @@ public sealed class ForwardedAdmissionTests : DisposableServerUnitTestBase
                 Decisions.Add(decision.RejectReason);
                 _ = _decided.Release();
                 await _finish.WaitAsync(cancellationToken).ConfigureAwait(false);
-                return decision.IsAccepted
-                    ? CreateResponse<TResponse>()
-                    : throw new ServerCallException(FrameStatus.ResourceExhausted, decision.RejectReason ?? "unknown");
+                return decision.IsAccepted ? CreateResponse<TResponse>() : throw new ServerCallException(FrameStatus.ResourceExhausted, decision.RejectReason ?? "unknown");
             }
         }
     }

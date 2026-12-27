@@ -8,6 +8,26 @@ namespace Squirix.E2EBenchmarks.Cache;
 [BenchmarkCategory("e2e", "read", "write", "mutation")]
 public class OperationBenchmarks : BenchmarkBase
 {
+    /// <summary>Measures TryAddAsync conflict path.</summary>
+    /// <returns>A task that completes when the batch has finished.</returns>
+    [Benchmark(OperationsPerInvoke = BatchSize)]
+    [BenchmarkCategory("write")]
+    public async Task AddExistingAsync()
+    {
+        for (var i = 0; i < BatchSize; i++)
+            Consumer.Consume(!await Adapter.TryAddAsync(NextHitKey(), i, CancellationToken.None).ConfigureAwait(false));
+    }
+
+    /// <summary>Measures TryAddAsync success path.</summary>
+    /// <returns>A task that completes when the batch has finished.</returns>
+    [Benchmark(OperationsPerInvoke = BatchSize)]
+    [BenchmarkCategory("write")]
+    public async Task AddMissingAsync()
+    {
+        for (var i = 0; i < BatchSize; i++)
+            Consumer.Consume(await Adapter.TryAddAsync(NextUniqueAddKey(), i, CancellationToken.None).ConfigureAwait(false));
+    }
+
     /// <summary>Measures AddAsync for missing keys.</summary>
     /// <returns>A task that completes when the batch has finished.</returns>
     [Benchmark(OperationsPerInvoke = BatchSize)]
@@ -58,6 +78,16 @@ public class OperationBenchmarks : BenchmarkBase
             Consumer.Consume(await Adapter.GetValueMissAsync(NextMissKey(), CancellationToken.None).ConfigureAwait(false));
     }
 
+    /// <summary>Measures RemoveAsync miss path.</summary>
+    /// <returns>A task that completes when the batch has finished.</returns>
+    [Benchmark(OperationsPerInvoke = BatchSize)]
+    [BenchmarkCategory("mutation")]
+    public async Task RemoveReturnsFalseForMissingValueAsync()
+    {
+        for (var i = 0; i < BatchSize; i++)
+            Consumer.Consume(await Adapter.RemoveAsync(NextMissKey(), CancellationToken.None).ConfigureAwait(false));
+    }
+
     /// <summary>Measures RemoveAsync for existing keys with inline reset.</summary>
     /// <returns>A task that completes when the batch has finished.</returns>
     [Benchmark(OperationsPerInvoke = BatchSize)]
@@ -72,16 +102,6 @@ public class OperationBenchmarks : BenchmarkBase
         }
     }
 
-    /// <summary>Measures RemoveAsync miss path.</summary>
-    /// <returns>A task that completes when the batch has finished.</returns>
-    [Benchmark(OperationsPerInvoke = BatchSize)]
-    [BenchmarkCategory("mutation")]
-    public async Task RemoveReturnsFalseForMissingValueAsync()
-    {
-        for (var i = 0; i < BatchSize; i++)
-            Consumer.Consume(await Adapter.RemoveAsync(NextMissKey(), CancellationToken.None).ConfigureAwait(false));
-    }
-
     /// <summary>Measures SetAsync upsert path.</summary>
     /// <returns>A task that completes when the batch has finished.</returns>
     [Benchmark(OperationsPerInvoke = BatchSize)]
@@ -92,24 +112,14 @@ public class OperationBenchmarks : BenchmarkBase
             await Adapter.SetAsync(NextAddKey(), i, CancellationToken.None).ConfigureAwait(false);
     }
 
-    /// <summary>Measures TryAddAsync success path.</summary>
+    /// <summary>Measures UpdateAsync miss path.</summary>
     /// <returns>A task that completes when the batch has finished.</returns>
     [Benchmark(OperationsPerInvoke = BatchSize)]
-    [BenchmarkCategory("write")]
-    public async Task AddMissingAsync()
+    [BenchmarkCategory("mutation")]
+    public async Task UpdateReturnsFalseForMissingValueAsync()
     {
         for (var i = 0; i < BatchSize; i++)
-            Consumer.Consume(await Adapter.TryAddAsync(NextUniqueAddKey(), i, CancellationToken.None).ConfigureAwait(false));
-    }
-
-    /// <summary>Measures TryAddAsync conflict path.</summary>
-    /// <returns>A task that completes when the batch has finished.</returns>
-    [Benchmark(OperationsPerInvoke = BatchSize)]
-    [BenchmarkCategory("write")]
-    public async Task AddExistingAsync()
-    {
-        for (var i = 0; i < BatchSize; i++)
-            Consumer.Consume(!await Adapter.TryAddAsync(NextHitKey(), i, CancellationToken.None).ConfigureAwait(false));
+            Consumer.Consume(!await Adapter.UpdateAsync(NextMissKey(), i, CancellationToken.None).ConfigureAwait(false));
     }
 
     /// <summary>Measures UpdateAsync hit path.</summary>
@@ -120,15 +130,5 @@ public class OperationBenchmarks : BenchmarkBase
     {
         for (var i = 0; i < BatchSize; i++)
             Consumer.Consume(await Adapter.UpdateAsync(NextHitKey(), i, CancellationToken.None).ConfigureAwait(false));
-    }
-
-    /// <summary>Measures UpdateAsync miss path.</summary>
-    /// <returns>A task that completes when the batch has finished.</returns>
-    [Benchmark(OperationsPerInvoke = BatchSize)]
-    [BenchmarkCategory("mutation")]
-    public async Task UpdateReturnsFalseForMissingValueAsync()
-    {
-        for (var i = 0; i < BatchSize; i++)
-            Consumer.Consume(!await Adapter.UpdateAsync(NextMissKey(), i, CancellationToken.None).ConfigureAwait(false));
     }
 }

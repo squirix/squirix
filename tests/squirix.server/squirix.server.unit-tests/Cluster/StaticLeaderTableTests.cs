@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Composition;
+using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -15,6 +16,27 @@ namespace Squirix.Server.UnitTests.Cluster;
 [Immutable]
 public sealed class StaticLeaderTableTests : ServerUnitTestBase
 {
+    /// <summary>
+    /// The cluster locator registers the static table as the fallback; an election-led host registered afterwards replaces it, and a table
+    /// registered before the locator is kept.
+    /// </summary>
+    [Test]
+    public async Task LocatorRegistersFallbackTable()
+    {
+        var cluster = new TopologyOptions(new ServerPeer { NodeId = "n1", Uri = new Uri("https://localhost:6001") }) { NodeId = "n1" };
+        var election = new StaticLeaderTable("other");
+        var replaced = new NodeServices().AddSquirixClusterLocator(cluster).ReplaceFactory<IGroupLeaderTable>(_ => election);
+        await using var fallback = new NodeProvider(new NodeServices().AddSquirixClusterLocator(cluster));
+        await using var elected = new NodeProvider(replaced);
+        await using var kept = new NodeProvider(new NodeServices().Use<IGroupLeaderTable>(election).AddSquirixClusterLocator(cluster));
+
+        _ = await Assert.That(fallback.Require<IGroupLeaderTable>().TryGetLeader("remote", out _)).IsFalse();
+        _ = await Assert.That(fallback.Require<IGroupLeaderTable>().HasLocalAuthority("n1", out _)).IsTrue();
+        _ = await Assert.That(elected.Require<IGroupLeaderTable>()).IsSameReferenceAs(election);
+        _ = await Assert.That(elected.All<IGroupLeaderTable>()).Count().IsEqualTo(1);
+        _ = await Assert.That(kept.Require<IGroupLeaderTable>()).IsSameReferenceAs(election);
+    }
+
     /// <summary>The ring owner of every group leads it in term one; this node has authority over its own group only.</summary>
     [Test]
     public async Task OwnerIsLeaderInTermOne()
@@ -40,25 +62,5 @@ public sealed class StaticLeaderTableTests : ServerUnitTestBase
 
         _ = await Assert.That((wait.IsCompleted, await wait)).IsEqualTo((true, true));
         _ = await Assert.That((table.TryGetLeader("n2", out var route), route)).IsEqualTo((true, new LeaderRoute("n2", 1UL)));
-    }
-
-    /// <summary>
-    /// The cluster locator registers the static table as the fallback; an election-led host registered afterwards replaces it, and a table
-    /// registered before the locator is kept.
-    /// </summary>
-    [Test]
-    public async Task LocatorRegistersFallbackTable()
-    {
-        var cluster = new TopologyOptions(new ServerPeer { NodeId = "n1", Uri = new Uri("https://localhost:6001") }) { NodeId = "n1" };
-        var election = new StaticLeaderTable("other");
-        var replaced = new NodeServices().AddSquirixClusterLocator(cluster).ReplaceFactory<IGroupLeaderTable>(_ => election);
-        await using var fallback = new NodeProvider(new NodeServices().AddSquirixClusterLocator(cluster));
-        await using var elected = new NodeProvider(replaced);
-        await using var kept = new NodeProvider(new NodeServices().Use<IGroupLeaderTable>(election).AddSquirixClusterLocator(cluster));
-
-        _ = await Assert.That(fallback.Require<IGroupLeaderTable>().HasLocalAuthority("n1", out _)).IsTrue();
-        _ = await Assert.That(elected.Require<IGroupLeaderTable>()).IsSameReferenceAs(election);
-        _ = await Assert.That(elected.All<IGroupLeaderTable>()).Count().IsEqualTo(1);
-        _ = await Assert.That(kept.Require<IGroupLeaderTable>()).IsSameReferenceAs(election);
     }
 }

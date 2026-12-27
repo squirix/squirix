@@ -51,6 +51,10 @@ internal sealed class PressureGate
     internal bool RejectsMemoryGrowingWrite(long estimatedNetGrowthBytes, bool magnitudeUnknown) =>
         AdmissionPolicy.Evaluate(_evaluator, _accounting, estimatedNetGrowthBytes, magnitudeUnknown) != AdmissionRejection.None;
 
+    internal void ReportLocalRejection(bool? wasCritical, bool isTryAdd) => RecordRejection(
+        isTryAdd ? AdmissionOperations.TryAdd : AdmissionOperations.Set,
+        wasCritical == true ? CriticalPressureReason : EstimatedLimitReason);
+
     /// <summary>
     /// Throws an internal memory-pressure admission exception when the operation must not proceed because
     /// memory pressure policy rejects a growing mutation at critical pressure.
@@ -80,9 +84,6 @@ internal sealed class PressureGate
         RecordRejection(operation, ReplicaPressureReason);
         throw new ResourceExhaustedException();
     }
-
-    internal void ReportLocalRejection(bool? wasCritical, bool isTryAdd) =>
-        RecordRejection(isTryAdd ? AdmissionOperations.TryAdd : AdmissionOperations.Set, wasCritical == true ? CriticalPressureReason : EstimatedLimitReason);
 
     private static string ReasonOf(AdmissionRejection reason) => reason switch
     {

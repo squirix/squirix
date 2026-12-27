@@ -47,6 +47,17 @@ public sealed class ClientPoolWarmUpTests
         }
     }
 
+    private static async Task AdvanceUntilCompletedAsync(FakeTimeProvider clock, Task operation)
+    {
+        // The real-time guard bounds a hang while the fake clock drives the retry budget.
+        var guard = TimeProvider.System.GetTimestamp();
+        while (!operation.IsCompleted && TimeProvider.System.GetElapsedTime(guard) < Bound)
+        {
+            clock.Advance(FakeOnlyConnectOptions.OverallDeadline);
+            await Task.Yield();
+        }
+    }
+
     private static ClientPool CreatePool(Uri uri, FakeTimeProvider clock)
     {
         var peers = new[]
@@ -59,16 +70,5 @@ public sealed class ClientPoolWarmUpTests
         };
 
         return new ClientPool(peers, static _ => new CallPolicy(TimeProvider.System), clock, connectOptions: FakeOnlyConnectOptions);
-    }
-
-    private static async Task AdvanceUntilCompletedAsync(FakeTimeProvider clock, Task operation)
-    {
-        // The real-time guard bounds a hang while the fake clock drives the retry budget.
-        var guard = TimeProvider.System.GetTimestamp();
-        while (!operation.IsCompleted && TimeProvider.System.GetElapsedTime(guard) < Bound)
-        {
-            clock.Advance(FakeOnlyConnectOptions.OverallDeadline);
-            await Task.Yield();
-        }
     }
 }

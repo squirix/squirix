@@ -26,7 +26,11 @@ public sealed class LostForwardResponseE2ETests
     public async Task ConditionalAddReportsLostResponse(CancellationToken cancellationToken)
     {
         var key = KeyOwnerHelper.ThreeNode.FindKeyOwnedBy(CacheName, "nodeB", "lost-forward-try-add");
-        await using var scenario = await Scenario.StartAsync(nameof(ConditionalAddReportsLostResponse), key, static async (owner, k, ct) => _ = await owner.RemoveAsync(k, ct), cancellationToken);
+        await using var scenario = await Scenario.StartAsync(
+            nameof(ConditionalAddReportsLostResponse),
+            key,
+            static async (owner, k, ct) => _ = await owner.RemoveAsync(k, ct),
+            cancellationToken);
 
         await AssertUnknownAsync(scenario.Cache.TryAddAsync(key, "first", cancellationToken: cancellationToken), cancellationToken);
         await scenario.AssertSingleExecutionAsync(1);
@@ -39,7 +43,11 @@ public sealed class LostForwardResponseE2ETests
     public async Task GetOrAddReportsLostResponse(CancellationToken cancellationToken)
     {
         var key = KeyOwnerHelper.ThreeNode.FindKeyOwnedBy(CacheName, "nodeB", "lost-forward-get-or-add");
-        await using var scenario = await Scenario.StartAsync(nameof(GetOrAddReportsLostResponse), key, static async (owner, k, ct) => _ = await owner.RemoveAsync(k, ct), cancellationToken);
+        await using var scenario = await Scenario.StartAsync(
+            nameof(GetOrAddReportsLostResponse),
+            key,
+            static async (owner, k, ct) => _ = await owner.RemoveAsync(k, ct),
+            cancellationToken);
 
         await AssertUnknownAsync(scenario.Cache.GetOrAddAsync(key, static (_, _) => Task.FromResult<string?>("first"), cancellationToken: cancellationToken), cancellationToken);
         await scenario.AssertSingleExecutionAsync(1);
@@ -81,7 +89,11 @@ public sealed class LostForwardResponseE2ETests
     public async Task SetReportsLostResponse(CancellationToken cancellationToken)
     {
         var key = KeyOwnerHelper.ThreeNode.FindKeyOwnedBy(CacheName, "nodeB", "lost-forward-set");
-        await using var scenario = await Scenario.StartAsync(nameof(SetReportsLostResponse), key, static (owner, k, ct) => owner.SetAsync(k, "second", cancellationToken: ct), cancellationToken);
+        await using var scenario = await Scenario.StartAsync(
+            nameof(SetReportsLostResponse),
+            key,
+            static (owner, k, ct) => owner.SetAsync(k, "second", cancellationToken: ct),
+            cancellationToken);
 
         await AssertUnknownAsync(scenario.Cache.SetAsync(key, "first", cancellationToken: cancellationToken), cancellationToken);
 
@@ -185,7 +197,12 @@ public sealed class LostForwardResponseE2ETests
         /// <param name="cancellationToken">The test cancellation token.</param>
         /// <param name="replicas">Replica count.</param>
         /// <returns>The started scenario.</returns>
-        internal static async ValueTask<Scenario> StartAsync(string testName, string key, Func<ICache<string>, string, CancellationToken, Task> laterWrite, CancellationToken cancellationToken, int replicas = 1)
+        internal static async ValueTask<Scenario> StartAsync(
+            string testName,
+            string key,
+            Func<ICache<string>, string, CancellationToken, Task> laterWrite,
+            CancellationToken cancellationToken,
+            int replicas = 1)
         {
             var probe = new LostForwardResponseProbe();
             var options = new MultiNodeStartOptions { ReplicaCount = replicas, ServicesConfigure = new EntryProbe(probe).Configure };

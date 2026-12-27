@@ -22,12 +22,14 @@ internal sealed class AdmissionGate : IBackpressureGate, IDisposable
 
     /// <summary>The one client entry all callers share while no per-client limit is set, so admission keeps no per-client state.</summary>
     private readonly ClientState? _sharedClient;
+
     private readonly AsyncSemaphore _slots;
     private readonly ClientSweeper _sweeper;
     private readonly TimeProvider _timeProvider;
 
     /// <summary>The client entry of forwarded owner calls: it carries no per-client limit, so only node-wide limits apply to them.</summary>
     private readonly ClientState _unmeteredClient = new();
+
     private int _disposed;
     private int _inFlight;
     private int _queueDepth;
@@ -105,31 +107,26 @@ internal sealed class AdmissionGate : IBackpressureGate, IDisposable
 
     internal void ReleaseLease(string clientId, ClientState client) => Release(clientId, client);
 
-    private (Decision Decision, Lease Lease)? ResolveImmediateAdmission(string transport, string operation, string clientId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Admits a request forwarded by its entry node only to a free slot. The entry node already applied the caller's limits, the slowdown and
+    /// the queue wait, so the owner never queues or delays it: that would put one request in two queues and let two nodes wait on each other.
+    /// A free slot is never taken ahead of queued waiters, because the semaphore refuses a direct acquire while any waiter is queued.
+    /// </summary>
+    /// <param name="transport">The transport label of the request.</param>
+    /// <param name="operation">The operation label of the request.</param>
+    /// <returns>The admission decision and, when accepted, the lease holding the slot.</returns>
+    private (Decision Decision, Lease Lease) AcquireForwarded(string transport, string operation)
     {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
-        ArgumentException.ThrowIfNullOrWhiteSpace(transport);
-        ArgumentException.ThrowIfNullOrWhiteSpace(operation);
-        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        var nodeRateLimitReject = RejectByNodeRateLimitIfLimited(transport, operation);
+        if (nodeRateLimitReject != null)
+            return nodeRateLimitReject.Value;
 
-        if (!_options.Enabled)
-        {
-            _metrics.AddBypass(transport, operation);
-            return (Decision.Accepted(), Lease.Empty);
-        }
+        if (_slots.TryAcquire())
+            return (Decision.Accepted(), AcquireLease(ClientIds.InternalOwner, _unmeteredClient));
 
-        cancellationToken.ThrowIfCancellationRequested();
-        if (_sharedClient == null)
-            _sweeper.SweepIfDue();
-
-        if (string.Equals(clientId, ClientIds.InternalOwner, StringComparison.Ordinal))
-            return AcquireForwarded(transport, operation);
-
-        // TryAcquire also checks for existing waiters before taking the permit.
-        if (_sharedClient != null && _nodeRateLimiter == null && InFlight < _options.SlowdownThreshold && _slots.TryAcquire())
-            return (Decision.Accepted(), AcquireLease(clientId, _sharedClient));
-
-        return null;
+        var reason = Volatile.Read(ref _disposed) != 0 ? "gate_disposed" : "forwarded_no_slot";
+        _metrics.AddReject(transport, operation, reason);
+        return (Decision.Rejected(reason), Lease.Empty);
     }
 
     private async ValueTask<(Decision Decision, Lease Lease)> AcquireFromSlotOrQueueAsync(
@@ -174,28 +171,6 @@ internal sealed class AdmissionGate : IBackpressureGate, IDisposable
         }
     }
 
-    /// <summary>
-    /// Admits a request forwarded by its entry node only to a free slot. The entry node already applied the caller's limits, the slowdown and
-    /// the queue wait, so the owner never queues or delays it: that would put one request in two queues and let two nodes wait on each other.
-    /// A free slot is never taken ahead of queued waiters, because the semaphore refuses a direct acquire while any waiter is queued.
-    /// </summary>
-    /// <param name="transport">The transport label of the request.</param>
-    /// <param name="operation">The operation label of the request.</param>
-    /// <returns>The admission decision and, when accepted, the lease holding the slot.</returns>
-    private (Decision Decision, Lease Lease) AcquireForwarded(string transport, string operation)
-    {
-        var nodeRateLimitReject = RejectByNodeRateLimitIfLimited(transport, operation);
-        if (nodeRateLimitReject != null)
-            return nodeRateLimitReject.Value;
-
-        if (_slots.TryAcquire())
-            return (Decision.Accepted(), AcquireLease(ClientIds.InternalOwner, _unmeteredClient));
-
-        var reason = Volatile.Read(ref _disposed) != 0 ? "gate_disposed" : "forwarded_no_slot";
-        _metrics.AddReject(transport, operation, reason);
-        return (Decision.Rejected(reason), Lease.Empty);
-    }
-
     private Lease AcquireLease(string clientId, ClientState client)
     {
         AdjustInFlight(1);
@@ -204,21 +179,7 @@ internal sealed class AdmissionGate : IBackpressureGate, IDisposable
 
     private void AdjustInFlight(int adjustment) => _ = Interlocked.Add(ref _inFlight, adjustment);
 
-    private void TakeOutstandingLease()
-    {
-        var current = Volatile.Read(ref _inFlight);
-        while (true)
-        {
-            if (current <= 0)
-                throw new InvalidOperationException("An admission lease was released more than once.");
-
-            var observed = Interlocked.CompareExchange(ref _inFlight, current - 1, current);
-            if (observed == current)
-                return;
-
-            current = observed;
-        }
-    }
+    private int AdjustQueueDepth(int adjustment) => Interlocked.Add(ref _queueDepth, adjustment);
 
     private Task ApplySlowdownAsync(string transport, string operation, int inFlight, CancellationToken cancellationToken)
     {
@@ -232,18 +193,15 @@ internal sealed class AdmissionGate : IBackpressureGate, IDisposable
         return Task.Delay(delay, _timeProvider, cancellationToken);
     }
 
-    private (Decision Decision, Lease Lease)? RejectByRateLimitsIfLimited(string transport, string operation, ClientState client)
+    private void CleanupClient(string clientId, ClientState client, bool releaseReservation = false)
     {
-        var nodeRateLimitReject = RejectByNodeRateLimitIfLimited(transport, operation);
-        if (nodeRateLimitReject != null)
-            return nodeRateLimitReject;
+        if (releaseReservation)
+            _ = Interlocked.Decrement(ref client.InFlightRef);
 
-        if (client.TryAcquire())
-            return null;
+        if (_sharedClient != null || !client.IsPerClient || client.QueueDepth != 0 || client.HasRecentActivity == true || !client.TryRetire())
+            return;
 
-        _metrics.AddRateLimitReject(transport, operation, "client");
-        _metrics.AddReject(transport, operation, "client_rate_limit");
-        return (Decision.Rejected("client_rate_limit"), Lease.Empty);
+        _ = _clients.TryRemove(new KeyValuePair<string, ClientState>(clientId, client));
     }
 
     private (Decision Decision, Lease Lease)? RejectByNodeRateLimitIfLimited(string transport, string operation)
@@ -305,6 +263,20 @@ internal sealed class AdmissionGate : IBackpressureGate, IDisposable
         return (Decision.Rejected(QueueFullReason), Lease.Empty);
     }
 
+    private (Decision Decision, Lease Lease)? RejectByRateLimitsIfLimited(string transport, string operation, ClientState client)
+    {
+        var nodeRateLimitReject = RejectByNodeRateLimitIfLimited(transport, operation);
+        if (nodeRateLimitReject != null)
+            return nodeRateLimitReject;
+
+        if (client.TryAcquire())
+            return null;
+
+        _metrics.AddRateLimitReject(transport, operation, "client");
+        _metrics.AddReject(transport, operation, "client_rate_limit");
+        return (Decision.Rejected("client_rate_limit"), Lease.Empty);
+    }
+
     private void Release(string clientId, ClientState client)
     {
         // The global count equals the outstanding leases, so a release at zero is a lease released twice; nothing is changed then.
@@ -316,21 +288,53 @@ internal sealed class AdmissionGate : IBackpressureGate, IDisposable
         CleanupClient(clientId, client);
     }
 
-    private void CleanupClient(string clientId, ClientState client, bool releaseReservation = false)
+    private ClientState ResolveClient(string clientId) => _sharedClient ?? _clients.GetOrAdd(
+        clientId,
+        static (_, gate) => gate._sweeper.CreateClient(gate._options, gate._timeProvider),
+        this);
+
+    private (Decision Decision, Lease Lease)? ResolveImmediateAdmission(string transport, string operation, string clientId, CancellationToken cancellationToken)
     {
-        if (releaseReservation)
-            _ = Interlocked.Decrement(ref client.InFlightRef);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(transport);
+        ArgumentException.ThrowIfNullOrWhiteSpace(operation);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
 
-        if (_sharedClient != null || !client.IsPerClient || client.QueueDepth != 0 || client.HasRecentActivity == true || !client.TryRetire())
-            return;
+        if (!_options.Enabled)
+        {
+            _metrics.AddBypass(transport, operation);
+            return (Decision.Accepted(), Lease.Empty);
+        }
 
-        _ = _clients.TryRemove(new KeyValuePair<string, ClientState>(clientId, client));
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_sharedClient == null)
+            _sweeper.SweepIfDue();
+
+        if (string.Equals(clientId, ClientIds.InternalOwner, StringComparison.Ordinal))
+            return AcquireForwarded(transport, operation);
+
+        // TryAcquire also checks for existing waiters before taking the permit.
+        if (_sharedClient != null && _nodeRateLimiter == null && InFlight < _options.SlowdownThreshold && _slots.TryAcquire())
+            return (Decision.Accepted(), AcquireLease(clientId, _sharedClient));
+
+        return null;
     }
 
-    private ClientState ResolveClient(string clientId) =>
-        _sharedClient ?? _clients.GetOrAdd(clientId, static (_, gate) => gate._sweeper.CreateClient(gate._options, gate._timeProvider), this);
+    private void TakeOutstandingLease()
+    {
+        var current = Volatile.Read(ref _inFlight);
+        while (true)
+        {
+            if (current <= 0)
+                throw new InvalidOperationException("An admission lease was released more than once.");
 
-    private int AdjustQueueDepth(int adjustment) => Interlocked.Add(ref _queueDepth, adjustment);
+            var observed = Interlocked.CompareExchange(ref _inFlight, current - 1, current);
+            if (observed == current)
+                return;
+
+            current = observed;
+        }
+    }
 
     private bool TryReserveQueue(string transport, string operation)
     {
@@ -418,20 +422,16 @@ internal sealed class AdmissionGate : IBackpressureGate, IDisposable
             _rateLimiter = RateLimiter.Create(options.PerClientRateLimitPerSecond, options.PerClientRateLimitBurst, timeProvider);
         }
 
-        /// <summary>Gets a value indicating whether this entry belongs to one client and counts its in-flight requests; shared and unmetered entries do not.</summary>
-        internal bool IsPerClient { get; }
-
         internal bool? HasRecentActivity => _rateLimiter?.HasRecentActivity;
 
         internal ref int InFlightRef => ref _inFlight;
 
+        /// <summary>Gets a value indicating whether this entry belongs to one client and counts its in-flight requests; shared and unmetered entries do not.</summary>
+        internal bool IsPerClient { get; }
+
         internal int QueueDepth => Volatile.Read(ref _queueDepth);
 
         internal ref int QueueDepthRef => ref _queueDepth;
-
-        /// <summary>Marks an entry with no admitted or waiting request as dead, so no later reservation can use it.</summary>
-        /// <returns><see langword="true" /> when the entry was retired.</returns>
-        internal bool TryRetire() => Interlocked.CompareExchange(ref _inFlight, int.MinValue, 0) == 0;
 
         /// <summary>Checks, without changing the bucket, whether it would be full at <paramref name="now" />.</summary>
         /// <param name="now">The timestamp of the gate time provider to evaluate at.</param>
@@ -439,6 +439,10 @@ internal sealed class AdmissionGate : IBackpressureGate, IDisposable
         internal bool IsRefilled(long now) => _rateLimiter?.IsRefilled(now) != false;
 
         internal bool TryAcquire() => _rateLimiter?.TryAcquire() != false;
+
+        /// <summary>Marks an entry with no admitted or waiting request as dead, so no later reservation can use it.</summary>
+        /// <returns><see langword="true" /> when the entry was retired.</returns>
+        internal bool TryRetire() => Interlocked.CompareExchange(ref _inFlight, int.MinValue, 0) == 0;
     }
 
     /// <summary>
@@ -449,20 +453,21 @@ internal sealed class AdmissionGate : IBackpressureGate, IDisposable
     /// </summary>
     internal sealed class ClientSweeper : IDisposable
     {
-        /// <summary>The fewest entries one sweep examines; a sweep examines more when many entries were added since the last one.</summary>
-        private const int MinBudget = 256;
-
         /// <summary>The most entries one sweep examines, so one admission never stalls on a large burst; the rest is swept by the following admissions.</summary>
         private const int MaxBudget = 16384;
+
+        /// <summary>The fewest entries one sweep examines; a sweep examines more when many entries were added since the last one.</summary>
+        private const int MinBudget = 256;
 
         private readonly ConcurrentDictionary<string, ClientState> _clients;
         private readonly TimeProvider _timeProvider;
 
         /// <summary>Entries still owed a sweep: newly created ones plus the carried-over part of earlier batches, decaying as sweeps pass.</summary>
         private int _added;
+
+        private IEnumerator<KeyValuePair<string, ClientState>>? _enumerator;
         private long _nextTimestamp;
         private int _sweeping;
-        private IEnumerator<KeyValuePair<string, ClientState>>? _enumerator;
 
         internal ClientSweeper(ConcurrentDictionary<string, ClientState> clients, TimeProvider timeProvider)
         {

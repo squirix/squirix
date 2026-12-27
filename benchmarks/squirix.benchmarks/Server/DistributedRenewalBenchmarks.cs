@@ -20,9 +20,9 @@ public class DistributedRenewalBenchmarks
 {
     private const string CacheName = "distributed-renewal";
     private BinaryCacheClient? _client;
-    private SocketsHttpHandler? _handler;
     private TestCluster<ClusterStartOptions>? _cluster;
     private TempDirectory? _directory;
+    private SocketsHttpHandler? _handler;
     private string _key = string.Empty;
 
     /// <summary>Gets or sets the number of value bytes.</summary>

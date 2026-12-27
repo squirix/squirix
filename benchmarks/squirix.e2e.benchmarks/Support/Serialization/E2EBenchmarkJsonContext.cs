@@ -6,8 +6,10 @@ using Squirix.Server.TestKit.Hosting;
 namespace Squirix.E2EBenchmarks.Support.Serialization;
 
 /// <summary>Source-generated JSON metadata for the structured benchmark values (AOT-safe, no reflection).</summary>
-/// <remarks>The client receives it through <see cref="Squirix.Client.SquirixClientOptions.JsonSerializerContexts" />; the in-process
-/// server chain gets it at assembly load.</remarks>
+/// <remarks>
+/// The client receives it through <see cref="Squirix.Client.SquirixClientOptions.JsonSerializerContexts" />; the in-process
+/// server chain gets it at assembly load.
+/// </remarks>
 [JsonSourceGenerationOptions(RespectNullableAnnotations = false, RespectRequiredConstructorParameters = false)]
 [JsonSerializable(typeof(BenchmarkUserProfile))]
 [JsonSerializable(typeof(BenchmarkOrder))]

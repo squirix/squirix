@@ -117,8 +117,7 @@ public sealed class DirectoryExTests : ServerUnitTestBase
     public async Task CreateDirectoryRejectsBaseEscape()
     {
         using var dir = new TempDirectory("squirix-directoryex-escape");
-        var parent = Directory.GetParent(dir);
-        _ = await Assert.That(parent).IsNotNull();
+        var parent = await Assert.That(Directory.GetParent(dir)).IsNotNull();
         var outside = Path.Join(parent.FullName, NodeInvariantIndexStrings.FormatPrefixedGuidN("squirix-directoryex-outside-"));
         _ = NodeExceptionAssert.For<UnauthorizedAccessException>().Throws(outside, dir, static (path, basePath) => DirectoryEx.CreateDirectory(path, basePath));
     }

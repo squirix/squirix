@@ -40,8 +40,8 @@ public class ReplicaStateTransferApplyBenchmarks
     private TempDirectory? _dir;
     private ReplicaStateEntry[] _entries = [];
     private JournalBenchmarkHost? _host;
-    private Meter? _meter;
     private byte[] _message = [];
+    private Meter? _meter;
     private ReplicaGroupRegistry? _registry;
     private ReplicaStateSink? _sink;
 
@@ -105,7 +105,7 @@ public class ReplicaStateTransferApplyBenchmarks
         await _registry.OpenAsync(CancellationToken.None).ConfigureAwait(false);
 
         _host = await JournalBenchmarkHost.CreateAsync("replica-transfer-apply-journal", new PersistenceOptions { JournalMaxSegmentMb = 64 }, CancellationToken.None)
-            .ConfigureAwait(false);
+                                          .ConfigureAwait(false);
         var physical = BenchmarkCache.CreateStoredValue(TimeProvider.System, committedRecords: true);
         var client = new RequestCacheAdapter<StoredValue>(physical);
         var logging = new JournalLoggingCacheDecorator<StoredValue>(
@@ -150,13 +150,6 @@ public class ReplicaStateTransferApplyBenchmarks
         sink.Leave(GroupId);
     }
 
-    /// <summary>Assigns every key to the group of the benchmark.</summary>
-    [Immutable]
-    private sealed class SingleGroupLocator : INodeLocator
-    {
-        public string GetOwner(string cacheName, string key) => GroupId;
-    }
-
     /// <summary>Snapshot status that never failed.</summary>
     [Immutable]
     private sealed class HealthySnapshots : ISnapshotReadinessStatus
@@ -164,5 +157,12 @@ public class ReplicaStateTransferApplyBenchmarks
         public SnapshotFailure? CurrentFailure => null;
 
         public bool HasFatalFailure => false;
+    }
+
+    /// <summary>Assigns every key to the group of the benchmark.</summary>
+    [Immutable]
+    private sealed class SingleGroupLocator : INodeLocator
+    {
+        public string GetOwner(string cacheName, string key) => GroupId;
     }
 }

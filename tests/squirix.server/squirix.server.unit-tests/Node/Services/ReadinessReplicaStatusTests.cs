@@ -24,6 +24,26 @@ namespace Squirix.Server.UnitTests.Node.Services;
 [Immutable]
 public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
 {
+    /// <summary>Verifies a majority of participants that are not ready costs the group its majority and its readiness.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CatchingUpMajorityLosesReadiness(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-readiness-minority");
+        await SeededLogs.SeedGroupsAsync(dir, ["node-a"], cancellationToken);
+        await using var registry = CreateRegistry(dir, CreateTopology(3));
+        await registry.OpenAsync(cancellationToken);
+        var eligibility = registry.EligibilityFor("node-a");
+        eligibility.Forget(1);
+        eligibility.Forget(2);
+        using var scope = new CheckScope(new ReplicaGroupStatusSource(registry, CreateTopology(3), new MtlsOptions(), new ThreeNodeGroupLocator(), static _ => null, "node-a"));
+
+        var result = await scope.Check.CheckHealthAsync(cancellationToken);
+
+        _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Unhealthy);
+        _ = await Assert.That(result.Description).Contains("minority", StringComparison.Ordinal);
+    }
+
     /// <summary>Verifies verdict descriptions stay stable and reject unknown verdicts.</summary>
     [Test]
     public async Task DescribeReportsAllVerdicts()
@@ -33,47 +53,45 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
         _ = await Assert.That(ReplicaReadiness.Describe(ReplicaReadinessVerdict.MinorityFenced, "group-a")).Contains("minority", StringComparison.Ordinal);
         _ = await Assert.That(ReplicaReadiness.Describe(ReplicaReadinessVerdict.TopologyMismatch, "group-a")).Contains("mismatch", StringComparison.Ordinal);
         _ = await Assert.That(ReplicaReadiness.Describe(ReplicaReadinessVerdict.LogNotReady, "group-a")).Contains("not ready", StringComparison.Ordinal);
-        _ = await Assert.That(ReplicaReadiness.Describe(ReplicaReadinessVerdict.Unseeded, "group-a"))
-                        .IsEqualTo(
-                            "replica group 'group-a' is not seeded on this node: its copy votes for nobody and takes no entries until the group is started or the copy is repaired.");
-        _ = await Assert.That(ReplicaReadiness.Describe(ReplicaReadinessVerdict.Incomplete, "group-a"))
-                        .IsEqualTo("replica group 'group-a' is incomplete on this node: its copy never stands for election and takes no entries until a state transfer repairs it.");
+        _ = await Assert.That(ReplicaReadiness.Describe(ReplicaReadinessVerdict.Unseeded, "group-a")).IsEqualTo(
+            "replica group 'group-a' is not seeded on this node: its copy votes for nobody and takes no entries until the group is started or the copy is repaired.");
+        _ = await Assert.That(ReplicaReadiness.Describe(ReplicaReadinessVerdict.Incomplete, "group-a")).IsEqualTo(
+            "replica group 'group-a' is incomplete on this node: its copy never stands for election and takes no entries until a state transfer repairs it.");
     }
 
-    /// <summary>Verifies a copy that is not complete is its own verdict, for an owner and a follower alike, and reports not ready.</summary>
+    /// <summary>
+    /// Verifies the owner leads its group statically without automatic failover; with it, only a leader with authority is the leader,
+    /// whether or not the driver runs, and the status carries the highest term the election saw and the role.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task UnseededCopyIsNotReady(CancellationToken cancellationToken)
+    public async Task ElectionStateDecidesLeadership(CancellationToken cancellationToken)
     {
-        var owner = ReadyLeaderSnapshot("group-a") with { MemberState = GroupMemberState.Unseeded };
-        var follower = ReadyFollowerSnapshot("group-b") with { MemberState = GroupMemberState.Incomplete };
-        using var scope = new CheckScope(new FixedSource([follower, owner]));
-
-        var result = await scope.Check.CheckHealthAsync(cancellationToken);
-
-        _ = await Assert.That(ReplicaReadiness.Evaluate(in owner)).IsEqualTo(ReplicaReadinessVerdict.Unseeded);
-        _ = await Assert.That(ReplicaReadiness.Evaluate(in follower)).IsEqualTo(ReplicaReadinessVerdict.Incomplete);
-        _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Unhealthy);
-        _ = await Assert.That(result.Description).IsEqualTo(ReplicaReadiness.Describe(ReplicaReadinessVerdict.Incomplete, "group-b"));
-    }
-
-    /// <summary>Verifies the status source carries the member state of the copy, so a copy on a fresh disk reports unseeded and a seeded one ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StatusSourceCarriesMemberState(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-readiness-member-state");
-        await using var registry = CreateRegistry(dir, CreateTopology(1));
+        using var dir = new TempDirectory("squirix-readiness-election");
+        await using var registry = CreateRegistry(dir, CreateTopology(3));
         await registry.OpenAsync(cancellationToken);
-        var source = new ReplicaGroupStatusSource(registry, CreateTopology(1), new MtlsOptions(), new ThreeNodeGroupLocator(), static _ => null, "node-a");
-        _ = registry.TryGetLog("node-a", out var log);
+        var statically = new ReplicaGroupStatusSource(registry, CreateTopology(3), new MtlsOptions(), new ThreeNodeGroupLocator(), static _ => null, "node-a");
+        var source = new ReplicaGroupStatusSource(registry, CreateTopology(3, true), new MtlsOptions(), new ThreeNodeGroupLocator(), static _ => null, "node-a");
+        var owned = (await statically.GetSnapshotsAsync(cancellationToken))[0];
+        var unstarted = (await source.GetSnapshotsAsync(cancellationToken))[0];
+        var state = registry.StateFor("node-a");
+        state.SetElectionDriven(true);
+        state.ObserveHigherTerm(4UL);
+        var following = (await source.GetSnapshotsAsync(cancellationToken))[0];
+        _ = state.BecomeLeader(4UL);
+        var elected = (await source.GetSnapshotsAsync(cancellationToken))[0];
+        _ = state.GrantAuthority(4UL);
+        var leading = (await source.GetSnapshotsAsync(cancellationToken))[0];
+        state.SetElectionDriven(false);
+        var stopped = (await source.GetSnapshotsAsync(cancellationToken))[0];
 
-        var fresh = (await source.GetSnapshotsAsync(cancellationToken))[0];
-        await log!.CompleteBootstrapAsync(cancellationToken);
-        var seeded = (await source.GetSnapshotsAsync(cancellationToken))[0];
-
-        _ = await Assert.That((fresh.MemberState, ReplicaReadiness.Evaluate(in fresh))).IsEqualTo((GroupMemberState.Unseeded, ReplicaReadinessVerdict.Unseeded));
-        _ = await Assert.That((seeded.MemberState, ReplicaReadiness.Evaluate(in seeded))).IsEqualTo((GroupMemberState.Complete, ReplicaReadinessVerdict.Ready));
+        _ = await Assert.That((owned.IsLeader, owned.ObservedTerm, owned.Role)).IsEqualTo((true, 0UL, ReplicaElectionRole.AuthorizedLeader));
+        _ = await Assert.That((unstarted.IsLeader, unstarted.Role)).IsEqualTo((false, ReplicaElectionRole.Follower));
+        _ = await Assert.That((following.IsLeader, following.HasMajorityContact, following.ObservedTerm, following.Role))
+                        .IsEqualTo((false, false, 4UL, ReplicaElectionRole.Follower));
+        _ = await Assert.That((elected.IsLeader, elected.Role)).IsEqualTo((false, ReplicaElectionRole.Leader));
+        _ = await Assert.That((leading.IsLeader, leading.HasMajorityContact, leading.Role)).IsEqualTo((true, true, ReplicaElectionRole.AuthorizedLeader));
+        _ = await Assert.That((stopped.IsLeader, stopped.Role)).IsEqualTo((false, ReplicaElectionRole.Follower));
     }
 
     /// <summary>Verifies an empty replica set reports healthy with no groups served.</summary>
@@ -156,24 +174,30 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
         _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Healthy);
     }
 
-    /// <summary>Verifies a majority of participants that are not ready costs the group its majority and its readiness.</summary>
+    /// <summary>Verifies an owned group with majority contact reports healthy.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task CatchingUpMajorityLosesReadiness(CancellationToken cancellationToken)
+    public async Task ReadyLeaderReportsHealthy(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-readiness-minority");
-        await SeededLogs.SeedGroupsAsync(dir, ["node-a"], cancellationToken);
-        await using var registry = CreateRegistry(dir, CreateTopology(3));
-        await registry.OpenAsync(cancellationToken);
-        var eligibility = registry.EligibilityFor("node-a");
-        eligibility.Forget(1);
-        eligibility.Forget(2);
-        using var scope = new CheckScope(new ReplicaGroupStatusSource(registry, CreateTopology(3), new MtlsOptions(), new ThreeNodeGroupLocator(), static _ => null, "node-a"));
+        using var scope = new CheckScope(new FixedSource([ReadyLeaderSnapshot("group-a"), ReadyFollowerSnapshot("group-b")]));
+
+        var result = await scope.Check.CheckHealthAsync(cancellationToken);
+
+        _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Healthy);
+    }
+
+    /// <summary>Verifies a group observing a higher term reports not ready.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StaleReplicaIsNotReady(CancellationToken cancellationToken)
+    {
+        var stale = ReadyLeaderSnapshot("group-a") with { ObservedTerm = 5 };
+        using var scope = new CheckScope(new FixedSource([stale]));
 
         var result = await scope.Check.CheckHealthAsync(cancellationToken);
 
         _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Unhealthy);
-        _ = await Assert.That(result.Description).Contains("minority", StringComparison.Ordinal);
+        _ = await Assert.That(result.Description).Contains("stale", StringComparison.Ordinal);
     }
 
     /// <summary>Verifies the status source reports the retained size of each served group log, and readiness stays healthy.</summary>
@@ -201,65 +225,23 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
         _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Healthy);
     }
 
-    /// <summary>
-    /// Verifies the owner leads its group statically without automatic failover; with it, only a leader with authority is the leader,
-    /// whether or not the driver runs, and the status carries the highest term the election saw and the role.
-    /// </summary>
+    /// <summary>Verifies the status source carries the member state of the copy, so a copy on a fresh disk reports unseeded and a seeded one ready.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task ElectionStateDecidesLeadership(CancellationToken cancellationToken)
+    public async Task StatusSourceCarriesMemberState(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-readiness-election");
-        await using var registry = CreateRegistry(dir, CreateTopology(3));
+        using var dir = new TempDirectory("squirix-readiness-member-state");
+        await using var registry = CreateRegistry(dir, CreateTopology(1));
         await registry.OpenAsync(cancellationToken);
-        var statically = new ReplicaGroupStatusSource(registry, CreateTopology(3), new MtlsOptions(), new ThreeNodeGroupLocator(), static _ => null, "node-a");
-        var source = new ReplicaGroupStatusSource(registry, CreateTopology(3, true), new MtlsOptions(), new ThreeNodeGroupLocator(), static _ => null, "node-a");
-        var owned = (await statically.GetSnapshotsAsync(cancellationToken))[0];
-        var unstarted = (await source.GetSnapshotsAsync(cancellationToken))[0];
-        var state = registry.StateFor("node-a");
-        state.SetElectionDriven(true);
-        state.ObserveHigherTerm(4UL);
-        var following = (await source.GetSnapshotsAsync(cancellationToken))[0];
-        _ = state.BecomeLeader(4UL);
-        var elected = (await source.GetSnapshotsAsync(cancellationToken))[0];
-        _ = state.GrantAuthority(4UL);
-        var leading = (await source.GetSnapshotsAsync(cancellationToken))[0];
-        state.SetElectionDriven(false);
-        var stopped = (await source.GetSnapshotsAsync(cancellationToken))[0];
+        var source = new ReplicaGroupStatusSource(registry, CreateTopology(1), new MtlsOptions(), new ThreeNodeGroupLocator(), static _ => null, "node-a");
+        _ = registry.TryGetLog("node-a", out var log);
 
-        _ = await Assert.That((owned.IsLeader, owned.ObservedTerm, owned.Role)).IsEqualTo((true, 0UL, ReplicaElectionRole.AuthorizedLeader));
-        _ = await Assert.That((unstarted.IsLeader, unstarted.Role)).IsEqualTo((false, ReplicaElectionRole.Follower));
-        _ = await Assert.That((following.IsLeader, following.HasMajorityContact, following.ObservedTerm, following.Role))
-                        .IsEqualTo((false, false, 4UL, ReplicaElectionRole.Follower));
-        _ = await Assert.That((elected.IsLeader, elected.Role)).IsEqualTo((false, ReplicaElectionRole.Leader));
-        _ = await Assert.That((leading.IsLeader, leading.HasMajorityContact, leading.Role)).IsEqualTo((true, true, ReplicaElectionRole.AuthorizedLeader));
-        _ = await Assert.That((stopped.IsLeader, stopped.Role)).IsEqualTo((false, ReplicaElectionRole.Follower));
-    }
+        var fresh = (await source.GetSnapshotsAsync(cancellationToken))[0];
+        await log!.CompleteBootstrapAsync(cancellationToken);
+        var seeded = (await source.GetSnapshotsAsync(cancellationToken))[0];
 
-    /// <summary>Verifies an owned group with majority contact reports healthy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReadyLeaderReportsHealthy(CancellationToken cancellationToken)
-    {
-        using var scope = new CheckScope(new FixedSource([ReadyLeaderSnapshot("group-a"), ReadyFollowerSnapshot("group-b")]));
-
-        var result = await scope.Check.CheckHealthAsync(cancellationToken);
-
-        _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Healthy);
-    }
-
-    /// <summary>Verifies a group observing a higher term reports not ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StaleReplicaIsNotReady(CancellationToken cancellationToken)
-    {
-        var stale = ReadyLeaderSnapshot("group-a") with { ObservedTerm = 5 };
-        using var scope = new CheckScope(new FixedSource([stale]));
-
-        var result = await scope.Check.CheckHealthAsync(cancellationToken);
-
-        _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Unhealthy);
-        _ = await Assert.That(result.Description).Contains("stale", StringComparison.Ordinal);
+        _ = await Assert.That((fresh.MemberState, ReplicaReadiness.Evaluate(in fresh))).IsEqualTo((GroupMemberState.Unseeded, ReplicaReadinessVerdict.Unseeded));
+        _ = await Assert.That((seeded.MemberState, ReplicaReadiness.Evaluate(in seeded))).IsEqualTo((GroupMemberState.Complete, ReplicaReadinessVerdict.Ready));
     }
 
     /// <summary>Verifies an unopened registry yields no snapshots.</summary>
@@ -289,6 +271,23 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
         _ = await Assert.That(result.Description).Contains("not ready", StringComparison.Ordinal);
     }
 
+    /// <summary>Verifies a copy that is not complete is its own verdict, for an owner and a follower alike, and reports not ready.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task UnseededCopyIsNotReady(CancellationToken cancellationToken)
+    {
+        var owner = ReadyLeaderSnapshot("group-a") with { MemberState = GroupMemberState.Unseeded };
+        var follower = ReadyFollowerSnapshot("group-b") with { MemberState = GroupMemberState.Incomplete };
+        using var scope = new CheckScope(new FixedSource([follower, owner]));
+
+        var result = await scope.Check.CheckHealthAsync(cancellationToken);
+
+        _ = await Assert.That(ReplicaReadiness.Evaluate(in owner)).IsEqualTo(ReplicaReadinessVerdict.Unseeded);
+        _ = await Assert.That(ReplicaReadiness.Evaluate(in follower)).IsEqualTo(ReplicaReadinessVerdict.Incomplete);
+        _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Unhealthy);
+        _ = await Assert.That(result.Description).IsEqualTo(ReplicaReadiness.Describe(ReplicaReadinessVerdict.Incomplete, "group-b"));
+    }
+
     /// <summary>Creates a registry stamped with the fingerprint and generation of <paramref name="topology" />, as node startup does.</summary>
     /// <param name="dir">The node data directory.</param>
     /// <param name="topology">The configured topology.</param>
@@ -299,14 +298,15 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
         return new ReplicaGroupRegistry(dir, ["node-a"], topology.ReplicaCount, fingerprint, topology.ConfigurationGeneration, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }) { ElectionClock = TimeProvider.System };
     }
 
-    private static TopologyOptions CreateTopology(int replicaCount, bool automaticFailover = false) => new([new ServerPeer { NodeId = "node-a", Uri = new Uri("https://localhost:6131") }])
-    {
-        ClusterId = "readiness-c",
-        NodeId = "node-a",
-        Uri = new Uri("https://localhost:6131"),
-        ReplicaCount = replicaCount,
-        AutomaticFailoverEnabled = automaticFailover,
-    };
+    private static TopologyOptions CreateTopology(int replicaCount, bool automaticFailover = false) =>
+        new([new ServerPeer { NodeId = "node-a", Uri = new Uri("https://localhost:6131") }])
+        {
+            ClusterId = "readiness-c",
+            NodeId = "node-a",
+            Uri = new Uri("https://localhost:6131"),
+            ReplicaCount = replicaCount,
+            AutomaticFailoverEnabled = automaticFailover,
+        };
 
     private static ReplicaStatusSnapshot ReadyFollowerSnapshot(string group) => new("node-a", group, 3, 4, 4, 10, 7, 7, true, true, true, false, true, GroupMemberState.Complete);
 

@@ -10,7 +10,7 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Persistence.Replication.StateInstallLeaders;
+using static Squirix.Server.UnitTests.Support.StateInstallLeaders;
 
 namespace Squirix.Server.UnitTests.Persistence.Replication;
 
@@ -44,7 +44,11 @@ public sealed class FollowerLogSnapshotSlotFaultTests : ServerUnitTestBase
             _ = await log.AdvanceAppliedAsync(4UL, cancellationToken);
             faults.FailSnapshotSlotWrite(ordinal);
 
-            _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(log.CompactThroughAsync(4UL, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(
+                log.CompactThroughAsync(4UL, cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
         }
 
@@ -76,7 +80,11 @@ public sealed class FollowerLogSnapshotSlotFaultTests : ServerUnitTestBase
             _ = await Assert.That(await FollowerSnapshotScenario.BeginAsync(log, StateInstallScenario.SnapshotIndex, 1UL, cancellationToken)).IsNull();
             faults.FailSnapshotSlotWrite(2);
 
-            _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(log.CompleteStateInstallAsync(snapshot, Leader(1UL), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(
+                log.CompleteStateInstallAsync(snapshot, Leader(1UL), cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
         }
 

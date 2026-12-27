@@ -8,9 +8,9 @@ internal sealed class WriteWindowTuner
 {
     internal const int MinBytes = 4 * 1024 * 1024;
 
-    private const int MaxBytes = 8 * 1024 * 1024;
-
     private const long FastTarget = 32L * 1024 * 1024;
+
+    private const int MaxBytes = 8 * 1024 * 1024;
 
     private readonly long _fileCacheReserve;
 

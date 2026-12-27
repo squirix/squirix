@@ -105,6 +105,19 @@ internal sealed class RetentionWorker : IWorkPoolItem
             return snapshotCleanupFailed || journalCleanupFailed;
         }
 
+        private static long ReadLengthOrZero(string path)
+        {
+            try
+            {
+                return new FileInfo(path).Length;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Zero keeps the journal counters above the on-disk total.
+                return 0L;
+            }
+        }
+
         private static void ReportRetentionCleanupException(RetentionContext context, string artifactKind, Exception exception)
         {
             context.FailureMetrics.RecordDeleteFailure(artifactKind, ManifestRetentionFailureOutcome.CleanupException);
@@ -203,19 +216,6 @@ internal sealed class RetentionWorker : IWorkPoolItem
             {
                 ReportRetentionCleanupException(context, ManifestRetentionArtifactKind.Snapshot, ex);
                 return true;
-            }
-        }
-
-        private static long ReadLengthOrZero(string path)
-        {
-            try
-            {
-                return new FileInfo(path).Length;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Zero keeps the journal counters above the on-disk total.
-                return 0L;
             }
         }
 

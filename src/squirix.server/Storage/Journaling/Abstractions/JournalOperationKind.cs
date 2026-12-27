@@ -1,7 +1,10 @@
 namespace Squirix.Server.Storage.Journaling.Abstractions;
 
 /// <summary>Identifies a journal writer operation for distributed tracing.</summary>
-/// <remarks>Values 1 and 2 belonged to the retired delta frames and value 6 to the retired exclusive maintenance; none is reused: every cache-entry frame is a put of the whole entry or a remove.</remarks>
+/// <remarks>
+/// Values 1 and 2 belonged to the retired delta frames and value 6 to the retired exclusive maintenance; none is reused: every cache-entry frame is a put of the whole entry
+/// or a remove.
+/// </remarks>
 internal enum JournalOperationKind
 {
     /// <summary>A remove journal record.</summary>

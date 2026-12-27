@@ -1,3 +1,5 @@
+using System;
+
 namespace Squirix.ProtocolModel.Tests;
 
 internal sealed class ClientHistoryScenario : ClientHistoryDriver
@@ -6,16 +8,6 @@ internal sealed class ClientHistoryScenario : ClientHistoryDriver
         : base(broken)
     {
     }
-
-    internal bool Run(BrokenMode scenario) => scenario switch
-    {
-        BrokenMode.Vote => DoubleVote(),
-        BrokenMode.CurrentTermCommit => EarlierTermCommit(),
-        BrokenMode.ReadIndex => StaleLeaderRead(),
-        BrokenMode.RepairCeiling => RepairWithoutCeiling(),
-        BrokenMode.LogOrder => LengthBeforeTerm(),
-        _ => throw new System.ArgumentOutOfRangeException(nameof(scenario)),
-    };
 
     internal bool HealthyRead()
     {
@@ -41,6 +33,16 @@ internal sealed class ClientHistoryScenario : ClientHistoryDriver
         return Read(0, 1);
     }
 
+    internal bool Run(BrokenMode scenario) => scenario switch
+    {
+        BrokenMode.Vote => DoubleVote(),
+        BrokenMode.CurrentTermCommit => EarlierTermCommit(),
+        BrokenMode.ReadIndex => StaleLeaderRead(),
+        BrokenMode.RepairCeiling => RepairWithoutCeiling(),
+        BrokenMode.LogOrder => LengthBeforeTerm(),
+        _ => throw new ArgumentOutOfRangeException(nameof(scenario)),
+    };
+
     private bool DoubleVote()
     {
         Require(Elect(0, 2), "first election");
@@ -58,39 +60,6 @@ internal sealed class ClientHistoryScenario : ClientHistoryDriver
         Apply(0);
         Require(Acknowledge(0), "write committed by first leader");
         return Read(1, 2);
-    }
-
-    private bool RepairWithoutCeiling()
-    {
-        Bootstrap();
-        Require(Elect(2, 1), "higher-term election");
-        DropAll();
-        Step("lose voter disk", static next => next.Nodes[1].Unseeded);
-        if (!TryStep("repair from old leader", static next => !next.Nodes[1].Unseeded && next.Nodes[1].CurrentTerm == 1))
-            return false;
-        Require(Elect(1, 0), "second leader in repaired term");
-        DropAll();
-        Replicate(1, 0, 2);
-        Replicate(2, 0, 2);
-        Apply(1);
-        Write(2);
-        Replicate(2, 0, 3);
-        Apply(2);
-        Require(Acknowledge(2), "write committed before stale read");
-        return Read(1, 0);
-    }
-
-    private bool StaleLeaderRead()
-    {
-        Bootstrap();
-        Require(Elect(2, 1), "new leader without informing old leader");
-        DropAll();
-        Replicate(2, 1, 2);
-        Write(2);
-        Replicate(2, 1, 3);
-        Apply(2);
-        Require(Acknowledge(2), "new leader write");
-        return Read(0, 1);
     }
 
     private bool EarlierTermCommit()
@@ -142,6 +111,39 @@ internal sealed class ClientHistoryScenario : ClientHistoryDriver
             return false;
         Replicate(0, 1, State.Nodes[0].LastLogIndex);
         Apply(0);
+        return Read(0, 1);
+    }
+
+    private bool RepairWithoutCeiling()
+    {
+        Bootstrap();
+        Require(Elect(2, 1), "higher-term election");
+        DropAll();
+        Step("lose voter disk", static next => next.Nodes[1].Unseeded);
+        if (!TryStep("repair from old leader", static next => !next.Nodes[1].Unseeded && next.Nodes[1].CurrentTerm == 1))
+            return false;
+        Require(Elect(1, 0), "second leader in repaired term");
+        DropAll();
+        Replicate(1, 0, 2);
+        Replicate(2, 0, 2);
+        Apply(1);
+        Write(2);
+        Replicate(2, 0, 3);
+        Apply(2);
+        Require(Acknowledge(2), "write committed before stale read");
+        return Read(1, 0);
+    }
+
+    private bool StaleLeaderRead()
+    {
+        Bootstrap();
+        Require(Elect(2, 1), "new leader without informing old leader");
+        DropAll();
+        Replicate(2, 1, 2);
+        Write(2);
+        Replicate(2, 1, 3);
+        Apply(2);
+        Require(Acknowledge(2), "new leader write");
         return Read(0, 1);
     }
 }

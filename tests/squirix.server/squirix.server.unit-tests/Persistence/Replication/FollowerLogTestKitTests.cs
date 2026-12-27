@@ -16,6 +16,46 @@ namespace Squirix.Server.UnitTests.Persistence.Replication;
 [Immutable]
 public sealed class FollowerLogTestKitTests : IsolatedStorageTestBase
 {
+    /// <summary>Both helpers reject an empty file without changing it.</summary>
+    /// <param name="tail">Whether to use the tail helper.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task EmptyFileIsRejected(bool tail, CancellationToken cancellationToken)
+    {
+        var path = Path.Join(Dir, "empty.bin");
+        await File.WriteAllBytesAsync(path, [], cancellationToken);
+
+        var error = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            CorruptAsync(path, 0, tail, cancellationToken),
+            TimeSpan.FromSeconds(10),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(error.Message).IsEqualTo($"Cannot corrupt an empty file at '{path}'.");
+        _ = await Assert.That(new FileInfo(path).Length).IsEqualTo(0L);
+    }
+
+    /// <summary>A negative offset is rejected and leaves the file unchanged.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task NegativeOffsetIsRejected(CancellationToken cancellationToken)
+    {
+        var path = Path.Join(Dir, "negative.bin");
+        byte[] expected = [1, 2, 3];
+        await File.WriteAllBytesAsync(path, expected, cancellationToken);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ArgumentOutOfRangeException>(
+            FollowerLogTestKit.CorruptByteAsync(path, -1, cancellationToken),
+            TimeSpan.FromSeconds(10),
+            TimeProvider.System,
+            cancellationToken);
+
+        var actual = await File.ReadAllBytesAsync(path, cancellationToken);
+        _ = await Assert.That(actual.AsSpan().SequenceEqual(expected)).IsTrue();
+    }
+
     /// <summary>Only the selected byte changes, including offsets clamped to the tail.</summary>
     /// <param name="offset">The requested offset.</param>
     /// <param name="changedIndex">The byte that must change.</param>
@@ -37,38 +77,6 @@ public sealed class FollowerLogTestKitTests : IsolatedStorageTestBase
         await CorruptAsync(path, offset, tail, cancellationToken);
 
         expected[changedIndex] ^= 0xFF;
-        var actual = await File.ReadAllBytesAsync(path, cancellationToken);
-        _ = await Assert.That(actual.AsSpan().SequenceEqual(expected)).IsTrue();
-    }
-
-    /// <summary>Both helpers reject an empty file without changing it.</summary>
-    /// <param name="tail">Whether to use the tail helper.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task EmptyFileIsRejected(bool tail, CancellationToken cancellationToken)
-    {
-        var path = Path.Join(Dir, "empty.bin");
-        await File.WriteAllBytesAsync(path, [], cancellationToken);
-
-        var error = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(CorruptAsync(path, 0, tail, cancellationToken), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(error.Message).IsEqualTo($"Cannot corrupt an empty file at '{path}'.");
-        _ = await Assert.That(new FileInfo(path).Length).IsEqualTo(0L);
-    }
-
-    /// <summary>A negative offset is rejected and leaves the file unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task NegativeOffsetIsRejected(CancellationToken cancellationToken)
-    {
-        var path = Path.Join(Dir, "negative.bin");
-        byte[] expected = [1, 2, 3];
-        await File.WriteAllBytesAsync(path, expected, cancellationToken);
-
-        _ = await NodeAsyncAssert.ThrowsAsync<ArgumentOutOfRangeException>(FollowerLogTestKit.CorruptByteAsync(path, -1, cancellationToken), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-
         var actual = await File.ReadAllBytesAsync(path, cancellationToken);
         _ = await Assert.That(actual.AsSpan().SequenceEqual(expected)).IsTrue();
     }

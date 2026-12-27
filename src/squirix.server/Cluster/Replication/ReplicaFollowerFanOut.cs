@@ -8,57 +8,6 @@ namespace Squirix.Server.Cluster.Replication;
 /// <summary>Starts the follower appends of one entry and records their acknowledgements until a durable majority backs it.</summary>
 internal static class ReplicaFollowerFanOut
 {
-    /// <summary>Starts the append of the entry on every follower and observes each started append.</summary>
-    /// <param name="quorum">Quorum that records follower acknowledgements.</param>
-    /// <param name="leaderReplicaIndex">Zero-based slot of the leader, which is never sent to.</param>
-    /// <param name="pipeline">Pipeline that appends to followers and records lagging replicas.</param>
-    /// <param name="run">The entries being committed, in log order.</param>
-    /// <param name="pending">Receives the follower observations; filled in place so the caller can observe the ones started before a failure.</param>
-    /// <param name="cancellationToken">The commit budget token.</param>
-    internal static void StartFollowers(
-        ReplicaCommitQuorum quorum,
-        int leaderReplicaIndex,
-        IReplicaCommitPipeline pipeline,
-        PreparedReplicaMutation[] run,
-        List<Task<FollowerCompletion>> pending,
-        CancellationToken cancellationToken)
-    {
-        var last = run[^1];
-        var startedTasks = new Task<ReplicaDurableAcknowledgement>[quorum.ReplicaCount];
-        var startedCount = 0;
-        var slots = new ReplicaSlots(leaderReplicaIndex);
-        for (var replicaIndex = 0; replicaIndex < quorum.ReplicaCount; replicaIndex++)
-        {
-            if (!slots.IsFollower(replicaIndex))
-                continue;
-
-            var followerTask = pipeline.AppendFollowerAsync(replicaIndex, last, cancellationToken).AsTask();
-            if (Array.IndexOf(startedTasks, followerTask, 0, startedCount) >= 0)
-            {
-                pipeline.RecordLaggingReplica(replicaIndex, last.LogIndex);
-                continue;
-            }
-
-            startedTasks[startedCount] = followerTask;
-            pending.Add(
-                run.Length == 1
-                    ? ReplicaFollowerObservation.AwaitFollowerAsync(replicaIndex, followerTask)
-                    : ObserveRunAsync(replicaIndex, quorum, pipeline, run, EntryTasks(replicaIndex, pipeline, run, followerTask, cancellationToken)));
-            startedCount++;
-        }
-    }
-
-    /// <summary>Records a follower completion of the run unless its acknowledgements were already recorded as they completed.</summary>
-    /// <param name="quorum">Quorum that records follower acknowledgements.</param>
-    /// <param name="pipeline">Pipeline that appends to followers and records lagging replicas.</param>
-    /// <param name="follower">The follower completion, of one entry or of the whole run.</param>
-    /// <param name="run">The entries being committed, in log order.</param>
-    internal static void RecordCompletion(ReplicaCommitQuorum quorum, IReplicaCommitPipeline pipeline, in FollowerCompletion follower, PreparedReplicaMutation[] run)
-    {
-        if (!follower.Recorded)
-            RecordAcknowledgement(quorum, pipeline, in follower, run[^1]);
-    }
-
     /// <summary>Records follower completions of the entry until a majority backs it, no follower or progress that could complete it is left, or the token ends.</summary>
     /// <param name="quorum">Quorum that records follower acknowledgements.</param>
     /// <param name="pipeline">Pipeline that records lagging replicas.</param>
@@ -112,6 +61,57 @@ internal static class ReplicaFollowerFanOut
             var follower = await completed.ConfigureAwait(false);
             RecordCompletion(quorum, pipeline, in follower, run);
             next = pending.Count > 0 ? Task.WhenAny(pending) : null;
+        }
+    }
+
+    /// <summary>Records a follower completion of the run unless its acknowledgements were already recorded as they completed.</summary>
+    /// <param name="quorum">Quorum that records follower acknowledgements.</param>
+    /// <param name="pipeline">Pipeline that appends to followers and records lagging replicas.</param>
+    /// <param name="follower">The follower completion, of one entry or of the whole run.</param>
+    /// <param name="run">The entries being committed, in log order.</param>
+    internal static void RecordCompletion(ReplicaCommitQuorum quorum, IReplicaCommitPipeline pipeline, in FollowerCompletion follower, PreparedReplicaMutation[] run)
+    {
+        if (!follower.Recorded)
+            RecordAcknowledgement(quorum, pipeline, in follower, run[^1]);
+    }
+
+    /// <summary>Starts the append of the entry on every follower and observes each started append.</summary>
+    /// <param name="quorum">Quorum that records follower acknowledgements.</param>
+    /// <param name="leaderReplicaIndex">Zero-based slot of the leader, which is never sent to.</param>
+    /// <param name="pipeline">Pipeline that appends to followers and records lagging replicas.</param>
+    /// <param name="run">The entries being committed, in log order.</param>
+    /// <param name="pending">Receives the follower observations; filled in place so the caller can observe the ones started before a failure.</param>
+    /// <param name="cancellationToken">The commit budget token.</param>
+    internal static void StartFollowers(
+        ReplicaCommitQuorum quorum,
+        int leaderReplicaIndex,
+        IReplicaCommitPipeline pipeline,
+        PreparedReplicaMutation[] run,
+        List<Task<FollowerCompletion>> pending,
+        CancellationToken cancellationToken)
+    {
+        var last = run[^1];
+        var startedTasks = new Task<ReplicaDurableAcknowledgement>[quorum.ReplicaCount];
+        var startedCount = 0;
+        var slots = new ReplicaSlots(leaderReplicaIndex);
+        for (var replicaIndex = 0; replicaIndex < quorum.ReplicaCount; replicaIndex++)
+        {
+            if (!slots.IsFollower(replicaIndex))
+                continue;
+
+            var followerTask = pipeline.AppendFollowerAsync(replicaIndex, last, cancellationToken).AsTask();
+            if (Array.IndexOf(startedTasks, followerTask, 0, startedCount) >= 0)
+            {
+                pipeline.RecordLaggingReplica(replicaIndex, last.LogIndex);
+                continue;
+            }
+
+            startedTasks[startedCount] = followerTask;
+            pending.Add(
+                run.Length == 1
+                    ? ReplicaFollowerObservation.AwaitFollowerAsync(replicaIndex, followerTask)
+                    : ObserveRunAsync(replicaIndex, quorum, pipeline, run, EntryTasks(replicaIndex, pipeline, run, followerTask, cancellationToken)));
+            startedCount++;
         }
     }
 

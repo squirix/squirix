@@ -13,7 +13,8 @@ using TUnit.Core.Enums;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>
-/// Smoke test, not a deterministic reproduction of the handshake race: a restarted group owner probes its followers right away; stopping it while those probes are still in their TLS handshakes must end the
+/// Smoke test, not a deterministic reproduction of the handshake race: a restarted group owner probes its followers right away; stopping it while those probes are still in their TLS
+/// handshakes must end the
 /// outbound handshakes before the node frees its certificate material, so the stop returns and the process survives.
 /// </summary>
 public sealed class NodeStopDuringVerificationTests : NodeIntegrationTestBase

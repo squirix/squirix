@@ -15,17 +15,6 @@ internal static class TestNodeHostExtensions
     /// <param name="host">A started in-process test node.</param>
     extension(ITestNodeHost host)
     {
-        internal Uri? GetRespUri() => host.GetRequiredService<NativeClientService>().RespUri;
-
-        /// <summary>Seeds a binary entry through the logical mutation pipeline for exported-client read tests.</summary>
-        /// <param name="cacheName">Target cache namespace.</param>
-        /// <param name="key">Entry key.</param>
-        /// <param name="value">Source bytes, copied before mutation.</param>
-        /// <param name="cancellationToken">Cancellation token.</param>
-        /// <returns>The write operation.</returns>
-        internal ValueTask SeedBinaryAsync(string cacheName, string key, ReadOnlyMemory<byte> value, CancellationToken cancellationToken) =>
-            host.GetCache<StoredValue>(cacheName).SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(cacheName, key), new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(value.ToArray())), cancellationToken);
-
         /// <summary>Finds a cache key owned by the given node.</summary>
         /// <param name="cacheName">Target cache namespace.</param>
         /// <param name="owner">Expected owner node identifier.</param>
@@ -66,14 +55,7 @@ internal static class TestNodeHostExtensions
             return host.Services.GetRequiredService<T>();
         }
 
-        /// <summary>Resolves all registrations of a service in node registration order.</summary>
-        /// <typeparam name="T">Service type.</typeparam>
-        /// <returns>The registered services.</returns>
-        internal IEnumerable<T> GetServices<T>()
-        {
-            ArgumentNullException.ThrowIfNull(host);
-            return host.Services.GetServices<T>();
-        }
+        internal Uri? GetRespUri() => host.GetRequiredService<NativeClientService>().RespUri;
 
         /// <summary>Resolves a service from the node's root service provider, if registered.</summary>
         /// <typeparam name="T">Service type.</typeparam>
@@ -83,5 +65,23 @@ internal static class TestNodeHostExtensions
             ArgumentNullException.ThrowIfNull(host);
             return host.Services.GetService(typeof(T)) is T service ? service : default;
         }
+
+        /// <summary>Resolves all registrations of a service in node registration order.</summary>
+        /// <typeparam name="T">Service type.</typeparam>
+        /// <returns>The registered services.</returns>
+        internal IEnumerable<T> GetServices<T>()
+        {
+            ArgumentNullException.ThrowIfNull(host);
+            return host.Services.GetServices<T>();
+        }
+
+        /// <summary>Seeds a binary entry through the logical mutation pipeline for exported-client read tests.</summary>
+        /// <param name="cacheName">Target cache namespace.</param>
+        /// <param name="key">Entry key.</param>
+        /// <param name="value">Source bytes, copied before mutation.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>The write operation.</returns>
+        internal ValueTask SeedBinaryAsync(string cacheName, string key, ReadOnlyMemory<byte> value, CancellationToken cancellationToken) => host.GetCache<StoredValue>(cacheName)
+           .SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(cacheName, key), new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(value.ToArray())), cancellationToken);
     }
 }

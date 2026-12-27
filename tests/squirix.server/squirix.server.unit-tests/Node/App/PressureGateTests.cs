@@ -21,6 +21,21 @@ public sealed class PressureGateTests
 {
     private const string RejectionsInstrument = "squirix_memory_rejections_total";
 
+    /// <summary>A replica pressure rejection reports its own reason and labels an unnamed operation as unknown.</summary>
+    [Test]
+    public async Task ReplicaRejectionLabelsUnknownOperation()
+    {
+        using var meter = new Meter(nameof(ReplicaRejectionLabelsUnknownOperation));
+        using var sink = new MeasurementSink(meter);
+        var rejections = new StrongBox<int>();
+        var gate = Create(0, meter, rejections);
+
+        _ = NodeExceptionAssert.For<ResourceExhaustedException>().Throws(gate, static g => g.ThrowReplicaPressureRejection(string.Empty));
+
+        _ = await Assert.That(rejections.Value).IsEqualTo(1);
+        _ = await Assert.That(sink.HasEvent(RejectionsInstrument, ("reason", PressureGate.ReplicaPressureReason), ("operation", AdmissionOperations.Unknown))).IsTrue();
+    }
+
     /// <summary>A write is admitted when it does not grow memory, or when this node stays below critical pressure after it; nothing is counted.</summary>
     /// <param name="currentBytes">The estimated bytes the node holds.</param>
     /// <param name="growthBytes">The estimated net growth of the write.</param>
@@ -74,23 +89,6 @@ public sealed class PressureGateTests
 
         _ = await Assert.That(rejections.Value).IsEqualTo(1);
         _ = await Assert.That(sink.HasEvent(RejectionsInstrument, ("reason", reason), ("operation", AdmissionOperations.Set))).IsTrue();
-    }
-
-    /// <summary>A replica pressure rejection reports its own reason and labels an unnamed operation as unknown.</summary>
-    [Test]
-    public async Task ReplicaRejectionLabelsUnknownOperation()
-    {
-        using var meter = new Meter(nameof(ReplicaRejectionLabelsUnknownOperation));
-        using var sink = new MeasurementSink(meter);
-        var rejections = new StrongBox<int>();
-        var gate = Create(0, meter, rejections);
-
-        _ = NodeExceptionAssert.For<ResourceExhaustedException>().Throws(gate, static g => g.ThrowReplicaPressureRejection(string.Empty));
-
-        _ = await Assert.That(rejections.Value).IsEqualTo(1);
-        _ = await Assert.That(
-                sink.HasEvent(RejectionsInstrument, ("reason", PressureGate.ReplicaPressureReason), ("operation", AdmissionOperations.Unknown)))
-            .IsTrue();
     }
 
     /// <summary>Creates a gate over accounting that reports <paramref name="currentBytes" />.</summary>

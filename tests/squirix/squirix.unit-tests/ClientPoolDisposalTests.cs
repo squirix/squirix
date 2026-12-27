@@ -44,6 +44,26 @@ public sealed class ClientPoolDisposalTests
         _ = await Assert.That(tlsOptions.ClientCertificates.Count).IsEqualTo(1);
     }
 
+    /// <summary>A policy that fails to start draining is counted and does not stop the pool from draining and disposing every peer.</summary>
+    [Test]
+    public async Task DrainFailureKeepsDisposingPeersAsync()
+    {
+        using var sink = new MeasurementSink("Squirix");
+        var peers = CreatePeers("drain-failure");
+        var failing = ICallPolicy.Mock(MockBehavior.Strict);
+        _ = failing.BeginDrain().Callback(static () => throw new InvalidOperationException("Policy drain failed."));
+        _ = failing.DisposeAsync().ReturnsAsync(ValueTask.CompletedTask);
+        var failingPolicy = failing.Object;
+        var pool = new ClientPool(
+            peers,
+            nodeId => string.Equals(nodeId, peers[0].NodeId, StringComparison.Ordinal) ? failingPolicy : new CallPolicy(TimeProvider.System),
+            TimeProvider.System);
+
+        await pool.DisposeAsync();
+
+        _ = await Assert.That(sink.HasEvent(DisposeFailuresInstrumentName, ("node_id", peers[0].NodeId), ("stage", "policy"))).IsTrue();
+    }
+
     /// <summary>A policy that fails to dispose is counted and does not stop the pool from disposing the other policies and every channel.</summary>
     [Test]
     public async Task PolicyFailureKeepsDisposingPeersAsync()
@@ -68,23 +88,6 @@ public sealed class ClientPoolDisposalTests
         await pool.DisposeAsync();
 
         _ = await Assert.That(secondDisposed).IsTrue();
-        _ = await Assert.That(sink.HasEvent(DisposeFailuresInstrumentName, ("node_id", peers[0].NodeId), ("stage", "policy"))).IsTrue();
-    }
-
-    /// <summary>A policy that fails to start draining is counted and does not stop the pool from draining and disposing every peer.</summary>
-    [Test]
-    public async Task DrainFailureKeepsDisposingPeersAsync()
-    {
-        using var sink = new MeasurementSink("Squirix");
-        var peers = CreatePeers("drain-failure");
-        var failing = ICallPolicy.Mock(MockBehavior.Strict);
-        _ = failing.BeginDrain().Callback(static () => throw new InvalidOperationException("Policy drain failed."));
-        _ = failing.DisposeAsync().ReturnsAsync(ValueTask.CompletedTask);
-        var failingPolicy = failing.Object;
-        var pool = new ClientPool(peers, nodeId => string.Equals(nodeId, peers[0].NodeId, StringComparison.Ordinal) ? failingPolicy : new CallPolicy(TimeProvider.System), TimeProvider.System);
-
-        await pool.DisposeAsync();
-
         _ = await Assert.That(sink.HasEvent(DisposeFailuresInstrumentName, ("node_id", peers[0].NodeId), ("stage", "policy"))).IsTrue();
     }
 
@@ -129,11 +132,11 @@ public sealed class ClientPoolDisposalTests
         await second;
     }
 
-    private static Task StartDisposeAsync(ClientPool pool) => pool.DisposeAsync().AsTask();
-
     private static ClientPeer[] CreatePeers(string prefix) =>
     [
         new() { NodeId = prefix + "-a", Uri = new Uri("https://127.0.0.1:6510") },
         new() { NodeId = prefix + "-b", Uri = new Uri("https://127.0.0.1:6511") },
     ];
+
+    private static Task StartDisposeAsync(ClientPool pool) => pool.DisposeAsync().AsTask();
 }

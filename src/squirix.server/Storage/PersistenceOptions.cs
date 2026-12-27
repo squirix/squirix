@@ -18,6 +18,9 @@ internal sealed record PersistenceOptions
     /// <summary>Gets the root directory for durable storage, journal, snapshot, and manifest files.</summary>
     internal string DataDir { get; init; } = string.Empty;
 
+    /// <summary>Gets the segment size limit, using a default that fits the largest admitted frame.</summary>
+    internal int EffectiveJournalMaxSegmentMb => JournalMaxSegmentMb ?? Math.Max(JournalSegmentLimits.DefaultMaxSegmentMb, MinimumSegmentMb);
+
     /// <summary>Gets a value indicating whether a journal group commit is enabled.</summary>
     internal bool IsJournalGroupCommitEnabled => JournalGroupCommitMaxWait != null;
 
@@ -36,14 +39,6 @@ internal sealed record PersistenceOptions
     /// <summary>Gets the configured maximum size of a single journal segment in megabytes, if specified.</summary>
     internal int? JournalMaxSegmentMb { get; init; }
 
-    /// <summary>Gets the segment size limit, using a default that fits the largest admitted frame.</summary>
-    internal int EffectiveJournalMaxSegmentMb => JournalMaxSegmentMb ?? Math.Max(JournalSegmentLimits.DefaultMaxSegmentMb, MinimumSegmentMb);
-
-    /// <summary>Gets the largest serialized value admitted by the hosting pipeline.</summary>
-    internal int ValueLimitBytes { get; init; }
-
-    internal int MinimumSegmentMb => ValueLimitBytes == 0 ? JournalSegmentLimits.MinSegmentMb : JournalSegmentLimits.MinimumSegmentMb(ValueLimitBytes);
-
     /// <summary>Gets the maximum total journal storage in megabytes across all segments.</summary>
     internal int JournalMaxTotalBytesMb { get; init; } = JournalSegmentLimits.DefaultMaxTotalBytesMb;
 
@@ -58,6 +53,8 @@ internal sealed record PersistenceOptions
     /// Frames larger than this value bypass coalescing and are written directly.
     /// </summary>
     internal int JournalWriteBatch { get; init; } = PersistenceOptionsDefaults.JournalWriteBatch;
+
+    internal int MinimumSegmentMb => ValueLimitBytes == 0 ? JournalSegmentLimits.MinSegmentMb : JournalSegmentLimits.MinimumSegmentMb(ValueLimitBytes);
 
     /// <summary>Gets the number of entries in the group log this node owns that triggers its compaction.</summary>
     internal int ReplicaLogCompactionEntries { get; init; } = PersistenceOptionsDefaults.ReplicaLogCompactionEntries;
@@ -80,6 +77,9 @@ internal sealed record PersistenceOptions
     /// <summary>Gets the number of consecutive manifest writes with retention cleanup failures required to degrade readiness.</summary>
     internal int RetentionCleanupDegradedWrites { get; init; } = PersistenceOptionsDefaults.RetentionCleanupDegradedWrites;
 
+    /// <summary>Gets the largest serialized value admitted by the hosting pipeline.</summary>
+    internal int ValueLimitBytes { get; init; }
+
     /// <summary>Validates scalar bounds; throws when any configured value is out of range.</summary>
     /// <exception cref="InvalidOperationException">Thrown when a scalar is out of range.</exception>
     internal void Validate()
@@ -97,10 +97,7 @@ internal sealed record PersistenceOptions
         RequirePositive(RetentionCleanupDegradedWindowMinutes, nameof(RetentionCleanupDegradedWindowMinutes));
         RequirePositive(RetentionCleanupDegradedWrites, nameof(RetentionCleanupDegradedWrites));
         if (ReplicaLogRetentionMaxMb < ReplicaLogCompactionMb)
-        {
-            throw new InvalidOperationException(
-                $"Persistence {nameof(ReplicaLogRetentionMaxMb)} must be at least {nameof(ReplicaLogCompactionMb)} ({ReplicaLogCompactionMb}).");
-        }
+            throw new InvalidOperationException($"Persistence {nameof(ReplicaLogRetentionMaxMb)} must be at least {nameof(ReplicaLogCompactionMb)} ({ReplicaLogCompactionMb}).");
     }
 
     /// <summary>Refuses a journal size that cannot hold the largest frame, under which valid writes would be refused forever.</summary>
@@ -111,10 +108,7 @@ internal sealed record PersistenceOptions
     private static void RequireHoldsLargestFrame(int valueMb, string name, int minimumSegmentMb)
     {
         if (valueMb < minimumSegmentMb)
-        {
-            throw new InvalidOperationException(
-                $"Persistence {name} must be at least {minimumSegmentMb}: a journal segment must hold the largest journal frame.");
-        }
+            throw new InvalidOperationException($"Persistence {name} must be at least {minimumSegmentMb}: a journal segment must hold the largest journal frame.");
     }
 
     private static void RequirePositive(int value, string name)
@@ -139,7 +133,10 @@ internal sealed record PersistenceOptions
             return;
 
         if (wait < MinGroupCommitWait || wait > MaxGroupCommitWait || wait.Ticks % TimeSpan.TicksPerMillisecond != 0)
-            throw new InvalidOperationException($"Journal GroupCommitMaxWait must be zero or between {MinGroupCommitWait.TotalMilliseconds} and {MaxGroupCommitWait.TotalMilliseconds} whole milliseconds (for example \"00:00:00.005\").");
+        {
+            throw new InvalidOperationException(
+                $"Journal GroupCommitMaxWait must be zero or between {MinGroupCommitWait.TotalMilliseconds} and {MaxGroupCommitWait.TotalMilliseconds} whole milliseconds (for example \"00:00:00.005\").");
+        }
     }
 
     private static class PersistenceOptionsDefaults
@@ -150,12 +147,6 @@ internal sealed record PersistenceOptions
         /// <summary>Default per-coordinator journal write-coalescing buffer size in bytes.</summary>
         internal const int JournalWriteBatch = 16 * 1024 * 1024;
 
-        /// <summary>Default retention-cleanup failures inside the degradation window required to degrade readiness.</summary>
-        internal const int RetentionCleanupDegradedWindowFailures = 5;
-
-        /// <summary>Default sliding window in minutes for counting retention-cleanup failures.</summary>
-        internal const int RetentionCleanupDegradedWindowMinutes = 15;
-
         /// <summary>Default number of owned group log entries that triggers a compaction.</summary>
         internal const int ReplicaLogCompactionEntries = 100_000;
 
@@ -164,6 +155,12 @@ internal sealed record PersistenceOptions
 
         /// <summary>Default led group log size in megabytes past which followers that are not ready no longer hold its compaction.</summary>
         internal const int ReplicaLogRetentionMaxMb = 1024;
+
+        /// <summary>Default retention-cleanup failures inside the degradation window required to degrade readiness.</summary>
+        internal const int RetentionCleanupDegradedWindowFailures = 5;
+
+        /// <summary>Default sliding window in minutes for counting retention-cleanup failures.</summary>
+        internal const int RetentionCleanupDegradedWindowMinutes = 15;
 
         /// <summary>Default consecutive manifest retention-cleanup failures required to degrade readiness.</summary>
         internal const int RetentionCleanupDegradedWrites = 3;

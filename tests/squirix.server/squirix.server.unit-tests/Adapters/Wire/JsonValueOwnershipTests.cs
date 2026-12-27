@@ -18,29 +18,6 @@ public sealed class JsonValueOwnershipTests : IsolatedStorageTestBase
 {
     private const string ObjectText = """{"__v":"shared","n":12345678901234567890}""";
 
-    /// <summary>The stored value holds the bytes of the request, and a read answers with those same bytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReadAnswersTheBytesTheRequestCarried(CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        var harness = new FusedWriteHarness(Dir, journal);
-        var request = FusedWriteHarness.Set(FusedWriteHarness.OpId(1));
-        request.Entry = request.Entry!.Value with { Value = JsonValueKit.Wire(ObjectText) };
-        _ = await harness.Adapter.Mutations.SetEntryAsync(request, CancellationToken.None);
-
-        var stored = harness.Physical.GetValue(new CacheKey(FusedWriteHarness.CacheName, FusedWriteHarness.Key), cancellationToken);
-        var response = await harness.Adapter.Reads.GetValueAsync(new GetValueAsyncRequest { CacheName = FusedWriteHarness.CacheName, Key = FusedWriteHarness.Key }, CancellationToken.None);
-
-        var value = stored.Value;
-        _ = await Assert.That(value.Kind).IsEqualTo(StoredValueKind.Json);
-        _ = await Assert.That(value.Bytes.AsSpan().Overlaps(request.Entry.Value.Value.JsonUtf8.Span, out var storedOffset)).IsTrue();
-        _ = await Assert.That(storedOffset).IsEqualTo(0);
-        _ = await Assert.That(response.Value!.JsonUtf8.Span.Overlaps(value.Bytes.AsSpan(), out var answeredOffset)).IsTrue();
-        _ = await Assert.That(answeredOffset).IsEqualTo(0);
-        _ = await Assert.That(Encoding.UTF8.GetString(response.Value.JsonUtf8.Span)).IsEqualTo(ObjectText);
-    }
-
     /// <summary>An entry read answers the same bytes, and they equal the bytes that were stored.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -52,7 +29,9 @@ public sealed class JsonValueOwnershipTests : IsolatedStorageTestBase
         request.Entry = request.Entry!.Value with { Value = JsonValueKit.Wire(ObjectText) };
         _ = await harness.Adapter.Mutations.SetEntryAsync(request, CancellationToken.None);
 
-        var response = await harness.Adapter.Reads.GetEntryAsync(new GetEntryAsyncRequest { CacheName = FusedWriteHarness.CacheName, Key = FusedWriteHarness.Key }, CancellationToken.None);
+        var response = await harness.Adapter.Reads.GetEntryAsync(
+            new GetEntryAsyncRequest { CacheName = FusedWriteHarness.CacheName, Key = FusedWriteHarness.Key },
+            CancellationToken.None);
 
         _ = await Assert.That(response.Found).IsTrue();
         _ = await Assert.That(Encoding.UTF8.GetString(response.Entry!.Value.Value!.JsonUtf8.Span)).IsEqualTo(ObjectText);
@@ -78,5 +57,30 @@ public sealed class JsonValueOwnershipTests : IsolatedStorageTestBase
         _ = await Assert.That(found.Added).IsFalse();
         _ = await Assert.That(found.Found).IsTrue();
         _ = await Assert.That(Encoding.UTF8.GetString(found.Value!.JsonUtf8.Span)).IsEqualTo(ObjectText);
+    }
+
+    /// <summary>The stored value holds the bytes of the request, and a read answers with those same bytes.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReadAnswersTheBytesTheRequestCarried(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
+        var harness = new FusedWriteHarness(Dir, journal);
+        var request = FusedWriteHarness.Set(FusedWriteHarness.OpId(1));
+        request.Entry = request.Entry!.Value with { Value = JsonValueKit.Wire(ObjectText) };
+        _ = await harness.Adapter.Mutations.SetEntryAsync(request, CancellationToken.None);
+
+        var stored = harness.Physical.GetValue(new CacheKey(FusedWriteHarness.CacheName, FusedWriteHarness.Key), cancellationToken);
+        var response = await harness.Adapter.Reads.GetValueAsync(
+            new GetValueAsyncRequest { CacheName = FusedWriteHarness.CacheName, Key = FusedWriteHarness.Key },
+            CancellationToken.None);
+
+        var value = stored.Value;
+        _ = await Assert.That(value.Kind).IsEqualTo(StoredValueKind.Json);
+        _ = await Assert.That(value.Bytes.AsSpan().Overlaps(request.Entry.Value.Value.JsonUtf8.Span, out var storedOffset)).IsTrue();
+        _ = await Assert.That(storedOffset).IsEqualTo(0);
+        _ = await Assert.That(response.Value!.JsonUtf8.Span.Overlaps(value.Bytes.AsSpan(), out var answeredOffset)).IsTrue();
+        _ = await Assert.That(answeredOffset).IsEqualTo(0);
+        _ = await Assert.That(Encoding.UTF8.GetString(response.Value.JsonUtf8.Span)).IsEqualTo(ObjectText);
     }
 }

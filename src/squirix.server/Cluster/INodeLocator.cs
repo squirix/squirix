@@ -1,7 +1,7 @@
 namespace Squirix.Server.Cluster;
 
 /// <summary>
-/// Selects the original owner for a cache route key on the vnode consistent-hash ring.
+/// Selects the original owner for a cache route key from the slot map.
 /// Replica followers are resolved separately via <c language="csharp">IReplicaGroupLocator</c>.
 /// </summary>
 internal interface INodeLocator

@@ -164,7 +164,11 @@ public sealed class RetentionPolicyTests : IsolatedStorageTestBase
 
         // The background retention worker drains asynchronously; give the cleanup the same explicit window the burst
         // tests use under parallel CI load.
-        await staleJournalPaths.WaitUntilAsync(static paths => !File.Exists(paths.Item1) && !File.Exists(paths.Item2), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        await staleJournalPaths.WaitUntilAsync(
+            static paths => !File.Exists(paths.Item1) && !File.Exists(paths.Item2),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(File.Exists(JournalPath(1))).IsFalse();
         _ = await Assert.That(File.Exists(JournalPath(2))).IsFalse();
@@ -202,8 +206,11 @@ public sealed class RetentionPolicyTests : IsolatedStorageTestBase
         },
     };
 
-    private static Task WaitUntilDeletedAsync(string path, CancellationToken cancellationToken) =>
-        path.WaitUntilAsync(static value => !File.Exists(value), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+    private static Task WaitUntilDeletedAsync(string path, CancellationToken cancellationToken) => path.WaitUntilAsync(
+        static value => !File.Exists(value),
+        TimeSpan.FromSeconds(30),
+        TimeProvider.System,
+        cancellationToken);
 
     private void CreateJournalSegment(int index) => FileKit.WriteAllText(JournalPath(index), $"journal-{NodeInvariantIndexStrings.Format(index)}");
 

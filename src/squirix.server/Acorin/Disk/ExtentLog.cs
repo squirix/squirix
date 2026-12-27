@@ -12,21 +12,21 @@ namespace Squirix.Server.Acorin.Disk;
 internal sealed class ExtentLog : IDisposable
 {
     private const int ExtentBytes = 4 << 20;
+    private readonly Lock _append = new();
+    private readonly long _baseOffset;
+    private readonly Action? _beforeFlush;
+    private readonly List<Extent> _extents = [];
+    private readonly object _lifetime = new();
 
     private readonly string _stem;
-    private readonly long _baseOffset;
     private readonly Writer _writer;
-    private readonly Action? _beforeFlush;
-    private readonly Lock _append = new();
-    private readonly object _lifetime = new();
-    private readonly List<Extent> _extents = [];
 
     private Extent? _active;
-    private Exception? _failure;
+    private bool _closed;
     private long _end;
+    private Exception? _failure;
     private long _lastTicket;
     private int _readers;
-    private bool _closed;
 
     internal ExtentLog(string stem, long baseOffset, Writer writer, Action? beforeFlush = null)
     {
@@ -39,90 +39,11 @@ internal sealed class ExtentLog : IDisposable
 
     internal Action? AfterExtentWrite { get; set; }
 
-    internal bool HasFailure => Volatile.Read(ref _failure) != null;
-
     internal bool HasCapacityFailure => Volatile.Read(ref _failure) is IOException error && ScratchCapacityException.IsSpaceExhausted(error);
 
+    internal bool HasFailure => Volatile.Read(ref _failure) != null;
+
     public void Dispose() => Close(false);
-
-    internal void Write(long logicalOffset, ReadOnlySpan<byte> value)
-    {
-        lock (_append)
-        {
-            ObjectDisposedException.ThrowIf(_closed, this);
-            CheckWriteFailure();
-            if (logicalOffset != _end)
-                throw new InvalidOperationException("Extent appends must be contiguous and ordered.");
-
-            var end = checked(logicalOffset + value.Length);
-            var original = (Active: _active, Length: _active?.Length ?? 0, _extents.Count);
-            try
-            {
-                while (!value.IsEmpty)
-                {
-                    var extent = _active ??= OpenExtent();
-                    var length = Math.Min(value.Length, ExtentBytes - extent.Length);
-                    extent.Append(value[..length], AfterExtentWrite);
-                    value = value[length..];
-                    if (extent.Length != ExtentBytes)
-                        continue;
-                    _lastTicket = _writer.Enqueue(this, extent);
-                    _active = null;
-                }
-
-                Volatile.Write(ref _end, end);
-            }
-            catch (IOException error) when (!HasFailure && ScratchCapacityException.IsSpaceExhausted(error))
-            {
-                RollbackAppend(original, error);
-                throw new ScratchCapacityException(error, HasCapacityFailure);
-            }
-            catch (Exception error)
-            {
-                Fault(error);
-                throw;
-            }
-        }
-    }
-
-    internal void ReadExactly(long logicalOffset, Span<byte> destination)
-    {
-        lock (_lifetime)
-        {
-            ObjectDisposedException.ThrowIf(_closed, this);
-            CheckFailure();
-            var end = Volatile.Read(ref _end);
-            if (logicalOffset < _baseOffset || logicalOffset > end || destination.Length > end - logicalOffset)
-                throw new EndOfStreamException("The extent range has not been appended.");
-
-            _readers++;
-        }
-
-        try
-        {
-            var relative = logicalOffset - _baseOffset;
-            while (!destination.IsEmpty)
-            {
-                Extent extent;
-                lock (_lifetime)
-                    extent = _extents[int.CreateChecked(relative / ExtentBytes)];
-
-                var position = int.CreateTruncating(relative % ExtentBytes);
-                var length = Math.Min(destination.Length, ExtentBytes - position);
-                extent.ReadExactly(position, destination[..length]);
-                relative += length;
-                destination = destination[length..];
-            }
-        }
-        finally
-        {
-            lock (_lifetime)
-            {
-                if (--_readers == 0 && _closed)
-                    Monitor.PulseAll(_lifetime);
-            }
-        }
-    }
 
     internal void CheckFailure()
     {
@@ -139,15 +60,6 @@ internal sealed class ExtentLog : IDisposable
             throw new ScratchCapacityException(io, true);
 
         ExceptionDispatchInfo.Throw(error);
-    }
-
-    internal void Sync(ref bool interrupted)
-    {
-        lock (_append)
-        {
-            ObjectDisposedException.ThrowIf(_closed, this);
-            SyncCore(ref interrupted);
-        }
     }
 
     internal void Close(bool discardPartial, Action<string>? deleteFile = null)
@@ -205,6 +117,94 @@ internal sealed class ExtentLog : IDisposable
         }
     }
 
+    internal void ReadExactly(long logicalOffset, Span<byte> destination)
+    {
+        lock (_lifetime)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            CheckFailure();
+            var end = Volatile.Read(ref _end);
+            if (logicalOffset < _baseOffset || logicalOffset > end || destination.Length > end - logicalOffset)
+                throw new EndOfStreamException("The extent range has not been appended.");
+
+            _readers++;
+        }
+
+        try
+        {
+            var relative = logicalOffset - _baseOffset;
+            while (!destination.IsEmpty)
+            {
+                Extent extent;
+                lock (_lifetime)
+                    extent = _extents[int.CreateChecked(relative / ExtentBytes)];
+
+                var position = int.CreateTruncating(relative % ExtentBytes);
+                var length = Math.Min(destination.Length, ExtentBytes - position);
+                extent.ReadExactly(position, destination[..length]);
+                relative += length;
+                destination = destination[length..];
+            }
+        }
+        finally
+        {
+            lock (_lifetime)
+            {
+                if (--_readers == 0 && _closed)
+                    Monitor.PulseAll(_lifetime);
+            }
+        }
+    }
+
+    internal void Sync(ref bool interrupted)
+    {
+        lock (_append)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            SyncCore(ref interrupted);
+        }
+    }
+
+    internal void Write(long logicalOffset, ReadOnlySpan<byte> value)
+    {
+        lock (_append)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            CheckWriteFailure();
+            if (logicalOffset != _end)
+                throw new InvalidOperationException("Extent appends must be contiguous and ordered.");
+
+            var end = checked(logicalOffset + value.Length);
+            var original = (Active: _active, Length: _active?.Length ?? 0, _extents.Count);
+            try
+            {
+                while (!value.IsEmpty)
+                {
+                    var extent = _active ??= OpenExtent();
+                    var length = Math.Min(value.Length, ExtentBytes - extent.Length);
+                    extent.Append(value[..length], AfterExtentWrite);
+                    value = value[length..];
+                    if (extent.Length != ExtentBytes)
+                        continue;
+                    _lastTicket = _writer.Enqueue(this, extent);
+                    _active = null;
+                }
+
+                Volatile.Write(ref _end, end);
+            }
+            catch (IOException error) when (!HasFailure && ScratchCapacityException.IsSpaceExhausted(error))
+            {
+                RollbackAppend(original, error);
+                throw new ScratchCapacityException(error, HasCapacityFailure);
+            }
+            catch (Exception error)
+            {
+                Fault(error);
+                throw;
+            }
+        }
+    }
+
     private static void WaitUninterruptibly(object gate, ref bool interrupted)
     {
         try
@@ -217,29 +217,34 @@ internal sealed class ExtentLog : IDisposable
         }
     }
 
-    private void Fault(Exception error) => _ = Interlocked.CompareExchange(ref _failure, error, null);
-
     private void Drain(ref bool interrupted)
     {
         _writer.Drain(_lastTicket, ref interrupted);
         CheckFailure();
     }
 
-    private void SyncCore(ref bool interrupted)
-    {
-        // Even on failure, Drain waits until this log's last issued flush has released its handle.
-        Drain(ref interrupted);
-        if (_active is not { Length: > 0 } extent)
-            return;
+    private void Fault(Exception error) => _ = Interlocked.CompareExchange(ref _failure, error, null);
 
+    private Extent OpenExtent()
+    {
+        var path = _stem + $".ext-{_extents.Count:x8}";
+        var mirror = _writer.RentAvailableAppendMirror();
+        Extent? extent = null;
         try
         {
-            extent.FlushPartial();
-            CheckFailure();
+            extent = new Extent(path, mirror, _writer, _beforeFlush);
+            lock (_lifetime)
+                _extents.Add(extent);
+
+            return extent;
         }
-        catch (Exception error)
+        catch
         {
-            Fault(error);
+            if (extent != null)
+                extent.Retire(null);
+            else if (mirror != null)
+                _writer.ReturnAppendMirror();
+
             throw;
         }
     }
@@ -274,41 +279,36 @@ internal sealed class ExtentLog : IDisposable
         }
     }
 
-    private Extent OpenExtent()
+    private void SyncCore(ref bool interrupted)
     {
-        var path = _stem + $".ext-{_extents.Count:x8}";
-        var mirror = _writer.RentAvailableAppendMirror();
-        Extent? extent = null;
+        // Even on failure, Drain waits until this log's last issued flush has released its handle.
+        Drain(ref interrupted);
+        if (_active is not { Length: > 0 } extent)
+            return;
+
         try
         {
-            extent = new Extent(path, mirror, _writer, _beforeFlush);
-            lock (_lifetime)
-                _extents.Add(extent);
-
-            return extent;
+            extent.FlushPartial();
+            CheckFailure();
         }
-        catch
+        catch (Exception error)
         {
-            if (extent != null)
-                extent.Retire(null);
-            else if (mirror != null)
-                _writer.ReturnAppendMirror();
-
+            Fault(error);
             throw;
         }
     }
 
     internal sealed class Extent
     {
-        private readonly string _path;
-        private readonly SafeFileHandle _handle;
-        private readonly Writer _writer;
         private readonly Action? _beforeFlush;
+        private readonly SafeFileHandle _handle;
         private readonly object _mirrorGate = new();
-        private byte[]? _mirror;
-        private bool _ownsAppendMirror;
+        private readonly string _path;
+        private readonly Writer _writer;
         private int _fileReaders;
         private bool _flushed;
+        private byte[]? _mirror;
+        private bool _ownsAppendMirror;
 
         internal Extent(string path, byte[]? mirror, Writer writer, Action? beforeFlush)
         {
@@ -336,14 +336,27 @@ internal sealed class ExtentLog : IDisposable
             }
         }
 
-        internal void Rewind(int length)
+        internal void Flush()
         {
-            RandomAccess.SetLength(_handle, length);
-            lock (_mirrorGate)
+            var flushed = false;
+            try
             {
-                Length = length;
-                _flushed = false;
+                if (_mirror == null)
+                    StageFlushMirror();
+
+                FlushPartial();
+                flushed = true;
             }
+            finally
+            {
+                ReleaseMirror(flushed);
+            }
+        }
+
+        internal void FlushPartial()
+        {
+            _beforeFlush?.Invoke();
+            RandomAccess.FlushToDisk(_handle);
         }
 
         internal void ReadExactly(int position, Span<byte> destination)
@@ -379,29 +392,6 @@ internal sealed class ExtentLog : IDisposable
             }
         }
 
-        internal void Flush()
-        {
-            var flushed = false;
-            try
-            {
-                if (_mirror == null)
-                    StageFlushMirror();
-
-                FlushPartial();
-                flushed = true;
-            }
-            finally
-            {
-                ReleaseMirror(flushed);
-            }
-        }
-
-        internal void FlushPartial()
-        {
-            _beforeFlush?.Invoke();
-            RandomAccess.FlushToDisk(_handle);
-        }
-
         internal void Retire(Action<string>? deleteFile)
         {
             ReleaseMirror(false);
@@ -409,18 +399,13 @@ internal sealed class ExtentLog : IDisposable
             (deleteFile ?? File.Delete)(_path);
         }
 
-        private void StageFlushMirror()
+        internal void Rewind(int length)
         {
-            var buffer = _writer.RentFlushMirror();
-            ReadFileExactly(0, buffer.AsSpan(0, Length));
-
+            RandomAccess.SetLength(_handle, length);
             lock (_mirrorGate)
             {
-                _mirror = buffer;
-
-                // Only file reads issued before the mirror was published can overlap this fence.
-                while (_fileReaders != 0)
-                    _ = Monitor.Wait(_mirrorGate);
+                Length = length;
+                _flushed = false;
             }
         }
 
@@ -451,6 +436,21 @@ internal sealed class ExtentLog : IDisposable
             if (ownsAppendMirror)
                 _writer.ReturnAppendMirror();
         }
+
+        private void StageFlushMirror()
+        {
+            var buffer = _writer.RentFlushMirror();
+            ReadFileExactly(0, buffer.AsSpan(0, Length));
+
+            lock (_mirrorGate)
+            {
+                _mirror = buffer;
+
+                // Only file reads issued before the mirror was published can overlap this fence.
+                while (_fileReaders != 0)
+                    _ = Monitor.Wait(_mirrorGate);
+            }
+        }
     }
 
     internal sealed class Writer : IDisposable
@@ -462,12 +462,12 @@ internal sealed class ExtentLog : IDisposable
         private readonly Thread _thread;
 
         private byte[]? _appendMirror;
-        private byte[]? _flushMirror;
         private bool _appendMirrorInUse;
-        private bool _stopping;
-        private int _pending;
-        private long _issued;
         private long _completed;
+        private byte[]? _flushMirror;
+        private long _issued;
+        private int _pending;
+        private bool _stopping;
 
         internal Writer()
         {
@@ -507,6 +507,15 @@ internal sealed class ExtentLog : IDisposable
             }
         }
 
+        internal void Drain(long ticket, ref bool interrupted)
+        {
+            lock (_gate)
+            {
+                while (_completed < ticket)
+                    WaitUninterruptibly(_gate, ref interrupted);
+            }
+        }
+
         internal long Enqueue(ExtentLog log, Extent extent)
         {
             lock (_gate)
@@ -526,15 +535,6 @@ internal sealed class ExtentLog : IDisposable
             }
         }
 
-        internal void Drain(long ticket, ref bool interrupted)
-        {
-            lock (_gate)
-            {
-                while (_completed < ticket)
-                    WaitUninterruptibly(_gate, ref interrupted);
-            }
-        }
-
         internal byte[]? RentAvailableAppendMirror()
         {
             lock (_gate)
@@ -549,26 +549,14 @@ internal sealed class ExtentLog : IDisposable
             }
         }
 
-        internal void ReturnAppendMirror()
-        {
-            lock (_gate)
-                _appendMirrorInUse = false;
-        }
-
         /// <summary>Gets the mirror shared by the flush worker across generations.</summary>
         /// <returns>The buffer reserved for staging a flush.</returns>
         internal byte[] RentFlushMirror() => _flushMirror ??= GC.AllocateUninitializedArray<byte>(ExtentBytes);
 
-        private void Stop()
+        internal void ReturnAppendMirror()
         {
-            if (Thread.CurrentThread == _thread)
-                throw new InvalidOperationException("An extent writer cannot dispose itself.");
-
             lock (_gate)
-            {
-                _stopping = true;
-                Monitor.PulseAll(_gate);
-            }
+                _appendMirrorInUse = false;
         }
 
         private void CheckOpen() => ObjectDisposedException.ThrowIf(_stopping, this);
@@ -605,6 +593,18 @@ internal sealed class ExtentLog : IDisposable
                         Monitor.PulseAll(_gate);
                     }
                 }
+            }
+        }
+
+        private void Stop()
+        {
+            if (Thread.CurrentThread == _thread)
+                throw new InvalidOperationException("An extent writer cannot dispose itself.");
+
+            lock (_gate)
+            {
+                _stopping = true;
+                Monitor.PulseAll(_gate);
             }
         }
 

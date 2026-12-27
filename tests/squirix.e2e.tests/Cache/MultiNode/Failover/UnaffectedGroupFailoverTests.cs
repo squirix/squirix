@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.E2ETests.Fixtures;
+using Squirix.RegisterTestKit;
 using Squirix.Server.TestKit.Hosting;
 using TUnit.Assertions;
 using TUnit.Assertions.Exceptions;
@@ -38,7 +39,6 @@ public sealed class UnaffectedGroupFailoverTests
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(180_000)]
-    [ParallelLimiter<FailoverLimit>]
     public async Task UnaffectedGroupsKeepServing(CancellationToken cancellationToken)
     {
         const string testName = nameof(UnaffectedGroupsKeepServing);

@@ -17,8 +17,7 @@ internal static class Correlation
     /// <param name="method">Optional RPC method name.</param>
     /// <remarks>The current <see cref="Activity" /> is captured by reference; ids are formatted only if a scope provider enumerates the state.</remarks>
     /// <returns>The structured scope fields.</returns>
-    internal static IReadOnlyList<KeyValuePair<string, object?>> CreateScopeState(string nodeId, string? method = null) =>
-        CreateScopeState(Activity.Current, nodeId, method);
+    internal static IReadOnlyList<KeyValuePair<string, object?>> CreateScopeState(string nodeId, string? method = null) => CreateScopeState(Activity.Current, nodeId, method);
 
     internal static IReadOnlyList<KeyValuePair<string, object?>> CreateScopeState(Activity? activity, string nodeId, string? method) =>
         new StandardScopeState(activity, nodeId, method);

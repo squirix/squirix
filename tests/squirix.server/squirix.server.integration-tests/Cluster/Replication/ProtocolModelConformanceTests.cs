@@ -27,8 +27,8 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class ProtocolModelConformanceTests
 {
     private const int AllCopies = 3;
-    private const int CommitLeaderSlot = 0;
     private const int CommitLastLogTerm = 1;
+    private const int CommitLeaderSlot = 0;
     private const ulong CommitTerm = 1UL;
     private const int ElectionLastLogTerm = 2;
     private const int ElectionLeaderSlot = 1;
@@ -39,16 +39,53 @@ public sealed class ProtocolModelConformanceTests
     private const int ReadIndexValue = 1;
     private const ulong SecondIndex = 2UL;
     private const int StaleTermSlot = 1;
-    private const int TailFollowerSlot = 1;
     private const int TailCommitCopies = 2;
-    private const int TailMaxInFlight = 1;
+    private const int TailFollowerSlot = 1;
     private const int TailLogEntries = 2;
+    private const int TailMaxInFlight = 1;
     private const int TailMaxTerm = 2;
     private const int TailStateBudget = 300_000;
     private const int ThreeVotes = 3;
     private const int UnavailableSlot = 2;
     private static readonly TimeSpan CommitBudget = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// A leader whose followers gave no valid acknowledgement, one in an older term and one unavailable, commits nothing, so its trace holds
+    /// no commit step and the protocol model accepts it.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task MinorityCommitTraceMatchesModel(CancellationToken cancellationToken)
+    {
+        var pipeline = new ConformanceTestKit.Pipeline(unavailableReplica: UnavailableSlot, staleTermReplica: StaleTermSlot) { LeaderSlot = CommitLeaderSlot };
+        await using var coordinator = ConformanceTestKit.CreateCoordinator(pipeline, new FakeTimeProvider(DateTimeOffset.UnixEpoch));
+
+        var commit = coordinator.CommitAsync(ConformanceTestKit.CreateMutation(FirstIndex), CommitBudget, cancellationToken).AsTask();
+        await WaitForEndAsync(commit, cancellationToken);
+
+        await ConformanceTestKit.AssertModelAcceptedAsync(pipeline);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(commit, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(pipeline.CommitIndex).IsEqualTo(0UL);
+        await SequenceAssert.EqualAsync([new ConformanceTestKit.TracePoint(CommitTerm, FirstIndex, 0, 0, CommitLeaderSlot, CommitLastLogTerm)], pipeline.GetTrace());
+    }
+
+    /// <summary>
+    /// A candidate whose only counted vote is its own, because one grant reports an older term and the other peer refuses, wins nothing, so
+    /// the protocol model sees no leader of the term.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task MinorityElectionTraceMatchesModel(CancellationToken cancellationToken)
+    {
+        var run = await RunElectionAsync(ConformanceTestKit.VoteReply.GrantStaleTerm, ConformanceTestKit.VoteReply.Refuse, cancellationToken);
+
+        await ConformanceTestKit.AssertModelAcceptedAsync(run.Pipeline, true);
+        _ = await Assert.That(run.Votes.CountVotes()).IsEqualTo(OwnVoteOnly);
+        _ = await Assert.That(run.Outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.VoteLost, ElectionTerm));
+        _ = await Assert.That((run.Term, run.VotedFor, run.HasAuthority)).IsEqualTo((ElectionTerm, "node-a", false));
+        _ = await Assert.That(run.Pipeline.GetTrace()).IsEmpty();
+    }
 
     /// <summary>A production commit trace follows a path accepted by the protocol model.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -93,45 +130,6 @@ public sealed class ProtocolModelConformanceTests
     }
 
     /// <summary>
-    /// A candidate whose only counted vote is its own, because one grant reports an older term and the other peer refuses, wins nothing, so
-    /// the protocol model sees no leader of the term.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task MinorityElectionTraceMatchesModel(CancellationToken cancellationToken)
-    {
-        var run = await RunElectionAsync(ConformanceTestKit.VoteReply.GrantStaleTerm, ConformanceTestKit.VoteReply.Refuse, cancellationToken);
-
-        await ConformanceTestKit.AssertModelAcceptedAsync(run.Pipeline, true);
-        _ = await Assert.That(run.Votes.CountVotes()).IsEqualTo(OwnVoteOnly);
-        _ = await Assert.That(run.Outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.VoteLost, ElectionTerm));
-        _ = await Assert.That((run.Term, run.VotedFor, run.HasAuthority)).IsEqualTo((ElectionTerm, "node-a", false));
-        _ = await Assert.That(run.Pipeline.GetTrace()).IsEmpty();
-    }
-
-    /// <summary>
-    /// A leader whose followers gave no valid acknowledgement, one in an older term and one unavailable, commits nothing, so its trace holds
-    /// no commit step and the protocol model accepts it.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task MinorityCommitTraceMatchesModel(CancellationToken cancellationToken)
-    {
-        var pipeline = new ConformanceTestKit.Pipeline(unavailableReplica: UnavailableSlot, staleTermReplica: StaleTermSlot) { LeaderSlot = CommitLeaderSlot };
-        await using var coordinator = ConformanceTestKit.CreateCoordinator(pipeline, new FakeTimeProvider(DateTimeOffset.UnixEpoch));
-
-        var commit = coordinator.CommitAsync(ConformanceTestKit.CreateMutation(FirstIndex), CommitBudget, cancellationToken).AsTask();
-        await WaitForEndAsync(commit, cancellationToken);
-
-        await ConformanceTestKit.AssertModelAcceptedAsync(pipeline);
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(commit, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(pipeline.CommitIndex).IsEqualTo(0UL);
-        await SequenceAssert.EqualAsync(
-            [new ConformanceTestKit.TracePoint(CommitTerm, FirstIndex, 0, 0, CommitLeaderSlot, CommitLastLogTerm)],
-            pipeline.GetTrace());
-    }
-
-    /// <summary>
     /// A real read-index round confirmed by the leader and one follower, and an applied-index wait that parks on the parked apply, serve a read the
     /// protocol model accepts.
     /// </summary>
@@ -172,6 +170,58 @@ public sealed class ProtocolModelConformanceTests
             pipeline.GetTrace());
     }
 
+    /// <summary>Production conformance pins the protocol model version it was verified against.</summary>
+    /// <remarks>
+    /// Update the pinned hash only together with a model transition or invariant change;
+    /// a silent drift between the verified model and production is a conformance failure.
+    /// </remarks>
+    [Test]
+    public async Task ProtocolVersionMatchesModelManifest() => _ = await Assert.That(ExploreRunner.ModelVersionHash).IsEqualTo("fa7052de3dc8d330");
+
+    /// <summary>
+    /// A leader of term two whose log holds an entry of term one, recovered at start and backed by a follower, does not commit it by counting
+    /// copies; it commits it together with the entry it appends in its own term, and the protocol model accepts that path.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RecoveredTailTraceMatchesModel(CancellationToken cancellationToken)
+    {
+        var pipeline = new ConformanceTestKit.Pipeline(unavailableReplica: UnavailableSlot)
+        {
+            LeaderSlot = CommitLeaderSlot,
+            LeaderTerm = ElectionTerm,
+            RecoveredLogIndex = FirstIndex,
+            RecoveredLogTerm = CommitTerm,
+            RecoveredHolders = [TailFollowerSlot],
+            ReportsApplied = false,
+        };
+        var tail = ConformanceTestKit.CreateRecoveredTail(CommitTerm, ElectionTerm, FirstIndex);
+        await using var coordinator = ConformanceTestKit.CreateCoordinator(pipeline, new FakeTimeProvider(DateTimeOffset.UnixEpoch), recoveredTail: tail);
+
+        ConformanceTestKit.AdmitTailHolders(coordinator, pipeline);
+        var tailCommitted = await coordinator.ApplyCommittedAsync();
+        _ = await coordinator.CommitAsync(ConformanceTestKit.CreateMutation(SecondIndex, ElectionTerm), CommitBudget, cancellationToken);
+
+        await ConformanceTestKit.AssertModelAcceptedAsync(pipeline, false, ExploreProfile.ForLogRules(TailMaxTerm, TailLogEntries, TailMaxInFlight, TailStateBudget));
+        _ = await Assert.That(tailCommitted).IsFalse();
+        _ = await Assert.That(pipeline.CommitIndex).IsEqualTo(SecondIndex);
+        await SequenceAssert.EqualAsync(
+            [
+                new ConformanceTestKit.TracePoint(ElectionTerm, SecondIndex, 0, ConformanceTestKit.NotObserved, CommitLeaderSlot, ElectionLastLogTerm),
+                new ConformanceTestKit.TracePoint(
+                    ElectionTerm,
+                    SecondIndex,
+                    SecondIndex,
+                    ConformanceTestKit.NotObserved,
+                    CommitLeaderSlot,
+                    ElectionLastLogTerm,
+                    Acks: TailCommitCopies),
+                new ConformanceTestKit.TracePoint(ElectionTerm, SecondIndex, SecondIndex, ConformanceTestKit.NotObserved, CommitLeaderSlot, ElectionLastLogTerm),
+                new ConformanceTestKit.TracePoint(ElectionTerm, SecondIndex, SecondIndex, ConformanceTestKit.NotObserved, CommitLeaderSlot, ElectionLastLogTerm),
+            ],
+            pipeline.GetTrace());
+    }
+
     /// <summary>
     /// A follower reply in an older term and a reply to a request sent before the round started confirm nothing, so the round stays open
     /// until it is closed and the read is refused; the protocol model accepts the trace of commit steps alone.
@@ -206,51 +256,6 @@ public sealed class ProtocolModelConformanceTests
             ],
             pipeline.GetTrace());
     }
-
-    /// <summary>
-    /// A leader of term two whose log holds an entry of term one, recovered at start and backed by a follower, does not commit it by counting
-    /// copies; it commits it together with the entry it appends in its own term, and the protocol model accepts that path.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RecoveredTailTraceMatchesModel(CancellationToken cancellationToken)
-    {
-        var pipeline = new ConformanceTestKit.Pipeline(unavailableReplica: UnavailableSlot)
-        {
-            LeaderSlot = CommitLeaderSlot,
-            LeaderTerm = ElectionTerm,
-            RecoveredLogIndex = FirstIndex,
-            RecoveredLogTerm = CommitTerm,
-            RecoveredHolders = [TailFollowerSlot],
-            ReportsApplied = false,
-        };
-        var tail = ConformanceTestKit.CreateRecoveredTail(CommitTerm, ElectionTerm, FirstIndex);
-        await using var coordinator = ConformanceTestKit.CreateCoordinator(pipeline, new FakeTimeProvider(DateTimeOffset.UnixEpoch), recoveredTail: tail);
-
-        ConformanceTestKit.AdmitTailHolders(coordinator, pipeline);
-        var tailCommitted = await coordinator.ApplyCommittedAsync();
-        _ = await coordinator.CommitAsync(ConformanceTestKit.CreateMutation(SecondIndex, ElectionTerm), CommitBudget, cancellationToken);
-
-        await ConformanceTestKit.AssertModelAcceptedAsync(pipeline, false, ExploreProfile.ForLogRules(TailMaxTerm, TailLogEntries, TailMaxInFlight, TailStateBudget));
-        _ = await Assert.That(tailCommitted).IsFalse();
-        _ = await Assert.That(pipeline.CommitIndex).IsEqualTo(SecondIndex);
-        await SequenceAssert.EqualAsync(
-            [
-                new ConformanceTestKit.TracePoint(ElectionTerm, SecondIndex, 0, ConformanceTestKit.NotObserved, CommitLeaderSlot, ElectionLastLogTerm),
-                new ConformanceTestKit.TracePoint(ElectionTerm, SecondIndex, SecondIndex, ConformanceTestKit.NotObserved, CommitLeaderSlot, ElectionLastLogTerm, Acks: TailCommitCopies),
-                new ConformanceTestKit.TracePoint(ElectionTerm, SecondIndex, SecondIndex, ConformanceTestKit.NotObserved, CommitLeaderSlot, ElectionLastLogTerm),
-                new ConformanceTestKit.TracePoint(ElectionTerm, SecondIndex, SecondIndex, ConformanceTestKit.NotObserved, CommitLeaderSlot, ElectionLastLogTerm),
-            ],
-            pipeline.GetTrace());
-    }
-
-    /// <summary>Production conformance pins the protocol model version it was verified against.</summary>
-    /// <remarks>
-    /// Update the pinned hash only together with a model transition or invariant change;
-    /// a silent drift between the verified model and production is a conformance failure.
-    /// </remarks>
-    [Test]
-    public async Task ProtocolVersionMatchesModelManifest() => _ = await Assert.That(ExploreRunner.ModelVersionHash).IsEqualTo("fa7052de3dc8d330");
 
     /// <summary>Commits the leader-term entry of a won term at the first index, as a promotion does.</summary>
     /// <param name="coordinator">The commit coordinator.</param>

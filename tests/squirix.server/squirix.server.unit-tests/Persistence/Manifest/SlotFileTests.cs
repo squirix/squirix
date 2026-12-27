@@ -15,27 +15,16 @@ namespace Squirix.Server.UnitTests.Persistence.Manifest;
 [Immutable]
 public sealed class SlotFileTests : IsolatedStorageTestBase
 {
-    /// <summary>Shared-mode reads succeed while the writer holds its persistent handle.</summary>
+    /// <summary>A directory at the manifest path is not a never published manifest and keeps failing to open.</summary>
     [Test]
-    public async Task SharedReadSucceedsWithOpenWriterHandle()
+    public async Task DirectoryAtManifestPathFailsToOpen()
     {
         var path = Path.Join(Dir, "man-current");
-        using var writer = new SlotWriter(path);
-        _ = writer.Publish(new State { CurrentJournal = 7 });
+        _ = Directory.CreateDirectory(path);
 
-        _ = await Assert.That(SlotFile.Read(path).State.CurrentJournal).IsEqualTo(7);
-    }
+        var ex = NodeExceptionAssert.For<UnauthorizedAccessException>().Throws(path, static value => SlotFile.Read(value));
 
-    /// <summary>A missing file reads as a never published, default manifest.</summary>
-    [Test]
-    public async Task MissingFileReadsAsNeverPublished()
-    {
-        var selection = SlotFile.Read(Path.Join(Dir, "man-current"));
-
-        _ = await Assert.That(selection.Sequence).IsEqualTo(0UL);
-        _ = await Assert.That(selection.State.CurrentJournal).IsEqualTo(1);
-        _ = await Assert.That(selection.State.NextSequence).IsEqualTo(1UL);
-        _ = await Assert.That(selection.State.LastSnapshot).IsNull();
+        _ = await Assert.That(ex).IsNotNull();
     }
 
     /// <summary>A missing parent directory reads as a never published, default manifest.</summary>
@@ -49,16 +38,16 @@ public sealed class SlotFileTests : IsolatedStorageTestBase
         _ = await Assert.That(selection.State.NextSequence).IsEqualTo(1UL);
     }
 
-    /// <summary>A directory at the manifest path is not a never published manifest and keeps failing to open.</summary>
+    /// <summary>A missing file reads as a never published, default manifest.</summary>
     [Test]
-    public async Task DirectoryAtManifestPathFailsToOpen()
+    public async Task MissingFileReadsAsNeverPublished()
     {
-        var path = Path.Join(Dir, "man-current");
-        _ = Directory.CreateDirectory(path);
+        var selection = SlotFile.Read(Path.Join(Dir, "man-current"));
 
-        var ex = NodeExceptionAssert.For<UnauthorizedAccessException>().Throws(path, static value => SlotFile.Read(value));
-
-        _ = await Assert.That(ex).IsNotNull();
+        _ = await Assert.That(selection.Sequence).IsEqualTo(0UL);
+        _ = await Assert.That(selection.State.CurrentJournal).IsEqualTo(1);
+        _ = await Assert.That(selection.State.NextSequence).IsEqualTo(1UL);
+        _ = await Assert.That(selection.State.LastSnapshot).IsNull();
     }
 
     /// <summary>A parent that can be read but not traversed keeps failing to open instead of reading as never published.</summary>
@@ -82,5 +71,16 @@ public sealed class SlotFileTests : IsolatedStorageTestBase
         {
             File.SetUnixFileMode(parent, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
+    }
+
+    /// <summary>Shared-mode reads succeed while the writer holds its persistent handle.</summary>
+    [Test]
+    public async Task SharedReadSucceedsWithOpenWriterHandle()
+    {
+        var path = Path.Join(Dir, "man-current");
+        using var writer = new SlotWriter(path);
+        _ = writer.Publish(new State { CurrentJournal = 7 });
+
+        _ = await Assert.That(SlotFile.Read(path).State.CurrentJournal).IsEqualTo(7);
     }
 }

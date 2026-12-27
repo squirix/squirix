@@ -13,6 +13,46 @@ namespace Squirix.Server.UnitTests.Support;
 [Immutable]
 public sealed class EventRecordingLoggerTests
 {
+    /// <summary>Concurrent registration and logging cannot lose the matching entry.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ConcurrentRegistrationDoesNotLoseEntry(CancellationToken cancellationToken)
+    {
+        var logger = new EventRecordingLogger();
+        Task? awaited = null;
+        await ThreadRace.RunAsync(
+            [
+                () =>
+                {
+                    awaited = logger.WhenLoggedAsync(1, "target");
+                    return Task.CompletedTask;
+                },
+                () =>
+                {
+                    Write(logger, 1, "target");
+                    return Task.CompletedTask;
+                },
+            ],
+            TimeSpan.FromSeconds(10),
+            cancellationToken);
+
+        _ = await Assert.That(awaited!.IsCompletedSuccessfully).IsTrue();
+    }
+
+    /// <summary>An event-only wait accepts any message for the requested id.</summary>
+    [Test]
+    public async Task EmptyFragmentMatchesFutureEntry()
+    {
+        var logger = new EventRecordingLogger();
+        var awaited = logger.WhenLoggedAsync(1);
+        Write(logger, 2, "unrelated");
+        _ = await Assert.That(awaited.IsCompleted).IsFalse();
+
+        Write(logger, 1, "entry");
+
+        _ = await Assert.That(awaited.IsCompletedSuccessfully).IsTrue();
+    }
+
     /// <summary>An entry recorded before registration is still observed.</summary>
     /// <param name="fragment">The message fragment to match.</param>
     [Test]
@@ -48,46 +88,10 @@ public sealed class EventRecordingLoggerTests
         _ = await Assert.That(logger.WhenLoggedAsync(1, "target")).IsSameReferenceAs(awaited);
     }
 
-    /// <summary>An event-only wait accepts any message for the requested id.</summary>
-    [Test]
-    public async Task EmptyFragmentMatchesFutureEntry()
-    {
-        var logger = new EventRecordingLogger();
-        var awaited = logger.WhenLoggedAsync(1);
-        Write(logger, 2, "unrelated");
-        _ = await Assert.That(awaited.IsCompleted).IsFalse();
-
-        Write(logger, 1, "entry");
-
-        _ = await Assert.That(awaited.IsCompletedSuccessfully).IsTrue();
-    }
-
-    /// <summary>Concurrent registration and logging cannot lose the matching entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ConcurrentRegistrationDoesNotLoseEntry(CancellationToken cancellationToken)
-    {
-        var logger = new EventRecordingLogger();
-        Task? awaited = null;
-        await ThreadRace.RunAsync(
-            [
-                () =>
-                {
-                    awaited = logger.WhenLoggedAsync(1, "target");
-                    return Task.CompletedTask;
-                },
-                () =>
-                {
-                    Write(logger, 1, "target");
-                    return Task.CompletedTask;
-                },
-            ],
-            TimeSpan.FromSeconds(10),
-            cancellationToken);
-
-        _ = await Assert.That(awaited!.IsCompletedSuccessfully).IsTrue();
-    }
-
-    private static void Write(EventRecordingLogger logger, int eventId, string message) =>
-        logger.Log(ServerLogLevel.Information, new ServerLogEventId(eventId), message, null, static (state, _) => state);
+    private static void Write(EventRecordingLogger logger, int eventId, string message) => logger.Log(
+        ServerLogLevel.Information,
+        new ServerLogEventId(eventId),
+        message,
+        null,
+        static (state, _) => state);
 }

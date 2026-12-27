@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Composition;
-using Squirix.Server.Node.Services;
+using Squirix.Server.TestKit.Replication;
 
 namespace Squirix.Server.TestKit.Hosting;
 

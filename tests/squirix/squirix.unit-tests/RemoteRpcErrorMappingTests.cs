@@ -17,19 +17,6 @@ namespace Squirix.UnitTests;
 [Immutable]
 public sealed class RemoteRpcErrorMappingTests
 {
-    /// <summary>The exact reuse detail maps to the public exception and retains the transport cause.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReuseMismatchPreservesTransportCause(CancellationToken cancellationToken)
-    {
-        var failure = new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, OperationIdReuseMismatchException.StableDetail));
-
-        var error = await ExecuteFailureAsync<OperationIdReuseMismatchException>(failure, cancellationToken);
-
-        _ = await Assert.That(error.Message).IsEqualTo(OperationIdReuseMismatchException.StableDetail);
-        _ = await Assert.That(error.InnerException).IsSameReferenceAs(failure);
-    }
-
     /// <summary>The missing-operation-id mapping retains its original transport cause.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -40,6 +27,19 @@ public sealed class RemoteRpcErrorMappingTests
         var error = await ExecuteFailureAsync<OperationIdRequiredException>(failure, cancellationToken);
 
         _ = await Assert.That(error.Message).IsEqualTo(OperationIdRequiredException.StableDetail);
+        _ = await Assert.That(error.InnerException).IsSameReferenceAs(failure);
+    }
+
+    /// <summary>The exact reuse detail maps to the public exception and retains the transport cause.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReuseMismatchPreservesTransportCause(CancellationToken cancellationToken)
+    {
+        var failure = new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, OperationIdReuseMismatchException.StableDetail));
+
+        var error = await ExecuteFailureAsync<OperationIdReuseMismatchException>(failure, cancellationToken);
+
+        _ = await Assert.That(error.Message).IsEqualTo(OperationIdReuseMismatchException.StableDetail);
         _ = await Assert.That(error.InnerException).IsSameReferenceAs(failure);
     }
 
@@ -92,8 +92,7 @@ public sealed class RemoteRpcErrorMappingTests
             _failure = failure;
         }
 
-        internal Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>> InvokeAsync =>
-            (_, _, _, _) => ThrowFailureAsync();
+        internal Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>> InvokeAsync => (_, _, _, _) => ThrowFailureAsync();
 
         private async Task<WireMessage> ThrowFailureAsync()
         {

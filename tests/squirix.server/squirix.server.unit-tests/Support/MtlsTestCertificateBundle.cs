@@ -12,17 +12,10 @@ namespace Squirix.Server.UnitTests.Support;
 [Immutable]
 internal sealed class MtlsTestCertificateBundle : IDisposable
 {
-    private readonly X509Certificate2 _nodeCertificate;
     private readonly TempDirectory _dir;
+    private readonly X509Certificate2 _nodeCertificate;
 
-    private MtlsTestCertificateBundle(
-        TempDirectory dir,
-        X509Certificate2 ca,
-        X509Certificate2 nodeCertificate,
-        string caPath,
-        string certPath,
-        string keyPath,
-        string pfxPath)
+    private MtlsTestCertificateBundle(TempDirectory dir, X509Certificate2 ca, X509Certificate2 nodeCertificate, string caPath, string certPath, string keyPath, string pfxPath)
     {
         _dir = dir;
         RootDirectory = dir;

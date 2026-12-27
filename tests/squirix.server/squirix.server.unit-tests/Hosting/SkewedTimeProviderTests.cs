@@ -13,18 +13,18 @@ public sealed class SkewedTimeProviderTests
 {
     private static readonly TimeSpan Offset = TimeSpan.FromSeconds(-30);
 
-    /// <summary>The wall time runs the offset away from the system wall time.</summary>
+    /// <summary>A timer of the skewed clock fires in real time, ignoring the offset of the wall time.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task WallTimeRunsAtTheOffset()
+    public async Task TimerFiresInRealTime(CancellationToken cancellationToken)
     {
-        var clock = new SkewedTimeProvider(Offset);
+        var clock = new SkewedTimeProvider(TimeSpan.FromDays(1));
+        var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var before = TimeProvider.System.GetUtcNow();
-        var skewed = clock.GetUtcNow();
-        var after = TimeProvider.System.GetUtcNow();
+        await using (clock.CreateTimer(_ => fired.TrySetResult(), null, TimeSpan.FromMilliseconds(10), Timeout.InfiniteTimeSpan))
+            await fired.Task.WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
-        _ = await Assert.That(skewed).IsGreaterThanOrEqualTo(before + Offset);
-        _ = await Assert.That(skewed).IsLessThanOrEqualTo(after + Offset);
+        _ = await Assert.That(fired.Task.IsCompletedSuccessfully).IsTrue();
     }
 
     /// <summary>Timestamps keep the system frequency and source, so elapsed time is unaffected by the offset.</summary>
@@ -41,17 +41,17 @@ public sealed class SkewedTimeProviderTests
         _ = await Assert.That(skewed).IsBetween(before, after);
     }
 
-    /// <summary>A timer of the skewed clock fires in real time, ignoring the offset of the wall time.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>The wall time runs the offset away from the system wall time.</summary>
     [Test]
-    public async Task TimerFiresInRealTime(CancellationToken cancellationToken)
+    public async Task WallTimeRunsAtTheOffset()
     {
-        var clock = new SkewedTimeProvider(TimeSpan.FromDays(1));
-        var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new SkewedTimeProvider(Offset);
 
-        await using (clock.CreateTimer(_ => fired.TrySetResult(), null, TimeSpan.FromMilliseconds(10), Timeout.InfiniteTimeSpan))
-            await fired.Task.WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var before = TimeProvider.System.GetUtcNow();
+        var skewed = clock.GetUtcNow();
+        var after = TimeProvider.System.GetUtcNow();
 
-        _ = await Assert.That(fired.Task.IsCompletedSuccessfully).IsTrue();
+        _ = await Assert.That(skewed).IsGreaterThanOrEqualTo(before + Offset);
+        _ = await Assert.That(skewed).IsLessThanOrEqualTo(after + Offset);
     }
 }

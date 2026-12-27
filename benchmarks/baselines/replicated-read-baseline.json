@@ -1,0 +1,23 @@
+{
+  "baselineTag": "dynamic-cluster@d4cbc3fc00c1",
+  "baselineCommit": "d4cbc3fc00c18cc73775f950a8855c7c23e7a00b",
+  "timeTolerance": 0.2,
+  "allocationTolerance": 0.05,
+  "maxRelativeStandardError": 0.05,
+  "minSamples": 10,
+  "suites": [
+    {
+      "name": "replicated-read",
+      "project": "benchmarks/squirix.server.benchmarks/Squirix.Server.Benchmarks.csproj",
+      "entryPoint": "tools/ci/performance-guard/Program.cs",
+      "sources": ["ReplicatedCacheValueReadBenchmarks.cs"],
+      "filters": ["*ReplicatedCacheValueReadBenchmarks.ReplicatedValueReadAsync"],
+      "cases": [
+        {
+          "name": "ReplicatedCacheValueReadBenchmarks.ReplicatedValueReadAsync",
+          "checkTime": true
+        }
+      ]
+    }
+  ]
+}

@@ -31,13 +31,13 @@ public sealed class FrameClockTests : IsolatedStorageTestBase
         var persistence = new PersistenceOptions { DataDir = Dir };
         using var store = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         await using (var journal = JournalCoordinatorFactory.Create(
-            persistence,
-            await store.ReadCurrentOrDefaultAsync(cancellationToken),
-            store,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            clock,
-            out _))
+                         persistence,
+                         await store.ReadCurrentOrDefaultAsync(cancellationToken),
+                         store,
+                         new AsyncManualResetEvent(true),
+                         NullLoggerFactory.Instance,
+                         clock,
+                         out _))
         {
             await journal.AppendPutUnderGateAsync(CacheKey.Default("k"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);

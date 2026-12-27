@@ -18,11 +18,6 @@ internal interface IAdmissionSizeEstimator<T>
     /// <returns>The approximate byte footprint for the entry.</returns>
     long EstimateBytesForEncodedLength(CacheKey key, NodeCacheEntry<T> entry, int knownEncodedLength);
 
-    /// <summary>Measures what <paramref name="value" /> adds to the estimate of a non-counter entry; the cost is proportional to the value and takes no lock.</summary>
-    /// <param name="value">The value to measure.</param>
-    /// <returns>The measurement, to pass to <see cref="EstimateBytesForMeasuredValue" />.</returns>
-    long MeasureValue(T? value);
-
     /// <summary>Estimates the footprint of a non-counter entry from a measurement of its value, without reading the value again.</summary>
     /// <param name="key">The cache key.</param>
     /// <param name="entry">The observed cache entry snapshot, without a relative expiration.</param>
@@ -35,4 +30,9 @@ internal interface IAdmissionSizeEstimator<T>
     /// <param name="isCounter">When <see langword="true" />, the payload uses the dedicated counter representation.</param>
     /// <returns><see langword="true" /> when admission should treat growth magnitude as unknown.</returns>
     bool HasUnknownPayloadMagnitude(NodeCacheEntry<T> entry, bool isCounter);
+
+    /// <summary>Measures what <paramref name="value" /> adds to the estimate of a non-counter entry; the cost is proportional to the value and takes no lock.</summary>
+    /// <param name="value">The value to measure.</param>
+    /// <returns>The measurement, to pass to <see cref="EstimateBytesForMeasuredValue" />.</returns>
+    long MeasureValue(T? value);
 }

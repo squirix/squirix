@@ -1,14 +1,12 @@
 name: CI
 
 on:
-    # Pull requests into develop run x64 Linux builds and tests on .NET 10 and .NET 11 without
-    # coverage, SonarCloud, ARM, format, discovery, or explorer.
+    # Code PRs run Linux x64 on .NET 10 and 11, plus Windows, macOS and Linux ARM64 on .NET 10.
+    # Coverage, SonarCloud, format, discovery and explorer keep their separate schedules.
     # Allocation guards run on PRs; timed release comparisons run only in performance-nightly.yml.
     # On every event the test artifacts are built without analyzers; the analyzed build runs in parallel as the
     # analyze-ubuntu shards and gates ci-success.
     # Push to develop/main, weekly schedule, and manual dispatch run the full matrix.
-    # Windows/macOS builds/tests run on pushes to main and develop, on pull requests into main, and on schedule/dispatch, not on
-    # pull requests into develop. They run the test hosts directly.
     # Builds/tests are split per OS so ubuntu tests/Sonar are not gated on Windows/macOS build.
     # SonarCloud (OSS): same-repo code changes; requires secrets.SONAR_TOKEN + SonarCloud project.
     # PVS-Studio (Team): same-repo code changes; requires secrets.PVS_STUDIO_CREDENTIALS ("name key").
@@ -212,13 +210,11 @@ jobs:
     # workflow, classifies the change set itself with the same action and skips the build when no code changed. A build
     # that had nothing to do still ends as a success, so the jobs that wait for it check the `built` output; test-ubuntu
     # starts with the workflow and makes the same decision itself. Its name
-    # is referenced by the wait in .github/actions/download-build-outputs. A pull request into develop runs only the ubuntu
-    # tests, whose jobs build their suites themselves, so nothing there needs this build.
+    # is referenced by the wait in .github/actions/download-build-outputs. Other platforms consume its test artifacts.
     build-ubuntu:
         name: Build (Ubuntu / net10.0)
         runs-on: ubuntu-latest
         timeout-minutes: 45
-        if: github.event_name != 'pull_request' || github.base_ref == 'main'
         outputs:
             built: ${{ steps.gate.outputs.build }}
         env:
@@ -391,9 +387,6 @@ jobs:
         timeout-minutes: 45
         # Heads the Windows chain, which ends push runs, so like build-ubuntu it classifies the change set itself instead of
         # waiting for the Detect Changes job.
-        if: |
-            github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' ||
-            github.ref == 'refs/heads/develop' || github.base_ref == 'main'
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -456,61 +449,15 @@ jobs:
                     # of build-ubuntu, so nothing is uploaded here.
                     upload-outputs: "false"
 
-    build-macos:
-        name: Build (macOS / net10.0)
-        runs-on: macos-latest
-        timeout-minutes: 45
-        # Heads the macOS chain, which ends push runs right after the Windows one, so like build-ubuntu it classifies the change
-        # set itself instead of waiting for the Detect Changes job.
-        if: |
-            github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' ||
-            github.ref == 'refs/heads/develop' || github.base_ref == 'main'
-        env:
-            DOTNET_ENVIRONMENT: Production
-            DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
-        steps:
-            -   name: Configure Git
-                run: |
-                    git config --global core.autocrlf false
-                    git config --global core.eol lf
-
-            -   name: Check out code
-                uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-                with:
-                    persist-credentials: false
-
-            -   name: Detect changes
-                id: changes
-                uses: ./.github/actions/detect-changes
-
-            -   name: Check build scope
-                id: gate
-                run: echo "build=${{ steps.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}" >> "$GITHUB_OUTPUT"
-
-            -   name: Build release
-                if: steps.gate.outputs.build == 'true'
-                uses: ./.github/actions/build-release
-                with:
-                    artifact-os: macos-latest
-                    framework: net10.0
-                    # The analyze-ubuntu shards run the analyzers; here only compiling matters.
-                    analyzers: "false"
-                    # This job proves that the solution builds on this system. The tests of every runner kind run on the outputs
-                    # of build-ubuntu, so nothing is uploaded here.
-                    upload-outputs: "false"
-
     build-arm:
         name: Build (Ubuntu ARM64 / net10.0)
         runs-on: ubuntu-26.04-arm
         timeout-minutes: 60
         needs: changes
-        # PR fast path: ARM build runs on push/schedule/dispatch only.
         if: |
-            github.event_name != 'pull_request' && (
             needs.changes.outputs.code == 'true' ||
             github.event_name == 'schedule' ||
             github.event_name == 'workflow_dispatch'
-            )
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -536,40 +483,18 @@ jobs:
                     # of build-ubuntu, so nothing is uploaded here.
                     upload-outputs: "false"
 
-    # Per-OS test matrices; ubuntu also runs the smoke suite. The ubuntu tests start with the workflow like build-ubuntu:
-    # runner, checkout, change detection and certificate are ready during the build, and the job waits for the build
-    # outputs in a step. On a pull request, which they end, they build their suite themselves instead. The other matrices
-    # start once their build has finished.
+    # One test job per platform and framework. Each host schedules its tests using the available CPUs.
+    # Each test host has a 60-minute limit. Allow additional time for other suites and artifact uploads.
     test-ubuntu:
-        name: >-
-            Test (Ubuntu / net10.0 / ${{
-            fromJSON('{"light":"light",
-            "e2e-multi-node":"multi-node E2E",
-            "e2e-failover":"failover E2E",
-            "server-unit":"server unit",
-            "server-integration":"server integration",
-            "light-e2e":"light E2E",
-            "server-unit-failover":"server unit and failover"}')[matrix.suite] || matrix.suite }})
+        name: Test (Ubuntu / net10.0)
         runs-on: ubuntu-latest
-        timeout-minutes: 20
+        timeout-minutes: 75
         permissions:
             contents: read
             # Lists the artifacts and jobs of this run to wait for the build outputs.
             actions: read
             # The change detection lists the files of the pull request.
             pull-requests: read
-        strategy:
-            fail-fast: false
-            max-parallel: 8
-            matrix:
-                # The organization runs at most 20 jobs at a time, and a run that asks for more leaves jobs waiting for a runner.
-                # Starting a job also takes about as long as a suite runs. So outside pull requests the suites share three jobs
-                # of similar length. A pull request run stays far below the limit and runs the multi-node and the failover
-                # end-to-end tests in jobs of their own, because the ubuntu test jobs end it. The groups are defined in
-                # tools/ci/select-test-suite.cs.
-                suite: ${{ fromJSON(github.event_name == 'pull_request'
-                    && '["light", "e2e-multi-node", "e2e-failover", "server-unit", "server-integration"]'
-                    || '["light-e2e", "server-unit-failover", "server-integration"]') }}
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -584,8 +509,7 @@ jobs:
                 with:
                     persist-credentials: false
 
-            # The same decision build-ubuntu makes: there is something to test exactly when it builds (or would build, on a
-            # pull request into develop).
+            # Match the build-ubuntu scope.
             -   name: Detect changes
                 id: changes
                 uses: ./.github/actions/detect-changes
@@ -600,33 +524,20 @@ jobs:
                 with:
                     os: ubuntu-latest
                     framework: net10.0
-                    suite: ${{ matrix.suite }}
+                    suite: ubuntu
                     # PR fast path: no coverage on pull_request.
                     collect-coverage: ${{ github.event_name != 'pull_request' }}
-                    # On a pull request each job builds its own suite: that ends sooner than the whole build and its upload.
+                    # Build the selected projects directly on pull requests.
                     wait-for-build: ${{ github.event_name != 'pull_request' }}
                     build: ${{ github.event_name == 'pull_request' }}
 
     test-windows:
-        name: >-
-            Test (Windows / net10.0 / ${{
-            fromJSON('{"desktop-integration":"desktop integration",
-            "server-unit-e2e":"server unit and E2E"}')[matrix.suite] || matrix.suite }})
+        name: Test (Windows / net10.0)
         runs-on: windows-latest
-        timeout-minutes: 20
-        # The tests run on the outputs of build-ubuntu. They also wait for the build on their own runner kind: a system that
-        # cannot build the solution is not tested, and the wait spreads the test jobs over time, so the ubuntu tests, which
-        # SonarCloud and the coverage report wait for, get their runners first under the 20 job limit of the organization.
+        timeout-minutes: 75
+        # Use portable Ubuntu outputs after the platform build succeeds.
         needs: [ build-ubuntu, build-windows ]
-        if: |
-            (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || github.base_ref == 'main') &&
-            needs.build-ubuntu.outputs.built == 'true'
-        strategy:
-            fail-fast: ${{ github.event_name == 'pull_request' }}
-            max-parallel: 6
-            matrix:
-                # Two jobs of similar length; see test-ubuntu.
-                suite: [ desktop-integration, server-unit-e2e ]
+        if: needs.build-ubuntu.outputs.built == 'true'
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -653,6 +564,7 @@ jobs:
             # Defender scans every file a test creates (journals, snapshots, certificates), which doubles the time of storage-heavy
             # tests. The runner is disposable and runs only this repository's code, so its work folders are excluded from scanning.
             -   name: Exclude folders from Defender
+                if: github.event_name != 'pull_request'
                 shell: pwsh
                 run: Add-MpPreference -ExclusionPath $env:RUNNER_TEMP, $env:GITHUB_WORKSPACE, $env:TEMP
 
@@ -669,30 +581,17 @@ jobs:
                 with:
                     os: windows-latest
                     framework: net10.0
-                    suite: ${{ matrix.suite }}
+                    suite: desktop
                     collect-coverage: "false"
 
     test-macos:
-        name: >-
-            Test (macOS / net10.0 / ${{
-            fromJSON('{"desktop-integration":"desktop integration",
-            "server-unit":"server unit",
-            "e2e-cluster":"cluster E2E"}')[matrix.suite] || matrix.suite }})
+        name: Build and test (macOS / net10.0)
         runs-on: macos-latest
-        timeout-minutes: 20
-        # Waits for the build on its own runner kind as well; see test-windows.
-        needs: [ build-ubuntu, build-macos ]
-        if: |
-            (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || github.base_ref == 'main') &&
-            needs.build-ubuntu.outputs.built == 'true'
-        strategy:
-            fail-fast: ${{ github.event_name == 'pull_request' }}
-            max-parallel: 6
-            matrix:
-                # The server unit tests and the multi-node and failover end-to-end tests run in jobs of their own: on macOS they
-                # ended the push run as one job. Three jobs start together after the build, which stays within the 20 job limit;
-                # see test-ubuntu.
-                suite: [ desktop-integration, server-unit, e2e-cluster ]
+        # This job also builds the solution before running the desktop suites.
+        timeout-minutes: 90
+        # Request a single macOS runner for both checks, only when code needs testing.
+        needs: [ build-ubuntu ]
+        if: needs.build-ubuntu.outputs.built == 'true'
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -707,33 +606,40 @@ jobs:
                 with:
                     persist-credentials: false
 
+            -   name: Build release
+                uses: ./.github/actions/build-release
+                with:
+                    artifact-os: macos-latest
+                    framework: net10.0
+                    # The analyze-ubuntu shards run the analyzers; here only compiling matters.
+                    analyzers: "false"
+                    # This job proves that the solution builds on this system. The tests of every runner kind run on the outputs
+                    # of build-ubuntu, so nothing is uploaded here.
+                    upload-outputs: "false"
+
+            # Clean the local build before downloading the same portable outputs as the other test jobs.
+            -   name: Prepare clean test workspace
+                uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    persist-credentials: false
+                    clean: true
+
+            # Keep the composite action's TRX and dump uploads within the job budget.
             -   name: Run test suite
                 uses: ./.github/actions/run-test-suite
                 with:
                     os: macos-latest
                     framework: net10.0
-                    suite: ${{ matrix.suite }}
+                    suite: desktop
                     collect-coverage: "false"
 
     test-arm:
-        name: >-
-            Test (Ubuntu ARM64 / net10.0 / ${{
-            fromJSON('{"arm-client":"client",
-            "arm-server":"server"}')[matrix.suite] || matrix.suite }})
+        name: Test (Ubuntu ARM64 / net10.0)
         runs-on: ubuntu-26.04-arm
-        timeout-minutes: 30
+        timeout-minutes: 75
         # Waits for the build on its own runner kind as well; see test-windows.
         needs: [ build-ubuntu, build-arm ]
-        # PR fast path: ARM tests run on push/schedule/dispatch only.
-        if: |
-            github.event_name != 'pull_request' && needs.build-ubuntu.outputs.built == 'true'
-        strategy:
-            fail-fast: ${{ github.event_name == 'pull_request' }}
-            max-parallel: 2
-            matrix:
-                # ARM repeats the ubuntu suites on a second architecture and nothing waits for it, so its suites run back to
-                # back in two jobs (the `arm-client` and `arm-server` groups) and leave the job slots to the other runners.
-                suite: [ arm-client, arm-server ]
+        if: needs.build-ubuntu.outputs.built == 'true'
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -753,7 +659,7 @@ jobs:
                 with:
                     os: ubuntu-arm
                     framework: net10.0
-                    suite: ${{ matrix.suite }}
+                    suite: arm
                     collect-coverage: "false"
 
     # The .NET 11 compatibility pipeline follows the .NET 10 build, analysis, and suite layout.
@@ -879,32 +785,15 @@ jobs:
                     fi
 
     test-ubuntu-net11:
-        name: >-
-            Test (Ubuntu / net11.0 / ${{
-            fromJSON('{"light":"light",
-            "e2e-multi-node":"multi-node E2E",
-            "e2e-failover":"failover E2E",
-            "server-unit":"server unit",
-            "server-integration":"server integration",
-            "light-e2e":"light E2E",
-            "server-unit-failover":"server unit and failover"}')[matrix.suite] || matrix.suite }})
+        name: Test (Ubuntu / net11.0)
         runs-on: ubuntu-latest
-        timeout-minutes: 20
+        timeout-minutes: 75
         permissions:
             contents: read
             # Lists the artifacts and jobs of this run to wait for the build outputs.
             actions: read
             # The change detection lists the files of the pull request.
             pull-requests: read
-        strategy:
-            fail-fast: false
-            max-parallel: 8
-            matrix:
-                # Match the .NET 10 suite groups; each framework runs in separate jobs.
-                # Group definitions live in tools/ci/select-test-suite.cs.
-                suite: ${{ fromJSON(github.event_name == 'pull_request'
-                    && '["light", "e2e-multi-node", "e2e-failover", "server-unit", "server-integration"]'
-                    || '["light-e2e", "server-unit-failover", "server-integration"]') }}
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -936,9 +825,9 @@ jobs:
                 with:
                     os: ubuntu-latest
                     framework: net11.0
-                    suite: ${{ matrix.suite }}
+                    suite: ubuntu
                     collect-coverage: "false"
-                    # On a pull request each job builds its own suite: that ends sooner than the whole build and its upload.
+                    # Build the selected projects directly on pull requests.
                     wait-for-build: ${{ github.event_name != 'pull_request' }}
                     build: ${{ github.event_name == 'pull_request' }}
 
@@ -1372,8 +1261,8 @@ jobs:
                     set -euo pipefail
                     filters=(
                       '*ReplicaPlacementBenchmarks.*'
-                      '*ReplicaPlacementBenchmarks.GetReplicaGroupRfOne'
-                      '*ReplicaPlacementBenchmarks.GetReplicaGroupRfTwo'
+                      '*ReplicaPlacementBenchmarks.RouteKeyRfThree'
+                      '*ReplicaPlacementBenchmarks.RouteKeyRfFive'
                       '*ReplicaPlacementBenchmarks.GetReplicaGroupRfThree'
                       '*ReplicaPlacementBenchmarks.GetReplicaGroupRfFive'
                       '*FollowerAppendBenchmarks.*'
@@ -1567,7 +1456,7 @@ jobs:
     sonarcloud:
         name: SonarCloud
         runs-on: ubuntu-latest
-        timeout-minutes: 45
+        timeout-minutes: 105
         permissions:
             contents: read
             pull-requests: read
@@ -1712,7 +1601,8 @@ jobs:
                     set -euo pipefail
                     jobs_url="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100"
                     started=${SECONDS}
-                    deadline=$((started + 1800))
+                    # Ubuntu test jobs can run for 75 minutes after a runner becomes available.
+                    deadline=$((started + 90 * 60))
                     settled=0
                     while true; do
                       # The matrix jobs are listed once the run has created them.
@@ -2005,7 +1895,6 @@ jobs:
             - analyze-ubuntu
             - build-arm
             - build-windows
-            - build-macos
             - test-ubuntu
             - build-ubuntu-net11
             - analyze-ubuntu-net11
@@ -2045,7 +1934,6 @@ jobs:
                     RESULT_ANALYZE_UBUNTU: ${{ needs.analyze-ubuntu.result }}
                     RESULT_BUILD_ARM: ${{ needs.build-arm.result }}
                     RESULT_BUILD_WINDOWS: ${{ needs.build-windows.result }}
-                    RESULT_BUILD_MACOS: ${{ needs.build-macos.result }}
                     RESULT_TEST_UBUNTU: ${{ needs.test-ubuntu.result }}
                     RESULT_BUILD_UBUNTU_NET11: ${{ needs.build-ubuntu-net11.result }}
                     RESULT_ANALYZE_UBUNTU_NET11: ${{ needs.analyze-ubuntu-net11.result }}
@@ -2136,20 +2024,13 @@ jobs:
                     assert_success "verify-line-endings" "$require_line_endings" "$RESULT_LINE_ENDINGS"
                     assert_success "docker-build" "$require_docker" "$RESULT_DOCKER"
 
-                    # PR fast path: skipped on pull_request into develop, required otherwise.
-                    if [[ "$EVENT_NAME" == "$pull_request_event" && "$GITHUB_BASE_REF" != "main" ]]; then
-                      assert_success_or_skipped "build-ubuntu" "$require_code" "$RESULT_BUILD_UBUNTU"
-                    else
-                      assert_success "build-ubuntu" "$require_code" "$RESULT_BUILD_UBUNTU"
-                    fi
+                    assert_success "build-ubuntu" "$require_code" "$RESULT_BUILD_UBUNTU"
                     # PR fast path: skipped on pull_request, required otherwise.
                     assert_success_or_skipped "package-smoke" "$require_code" "$RESULT_PACKAGE_SMOKE"
                     # The test artifacts are built without analyzers, so the analyzed build is required on every event.
                     assert_success "analyze-ubuntu" "$require_code" "$RESULT_ANALYZE_UBUNTU"
-                    # PR fast path: skipped on pull_request, required otherwise.
-                    assert_success_or_skipped "build-arm" "$require_code" "$RESULT_BUILD_ARM"
-                    assert_success_or_skipped "build-windows" "$require_code" "$RESULT_BUILD_WINDOWS"
-                    assert_success_or_skipped "build-macos" "$require_code" "$RESULT_BUILD_MACOS"
+                    assert_success "build-arm" "$require_code" "$RESULT_BUILD_ARM"
+                    assert_success "build-windows" "$require_code" "$RESULT_BUILD_WINDOWS"
                     assert_success "test-ubuntu" "$require_code" "$RESULT_TEST_UBUNTU"
                     if [[ "$EVENT_NAME" == "$pull_request_event" && "$GITHUB_BASE_REF" != "main" ]]; then
                       assert_success_or_skipped "build-ubuntu-net11" "$require_code" "$RESULT_BUILD_UBUNTU_NET11"
@@ -2158,10 +2039,9 @@ jobs:
                     fi
                     assert_success "analyze-ubuntu-net11" "$require_code" "$RESULT_ANALYZE_UBUNTU_NET11"
                     assert_success "test-ubuntu-net11" "$require_code" "$RESULT_TEST_UBUNTU_NET11"
-                    # PR fast path: skipped on pull_request, required otherwise.
-                    assert_success_or_skipped "test-arm" "$require_code" "$RESULT_TEST_ARM"
-                    assert_success_or_skipped "test-windows" "$require_code" "$RESULT_TEST_WINDOWS"
-                    assert_success_or_skipped "test-macos" "$require_code" "$RESULT_TEST_MACOS"
+                    assert_success "test-arm" "$require_code" "$RESULT_TEST_ARM"
+                    assert_success "test-windows" "$require_code" "$RESULT_TEST_WINDOWS"
+                    assert_success "test-macos" "$require_code" "$RESULT_TEST_MACOS"
                     # PR fast path: skipped on pull_request, required otherwise.
                     assert_success_or_skipped "post-build-checks" "$require_code" "$RESULT_POST_BUILD_CHECKS"
                     assert_success "alloc-guard" "$require_alloc" "$RESULT_ALLOC"
@@ -2229,6 +2109,8 @@ jobs:
                       --configuration Release \
                       --no-build \
                       --treenode-filter "/*/*/*/*[Suite=Stress]" \
+                      --results-directory "$SQUIRIX_EVIDENCE_DIR" --report-trx --report-trx-filename stress.trx \
+                      --minimum-expected-tests 1 --zero-tests-policy strict \
                       --detailed-stacktrace \
                       --timeout 30m 2>&1 | tee test-output-e2e-stress.log
                     if grep -q "Zero tests ran" test-output-e2e-stress.log; then
@@ -2236,11 +2118,23 @@ jobs:
                       exit 1
                     fi
 
+            -   name: Check mixed load
+                shell: pwsh
+                run: |
+                    [xml]$report = Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/failover-evidence/stress.trx"
+                    $load = @($report.TestRun.Results.UnitTestResult | Where-Object testName -ceq 'MixedLoadSurvivesLeaderLoss')
+                    if ($load.Count -ne 1 -or $load[0].outcome -cne 'Passed' -or
+                        $load[0].Output.StdOut -cnotmatch '(?m)^mixed-load readback groups=3 verified=3000\r?$') {
+                      throw 'Missing mixed-load readback for all 3000 writes.'
+                    }
+
             -   name: Upload failover timings
                 if: always()
                 uses: actions/upload-artifact@v7
                 with:
                     name: failover-timing-evidence
                     retention-days: 30
-                    path: ${{ runner.temp }}/failover-evidence/*.json
+                    path: |
+                        ${{ runner.temp }}/failover-evidence/*.json
+                        ${{ runner.temp }}/failover-evidence/stress.trx
                     if-no-files-found: warn

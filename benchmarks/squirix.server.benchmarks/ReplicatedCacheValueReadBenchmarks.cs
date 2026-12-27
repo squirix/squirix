@@ -34,8 +34,8 @@ public class ReplicatedCacheValueReadBenchmarks
     private ReplicaGroupCommitters? _committers;
     private TempDirectory? _dir;
     private RequestCacheAdapter<StoredValue>? _local;
-    private ReplicatedCache? _replicated;
     private ReplicaGroupRegistry? _registry;
+    private ReplicatedCache? _replicated;
 
     /// <summary>Disposes the committers, the registry and the data directory.</summary>
     /// <returns>A task that completes when cleanup finishes.</returns>
@@ -103,8 +103,12 @@ public class ReplicatedCacheValueReadBenchmarks
         var led = new ReplicaGroupCommitter[1];
         led[0] = CreateCommitter(_registry, _local);
         _committers = new ReplicaGroupCommitters(led, "n1", new NoOwners(), TimeProvider.System);
-        await _committers.For("n1").CommitSetAsync("op-1", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, TimeSpan.FromDays(1)), CancellationToken.None)
-            .ConfigureAwait(false);
+        await _committers.For("n1").CommitSetAsync(
+            "op-1",
+            CacheName,
+            Key,
+            new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, TimeSpan.FromDays(1)),
+            CancellationToken.None).ConfigureAwait(false);
         _replicated = new ReplicatedCache(_local, _committers);
         _ = await _replicated.GetValueAsync(new CacheKey(CacheName, Key), CancellationToken.None).ConfigureAwait(false);
     }
@@ -113,15 +117,21 @@ public class ReplicatedCacheValueReadBenchmarks
     /// <param name="registry">The registry of node n1.</param>
     /// <param name="local">The local cache the group applies to.</param>
     /// <returns>The committer.</returns>
-    private static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, RequestCacheAdapter<StoredValue> local) =>
-        new(registry, new ThreeNodeLocator(), new AcceptingGateway(), local, ("n1", "n1"), new ReplicaTopologyStamp(Fingerprint, 1), NullLogger<ReplicaGroupCommitter>.Instance)
-        {
-            ShutdownTimeProvider = TimeProvider.System,
-            BudgetTimeProvider = TimeProvider.System,
-            Recovery = new RecoveredLifecycle(),
-            Applier = new ReplicaGroupApplier(local, NullLogger.Instance, "n1", "n1"),
-            Clock = TimeProvider.System,
-        };
+    private static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, RequestCacheAdapter<StoredValue> local) => new(
+        registry,
+        new ThreeNodeLocator(),
+        new AcceptingGateway(),
+        local,
+        ("n1", "n1"),
+        new ReplicaTopologyStamp(Fingerprint, 1),
+        NullLogger<ReplicaGroupCommitter>.Instance)
+    {
+        ShutdownTimeProvider = TimeProvider.System,
+        BudgetTimeProvider = TimeProvider.System,
+        Recovery = new RecoveredLifecycle(),
+        Applier = new ReplicaGroupApplier(local, NullLogger.Instance, "n1", "n1"),
+        Clock = TimeProvider.System,
+    };
 
     /// <summary>Follower transport double: every follower holds the leader log and accepts every batch.</summary>
     [Immutable]

@@ -24,6 +24,31 @@ internal static class JournalRecoveryScan
         TornCreation = 2,
     }
 
+    /// <summary>
+    /// Deletes orphaned roll-target temp files left by a crash between header staging and atomic publication.
+    /// Best-effort: temp files are invisible to segment enumeration and are truncated on reuse, so a cleanup
+    /// failure must not fail startup.
+    /// </summary>
+    /// <param name="dataDir">Persistence directory containing journal segment files.</param>
+    internal static void DeleteOrphanedRollTempFiles(string dataDir)
+    {
+        string[] files;
+        try
+        {
+            if (!Directory.Exists(dataDir))
+                return;
+
+            files = Directory.GetFiles(dataDir, $"{FilePrefixes.Journal}*.tmp", SearchOption.TopDirectoryOnly);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            return;
+        }
+
+        foreach (var file in files)
+            _ = FileEx.TryDeleteFile(file);
+    }
+
     internal static ulong DetermineNextSequence(State manifest, PersistenceOptions options)
     {
         var next = ResolveBaselineNextSequence(manifest);
@@ -84,45 +109,6 @@ internal static class JournalRecoveryScan
         }
     }
 
-    /// <summary>
-    /// Deletes orphaned roll-target temp files left by a crash between header staging and atomic publication.
-    /// Best-effort: temp files are invisible to segment enumeration and are truncated on reuse, so a cleanup
-    /// failure must not fail startup.
-    /// </summary>
-    /// <param name="dataDir">Persistence directory containing journal segment files.</param>
-    internal static void DeleteOrphanedRollTempFiles(string dataDir)
-    {
-        string[] files;
-        try
-        {
-            if (!Directory.Exists(dataDir))
-                return;
-
-            files = Directory.GetFiles(dataDir, $"{FilePrefixes.Journal}*.tmp", SearchOption.TopDirectoryOnly);
-        }
-        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
-        {
-            return;
-        }
-
-        foreach (var file in files)
-            _ = FileEx.TryDeleteFile(file);
-    }
-
-    private static void PrepareSegmentForSequenceScan(PersistenceOptions options, int segmentIndex, ref List<JournalRepair>? repairs)
-    {
-        var path = JournalReadPath.BuildSegmentPath(options.DataDir, segmentIndex);
-        if (!File.Exists(path))
-            return;
-
-        using var writer = JournalSegmentWriterFactory.Create();
-        writer.OpenSegment(path, true);
-        if (writer.Length == 0)
-            return;
-
-        RepairTornTailIfNeeded(writer, path, ref repairs);
-    }
-
     private static (HeaderState Header, long ValidLength) AnalyzeSegment(string path)
     {
         using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.SequentialScan);
@@ -142,7 +128,8 @@ internal static class JournalRecoveryScan
 
         return firstFrame.Status == JournalFrameReadStatus.Success
             ? HeaderState.Damaged
-            : throw new InvalidDataException($"journal segment '{path}' has a damaged file header and no intact first frame at offset {JournalFraming.FileHeaderSize}; startup repair refuses to discard data.");
+            : throw new InvalidDataException(
+                $"journal segment '{path}' has a damaged file header and no intact first frame at offset {JournalFraming.FileHeaderSize}; startup repair refuses to discard data.");
     }
 
     /// <summary>
@@ -186,8 +173,8 @@ internal static class JournalRecoveryScan
         return true;
     }
 
-    private static InvalidDataException CreateCorruptFrameException(string path, long offset, JournalFrameReadStatus status) =>
-        new($"journal segment '{path}' has a corrupt frame ({status}) at offset {offset} that is not a torn tail; startup repair refuses to discard data.");
+    private static InvalidDataException CreateCorruptFrameException(string path, long offset, JournalFrameReadStatus status) => new(
+        $"journal segment '{path}' has a corrupt frame ({status}) at offset {offset} that is not a torn tail; startup repair refuses to discard data.");
 
     private static InvalidDataException CreateTopologyDisjointException() => new("journal recovery cannot determine a valid replay start.");
 
@@ -233,13 +220,25 @@ internal static class JournalRecoveryScan
                         ? offset
                         : throw CreateCorruptFrameException(path, offset, read.Status);
                 case JournalFrameReadStatus.OversizedFrame:
-                    return ContainsOnlyZeros(handle, offset + JournalFrameEnvelope.HeaderSize, length)
-                        ? offset
-                        : throw CreateCorruptFrameException(path, offset, read.Status);
+                    return ContainsOnlyZeros(handle, offset + JournalFrameEnvelope.HeaderSize, length) ? offset : throw CreateCorruptFrameException(path, offset, read.Status);
                 default:
                     throw new InvalidOperationException($"Unsupported frame read status {read.Status}.");
             }
         }
+    }
+
+    private static void PrepareSegmentForSequenceScan(PersistenceOptions options, int segmentIndex, ref List<JournalRepair>? repairs)
+    {
+        var path = JournalReadPath.BuildSegmentPath(options.DataDir, segmentIndex);
+        if (!File.Exists(path))
+            return;
+
+        using var writer = JournalSegmentWriterFactory.Create();
+        writer.OpenSegment(path, true);
+        if (writer.Length == 0)
+            return;
+
+        RepairTornTailIfNeeded(writer, path, ref repairs);
     }
 
     private static void RepairTornTailIfNeeded(IJournalSegmentWriter writer, string path, ref List<JournalRepair>? repairs)

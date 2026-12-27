@@ -64,43 +64,6 @@ public sealed class PackedNodeCacheTests
         _ = await Assert.That(cache.GetValue(key, cancellationToken).Value.Boolean).IsTrue();
     }
 
-    /// <summary>Two namespaces may share a key on the same page through fallback writes, relocation and slot reuse.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SharedKeyKeepsItsNamespaceWhenSlotsMove(CancellationToken cancellationToken)
-    {
-        var cache = new NodeCache<SlotValue>(TimeProvider.System, new EntrySizeEstimator<SlotValue>());
-        const byte first = 1;
-        const byte second = 2;
-        const byte marker = 11;
-        var a = new SlotKey("alpha", "same");
-        var b = new SlotKey("beta", "same");
-        cache.Set(a, new SlotEntry<SlotValue>(SlotValue.FromBinary([first])), cancellationToken);
-        cache.Set(b, new SlotEntry<SlotValue>(SlotValue.FromBinary([second])), cancellationToken);
-        for (var i = 0; i < 32; i++)
-            cache.Set(SlotKey.Default(i.ToString(CultureInfo.InvariantCulture)), new SlotEntry<SlotValue>(default), cancellationToken);
-
-        var held = cache.GetValue(b, cancellationToken).Value;
-        _ = await Assert.That(held.IsSlice).IsTrue();
-        var large = new byte[32_768];
-        large[0] = marker;
-        cache.Set(b, new SlotEntry<SlotValue>(SlotValue.FromBinary(large)), cancellationToken);
-        var fallback = cache.GetValue(b, cancellationToken).Value;
-        _ = await Assert.That(fallback.Memory.Length).IsEqualTo(large.Length);
-        _ = await Assert.That(cache.GetValue(a, cancellationToken).Value.Memory.Span[0]).IsEqualTo(first);
-        for (var i = 0; i < 128; i++)
-            cache.Set(b, new SlotEntry<SlotValue>(SlotValue.FromInteger(i)), cancellationToken);
-
-        _ = await Assert.That(cache.Remove(b, cancellationToken)).IsTrue();
-        var c = new SlotKey("gamma", "same");
-        cache.Set(c, new SlotEntry<SlotValue>(SlotValue.FromText("last")), cancellationToken);
-        _ = await Assert.That(cache.GetValue(b, cancellationToken).Found).IsFalse();
-        _ = await Assert.That(cache.GetValue(c, cancellationToken).Value.Memory.Span.SequenceEqual("last"u8)).IsTrue();
-        _ = await Assert.That(cache.GetValue(a, cancellationToken).Value.Memory.Span[0]).IsEqualTo(first);
-        _ = await Assert.That(held.Memory.Span[0]).IsEqualTo(second);
-        _ = await Assert.That(fallback.Memory.Span[0]).IsEqualTo(marker);
-    }
-
     /// <summary>Same-length rewrites preserve every previously returned slice, including after switching from fixed to variable record lengths.</summary>
     /// <param name="mixed">Whether the page contains variable length records and a fallback value.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -150,5 +113,42 @@ public sealed class PackedNodeCacheTests
         }
 
         _ = await Assert.That(cache.GetValue(keys[0], cancellationToken).Value.Memory.Span.SequenceEqual("different length"u8)).IsTrue();
+    }
+
+    /// <summary>Two namespaces may share a key on the same page through fallback writes, relocation and slot reuse.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SharedKeyKeepsItsNamespaceWhenSlotsMove(CancellationToken cancellationToken)
+    {
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, new EntrySizeEstimator<SlotValue>());
+        const byte first = 1;
+        const byte second = 2;
+        const byte marker = 11;
+        var a = new SlotKey("alpha", "same");
+        var b = new SlotKey("beta", "same");
+        cache.Set(a, new SlotEntry<SlotValue>(SlotValue.FromBinary([first])), cancellationToken);
+        cache.Set(b, new SlotEntry<SlotValue>(SlotValue.FromBinary([second])), cancellationToken);
+        for (var i = 0; i < 32; i++)
+            cache.Set(SlotKey.Default(i.ToString(CultureInfo.InvariantCulture)), new SlotEntry<SlotValue>(default), cancellationToken);
+
+        var held = cache.GetValue(b, cancellationToken).Value;
+        _ = await Assert.That(held.IsSlice).IsTrue();
+        var large = new byte[32_768];
+        large[0] = marker;
+        cache.Set(b, new SlotEntry<SlotValue>(SlotValue.FromBinary(large)), cancellationToken);
+        var fallback = cache.GetValue(b, cancellationToken).Value;
+        _ = await Assert.That(fallback.Memory.Length).IsEqualTo(large.Length);
+        _ = await Assert.That(cache.GetValue(a, cancellationToken).Value.Memory.Span[0]).IsEqualTo(first);
+        for (var i = 0; i < 128; i++)
+            cache.Set(b, new SlotEntry<SlotValue>(SlotValue.FromInteger(i)), cancellationToken);
+
+        _ = await Assert.That(cache.Remove(b, cancellationToken)).IsTrue();
+        var c = new SlotKey("gamma", "same");
+        cache.Set(c, new SlotEntry<SlotValue>(SlotValue.FromText("last")), cancellationToken);
+        _ = await Assert.That(cache.GetValue(b, cancellationToken).Found).IsFalse();
+        _ = await Assert.That(cache.GetValue(c, cancellationToken).Value.Memory.Span.SequenceEqual("last"u8)).IsTrue();
+        _ = await Assert.That(cache.GetValue(a, cancellationToken).Value.Memory.Span[0]).IsEqualTo(first);
+        _ = await Assert.That(held.Memory.Span[0]).IsEqualTo(second);
+        _ = await Assert.That(fallback.Memory.Span[0]).IsEqualTo(marker);
     }
 }

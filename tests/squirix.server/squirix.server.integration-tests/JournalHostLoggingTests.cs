@@ -78,7 +78,12 @@ public sealed class JournalHostLoggingTests : NodeIntegrationTestBase
 
         // Retention cleanup lists the data directory; once listing is denied (files stay readable and writable) it fails with an exception.
         var directory = new DirectoryInfo(dataDir);
-        var deny = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ListDirectory, InheritanceFlags.None, PropagationFlags.None, AccessControlType.Deny);
+        var deny = new FileSystemAccessRule(
+            WindowsIdentity.GetCurrent().User!,
+            FileSystemRights.ListDirectory,
+            InheritanceFlags.None,
+            PropagationFlags.None,
+            AccessControlType.Deny);
         var security = directory.GetAccessControl();
         security.AddAccessRule(deny);
         directory.SetAccessControl(security);
@@ -134,19 +139,6 @@ public sealed class JournalHostLoggingTests : NodeIntegrationTestBase
         _ = await Assert.That(recorder.Find(ManifestRetentionDeleteFailedEventId)?.Category).IsEqualTo(typeof(Ledger).FullName);
     }
 
-    private static async Task<State> WithSnapshotAsync(Ledger ledger, int snapshotIndex, CancellationToken cancellationToken)
-    {
-        var current = await ledger.ReadCurrentOrDefaultAsync(cancellationToken);
-        var updated = new State
-        {
-            CurrentJournal = current.CurrentJournal,
-            NextSequence = current.NextSequence,
-            LastSnapshot = new SnapshotRef { Index = snapshotIndex, CreatedUtc = DateTime.UtcNow },
-        };
-        await ledger.WriteAsync(updated, cancellationToken);
-        return updated;
-    }
-
     private static bool CanListDirectory(DirectoryInfo directory)
     {
         try
@@ -158,5 +150,18 @@ public sealed class JournalHostLoggingTests : NodeIntegrationTestBase
         {
             return false;
         }
+    }
+
+    private static async Task<State> WithSnapshotAsync(Ledger ledger, int snapshotIndex, CancellationToken cancellationToken)
+    {
+        var current = await ledger.ReadCurrentOrDefaultAsync(cancellationToken);
+        var updated = new State
+        {
+            CurrentJournal = current.CurrentJournal,
+            NextSequence = current.NextSequence,
+            LastSnapshot = new SnapshotRef { Index = snapshotIndex, CreatedUtc = DateTime.UtcNow },
+        };
+        await ledger.WriteAsync(updated, cancellationToken);
+        return updated;
     }
 }

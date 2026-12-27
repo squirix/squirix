@@ -59,13 +59,13 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
 
         var expected = direct.RawReader.GetEntryRaw(new CacheKey(CacheName, Key), cancellationToken);
         var actual = recovered.RawReader.GetEntryRaw(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(expected).IsNotNull();
-        _ = await Assert.That(actual).IsNotNull();
-        _ = await Assert.That(StoredValueProbe.Text(actual!.Value)).IsEqualTo(StoredValueProbe.Text(expected!.Value));
-        _ = await Assert.That(actual.ExpiresUtc).IsEqualTo(expected.ExpiresUtc);
-        _ = await Assert.That(actual.Version).IsEqualTo(expected.Version);
-        _ = await Assert.That(actual.Tags?["t"]).IsEqualTo(expected.Tags?["t"]);
-        _ = await Assert.That(expected.ExpiresUtc!.Value.Ticks % TimeSpan.TicksPerMillisecond).IsEqualTo(0L);
+        var expectedEntry = await Assert.That(expected).IsNotNull();
+        var actualEntry = await Assert.That(actual).IsNotNull();
+        _ = await Assert.That(StoredValueProbe.Text(actualEntry.Value)).IsEqualTo(StoredValueProbe.Text(expectedEntry.Value));
+        _ = await Assert.That(actualEntry.ExpiresUtc).IsEqualTo(expectedEntry.ExpiresUtc);
+        _ = await Assert.That(actualEntry.Version).IsEqualTo(expectedEntry.Version);
+        _ = await Assert.That(actualEntry.Tags?["t"]).IsEqualTo(expectedEntry.Tags?["t"]);
+        _ = await Assert.That(expectedEntry.ExpiresUtc!.Value.Ticks % TimeSpan.TicksPerMillisecond).IsEqualTo(0L);
     }
 
     /// <inheritdoc />
@@ -97,9 +97,14 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
             await ReplicaCacheApplier.ApplyAsync(cache, in record, cancellationToken);
     }
 
-    private static async Task LeaderAppliesAsync(RequestCacheAdapter<StoredValue> cache, List<ReplicaLogRecord> records, PreparedReplicaMutation prepared, CancellationToken cancellationToken)
+    private static async Task LeaderAppliesAsync(
+        RequestCacheAdapter<StoredValue> cache,
+        List<ReplicaLogRecord> records,
+        PreparedReplicaMutation prepared,
+        CancellationToken cancellationToken)
     {
-        var record = ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record must decode."));
+        var record = ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload) ??
+                     ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record must decode."));
         await ReplicaCacheApplier.ApplyAsync(cache, in record, cancellationToken);
         records.Add(record);
     }
@@ -111,7 +116,11 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
         var factory = new ReplicaMutationFactory(cache, "g1", 1UL, clock, NullLogger.Instance);
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["t"] = "1" }.ToFrozenDictionary(StringComparer.Ordinal);
         var records = new List<ReplicaLogRecord>();
-        await LeaderAppliesAsync(cache, records, factory.PrepareSet("op-1", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 3, null, TimeSpan.FromMinutes(10), tags), 1UL), cancellationToken);
+        await LeaderAppliesAsync(
+            cache,
+            records,
+            factory.PrepareSet("op-1", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 3, null, TimeSpan.FromMinutes(10), tags), 1UL),
+            cancellationToken);
         await LeaderAppliesAsync(cache, records, await factory.PrepareTouchAsync("op-2", CacheName, Key, TimeSpan.FromMinutes(20), 2UL, cancellationToken), cancellationToken);
         await LeaderAppliesAsync(cache, records, await factory.PrepareUpdateAsync("op-3", CacheName, Key, StoredValue.FromText("v2"), 3UL, cancellationToken), cancellationToken);
         return records;
@@ -121,14 +130,9 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
     {
         using var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         var cache = TestCache.CreateStoredValue(clock);
-        var dependencies = new RecoveryDependencies<StoredValue>(
-            persistence,
-            manifestStore,
-            cache,
-            new AsyncManualResetEvent(true),
-            StoreFactory.CreateReader(),
-            clock);
-        await new RecoveryService<StoredValue>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<StoredValue>>.Instance, dependencies).StartAsync(cancellationToken);
+        var dependencies = new RecoveryDependencies<StoredValue>(persistence, manifestStore, cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), clock);
+        await new RecoveryService<StoredValue>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<StoredValue>>.Instance, dependencies).StartAsync(
+            cancellationToken);
         return cache;
     }
 }

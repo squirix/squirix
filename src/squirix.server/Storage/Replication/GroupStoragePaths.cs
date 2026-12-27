@@ -23,12 +23,12 @@ internal static class GroupStoragePaths
 
     private const string DirectoryPrefix = "grp-";
     private const int HexCharsPerByte = 2;
-    private const int MaxFileNameLength = 255;
-    private const string MetadataFileName = "group.meta";
-    private const string MetadataTempName = "group.meta.tmp";
     private const string LogLegacyFileName = "group.log";
     private const string LogSlot0FileName = "group.log.0";
     private const string LogSlot1FileName = "group.log.1";
+    private const int MaxFileNameLength = 255;
+    private const string MetadataFileName = "group.meta";
+    private const string MetadataTempName = "group.meta.tmp";
     private const string SnapshotLegacyFileName = "group.snapshot";
     private const string SnapshotSlot0FileName = "group.snapshot.0";
     private const string SnapshotSlot1FileName = "group.snapshot.1";
@@ -36,21 +36,6 @@ internal static class GroupStoragePaths
     private static readonly FrozenSet<string> GroupFileNames = FrozenSet.ToFrozenSet(
         [MetadataFileName, MetadataTempName, LogLegacyFileName, LogSlot0FileName, LogSlot1FileName, SnapshotLegacyFileName, SnapshotSlot0FileName, SnapshotSlot1FileName],
         StringComparer.Ordinal);
-
-    /// <summary>Tells whether a directory name is the one <see cref="EncodeGroupSegment" /> produces for a group.</summary>
-    /// <param name="name">The directory name without its parent path.</param>
-    /// <returns><see langword="true" /> when the name has the group directory form.</returns>
-    internal static bool IsGroupDirectoryName(string name) => name.StartsWith(DirectoryPrefix, StringComparison.Ordinal);
-
-    /// <summary>Tells whether a file name is one a group store creates inside a group directory, including its temp and earlier-build files.</summary>
-    /// <param name="name">The file name without its directory.</param>
-    /// <returns><see langword="true" /> when a group store creates a file of this name.</returns>
-    internal static bool IsGroupFileName(string name) => GroupFileNames.Contains(name);
-
-    /// <summary>Resolves the replication storage root directory under the persistence root.</summary>
-    /// <param name="persistenceRoot">The persistence data directory.</param>
-    /// <returns>The replication storage root path.</returns>
-    internal static string GetRoot(string persistenceRoot) => PathEx.Combine(persistenceRoot, RootSegment);
 
     /// <summary>Encodes a <c language="csharp">group_id</c> into a stable, path-safe directory segment.</summary>
     /// <param name="groupId">The replica group identifier.</param>
@@ -76,17 +61,17 @@ internal static class GroupStoragePaths
     /// <returns>The group directory path.</returns>
     internal static string GetGroupDirectory(string persistenceRoot, string groupId) => PathEx.Combine(GetRoot(persistenceRoot), EncodeGroupSegment(groupId));
 
-    /// <summary>Resolves the durable metadata file path for a group.</summary>
+    /// <summary>Resolves the path of the single log file written by earlier builds, which this build refuses to read.</summary>
     /// <param name="persistenceRoot">The persistence data directory.</param>
     /// <param name="groupId">The replica group identifier.</param>
-    /// <returns>The metadata file path.</returns>
-    internal static string GetMetadataPath(string persistenceRoot, string groupId) => Path.Join(GetGroupDirectory(persistenceRoot, groupId), MetadataFileName);
+    /// <returns>The earlier log file path.</returns>
+    internal static string GetLegacyLogPath(string persistenceRoot, string groupId) => Path.Join(GetGroupDirectory(persistenceRoot, groupId), LogLegacyFileName);
 
-    /// <summary>Resolves the temporary metadata file path used while the metadata file is first created.</summary>
+    /// <summary>Resolves the path of the single snapshot file written by earlier builds, which this build refuses to read.</summary>
     /// <param name="persistenceRoot">The persistence data directory.</param>
     /// <param name="groupId">The replica group identifier.</param>
-    /// <returns>The temporary metadata file path.</returns>
-    internal static string GetMetadataTempPath(string persistenceRoot, string groupId) => Path.Join(GetGroupDirectory(persistenceRoot, groupId), MetadataTempName);
+    /// <returns>The earlier snapshot file path.</returns>
+    internal static string GetLegacySnapshotPath(string persistenceRoot, string groupId) => Path.Join(GetGroupDirectory(persistenceRoot, groupId), SnapshotLegacyFileName);
 
     /// <summary>Resolves the path of one of the two group log generation files for a group.</summary>
     /// <param name="persistenceRoot">The persistence data directory.</param>
@@ -101,11 +86,22 @@ internal static class GroupStoragePaths
         return Path.Join(GetGroupDirectory(persistenceRoot, groupId), slot == 0 ? LogSlot0FileName : LogSlot1FileName);
     }
 
-    /// <summary>Resolves the path of the single log file written by earlier builds, which this build refuses to read.</summary>
+    /// <summary>Resolves the durable metadata file path for a group.</summary>
     /// <param name="persistenceRoot">The persistence data directory.</param>
     /// <param name="groupId">The replica group identifier.</param>
-    /// <returns>The earlier log file path.</returns>
-    internal static string GetLegacyLogPath(string persistenceRoot, string groupId) => Path.Join(GetGroupDirectory(persistenceRoot, groupId), LogLegacyFileName);
+    /// <returns>The metadata file path.</returns>
+    internal static string GetMetadataPath(string persistenceRoot, string groupId) => Path.Join(GetGroupDirectory(persistenceRoot, groupId), MetadataFileName);
+
+    /// <summary>Resolves the temporary metadata file path used while the metadata file is first created.</summary>
+    /// <param name="persistenceRoot">The persistence data directory.</param>
+    /// <param name="groupId">The replica group identifier.</param>
+    /// <returns>The temporary metadata file path.</returns>
+    internal static string GetMetadataTempPath(string persistenceRoot, string groupId) => Path.Join(GetGroupDirectory(persistenceRoot, groupId), MetadataTempName);
+
+    /// <summary>Resolves the replication storage root directory under the persistence root.</summary>
+    /// <param name="persistenceRoot">The persistence data directory.</param>
+    /// <returns>The replication storage root path.</returns>
+    internal static string GetRoot(string persistenceRoot) => PathEx.Combine(persistenceRoot, RootSegment);
 
     /// <summary>Resolves the path of one of the two durable snapshot slot files for a group.</summary>
     /// <param name="persistenceRoot">The persistence data directory.</param>
@@ -120,9 +116,13 @@ internal static class GroupStoragePaths
         return Path.Join(GetGroupDirectory(persistenceRoot, groupId), slot == 0 ? SnapshotSlot0FileName : SnapshotSlot1FileName);
     }
 
-    /// <summary>Resolves the path of the single snapshot file written by earlier builds, which this build refuses to read.</summary>
-    /// <param name="persistenceRoot">The persistence data directory.</param>
-    /// <param name="groupId">The replica group identifier.</param>
-    /// <returns>The earlier snapshot file path.</returns>
-    internal static string GetLegacySnapshotPath(string persistenceRoot, string groupId) => Path.Join(GetGroupDirectory(persistenceRoot, groupId), SnapshotLegacyFileName);
+    /// <summary>Tells whether a directory name is the one <see cref="EncodeGroupSegment" /> produces for a group.</summary>
+    /// <param name="name">The directory name without its parent path.</param>
+    /// <returns><see langword="true" /> when the name has the group directory form.</returns>
+    internal static bool IsGroupDirectoryName(string name) => name.StartsWith(DirectoryPrefix, StringComparison.Ordinal);
+
+    /// <summary>Tells whether a file name is one a group store creates inside a group directory, including its temp and earlier-build files.</summary>
+    /// <param name="name">The file name without its directory.</param>
+    /// <returns><see langword="true" /> when a group store creates a file of this name.</returns>
+    internal static bool IsGroupFileName(string name) => GroupFileNames.Contains(name);
 }

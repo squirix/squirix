@@ -42,7 +42,14 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
     {
         var options = CreateOptions(Dir);
         using var ledger = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(options, await ledger.ReadCurrentOrDefaultAsync(cancellationToken), ledger, new AsyncManualResetEvent(true), NullLoggerFactory.Instance, TimeProvider.System, out _);
+        await using var journal = JournalCoordinatorFactory.Create(
+            options,
+            await ledger.ReadCurrentOrDefaultAsync(cancellationToken),
+            ledger,
+            new AsyncManualResetEvent(true),
+            NullLoggerFactory.Instance,
+            TimeProvider.System,
+            out _);
         await journal.WaitForStartupAsync(cancellationToken);
         var pipelined = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
 
@@ -93,11 +100,10 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
     /// <param name="payload">Encoded cache entry.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The durable append.</returns>
-    private static Task AppendDurableAsync(IJournalCoordinator journal, CacheKey key, byte[] payload, CancellationToken cancellationToken) =>
-        journal.AppendAdmittedUnderGateAsync(
-            (Key: key, Payload: payload),
-            static (appender, s, ownership, ct) => appender.AppendPutAndAwaitCommitAsync(ownership, s.Key, s.Payload, ct),
-            cancellationToken);
+    private static Task AppendDurableAsync(IJournalCoordinator journal, CacheKey key, byte[] payload, CancellationToken cancellationToken) => journal.AppendAdmittedUnderGateAsync(
+        (Key: key, Payload: payload),
+        static (appender, s, ownership, ct) => appender.AppendPutAndAwaitCommitAsync(ownership, s.Key, s.Payload, ct),
+        cancellationToken);
 
     private static PersistenceOptions CreateOptions(string dataDir) => new()
     {

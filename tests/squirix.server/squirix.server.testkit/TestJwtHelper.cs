@@ -60,6 +60,10 @@ public static partial class TestJwtHelper
         return $"{Base64Url.EncodeToString(header)}.{Base64Url.EncodeToString(payload)}";
     }
 
+    private sealed record Claims(string? Sub, long Nbf, long Exp, string? Iss, string? Aud);
+
+    private sealed record Header(string Alg, string? Kid, string Typ);
+
     [JsonSourceGenerationOptions(
         PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -68,8 +72,4 @@ public static partial class TestJwtHelper
     [JsonSerializable(typeof(Header))]
     [JsonSerializable(typeof(Claims))]
     private sealed partial class JwtJsonContext : JsonSerializerContext;
-
-    private sealed record Header(string Alg, string? Kid, string Typ);
-
-    private sealed record Claims(string? Sub, long Nbf, long Exp, string? Iss, string? Aud);
 }

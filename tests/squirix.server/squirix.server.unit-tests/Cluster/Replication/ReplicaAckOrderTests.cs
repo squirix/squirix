@@ -22,35 +22,35 @@ public sealed class ReplicaAckOrderTests
     /// <summary>The budget of a commit waiting on an acknowledgement nobody sends; it runs on a fake clock that the test moves once the fan-out started.</summary>
     private static readonly TimeSpan ShortBudget = TimeSpan.FromMilliseconds(300);
 
-    /// <summary>
-    /// A follower's acknowledgement of entry 2 that arrives before its acknowledgement of entry 1 is recorded, because the background
-    /// observation of the first commit records that one later, still completes the majority of entry 2 without a second follower.
-    /// </summary>
+    /// <summary>A commit that waits for quorum progress until its budget ends has an unknown outcome, and the coordinator still disposes.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task LatePrefixAckCompletesLaterMajority(CancellationToken cancellationToken)
+    public async Task BudgetEndsWaitForProgress(CancellationToken cancellationToken)
     {
         var pipeline = new AckPipeline();
-        await using var coordinator = CreateCoordinator(pipeline);
-        var first = Mutation(1);
-        var second = Mutation(2);
+        var clock = new FakeTimeProvider();
+        var coordinator = CreateCoordinatorOnClock(pipeline, clock);
         try
         {
+            var first = Mutation(1);
             var firstCommit = coordinator.CommitAsync(first, HangGuard, cancellationToken);
             pipeline.Answer(2, first);
             _ = await firstCommit.AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-
-            // The first follower still owes entry 1; its entry 2 is answered before the commit starts, so it is recorded, ahead of its
-            // prefix, inside the call, and the second follower never answers.
+            var second = Mutation(2);
             pipeline.Answer(1, second);
-            var secondCommit = coordinator.CommitAsync(second, HangGuard, cancellationToken).AsTask();
-            pipeline.Answer(1, first);
+            pipeline.Fail(2, second);
 
-            _ = await secondCommit.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            var secondCommit = CommitAsync(coordinator, second, ShortBudget, cancellationToken);
+            await pipeline.StartedAsync(2).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            clock.Advance(ShortBudget);
+            var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(secondCommit, HangGuard, TimeProvider.System, cancellationToken);
+
+            _ = await Assert.That(error.Message).StartsWith(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
         }
         finally
         {
             pipeline.AnswerAll();
+            await coordinator.DisposeAsync().AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
         }
     }
 
@@ -88,35 +88,35 @@ public sealed class ReplicaAckOrderTests
         }
     }
 
-    /// <summary>A commit that waits for quorum progress until its budget ends has an unknown outcome, and the coordinator still disposes.</summary>
+    /// <summary>
+    /// A follower's acknowledgement of entry 2 that arrives before its acknowledgement of entry 1 is recorded, because the background
+    /// observation of the first commit records that one later, still completes the majority of entry 2 without a second follower.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task BudgetEndsWaitForProgress(CancellationToken cancellationToken)
+    public async Task LatePrefixAckCompletesLaterMajority(CancellationToken cancellationToken)
     {
         var pipeline = new AckPipeline();
-        var clock = new FakeTimeProvider();
-        var coordinator = CreateCoordinatorOnClock(pipeline, clock);
+        await using var coordinator = CreateCoordinator(pipeline);
+        var first = Mutation(1);
+        var second = Mutation(2);
         try
         {
-            var first = Mutation(1);
             var firstCommit = coordinator.CommitAsync(first, HangGuard, cancellationToken);
             pipeline.Answer(2, first);
             _ = await firstCommit.AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-            var second = Mutation(2);
+
+            // The first follower still owes entry 1; its entry 2 is answered before the commit starts, so it is recorded, ahead of its
+            // prefix, inside the call, and the second follower never answers.
             pipeline.Answer(1, second);
-            pipeline.Fail(2, second);
+            var secondCommit = coordinator.CommitAsync(second, HangGuard, cancellationToken).AsTask();
+            pipeline.Answer(1, first);
 
-            var secondCommit = CommitAsync(coordinator, second, ShortBudget, cancellationToken);
-            await pipeline.StartedAsync(2).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-            clock.Advance(ShortBudget);
-            var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(secondCommit, HangGuard, TimeProvider.System, cancellationToken);
-
-            _ = await Assert.That(error.Message).StartsWith(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
+            _ = await secondCommit.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
         }
         finally
         {
             pipeline.AnswerAll();
-            await coordinator.DisposeAsync().AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
         }
     }
 
@@ -160,12 +160,15 @@ public sealed class ReplicaAckOrderTests
     private static ReplicaCommitCoordinator CreateCoordinator(AckPipeline pipeline) =>
         new(new ReplicaCommitCoordinatorOptions(3, 0, 0, 2), pipeline, ReplicaFaultHooks.CreateNoOp(), new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System)) { ObserveTimeProvider = TimeProvider.System, BudgetTimeProvider = TimeProvider.System };
 
-    private static ReplicaCommitCoordinator CreateCoordinatorOnClock(AckPipeline pipeline, TimeProvider budgetClock) =>
-        new(new ReplicaCommitCoordinatorOptions(3, 0, 0, 2), pipeline, ReplicaFaultHooks.CreateNoOp(), new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System))
-        {
-            ObserveTimeProvider = TimeProvider.System,
-            BudgetTimeProvider = budgetClock,
-        };
+    private static ReplicaCommitCoordinator CreateCoordinatorOnClock(AckPipeline pipeline, TimeProvider budgetClock) => new(
+        new ReplicaCommitCoordinatorOptions(3, 0, 0, 2),
+        pipeline,
+        ReplicaFaultHooks.CreateNoOp(),
+        new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System))
+    {
+        ObserveTimeProvider = TimeProvider.System,
+        BudgetTimeProvider = budgetClock,
+    };
 
     private static PreparedReplicaMutation Mutation(ulong index)
     {
@@ -206,27 +209,8 @@ public sealed class ReplicaAckOrderTests
         {
         }
 
-        internal void Answer(int replicaIndex, PreparedReplicaMutation mutation) =>
-            _ = AckFor(replicaIndex, mutation.LogIndex).TrySetResult(
-                new ReplicaDurableAcknowledgement(mutation.GroupId, mutation.Term, mutation.LogIndex, mutation.OperationFingerprint, mutation.PayloadChecksum, true, true));
-
-        internal Task AppliedAsync(ulong index)
-        {
-            lock (_sync)
-                return AppliedFor(index).Task;
-        }
-
-        /// <summary>Gets a task that completes once a follower append of the entry started, which happens after its local append.</summary>
-        /// <param name="index">The log index of the entry.</param>
-        /// <returns>The task.</returns>
-        internal Task StartedAsync(ulong index)
-        {
-            lock (_sync)
-                return StartedFor(index).Task;
-        }
-
-        internal void Fail(int replicaIndex, PreparedReplicaMutation mutation) =>
-            _ = AckFor(replicaIndex, mutation.LogIndex).TrySetException(new TimeoutException("follower failed"));
+        internal void Answer(int replicaIndex, PreparedReplicaMutation mutation) => _ = AckFor(replicaIndex, mutation.LogIndex).TrySetResult(
+            new ReplicaDurableAcknowledgement(mutation.GroupId, mutation.Term, mutation.LogIndex, mutation.OperationFingerprint, mutation.PayloadChecksum, true, true));
 
         /// <summary>Fails every acknowledgement still waiting, so no work parked by the test outlives it.</summary>
         internal void AnswerAll()
@@ -239,23 +223,22 @@ public sealed class ReplicaAckOrderTests
                 _ = ack.TrySetException(new TimeoutException("follower did not answer"));
         }
 
-        private TaskCompletionSource StartedFor(ulong index)
+        internal Task AppliedAsync(ulong index)
         {
-            if (_started.TryGetValue(index, out var started))
-                return started;
-            started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _started[index] = started;
-
-            return started;
+            lock (_sync)
+                return AppliedFor(index).Task;
         }
 
-        private TaskCompletionSource AppliedFor(ulong index)
+        internal void Fail(int replicaIndex, PreparedReplicaMutation mutation) =>
+            _ = AckFor(replicaIndex, mutation.LogIndex).TrySetException(new TimeoutException("follower failed"));
+
+        /// <summary>Gets a task that completes once a follower append of the entry started, which happens after its local append.</summary>
+        /// <param name="index">The log index of the entry.</param>
+        /// <returns>The task.</returns>
+        internal Task StartedAsync(ulong index)
         {
-            if (_applied.TryGetValue(index, out var applied))
-                return applied;
-            applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _applied[index] = applied;
-            return applied;
+            lock (_sync)
+                return StartedFor(index).Task;
         }
 
         private TaskCompletionSource<ReplicaDurableAcknowledgement> AckFor(int replicaIndex, ulong index)
@@ -268,6 +251,25 @@ public sealed class ReplicaAckOrderTests
                 _acks[(replicaIndex, index)] = ack;
                 return ack;
             }
+        }
+
+        private TaskCompletionSource AppliedFor(ulong index)
+        {
+            if (_applied.TryGetValue(index, out var applied))
+                return applied;
+            applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _applied[index] = applied;
+            return applied;
+        }
+
+        private TaskCompletionSource StartedFor(ulong index)
+        {
+            if (_started.TryGetValue(index, out var started))
+                return started;
+            started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _started[index] = started;
+
+            return started;
         }
     }
 }

@@ -18,7 +18,10 @@ public sealed class BinaryTraceParentTests
     public async Task ActivityContextWritesCompactParent()
     {
         const string parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
-        var context = new ActivityContext(ActivityTraceId.CreateFromString(parent.AsSpan(3, 32)), ActivitySpanId.CreateFromString(parent.AsSpan(36, 16)), ActivityTraceFlags.Recorded);
+        var context = new ActivityContext(
+            ActivityTraceId.CreateFromString(parent.AsSpan(3, 32)),
+            ActivitySpanId.CreateFromString(parent.AsSpan(36, 16)),
+            ActivityTraceFlags.Recorded);
         var request = BinaryTracedRequest.Create(in context, string.Empty, new SetAsyncResponse());
         byte[] expected = [1, .. Convert.FromHexString("0123456789abcdef0123456789abcdef0123456789abcdef01"), 0];
         _ = await Assert.That(request.ToByteArray().AsSpan().SequenceEqual(expected)).IsTrue();

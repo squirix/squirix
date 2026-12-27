@@ -54,9 +54,8 @@ public sealed class TestNodeHostShutdownTests
         await using ITestNodeHost host = new TestNodeHost(app, new Uri("http://127.0.0.1"), string.Empty);
         await host.AbruptShutdownAsync();
 
-        var phases = host.LastStop;
-        _ = await Assert.That(phases).IsNotNull();
-        _ = await Assert.That(phases!.InFlightAtStop).IsEqualTo(0);
+        var phases = await Assert.That(host.LastStop).IsNotNull();
+        _ = await Assert.That(phases.InFlightAtStop).IsEqualTo(0);
         _ = await Assert.That(phases.HostStopMs).IsGreaterThanOrEqualTo(0.0);
         _ = await Assert.That(phases.DisposeMs).IsGreaterThanOrEqualTo(0.0);
         _ = await Assert.That(phases.TotalMs).IsGreaterThanOrEqualTo(phases.HostStopMs + phases.DisposeMs + phases.PersistenceReleaseMs - 0.5);
@@ -175,9 +174,8 @@ public sealed class TestNodeHostShutdownTests
         await using ITestNodeHost host = new TestNodeHost(app, new Uri("http://127.0.0.1"), string.Empty);
         await host.ShutdownAsync();
 
-        var phases = host.LastStop;
-        _ = await Assert.That(phases).IsNotNull();
-        _ = await Assert.That(phases!.InFlightAtStop).IsEqualTo(0);
+        var phases = await Assert.That(host.LastStop).IsNotNull();
+        _ = await Assert.That(phases.InFlightAtStop).IsEqualTo(0);
         _ = await Assert.That(phases.LastRequestFinishedMs).IsNull();
         _ = await Assert.That(phases.TotalMs).IsGreaterThanOrEqualTo(0.0);
     }
@@ -207,9 +205,8 @@ public sealed class TestNodeHostShutdownTests
         var response = await call;
         _ = await Assert.That(response.Found).IsFalse();
 
-        var phases = host.LastStop;
-        _ = await Assert.That(phases).IsNotNull();
-        _ = await Assert.That(phases!.InFlightAtStop).IsEqualTo(1);
+        var phases = await Assert.That(host.LastStop).IsNotNull();
+        _ = await Assert.That(phases.InFlightAtStop).IsEqualTo(1);
         _ = await Assert.That(phases.HostStopMs).IsGreaterThanOrEqualTo(0.0);
         _ = await Assert.That(phases.DisposeMs).IsGreaterThanOrEqualTo(0.0);
         _ = await Assert.That(phases.PersistenceReleaseMs).IsGreaterThanOrEqualTo(0.0);

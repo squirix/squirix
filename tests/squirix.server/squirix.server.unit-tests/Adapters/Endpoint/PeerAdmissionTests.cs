@@ -21,19 +21,6 @@ public sealed class PeerAdmissionTests : ServerUnitTestBase
 {
     private const int InternalPort = 7443;
 
-    /// <summary>Verifies a connection on the internal listener with a verified peer certificate is served by the internal endpoint only.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task VerifiedPeerIsAdmitted(CancellationToken cancellationToken)
-    {
-        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
-        using var certificate = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, "node-b");
-
-        var internalValid = Admit(CreatePeers(bundle), InternalPort, true, InternalPort, certificate);
-
-        _ = await Assert.That(internalValid).IsEqualTo(FrameStatus.Ok);
-    }
-
     /// <summary>Verifies an internal listener connection without a client certificate falls to the externally authorized endpoint.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -75,19 +62,6 @@ public sealed class PeerAdmissionTests : ServerUnitTestBase
         _ = await Assert.That(noPortInternal).IsEqualTo(FrameStatus.PermissionDenied);
     }
 
-    /// <summary>Verifies endpoints carrying a zero internal port never select the internal endpoint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ZeroInternalPortIsRejected(CancellationToken cancellationToken)
-    {
-        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
-        using var certificate = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, "node-b");
-
-        var internalValid = Admit(CreatePeers(bundle), 0, true, 0, certificate);
-
-        _ = await Assert.That(internalValid).IsEqualTo(FrameStatus.Unavailable);
-    }
-
     /// <summary>Verifies a certificate of a peer outside the configured set, or a policy without peer trust, falls to the twin.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -104,6 +78,32 @@ public sealed class PeerAdmissionTests : ServerUnitTestBase
         _ = await Assert.That(noPeersInternal).IsEqualTo(FrameStatus.Unavailable);
     }
 
+    /// <summary>Verifies a connection on the internal listener with a verified peer certificate is served by the internal endpoint only.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task VerifiedPeerIsAdmitted(CancellationToken cancellationToken)
+    {
+        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
+        using var certificate = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, "node-b");
+
+        var internalValid = Admit(CreatePeers(bundle), InternalPort, true, InternalPort, certificate);
+
+        _ = await Assert.That(internalValid).IsEqualTo(FrameStatus.Ok);
+    }
+
+    /// <summary>Verifies endpoints carrying a zero internal port never select the internal endpoint.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ZeroInternalPortIsRejected(CancellationToken cancellationToken)
+    {
+        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
+        using var certificate = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, "node-b");
+
+        var internalValid = Admit(CreatePeers(bundle), 0, true, 0, certificate);
+
+        _ = await Assert.That(internalValid).IsEqualTo(FrameStatus.Unavailable);
+    }
+
     private static FrameStatus Admit(VerifiedPeerCertificates? peers, int localPort, bool marked, int metadataPort, X509Certificate2? certificate)
     {
         var context = new PeerCallContext { LocalPort = localPort, InternalListener = marked, ClientCertificate = certificate };
@@ -118,6 +118,9 @@ public sealed class PeerAdmissionTests : ServerUnitTestBase
         }
     }
 
-    private static VerifiedPeerCertificates CreatePeers(MtlsTestCertificateBundle bundle)
-        => new(new PeerChainCache(bundle.Ca, PeerChainCache.DefaultCapacity, PeerChainCache.DefaultMaxAge), ["node-b"], TimeProvider.System, NullLogger.Instance);
+    private static VerifiedPeerCertificates CreatePeers(MtlsTestCertificateBundle bundle) => new(
+        new PeerChainCache(bundle.Ca, PeerChainCache.DefaultCapacity, PeerChainCache.DefaultMaxAge),
+        ["node-b"],
+        TimeProvider.System,
+        NullLogger.Instance);
 }

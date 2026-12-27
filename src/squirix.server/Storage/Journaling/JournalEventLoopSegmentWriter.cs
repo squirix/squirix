@@ -459,7 +459,10 @@ internal sealed class JournalEventLoopSegmentWriter
         /// <summary>Ensures the roll target segment exists durably, publishing it under a name that must not exist when needed.</summary>
         /// <param name="targetSegmentIndex">One-based index of the roll target segment.</param>
         /// <param name="targetPath">Absolute path of the roll target segment file.</param>
-        /// <remarks>A valid header or a longer file is reused. A torn or invalid leftover proven to hold no frame (stat succeeded, at most a header, not a usable header) is deleted first. Only a target whose stat failed makes the publish fail.</remarks>
+        /// <remarks>
+        /// A valid header or a longer file is reused. A torn or invalid leftover proven to hold no frame (stat succeeded, at most a header, not a usable header) is deleted first.
+        /// Only a target whose stat failed makes the publish fail.
+        /// </remarks>
         internal void PrepareRollTargetSegment(int targetSegmentIndex, string targetPath)
         {
             // A valid pre-created target (crash after a previous pre-creation, before its manifest publication)

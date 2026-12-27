@@ -11,7 +11,6 @@ namespace Squirix.Server.Cluster.Dynamic;
 [Immutable]
 internal sealed record CatalogLearnerPromotion(Guid GroupId, Guid OperationId, ulong ConfigurationIndex, ulong ConfigurationTerm)
 {
-    internal bool Matches(CatalogLearnerAssignment learner) =>
-        GroupId == learner.Plan.GroupId && OperationId == learner.Plan.OperationId &&
-        learner.Proof is { } barrier && ConfigurationIndex > barrier.CommitIndex && ConfigurationTerm >= barrier.LeaderTerm;
+    internal bool Matches(CatalogLearnerAssignment learner) => GroupId == learner.Plan.GroupId && OperationId == learner.Plan.OperationId && learner.Proof is { } barrier &&
+                                                               ConfigurationIndex > barrier.CommitIndex && ConfigurationTerm >= barrier.LeaderTerm;
 }

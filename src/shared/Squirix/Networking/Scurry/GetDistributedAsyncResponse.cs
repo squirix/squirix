@@ -4,8 +4,8 @@ namespace Squirix.Networking.Scurry;
 
 internal sealed class GetDistributedAsyncResponse : WireMessage
 {
-    private ReadOnlyMemory<byte> _shared;
     private byte[]? _owned;
+    private ReadOnlyMemory<byte> _shared;
 
     internal static WireParser<GetDistributedAsyncResponse> Parser { get; } = new(Read);
 
@@ -17,8 +17,16 @@ internal sealed class GetDistributedAsyncResponse : WireMessage
         set => SetSharedValue(value);
     }
 
-    internal static GetDistributedAsyncResponse FromOwnedPayload(bool found, byte[] payload) =>
-        new() { Found = found, _owned = payload };
+    internal static GetDistributedAsyncResponse FromOwnedPayload(bool found, byte[] payload) => new() { Found = found, _owned = payload };
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        if (!Found && Value.IsEmpty)
+            return;
+
+        writer.Boolean(Found);
+        writer.TailBytes(Value);
+    }
 
     /// <summary>Transfers a newly decoded value to the caller, or copies externally supplied memory.</summary>
     /// <returns>An array owned by the caller.</returns>
@@ -29,15 +37,6 @@ internal sealed class GetDistributedAsyncResponse : WireMessage
 
         _owned = null;
         return owned;
-    }
-
-    internal override void Encode(ref WireWriter writer)
-    {
-        if (!Found && Value.IsEmpty)
-            return;
-
-        writer.Boolean(Found);
-        writer.TailBytes(Value);
     }
 
     private static GetDistributedAsyncResponse Read(ref WireReader reader)

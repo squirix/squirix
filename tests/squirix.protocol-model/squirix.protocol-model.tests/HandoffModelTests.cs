@@ -1,3 +1,4 @@
+using System;
 using System.Threading.Tasks;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -8,6 +9,24 @@ namespace Squirix.ProtocolModel.Tests;
 /// <summary>Runs client histories across the source, target and catalog handoff barriers.</summary>
 public sealed class HandoffModelTests
 {
+    /// <summary>An acknowledged write survives both failovers and an activation retry.</summary>
+    [Test]
+    public async Task AcknowledgedSourceWriteSurvivesCutover()
+    {
+        var scenario = new HandoffScenario();
+        var acknowledged = scenario.CreateAtSource(41);
+        scenario.Freeze();
+        scenario.RestartLeaders();
+        scenario.Stage();
+        scenario.Decide();
+        scenario.Activate();
+        scenario.Activate();
+
+        var observed = await ReadTargetAsync(scenario);
+        _ = await Assert.That(acknowledged).IsTrue();
+        _ = await Assert.That(observed).IsEqualTo(41);
+    }
+
     /// <summary>Authority moves from source to target through an unavailable interval.</summary>
     /// <param name="barrier">The handoff barrier reached before either write.</param>
     /// <param name="reverse">Whether the target request arrives first.</param>
@@ -49,24 +68,6 @@ public sealed class HandoffModelTests
         _ = await Assert.That(IsLegalCreateHistory(source, target, observed)).IsTrue();
     }
 
-    /// <summary>An acknowledged write survives both failovers and an activation retry.</summary>
-    [Test]
-    public async Task AcknowledgedSourceWriteSurvivesCutover()
-    {
-        var scenario = new HandoffScenario();
-        var acknowledged = scenario.CreateAtSource(41);
-        scenario.Freeze();
-        scenario.RestartLeaders();
-        scenario.Stage();
-        scenario.Decide();
-        scenario.Activate();
-        scenario.Activate();
-
-        var observed = await ReadTargetAsync(scenario);
-        _ = await Assert.That(acknowledged).IsTrue();
-        _ = await Assert.That(observed).IsEqualTo(41);
-    }
-
     /// <summary>The exporter waits for a committed freeze and its preceding writes to apply after election.</summary>
     [Test]
     public async Task ExportRejectsCommittedButUnappliedFence()
@@ -83,35 +84,6 @@ public sealed class HandoffModelTests
         scenario.Activate();
 
         _ = await Assert.That(await ReadTargetAsync(scenario)).IsEqualTo(41);
-    }
-
-    /// <summary>A delayed completion cannot acknowledge a discarded command at a reused log index.</summary>
-    [Test]
-    public async Task ReusedIndexDoesNotAcknowledgeOldProposal()
-    {
-        var scenario = new HandoffScenario();
-        var oldProposal = scenario.QueueWriteAtSource(8);
-        scenario.RestartSource();
-        _ = await Assert.That(scenario.SourceLastIndex).IsEqualTo(oldProposal.Index);
-        _ = await Assert.That(scenario.SourceAcknowledges(oldProposal)).IsFalse();
-
-        Reach(scenario, 4);
-        _ = await Assert.That(await ReadTargetAsync(scenario)).IsEqualTo(0);
-    }
-
-    /// <summary>Target failover and redelivered activation preserve a target overwrite.</summary>
-    [Test]
-    public async Task TargetOverwriteSurvivesActivationRetry()
-    {
-        var scenario = new HandoffScenario();
-        _ = await Assert.That(scenario.CreateAtSource(41)).IsTrue();
-        Reach(scenario, 4);
-        scenario.OverwriteAtTarget(42);
-        scenario.RestartLeaders();
-        scenario.Activate();
-
-        _ = await Assert.That(scenario.CreateAtSource(99)).IsFalse();
-        _ = await Assert.That(await ReadTargetAsync(scenario)).IsEqualTo(42);
     }
 
     /// <summary>The history oracle rejects two acknowledged creates even if the target returns one of their values.</summary>
@@ -145,26 +117,33 @@ public sealed class HandoffModelTests
         _ = await Assert.That(IsLegalCreateHistory(acknowledged, false, observed)).IsFalse();
     }
 
-    private static async Task<int> ReadTargetAsync(HandoffScenario scenario)
+    /// <summary>A delayed completion cannot acknowledge a discarded command at a reused log index.</summary>
+    [Test]
+    public async Task ReusedIndexDoesNotAcknowledgeOldProposal()
     {
-        var value = scenario.ReadTarget();
-        _ = await Assert.That(value != null).IsTrue();
-        return value.GetValueOrDefault();
+        var scenario = new HandoffScenario();
+        var oldProposal = scenario.QueueWriteAtSource(8);
+        scenario.RestartSource();
+        _ = await Assert.That(scenario.SourceLastIndex).IsEqualTo(oldProposal.Index);
+        _ = await Assert.That(scenario.SourceAcknowledges(oldProposal)).IsFalse();
+
+        Reach(scenario, 4);
+        _ = await Assert.That(await ReadTargetAsync(scenario)).IsEqualTo(0);
     }
 
-    private static bool IsLegalCreateHistory(bool source, bool target, int observed) =>
-        (source, target) switch
-        {
-            (false, false) => observed == 0,
-            (true, false) => observed == 1,
-            (false, true) => observed == 2,
-            (true, true) => false,
-        };
-
-    private static void Reach(HandoffScenario scenario, int barrier)
+    /// <summary>Target failover and redelivered activation preserve a target overwrite.</summary>
+    [Test]
+    public async Task TargetOverwriteSurvivesActivationRetry()
     {
-        for (var step = 0; step < barrier; step++)
-            Apply(scenario, step);
+        var scenario = new HandoffScenario();
+        _ = await Assert.That(scenario.CreateAtSource(41)).IsTrue();
+        Reach(scenario, 4);
+        scenario.OverwriteAtTarget(42);
+        scenario.RestartLeaders();
+        scenario.Activate();
+
+        _ = await Assert.That(scenario.CreateAtSource(99)).IsFalse();
+        _ = await Assert.That(await ReadTargetAsync(scenario)).IsEqualTo(42);
     }
 
     private static void Advance(HandoffScenario scenario, int barrier)
@@ -190,7 +169,28 @@ public sealed class HandoffModelTests
                 scenario.Activate();
                 break;
             default:
-                throw new System.ArgumentOutOfRangeException(nameof(step));
+                throw new ArgumentOutOfRangeException(nameof(step));
         }
+    }
+
+    private static bool IsLegalCreateHistory(bool source, bool target, int observed) => (source, target) switch
+    {
+        (false, false) => observed == 0,
+        (true, false) => observed == 1,
+        (false, true) => observed == 2,
+        (true, true) => false,
+    };
+
+    private static void Reach(HandoffScenario scenario, int barrier)
+    {
+        for (var step = 0; step < barrier; step++)
+            Apply(scenario, step);
+    }
+
+    private static async Task<int> ReadTargetAsync(HandoffScenario scenario)
+    {
+        var value = scenario.ReadTarget();
+        _ = await Assert.That(value != null).IsTrue();
+        return value.GetValueOrDefault();
     }
 }

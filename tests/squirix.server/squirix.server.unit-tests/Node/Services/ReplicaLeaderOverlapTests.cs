@@ -47,7 +47,10 @@ public sealed class ReplicaLeaderOverlapTests : IsolatedStorageTestBase
         using var hooks = new StallableFollowerLogFaultHooks();
         await using var followers = await OpenFollowersAsync(Dir, cancellationToken);
         var routing = new FollowerLogRoutingGateway(followers);
-        await using var registry = await OpenRegistryAsync(Path.Join(Dir, "owner"), new FollowerLogOptions { FaultHooks = hooks, TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }, cancellationToken);
+        await using var registry = await OpenRegistryAsync(
+            Path.Join(Dir, "owner"),
+            new FollowerLogOptions { FaultHooks = hooks, TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System },
+            cancellationToken);
         var pipeline = await CreatePipelineAsync(registry, routing, cancellationToken);
         hooks.StallNextFrameWrite();
         var mutations = new PreparedReplicaMutation[count];
@@ -95,7 +98,10 @@ public sealed class ReplicaLeaderOverlapTests : IsolatedStorageTestBase
         using var hooks = new StallableFollowerLogFaultHooks();
         await using var followers = await OpenFollowersAsync(Dir, cancellationToken);
         var routing = new FollowerLogRoutingGateway(followers);
-        await using var registry = await OpenRegistryAsync(Path.Join(Dir, "owner"), new FollowerLogOptions { FaultHooks = hooks, TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }, cancellationToken);
+        await using var registry = await OpenRegistryAsync(
+            Path.Join(Dir, "owner"),
+            new FollowerLogOptions { FaultHooks = hooks, TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System },
+            cancellationToken);
         var pipeline = await CreatePipelineAsync(registry, routing, cancellationToken, allowEarlyReplication: false);
         hooks.StallNextFrameWrite();
         var mutation = Mutation(1);
@@ -157,7 +163,10 @@ public sealed class ReplicaLeaderOverlapTests : IsolatedStorageTestBase
         using var hooks = new StallableFollowerLogFaultHooks();
         await using var followers = await OpenFollowersAsync(Dir, cancellationToken);
         var routing = new FollowerLogRoutingGateway(followers);
-        await using var registry = await OpenRegistryAsync(Path.Join(Dir, "owner"), new FollowerLogOptions { FaultHooks = hooks, TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }, cancellationToken);
+        await using var registry = await OpenRegistryAsync(
+            Path.Join(Dir, "owner"),
+            new FollowerLogOptions { FaultHooks = hooks, TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System },
+            cancellationToken);
         var pipeline = await CreatePipelineAsync(registry, routing, cancellationToken);
         if (!registry.TryGetLog("n1", out var log))
             throw new InvalidOperationException("The owned log was not opened.");

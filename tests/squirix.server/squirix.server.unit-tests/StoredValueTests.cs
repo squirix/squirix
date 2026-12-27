@@ -19,51 +19,6 @@ namespace Squirix.Server.UnitTests;
 /// <summary>Checks ownership of slices and the full bit range of inline numbers.</summary>
 public sealed class StoredValueTests
 {
-    /// <summary>A live value occupies at most two 64-bit words per cache node.</summary>
-    [Test]
-    public async Task StoredValueFitsInSixteenBytes()
-    {
-        _ = await Assert.That(Unsafe.SizeOf<StoredValue>()).IsLessThanOrEqualTo(16);
-        _ = await Assert.That(StoredValue.FromInteger(long.MinValue).Bytes.Length).IsEqualTo(0);
-    }
-
-    /// <summary>The durable entry codec restores both the kind and the exact bytes of a typed value.</summary>
-    /// <param name="packed">Whether to seal the backing page before exercising the entry.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task DiskRestoresEachValueKind(bool packed, CancellationToken cancellationToken)
-    {
-        StoredValue[] values =
-        [
-            default, StoredValue.FromBoolean(false), StoredValue.FromBoolean(true), StoredValue.FromInteger(long.MaxValue),
-            StoredValue.FromDouble(-0d), StoredValue.FromText("é"), StoredValue.FromBinary([0, 255]),
-            StoredValue.FromJson(Encoding.UTF8.GetBytes("""{ "n": 2, "n": 1 }""")),
-        ];
-        var cache = TestCache.CreateStoredValue(TimeProvider.System);
-        var key = CacheKey.Default("shared");
-        if (packed)
-            FillPage(cache, key, cancellationToken);
-        foreach (var value in values)
-        {
-            var expected = new NodeCacheEntry<StoredValue>(value, 7);
-            cache.Set(key, expected, cancellationToken);
-            var entry = cache.GetEntry(key, cancellationToken)!;
-            if (value.Kind is StoredValueKind.Text or StoredValueKind.Json or StoredValueKind.Binary)
-                _ = await Assert.That(entry.Value.IsSlice).IsEqualTo(packed);
-            var bytes = new byte[CacheEntryCodec.ComputeEncodedLength(entry)];
-            CacheEntryCodec.Write(entry, bytes);
-            _ = await Assert.That(CacheEntryCodec.TryRead<StoredValue>(bytes, out var restored, out var consumed)).IsTrue();
-            _ = await Assert.That(consumed).IsEqualTo(bytes.Length);
-            Array.Clear(bytes);
-            _ = await Assert.That(restored!.Version).IsEqualTo(7L);
-            _ = await Assert.That(restored.Value.Kind).IsEqualTo(value.Kind);
-            var actual = restored.MapToWire().Value!.ToByteArray();
-            _ = await Assert.That(actual.AsSpan().SequenceEqual(expected.MapToWire().Value!.ToByteArray())).IsTrue();
-        }
-    }
-
     /// <summary>Concurrent replacements keep the scalar bits, payload reference and version of the same write together.</summary>
     /// <param name="packed">Whether to seal the backing page before exercising the entry.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -120,15 +75,41 @@ public sealed class StoredValueTests
         }
     }
 
-    /// <summary>A small JSON slice retains only its own bytes when its larger owner is reused.</summary>
+    /// <summary>The durable entry codec restores both the kind and the exact bytes of a typed value.</summary>
+    /// <param name="packed">Whether to seal the backing page before exercising the entry.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task JsonSliceOwnsOnlyItsPayload()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DiskRestoresEachValueKind(bool packed, CancellationToken cancellationToken)
     {
-        var frame = Encoding.UTF8.GetBytes("xx[0]yy");
-        var value = StoredValue.FromJson(frame.AsMemory(2, 3));
-        Array.Clear(frame);
-        _ = await Assert.That(value.Kind).IsEqualTo(StoredValueKind.Json);
-        _ = await Assert.That(value.Bytes.AsSpan().SequenceEqual("[0]"u8)).IsTrue();
+        StoredValue[] values =
+        [
+            default, StoredValue.FromBoolean(false), StoredValue.FromBoolean(true), StoredValue.FromInteger(long.MaxValue),
+            StoredValue.FromDouble(-0d), StoredValue.FromText("é"), StoredValue.FromBinary([0, 255]),
+            StoredValue.FromJson(Encoding.UTF8.GetBytes("""{ "n": 2, "n": 1 }""")),
+        ];
+        var cache = TestCache.CreateStoredValue(TimeProvider.System);
+        var key = CacheKey.Default("shared");
+        if (packed)
+            FillPage(cache, key, cancellationToken);
+        foreach (var value in values)
+        {
+            var expected = new NodeCacheEntry<StoredValue>(value, 7);
+            cache.Set(key, expected, cancellationToken);
+            var entry = cache.GetEntry(key, cancellationToken)!;
+            if (value.Kind is StoredValueKind.Text or StoredValueKind.Json or StoredValueKind.Binary)
+                _ = await Assert.That(entry.Value.IsSlice).IsEqualTo(packed);
+            var bytes = new byte[CacheEntryCodec.ComputeEncodedLength(entry)];
+            CacheEntryCodec.Write(entry, bytes);
+            _ = await Assert.That(CacheEntryCodec.TryRead<StoredValue>(bytes, out var restored, out var consumed)).IsTrue();
+            _ = await Assert.That(consumed).IsEqualTo(bytes.Length);
+            Array.Clear(bytes);
+            _ = await Assert.That(restored!.Version).IsEqualTo(7L);
+            _ = await Assert.That(restored.Value.Kind).IsEqualTo(value.Kind);
+            var actual = restored.MapToWire().Value!.ToByteArray();
+            _ = await Assert.That(actual.AsSpan().SequenceEqual(expected.MapToWire().Value!.ToByteArray())).IsTrue();
+        }
     }
 
     /// <summary>The sign bit of zero and a NaN payload survive storage without normalization.</summary>
@@ -141,6 +122,25 @@ public sealed class StoredValueTests
         var value = StoredValue.FromDouble(BitConverter.Int64BitsToDouble(bits));
         _ = await Assert.That(value.Kind).IsEqualTo(StoredValueKind.Double);
         _ = await Assert.That(BitConverter.DoubleToInt64Bits(value.Double)).IsEqualTo(bits);
+    }
+
+    /// <summary>A small JSON slice retains only its own bytes when its larger owner is reused.</summary>
+    [Test]
+    public async Task JsonSliceOwnsOnlyItsPayload()
+    {
+        var frame = Encoding.UTF8.GetBytes("xx[0]yy");
+        var value = StoredValue.FromJson(frame.AsMemory(2, 3));
+        Array.Clear(frame);
+        _ = await Assert.That(value.Kind).IsEqualTo(StoredValueKind.Json);
+        _ = await Assert.That(value.Bytes.AsSpan().SequenceEqual("[0]"u8)).IsTrue();
+    }
+
+    /// <summary>A live value occupies at most two 64-bit words per cache node.</summary>
+    [Test]
+    public async Task StoredValueFitsInSixteenBytes()
+    {
+        _ = await Assert.That(Unsafe.SizeOf<StoredValue>()).IsLessThanOrEqualTo(16);
+        _ = await Assert.That(StoredValue.FromInteger(long.MinValue).Bytes.Length).IsEqualTo(0);
     }
 
     private static void FillPage(ICacheOwner<StoredValue> cache, CacheKey key, CancellationToken cancellationToken)

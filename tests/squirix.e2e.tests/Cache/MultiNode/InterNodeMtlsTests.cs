@@ -30,19 +30,6 @@ public sealed class InterNodeMtlsTests
         _ = await Assert.That((await cluster.CacheB.GetValueAsync("mtls-startup", cancellationToken)).Value).IsEqualTo("ok");
     }
 
-    /// <summary>Verifies an public listener does not serve peer reads.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PublicListenerRejectsPeerReads(CancellationToken cancellationToken)
-    {
-        var credentials = JwtHelper.CreateSymmetricCredentials();
-        var security = TestNodeSecurityOptions.FromJwtCredentials(credentials);
-
-        await using var cluster = await HostedCluster.StartTwoNodeAsync(new MultiNodeStartOptions { Security = security }, cancellationToken: cancellationToken);
-        var negotiated = await InterNodeProbe.NegotiatesPeerProtocolAsync(cluster.GetUri("nodeB"), cancellationToken);
-        _ = await Assert.That(negotiated).IsFalse();
-    }
-
     /// <summary>Verifies node B rejects internode forwarding when node A presents a certificate signed by an untrusted CA.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -70,13 +57,9 @@ public sealed class InterNodeMtlsTests
         await using var clientA = await cluster.ConnectClientAsync("nodeA", cancellationToken);
         var cacheA = await clientA.GetCacheAsync<object?>("orders", cancellationToken);
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(
-            cacheA.SetAsync(rejectedKey, "blocked", cancellationToken: cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
-
-        await AssertForwardRejectedAsync(ex);
+        await AssertForwardRejectedOrUnknownAsync(cacheA.SetAsync(rejectedKey, "blocked", cancellationToken: cancellationToken), cancellationToken);
+        var rejectedOwner = await cluster.GetCacheAsync<object?>("orders", "nodeC", cancellationToken);
+        _ = await Assert.That((await rejectedOwner.GetValueAsync(rejectedKey, cancellationToken)).Found).IsFalse();
 
         // Only node C is distrusted: traffic to healthy node B keeps flowing through node A.
         var healthyKey = KeyOwnerHelper.ThreeNode.FindKeyOwnedBy("orders", "nodeB", "e2e-trusted-node-b");
@@ -95,13 +78,9 @@ public sealed class InterNodeMtlsTests
         var cache = await ConnectForForwardingAsync(cluster, cancellationToken);
         var key = KeyOwnerHelper.TwoNode.FindKeyOwnedBy("orders", "nodeB", "e2e-untrusted-server");
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(
-            cache.SetAsync(key, "blocked", cancellationToken: cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
-
-        await AssertForwardRejectedAsync(ex);
+        await AssertForwardRejectedOrUnknownAsync(cache.SetAsync(key, "blocked", cancellationToken: cancellationToken), cancellationToken);
+        var rejectedOwner = await cluster.GetCacheAsync<object?>("orders", "nodeB", cancellationToken);
+        _ = await Assert.That((await rejectedOwner.GetValueAsync(key, cancellationToken)).Found).IsFalse();
     }
 
     /// <summary>Verifies expired peer certificates are rejected for internode forwarding.</summary>
@@ -172,6 +151,19 @@ public sealed class InterNodeMtlsTests
         _ = await Assert.That((await cluster.CacheB.GetValueAsync(key, cancellationToken)).Value).IsEqualTo("forwarded");
     }
 
+    /// <summary>Verifies an public listener does not serve peer reads.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PublicListenerRejectsPeerReads(CancellationToken cancellationToken)
+    {
+        var credentials = JwtHelper.CreateSymmetricCredentials();
+        var security = TestNodeSecurityOptions.FromJwtCredentials(credentials);
+
+        await using var cluster = await HostedCluster.StartTwoNodeAsync(new MultiNodeStartOptions { Security = security }, cancellationToken: cancellationToken);
+        var negotiated = await InterNodeProbe.NegotiatesPeerProtocolAsync(cluster.GetUri("nodeB"), cancellationToken);
+        _ = await Assert.That(negotiated).IsFalse();
+    }
+
     private static async Task AssertForwardRejectedAsync(SquirixTransportException exception)
     {
         _ = await Assert.That(
@@ -208,12 +200,12 @@ public sealed class InterNodeMtlsTests
         return await clientA.GetCacheAsync<object?>("orders", cancellationToken);
     }
 
-    private static Func<CancellationToken, ValueTask<string>> CreateBearerTokenProvider(string token) => new FixedBearerTokenProvider(token).ProvideAsync;
-
     private static async Task<TwoNodeNamedCaches<object?>> ConnectTwoNodeCachesAsync(HostedCluster cluster, CancellationToken cancellationToken)
     {
         var clientA = await cluster.ConnectClientAsync("nodeA", cancellationToken);
         var clientB = await cluster.ConnectClientAsync("nodeB", cancellationToken);
         return await TwoNodeNamedCaches<object?>.CreateAsync(cluster, clientA, clientB, cancellationToken);
     }
+
+    private static Func<CancellationToken, ValueTask<string>> CreateBearerTokenProvider(string token) => new FixedBearerTokenProvider(token).ProvideAsync;
 }

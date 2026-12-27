@@ -46,6 +46,13 @@ public sealed class PublicBinaryChannel : IDisposable
         }
     }
 
+    internal static bool IsExplicitRefusal(ServerCallException failure)
+    {
+        // Verify the wire contract independently. Uncertain commits are never explicit refusals.
+        return failure.InnerException == null && !string.Equals(failure.Message, "COMMIT_OUTCOME_UNKNOWN", StringComparison.Ordinal) &&
+               failure.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition;
+    }
+
     internal async Task<T> ExchangeAsync<T>(BinaryOperation operation, WireMessage message, WireParser<T> parser, DateTime? deadline, CancellationToken cancellationToken)
         where T : WireMessage
     {
@@ -82,7 +89,7 @@ public sealed class PublicBinaryChannel : IDisposable
         }
         catch (Exception error) when (error is IOException or SocketException or AuthenticationException)
         {
-            throw new ServerCallException(FrameStatus.Unavailable, error.Message);
+            throw new ServerCallException(FrameStatus.Unavailable, error.Message, error);
         }
         finally
         {
@@ -102,28 +109,6 @@ public sealed class PublicBinaryChannel : IDisposable
         await stream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
         var (_, failure) = await ReadReplyAsync(stream, SetAsyncResponse.Parser, cancellationToken).ConfigureAwait(false);
         return failure;
-    }
-
-    private static async ValueTask WriteRequestAsync(Stream stream, WireMessage message, int control, CancellationToken cancellationToken)
-    {
-        var size = message.CalculateSize();
-        if (size <= Frames.MaxRequestBytes)
-        {
-            var bytes = GC.AllocateUninitializedArray<byte>(Frames.RequestBytes + size);
-            Frames.WriteRequestMessage(bytes, 0, size, control, message);
-            await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        using var segments = new WireSegments();
-        const int headerSize = Frames.RequestBytes + Frames.ExtendedRequestBytes;
-        var header = segments.GetMemory(headerSize);
-        Frames.WriteRequest(header.Span, 0, Frames.ExtendedSize, control);
-        Frames.WriteExtendedSize(header.Span[Frames.RequestBytes..], size);
-        Frames.WriteExtendedSize(header.Span[(Frames.RequestBytes + sizeof(int))..], CacheWritePayload.Length(message) ?? 0);
-        segments.Advance(headerSize);
-        message.WriteTo(segments);
-        await segments.SendAsync(stream, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<(T? Value, ServerCallException? Failure)> ReadReplyAsync<T>(Stream stream, WireParser<T> parser, CancellationToken cancellationToken)
@@ -148,6 +133,28 @@ public sealed class PublicBinaryChannel : IDisposable
 
     private static void ThrowUnexpectedResponseId() => throw new InvalidDataException("Unexpected response ID.");
 
+    private static async ValueTask WriteRequestAsync(Stream stream, WireMessage message, int control, CancellationToken cancellationToken)
+    {
+        var size = message.CalculateSize();
+        if (size <= Frames.MaxRequestBytes)
+        {
+            var bytes = GC.AllocateUninitializedArray<byte>(Frames.RequestBytes + size);
+            Frames.WriteRequestMessage(bytes, 0, size, control, message);
+            await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        using var segments = new WireSegments();
+        const int headerSize = Frames.RequestBytes + Frames.ExtendedRequestBytes;
+        var header = segments.GetMemory(headerSize);
+        Frames.WriteRequest(header.Span, 0, Frames.ExtendedSize, control);
+        Frames.WriteExtendedSize(header.Span[Frames.RequestBytes..], size);
+        Frames.WriteExtendedSize(header.Span[(Frames.RequestBytes + sizeof(int))..], CacheWritePayload.Length(message) ?? 0);
+        segments.Advance(headerSize);
+        message.WriteTo(segments);
+        await segments.SendAsync(stream, cancellationToken).ConfigureAwait(false);
+    }
+
 #pragma warning disable CA2000 // The returned TLS stream owns the socket through NetworkStream.
     private async Task<SslStream> ConnectAsync(CancellationToken cancellationToken)
     {
@@ -159,7 +166,7 @@ public sealed class PublicBinaryChannel : IDisposable
             await socket.ConnectAsync(_uri.IdnHost, _uri.Port, cancellationToken).ConfigureAwait(false);
             network = new NetworkStream(socket, true);
             stream = new SslStream(network);
-            var tlsOptions = LoopbackHttp.CreateTlsOptions();
+            var tlsOptions = DynamicProcessTls.ForNativeEndpoint(_uri) ?? LoopbackHttp.CreateTlsOptions();
             tlsOptions.TargetHost = _uri.IdnHost;
             await stream.AuthenticateAsClientAsync(tlsOptions, cancellationToken).ConfigureAwait(false);
             await NegotiateAsync(stream, cancellationToken).ConfigureAwait(false);

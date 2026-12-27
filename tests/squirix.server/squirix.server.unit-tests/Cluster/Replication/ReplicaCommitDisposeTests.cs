@@ -25,74 +25,6 @@ public sealed class ReplicaCommitDisposeTests
 
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
-    /// <summary>
-    /// Dispose gives up on a commit stuck after its majority within the shutdown budget, leaks the gates and the sequencer loudly instead
-    /// of disposing them under the commit, and the commit then completes with its outcome once the apply recovers.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DisposeDoesNotTearDownLiveCommit(CancellationToken cancellationToken)
-    {
-        var pipeline = new StallingApplyPipeline();
-        var leaks = new LeakRecorder();
-        var coordinator = CreateCoordinator(pipeline, leaks);
-        var mutation = ReplicaMutationTestKit.CreateMutation();
-        var commit = coordinator.CommitAsync(mutation, StallTimeout, CancellationToken.None).AsTask();
-        try
-        {
-            await pipeline.ApplyEntered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-
-            await coordinator.DisposeAsync();
-            var refused = coordinator.CommitAsync(ReplicaMutationTestKit.CreateMutation(), StallTimeout, cancellationToken);
-            _ = await NodeAsyncAssert.ThrowsAsync<ReplicaShutdownRefusedException, ReadOnlyMemory<byte>>(refused, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-            _ = await Assert.That(leaks.Count).IsEqualTo(1);
-            _ = await Assert.That(leaks.FirstBudget).IsEqualTo(ShutdownBudget);
-
-            pipeline.ReleaseApply();
-            var outcome = await commit;
-            await SequenceAssert.EqualMemoryAsync(mutation.OutcomePayload, outcome);
-        }
-        finally
-        {
-            pipeline.ReleaseApply();
-            await coordinator.DisposeAsync();
-        }
-    }
-
-    /// <summary>
-    /// Dispose does not tear the gates and the sequencer down under an apply of committed entries running outside any commit, reports the
-    /// leak, and refuses a new apply; the running apply then completes once the memory apply recovers.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DisposeDoesNotTearDownLiveApply(CancellationToken cancellationToken)
-    {
-        var pipeline = new StallingApplyPipeline(true);
-        var leaks = new LeakRecorder();
-        var coordinator = CreateCoordinator(pipeline, leaks);
-        try
-        {
-            // The first apply fails after the majority: the commit ends unknown and its entry stays pending, with no commit left running.
-            var commit = StartCommitAsync(coordinator, ReplicaMutationTestKit.CreateMutation(), StallTimeout);
-            _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(commit, StallTimeout, TimeProvider.System, cancellationToken);
-            var apply = coordinator.ApplyCommittedAsync();
-            await pipeline.ApplyEntered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-
-            await coordinator.DisposeAsync().AsTask().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(coordinator.ApplyCommittedAsync(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-            _ = await Assert.That(leaks.Count).IsEqualTo(1);
-            _ = await Assert.That(leaks.FirstBudget).IsEqualTo(ShutdownBudget);
-
-            pipeline.ReleaseApply();
-            _ = await Assert.That(await apply.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken)).IsTrue();
-        }
-        finally
-        {
-            pipeline.ReleaseApply();
-            await coordinator.DisposeAsync();
-        }
-    }
-
     /// <summary>A commit abandoned by dispose that fails after the shutdown budget is reported to the owner instead of only being observed.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -151,6 +83,74 @@ public sealed class ReplicaCommitDisposeTests
         finally
         {
             pipeline.ReleaseFollower();
+            pipeline.ReleaseApply();
+            await coordinator.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// Dispose does not tear the gates and the sequencer down under an apply of committed entries running outside any commit, reports the
+    /// leak, and refuses a new apply; the running apply then completes once the memory apply recovers.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DisposeDoesNotTearDownLiveApply(CancellationToken cancellationToken)
+    {
+        var pipeline = new StallingApplyPipeline(true);
+        var leaks = new LeakRecorder();
+        var coordinator = CreateCoordinator(pipeline, leaks);
+        try
+        {
+            // The first apply fails after the majority: the commit ends unknown and its entry stays pending, with no commit left running.
+            var commit = StartCommitAsync(coordinator, ReplicaMutationTestKit.CreateMutation(), StallTimeout);
+            _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(commit, StallTimeout, TimeProvider.System, cancellationToken);
+            var apply = coordinator.ApplyCommittedAsync();
+            await pipeline.ApplyEntered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+
+            await coordinator.DisposeAsync().AsTask().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(coordinator.ApplyCommittedAsync(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await Assert.That(leaks.Count).IsEqualTo(1);
+            _ = await Assert.That(leaks.FirstBudget).IsEqualTo(ShutdownBudget);
+
+            pipeline.ReleaseApply();
+            _ = await Assert.That(await apply.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken)).IsTrue();
+        }
+        finally
+        {
+            pipeline.ReleaseApply();
+            await coordinator.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// Dispose gives up on a commit stuck after its majority within the shutdown budget, leaks the gates and the sequencer loudly instead
+    /// of disposing them under the commit, and the commit then completes with its outcome once the apply recovers.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DisposeDoesNotTearDownLiveCommit(CancellationToken cancellationToken)
+    {
+        var pipeline = new StallingApplyPipeline();
+        var leaks = new LeakRecorder();
+        var coordinator = CreateCoordinator(pipeline, leaks);
+        var mutation = ReplicaMutationTestKit.CreateMutation();
+        var commit = coordinator.CommitAsync(mutation, StallTimeout, CancellationToken.None).AsTask();
+        try
+        {
+            await pipeline.ApplyEntered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+
+            await coordinator.DisposeAsync();
+            var refused = coordinator.CommitAsync(ReplicaMutationTestKit.CreateMutation(), StallTimeout, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<ReplicaShutdownRefusedException, ReadOnlyMemory<byte>>(refused, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await Assert.That(leaks.Count).IsEqualTo(1);
+            _ = await Assert.That(leaks.FirstBudget).IsEqualTo(ShutdownBudget);
+
+            pipeline.ReleaseApply();
+            var outcome = await commit;
+            await SequenceAssert.EqualMemoryAsync(mutation.OutcomePayload, outcome);
+        }
+        finally
+        {
             pipeline.ReleaseApply();
             await coordinator.DisposeAsync();
         }
@@ -223,14 +223,17 @@ public sealed class ReplicaCommitDisposeTests
             AbandonedWorkFaultReporter = faults,
         };
 
-    private static ReplicaCommitCoordinator CreateCoordinatorOnClock(StallingApplyPipeline pipeline, LeakRecorder leaks, TimeProvider budgetClock) =>
-        new(new ReplicaCommitCoordinatorOptions(2, 0, 0, 1), pipeline, ReplicaFaultHooks.CreateNoOp(), new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System))
-        {
-            ObserveTimeProvider = TimeProvider.System,
-            ShutdownBudget = ShutdownBudget,
-            BudgetTimeProvider = budgetClock,
-            ShutdownLeakReporter = leaks.Report,
-        };
+    private static ReplicaCommitCoordinator CreateCoordinatorOnClock(StallingApplyPipeline pipeline, LeakRecorder leaks, TimeProvider budgetClock) => new(
+        new ReplicaCommitCoordinatorOptions(2, 0, 0, 1),
+        pipeline,
+        ReplicaFaultHooks.CreateNoOp(),
+        new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System))
+    {
+        ObserveTimeProvider = TimeProvider.System,
+        ShutdownBudget = ShutdownBudget,
+        BudgetTimeProvider = budgetClock,
+        ShutdownLeakReporter = leaks.Report,
+    };
 
     private static PreparedReplicaMutation CreateMutation(ulong logIndex, string operationId) => new(
         new ReplicaOperationIdentity("group-a", "client", operationId, new byte[] { 1 }),
@@ -269,11 +272,11 @@ public sealed class ReplicaCommitDisposeTests
     [ThreadSafe]
     private sealed class StallingApplyPipeline : IReplicaCommitPipeline
     {
+        private readonly TaskCompletionSource _applyEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _applyReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly bool _failFirstApply;
         private readonly TaskCompletionSource _followerReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly bool _holdFollower;
-        private readonly TaskCompletionSource _applyEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource _applyReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private int _applyCalls;
 
@@ -316,8 +319,8 @@ public sealed class ReplicaCommitDisposeTests
 
         internal void FailApply(Exception error) => _ = _applyReleased.TrySetException(error);
 
-        internal void ReleaseFollower() => _ = _followerReleased.TrySetResult();
-
         internal void ReleaseApply() => _ = _applyReleased.TrySetResult();
+
+        internal void ReleaseFollower() => _ = _followerReleased.TrySetResult();
     }
 }

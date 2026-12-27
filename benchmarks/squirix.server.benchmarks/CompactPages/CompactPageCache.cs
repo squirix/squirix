@@ -56,15 +56,47 @@ internal sealed class CompactPageCache
     [StructLayout(LayoutKind.Auto)]
     private struct Bucket
     {
-        internal int Hash;
         internal int Handle;
+        internal int Hash;
+    }
+
+    private sealed class Bank
+    {
+        private readonly int _cellSize;
+        private readonly List<byte[]> _pages = [];
+        private readonly int _perPage;
+
+        internal Bank(int cellSize)
+        {
+            _cellSize = cellSize;
+            _perPage = Math.Max(1, 16384 / cellSize);
+        }
+
+        internal int Count { get; private set; }
+
+        internal int Allocate(int sizeClass)
+        {
+            var handle = checked(((Count + 1) * 64) + sizeClass);
+            if (Count % _perPage == 0)
+                _pages.Add(new byte[_perPage * _cellSize]);
+            Count++;
+            return handle;
+        }
+
+        internal Span<byte> At(int index) => _pages[index / _perPage].AsSpan((index % _perPage) * _cellSize, _cellSize);
+
+        internal void DropLast()
+        {
+            if (--Count % _perPage == 0)
+                _pages.RemoveAt(_pages.Count - 1);
+        }
     }
 
     private sealed class Shard
     {
         private readonly Bank?[] _banks = new Bank[64];
-        private Bucket[] _index = new Bucket[16];
         private int _count;
+        private Bucket[] _index = new Bucket[16];
 
         internal bool Access(int hash, ReadOnlySpan<byte> key, Operation op, ref StoredValue value)
         {
@@ -96,9 +128,78 @@ internal sealed class CompactPageCache
             return true;
         }
 
+        private static int CellSize(int sizeClass) => sizeClass < 32 ? (sizeClass + 1) * 8 : int.CreateChecked(1u << (sizeClass - 23));
+
         private static int SizeClass(int size) => size <= 256 ? (size - 1) / 8 : BitOperations.Log2(uint.CreateChecked(size - 1)) + 24;
 
-        private static int CellSize(int sizeClass) => sizeClass < 32 ? (sizeClass + 1) * 8 : int.CreateChecked(1u << (sizeClass - 23));
+        private void CloseHole(int hole)
+        {
+            var mask = _index.Length - 1;
+            for (var pos = (hole + 1) & mask; _index[pos].Handle != 0; pos = (pos + 1) & mask)
+            {
+                var home = (_index[pos].Hash >>> ShardBits) & mask;
+                if (((hole - home) & mask) >= ((pos - home) & mask))
+                    continue;
+                _index[hole] = _index[pos];
+                hole = pos;
+            }
+
+            _index[hole] = default;
+        }
+
+        private int Find(int hash, ReadOnlySpan<byte> key)
+        {
+            var mask = _index.Length - 1;
+            var slot = (hash >>> ShardBits) & mask;
+            while (_index[slot].Handle != 0)
+            {
+                if (_index[slot].Hash == hash)
+                {
+                    var record = Record(_index[slot].Handle);
+                    if (BinaryPrimitives.ReadInt32LittleEndian(record) == key.Length && record.Slice(sizeof(int), key.Length).SequenceEqual(key))
+                        break;
+                }
+
+                slot = (slot + 1) & mask;
+            }
+
+            return slot;
+        }
+
+        private Span<byte> Record(int handle) => _banks[handle & 63]!.At((handle >>> 6) - 1);
+
+        private void Release(int handle)
+        {
+            var bank = _banks[handle & 63]!;
+            var hole = (handle >>> 6) - 1;
+            if (hole != bank.Count - 1)
+            {
+                // Move the last live record into the hole so random deletions also free whole pages.
+                var last = bank.At(bank.Count - 1);
+                var key = last.Slice(sizeof(int), BinaryPrimitives.ReadInt32LittleEndian(last));
+                var movedSlot = Find(KeyHash(key), key);
+                last.CopyTo(bank.At(hole));
+                _index[movedSlot].Handle = handle;
+            }
+
+            bank.DropLast();
+        }
+
+        private void Resize(int length)
+        {
+            var next = new Bucket[length];
+            foreach (var entry in _index)
+            {
+                if (entry.Handle == 0)
+                    continue;
+                var pos = (entry.Hash >>> ShardBits) & (length - 1);
+                while (next[pos].Handle != 0)
+                    pos = (pos + 1) & (length - 1);
+                next[pos] = entry;
+            }
+
+            _index = next;
+        }
 
         private void Set(int hash, ReadOnlySpan<byte> key, in StoredValue value, int slot, int handle)
         {
@@ -126,107 +227,6 @@ internal sealed class CompactPageCache
             BinaryPrimitives.WriteInt32LittleEndian(target, key.Length);
             key.CopyTo(target[sizeof(int)..]);
             PackedValue.Write(target[(sizeof(int) + key.Length)..], in slotValue);
-        }
-
-        private Span<byte> Record(int handle) => _banks[handle & 63]!.At((handle >>> 6) - 1);
-
-        private int Find(int hash, ReadOnlySpan<byte> key)
-        {
-            var mask = _index.Length - 1;
-            var slot = (hash >>> ShardBits) & mask;
-            while (_index[slot].Handle != 0)
-            {
-                if (_index[slot].Hash == hash)
-                {
-                    var record = Record(_index[slot].Handle);
-                    if (BinaryPrimitives.ReadInt32LittleEndian(record) == key.Length && record.Slice(sizeof(int), key.Length).SequenceEqual(key))
-                        break;
-                }
-
-                slot = (slot + 1) & mask;
-            }
-
-            return slot;
-        }
-
-        private void Release(int handle)
-        {
-            var bank = _banks[handle & 63]!;
-            var hole = (handle >>> 6) - 1;
-            if (hole != bank.Count - 1)
-            {
-                // Move the last live record into the hole so random deletions also free whole pages.
-                var last = bank.At(bank.Count - 1);
-                var key = last.Slice(sizeof(int), BinaryPrimitives.ReadInt32LittleEndian(last));
-                var movedSlot = Find(KeyHash(key), key);
-                last.CopyTo(bank.At(hole));
-                _index[movedSlot].Handle = handle;
-            }
-
-            bank.DropLast();
-        }
-
-        private void CloseHole(int hole)
-        {
-            var mask = _index.Length - 1;
-            for (var pos = (hole + 1) & mask; _index[pos].Handle != 0; pos = (pos + 1) & mask)
-            {
-                var home = (_index[pos].Hash >>> ShardBits) & mask;
-                if (((hole - home) & mask) >= ((pos - home) & mask))
-                    continue;
-                _index[hole] = _index[pos];
-                hole = pos;
-            }
-
-            _index[hole] = default;
-        }
-
-        private void Resize(int length)
-        {
-            var next = new Bucket[length];
-            foreach (var entry in _index)
-            {
-                if (entry.Handle == 0)
-                    continue;
-                var pos = (entry.Hash >>> ShardBits) & (length - 1);
-                while (next[pos].Handle != 0)
-                    pos = (pos + 1) & (length - 1);
-                next[pos] = entry;
-            }
-
-            _index = next;
-        }
-    }
-
-    private sealed class Bank
-    {
-        private readonly int _cellSize;
-        private readonly int _perPage;
-        private readonly List<byte[]> _pages = [];
-
-        internal Bank(int cellSize)
-        {
-            _cellSize = cellSize;
-            _perPage = Math.Max(1, 16384 / cellSize);
-        }
-
-        internal int Count { get; private set; }
-
-        internal int Allocate(int sizeClass)
-        {
-            var handle = checked(((Count + 1) * 64) + sizeClass);
-            if (Count % _perPage == 0)
-                _pages.Add(new byte[_perPage * _cellSize]);
-            Count++;
-            return handle;
-        }
-
-        internal Span<byte> At(int index) => _pages[index / _perPage].AsSpan((index % _perPage) * _cellSize, _cellSize);
-
-        internal void DropLast()
-        {
-            if (--Count % _perPage == 0)
-                _pages.RemoveAt(_pages.Count - 1);
         }
     }
 }

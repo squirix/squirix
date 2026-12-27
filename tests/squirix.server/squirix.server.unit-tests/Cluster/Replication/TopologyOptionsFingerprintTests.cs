@@ -29,7 +29,6 @@ public sealed class TopologyOptionsFingerprintTests
             Uri = peers[0].Uri,
             ReplicaCount = 2,
             ConfigurationGeneration = 3,
-            VirtualNodes = 64,
         };
         var withPort = TopologyFingerprint.CreateFromTopology(topology, new MtlsOptions { InternalListenPort = 7001 });
         var withoutPort = TopologyFingerprint.CreateFromTopology(topology, new MtlsOptions());
@@ -113,14 +112,13 @@ public sealed class TopologyOptionsFingerprintTests
         _ = await Assert.That(baseline).IsEqualTo(withExplicit);
     }
 
-    private static TopologyOptions Topology(ServerPeer[] peers, bool failover, bool quorumReads) =>
-        new(peers)
-        {
-            ClusterId = "c1",
-            NodeId = "n1",
-            Uri = peers[0].Uri,
-            ReplicaCount = 3,
-            AutomaticFailoverEnabled = failover,
-            QuorumReadsEnabled = quorumReads,
-        };
+    private static TopologyOptions Topology(ServerPeer[] peers, bool failover, bool quorumReads) => new(peers)
+    {
+        ClusterId = "c1",
+        NodeId = "n1",
+        Uri = peers[0].Uri,
+        ReplicaCount = 3,
+        AutomaticFailoverEnabled = failover,
+        QuorumReadsEnabled = quorumReads,
+    };
 }

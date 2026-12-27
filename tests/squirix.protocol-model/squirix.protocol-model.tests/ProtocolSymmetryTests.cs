@@ -58,8 +58,7 @@ public sealed class ProtocolSymmetryTests
 
         permutation[0] = 1;
         permutation[1] = 0;
-        var state = ClusterState.CreateInitial(count).WithNodes(nodes)
-            .WithMessages([new InFlightMessage(1, MessagePayload.VoteRequest(0, 1, 1, 0, 0))]);
+        var state = ClusterState.CreateInitial(count).WithNodes(nodes).WithMessages([new InFlightMessage(1, MessagePayload.VoteRequest(0, 1, 1, 0, 0))]);
         var renamed = Rename(state, permutation);
 
         _ = await Assert.That(renamed.Fingerprint(false)).IsNotEqualTo(state.Fingerprint(false));
@@ -105,8 +104,10 @@ public sealed class ProtocolSymmetryTests
 
     /// <summary>The reduced run must reach every state the unreduced run reaches, up to renaming, and nothing else.</summary>
     /// <returns>The assertion task.</returns>
-    /// <remarks>A merged state stands for every state it stands for, so a missing key is a set of transitions the
-    /// reduced run never took and an extra key is a merge of states that are not one state under renaming.</remarks>
+    /// <remarks>
+    /// A merged state stands for every state it stands for, so a missing key is a set of transitions the
+    /// reduced run never took and an extra key is a merge of states that are not one state under renaming.
+    /// </remarks>
     [Test]
     public async Task ReducedRunReachesEveryOrbit()
     {
@@ -137,8 +138,8 @@ public sealed class ProtocolSymmetryTests
         _ = await Assert.That(orbits.Count).IsGreaterThan(0).Because("the unreduced run reached nothing");
         _ = await Assert.That(missing).IsEqualTo(0).Because($"{missing} of {orbits.Count} orbits are unreachable in the reduced run");
         _ = await Assert.That(extra).IsEqualTo(0).Because($"{extra} reduced keys are not states of the unreduced run");
-        _ = await Assert.That(reached.Count).IsEqualTo(orbits.Count)
-            .Because($"reduced {reached.Count.ToString(CultureInfo.InvariantCulture)} vs orbits {orbits.Count.ToString(CultureInfo.InvariantCulture)}");
+        _ = await Assert.That(reached.Count).IsEqualTo(orbits.Count).Because(
+            $"reduced {reached.Count.ToString(CultureInfo.InvariantCulture)} vs orbits {orbits.Count.ToString(CultureInfo.InvariantCulture)}");
     }
 
     private static ClusterState Rename(ClusterState state, int[] permutation)
@@ -152,14 +153,9 @@ public sealed class ProtocolSymmetryTests
             var node = state.Nodes[i];
             var id = permutation[i];
             var votedFor = node.VotedFor < 0 ? -1 : permutation[node.VotedFor];
-            var runtime = NodeRuntime.Create(
-                node.CommitIndex,
-                node.AppliedIndex,
-                VoteMask.Remap(node.VotesGranted, permutation),
-                node.ReadIndex,
-                VoteMask.Remap(node.ReadAcks, permutation),
-                node.ReadReady,
-                node.Stopping) with
+            var votesGranted = VoteMask.Remap(node.VotesGranted, permutation);
+            var readAcks = VoteMask.Remap(node.ReadAcks, permutation);
+            var runtime = NodeRuntime.Create(node.CommitIndex, node.AppliedIndex, votesGranted, node.ReadIndex, readAcks, node.ReadReady, node.Stopping) with
             {
                 KnownLeaderTerm = node.KnownLeaderTerm,
                 KnownLeaderId = node.KnownLeaderId < 0 ? -1 : permutation[node.KnownLeaderId],
@@ -195,9 +191,6 @@ public sealed class ProtocolSymmetryTests
                 record.SecondSuccessor < 0 ? -1 : permutation[record.SecondSuccessor]);
         }
 
-        return state.WithNodesMessages(nodes, messages, state.NextMessageId)
-            .WithPartitions(partitions)
-            .WithMatchIndexes(matchIndexes)
-            .With(elections: elections, hints: hints);
+        return state.WithNodesMessages(nodes, messages, state.NextMessageId).WithPartitions(partitions).WithMatchIndexes(matchIndexes).With(elections: elections, hints: hints);
     }
 }

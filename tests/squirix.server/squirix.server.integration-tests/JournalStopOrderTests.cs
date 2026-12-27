@@ -39,14 +39,21 @@ public sealed class JournalStopOrderTests : NodeIntegrationTestBase
             PersistenceOptions = new PersistenceOptions { DataDir = directory },
             ServicesConfigure = probe.Register,
         };
-        await using var node = await NodeHost.StartAsync(new TopologyOptions(new ServerPeer { NodeId = NodeId, Uri = uri }) { NodeId = NodeId, Uri = uri }, options, cancellationToken);
+        await using var node = await NodeHost.StartAsync(
+            new TopologyOptions(new ServerPeer { NodeId = NodeId, Uri = uri }) { NodeId = NodeId, Uri = uri },
+            options,
+            cancellationToken);
         var journal = node.Services.GetRequiredService<IJournalCoordinator>();
 
         await node.StopAsync(cancellationToken);
 
         _ = await Assert.That(probe.AppendedWhileStopping).IsEqualTo(2);
         var rejected = journal.AppendPutUnderGateAsync(CacheKey.Default("after-stop"), StopProbe.Payload, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsOneOfAsync<InvalidOperationException, ObjectDisposedException>(rejected.AsTask(), TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsOneOfAsync<InvalidOperationException, ObjectDisposedException>(
+            rejected.AsTask(),
+            TimeSpan.FromSeconds(5),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(ReadPutKeys(directory, cancellationToken)).Contains(StopProbe.StopPhaseKey.ToString());
         _ = await Assert.That(ReadPutKeys(directory, cancellationToken)).Contains(StopProbe.StoppedPhaseKey.ToString());
     }
@@ -68,11 +75,10 @@ public sealed class JournalStopOrderTests : NodeIntegrationTestBase
     [ThreadSafe]
     private sealed class StopProbe
     {
+        internal static readonly byte[] Payload = JournalEntryPayloadKit.EncodePut("v");
         internal static readonly CacheKey StopPhaseKey = CacheKey.Default("stop-phase");
 
         internal static readonly CacheKey StoppedPhaseKey = CacheKey.Default("stopped-phase");
-
-        internal static readonly byte[] Payload = JournalEntryPayloadKit.EncodePut("v");
 
         private int _appended;
 
@@ -91,8 +97,8 @@ public sealed class JournalStopOrderTests : NodeIntegrationTestBase
         private sealed class LateAppender : INodeService
         {
             private readonly IJournalCoordinator _journal;
-            private readonly StopProbe _probe;
             private readonly CacheKey _key;
+            private readonly StopProbe _probe;
 
             internal LateAppender(IJournalCoordinator journal, StopProbe probe, CacheKey key)
             {

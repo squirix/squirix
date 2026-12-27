@@ -9,11 +9,7 @@ namespace Squirix.Server.Storage.Manifest;
 [Immutable]
 internal sealed record RetentionContext
 {
-    internal RetentionContext(
-        string dataDir,
-        IStorageFileOperations? fileOperations,
-        IServerLogger logger,
-        IManifestRetentionFailureMetrics failureMetrics)
+    internal RetentionContext(string dataDir, IStorageFileOperations? fileOperations, IServerLogger logger, IManifestRetentionFailureMetrics failureMetrics)
     {
         DataDir = dataDir;
         FileOperations = fileOperations ?? new FileOperations();

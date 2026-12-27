@@ -9,6 +9,22 @@ namespace Squirix.DockerClient;
 
 internal static class Program
 {
+    private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static string CreateDevelopmentToken()
+    {
+        // These public credentials match docker-compose.yml and are for local development only.
+        const string signingKey = "ZGV2LXNxdWlyaXgtZG9ja2VyLWp3dC1rZXkhISEhISE=";
+        var issuedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var expiresAt = issuedAt + 300;
+        var header = Base64Url(Encoding.UTF8.GetBytes("{\"alg\":\"HS256\",\"typ\":\"JWT\"}"));
+        var payload = Base64Url(
+            Encoding.UTF8.GetBytes($"{{\"iss\":\"https://squirix.docker.dev\",\"aud\":\"squirix\",\"sub\":\"docker-client\",\"iat\":{issuedAt},\"exp\":{expiresAt}}}"));
+        var unsignedToken = header + "." + payload;
+        var signature = HMACSHA256.HashData(Convert.FromBase64String(signingKey), Encoding.ASCII.GetBytes(unsignedToken));
+        return unsignedToken + "." + Base64Url(signature);
+    }
+
     private static async Task Main(string[] args)
     {
         var endpoints = Environment.GetEnvironmentVariable("SQUIRIX_CLIENT_ENDPOINTS");
@@ -46,20 +62,4 @@ internal static class Program
             Console.WriteLine($"Found={result.Found}; Value={result.Value}");
         }
     }
-
-    private static string CreateDevelopmentToken()
-    {
-        // These public credentials match docker-compose.yml and are for local development only.
-        const string signingKey = "ZGV2LXNxdWlyaXgtZG9ja2VyLWp3dC1rZXkhISEhISE=";
-        var issuedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var expiresAt = issuedAt + 300;
-        var header = Base64Url(Encoding.UTF8.GetBytes("{\"alg\":\"HS256\",\"typ\":\"JWT\"}"));
-        var payload = Base64Url(
-            Encoding.UTF8.GetBytes($"{{\"iss\":\"https://squirix.docker.dev\",\"aud\":\"squirix\",\"sub\":\"docker-client\",\"iat\":{issuedAt},\"exp\":{expiresAt}}}"));
-        var unsignedToken = header + "." + payload;
-        var signature = HMACSHA256.HashData(Convert.FromBase64String(signingKey), Encoding.ASCII.GetBytes(unsignedToken));
-        return unsignedToken + "." + Base64Url(signature);
-    }
-
-    private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 }

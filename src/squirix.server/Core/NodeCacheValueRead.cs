@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Squirix.Server.Attributes;
 
 namespace Squirix.Server.Core;
@@ -12,14 +13,14 @@ namespace Squirix.Server.Core;
 [Immutable]
 internal readonly record struct NodeCacheValueRead<T>
 {
+    /// <summary>What the state of a hit with a deadline adds to the deadline ticks, past the two reserved states.</summary>
+    private const long DeadlineStateOffset = 2;
+
     /// <summary>The state of a miss: the default value of the struct.</summary>
     private const long MissState = 0;
 
     /// <summary>The state of a hit whose entry has no deadline.</summary>
     private const long NoDeadlineState = 1;
-
-    /// <summary>What the state of a hit with a deadline adds to the deadline ticks, past the two reserved states.</summary>
-    private const long DeadlineStateOffset = 2;
 
     private readonly long _state;
 
@@ -36,16 +37,16 @@ internal readonly record struct NodeCacheValueRead<T>
         _state = expiresUtc is { } deadline ? deadline.Ticks + DeadlineStateOffset : NoDeadlineState;
     }
 
+    /// <summary>Gets the absolute UTC deadline of the stored entry, or <see langword="null" /> for none or for a miss.</summary>
+    internal DateTime? ExpiresUtc => _state >= DeadlineStateOffset ? new DateTime(_state - DeadlineStateOffset, DateTimeKind.Utc) : null;
+
     /// <summary>Gets a value indicating whether the key was present.</summary>
     internal bool Found => _state != MissState;
 
     /// <summary>Gets the stored value (may be <see langword="null" />); the default for a miss.</summary>
     internal T? Value { get; }
 
-    /// <summary>Gets the absolute UTC deadline of the stored entry, or <see langword="null" /> for none or for a miss.</summary>
-    internal DateTime? ExpiresUtc => _state >= DeadlineStateOffset ? new DateTime(_state - DeadlineStateOffset, DateTimeKind.Utc) : null;
-
-    public bool Equals(NodeCacheValueRead<T> other) => _state == other._state && System.Collections.Generic.EqualityComparer<T?>.Default.Equals(Value, other.Value);
-
     public override int GetHashCode() => HashCode.Combine(_state, Value);
+
+    public bool Equals(NodeCacheValueRead<T> other) => _state == other._state && EqualityComparer<T?>.Default.Equals(Value, other.Value);
 }

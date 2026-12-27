@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
@@ -13,24 +12,24 @@ namespace Squirix.Server.Cluster.Replication;
 
 /// <summary>Receives a state transfer from a group leader into the copy of this node, for every group the node serves.</summary>
 /// <remarks>
-/// <para>
-/// A group holds at most one transfer, guarded by an install gate with a ticket. The begin writes nothing: it checks the copy, waits for local
-/// journal recovery, takes the apply driver of the group through the <see cref="IReplicaStateSink" />, and creates the ticket. The first wipe
-/// step is the first durable write, and it marks the copy incomplete in both metadata slots before any key is removed; the end writes the
-/// complete record last, after the entries are written and the journal durability barrier is awaited.
-/// </para>
-/// <para>
-/// Every message carries the transfer id and a sequence number, the begin being zero; another id or sequence number is refused as stale and changes
-/// nothing, and a ticket whose term fell below the term of the copy ends. A higher-term begin takes the group over at once, and a ticket silent
-/// for the idle timeout is dropped lazily at the next begin and by a timer. Every accepted message is reported to the election state of the
-/// group as a contact of the leader, so the member does not campaign against a leader that is working through a long transfer. A transfer that
-/// ends for any reason other than completion leaves the copy as it was, complete or incomplete, and releases the group.
-/// </para>
-/// <para>
-/// While the node journal is at its high-water mark the receiver refuses the begin, a wipe step or an entry batch as journal-busy. A busy step keeps
-/// the ticket and the expected sequence, so the leader sends the identical message again; an entry batch the journal took only in part is continued from
-/// the first entry not written. When the snapshot service failed for good, waiting is pointless and the refusal is journal-full, which ends the transfer.
-/// </para>
+///     <para>
+///     A group holds at most one transfer, guarded by an install gate with a ticket. The begin writes nothing: it checks the copy, waits for local
+///     journal recovery, takes the apply driver of the group through the <see cref="IReplicaStateSink" />, and creates the ticket. The first wipe
+///     step is the first durable write, and it marks the copy incomplete in both metadata slots before any key is removed; the end writes the
+///     complete record last, after the entries are written and the journal durability barrier is awaited.
+///     </para>
+///     <para>
+///     Every message carries the transfer id and a sequence number, the begin being zero; another id or sequence number is refused as stale and changes
+///     nothing, and a ticket whose term fell below the term of the copy ends. A higher-term begin takes the group over at once, and a ticket silent
+///     for the idle timeout is dropped lazily at the next begin and by a timer. Every accepted message is reported to the election state of the
+///     group as a contact of the leader, so the member does not campaign against a leader that is working through a long transfer. A transfer that
+///     ends for any reason other than completion leaves the copy as it was, complete or incomplete, and releases the group.
+///     </para>
+///     <para>
+///     While the node journal is at its high-water mark the receiver refuses the begin, a wipe step or an entry batch as journal-busy. A busy step keeps
+///     the ticket and the expected sequence, so the leader sends the identical message again; an entry batch the journal took only in part is continued from
+///     the first entry not written. When the snapshot service failed for good, waiting is pointless and the refusal is journal-full, which ends the transfer.
+///     </para>
 /// </remarks>
 [ThreadSafe]
 internal sealed class ReplicaTransferReceiver : IDisposable
@@ -42,7 +41,9 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     private readonly ReplicaTransferOptions _options;
     private readonly ReplicaGroupRegistry _registry;
     private readonly IReplicaStateSink _sink;
-    private readonly FrozenDictionary<string, ReplicaTransferSlot> _slots;
+    private readonly Dictionary<string, ReplicaTransferSlot> _slots;
+    private readonly Lock _slotsGate = new();
+    private int _disposed;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaTransferReceiver" /> class.</summary>
     /// <param name="registry">Replica group registry of this node; each of its groups gets an install gate.</param>
@@ -75,19 +76,22 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         _options = options;
         _clock = clock;
         _log = log;
-        var ended = new Action<ReplicaTransferTicket, ReplicaTransferEnd>(OnEnded);
-        var slots = new Dictionary<string, ReplicaTransferSlot>(registry.GroupIds.Count, StringComparer.Ordinal);
-        for (var i = 0; i < registry.GroupIds.Count; i++)
-            slots.Add(registry.GroupIds[i], new ReplicaTransferSlot(clock, options.IdleTimeout, ended));
-
-        _slots = slots.ToFrozenDictionary(StringComparer.Ordinal);
+        _slots = new Dictionary<string, ReplicaTransferSlot>(registry.GroupIds.Count, StringComparer.Ordinal);
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
-        foreach (var slot in _slots.Values)
-            slot.Dispose();
+        lock (_slotsGate)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+
+            foreach (var slot in _slots.Values)
+                slot.Dispose();
+
+            _slots.Clear();
+        }
     }
 
     /// <summary>Aborts the transfer the group holds; the copy stays as it is.</summary>
@@ -134,7 +138,7 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     /// </returns>
     internal async Task<ReplicaTransferReply> BeginAsync(ReplicaTransferHeader header, ReplicaTransferBaseline baseline, CancellationToken cancellationToken)
     {
-        if (!TryResolve(header.GroupId, out var slot, out var log) || !_members.IsMember(header.GroupId, header.LeaderNodeId))
+        if (!_members.IsMember(header.GroupId, header.LeaderNodeId) || !TryResolve(header.GroupId, out var slot, out var log))
             return Refuse(header.GroupId, 0UL, RefusalCodes.NotMember);
 
         if (_options.ValidationFailure(in header, in baseline) is { } invalid)
@@ -145,8 +149,8 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         {
             var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
             var view = _registry.TryGetState(header.GroupId, out var election) ? election.ReadRoute() : default;
-            var refusal = ReplicaTransferAdmission.Refusal(in header, in baseline, in status, in view) ?? ReplaceHeld(slot, in header);
-            if (refusal == null && _sink.IsJournalBusy)
+            var refusal = ReplicaTransferAdmission.Refusal(in header, in baseline, in status, in view) ?? slot.ReplaceHeld(in header);
+            if (refusal == null && !_registry.EntryPolicy.IsCatalogGroup(header.GroupId) && _sink.IsJournalBusy)
                 refusal = _sink.IsSnapshotFailed ? RefusalCodes.JournalFull : RefusalCodes.JournalBusy;
 
             if (refusal == null && !await _sink.EnterAsync(header.GroupId, cancellationToken).ConfigureAwait(false))
@@ -173,18 +177,6 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         }
     }
 
-    /// <summary>Writes a batch of entries through the sink.</summary>
-    /// <param name="header">The transfer the batch belongs to, with its verified sender and term.</param>
-    /// <param name="sequence">The sequence number of the message.</param>
-    /// <param name="entries">The entries, in the order the leader sends them.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>Accepted, or the refusal; a batch that does not decode ends the transfer as checksum-mismatch.</returns>
-    internal Task<ReplicaTransferReply> EntriesAsync(in ReplicaTransferHeader header, int sequence, ReadOnlyMemory<ReplicaStateEntry> entries, CancellationToken cancellationToken) =>
-        StepAsync(
-            header,
-            new ReplicaTransferMessage { Step = ReplicaTransferStep.Entries, GroupId = header.GroupId, TransferId = header.TransferId, Sequence = sequence, Entries = entries },
-            cancellationToken);
-
     /// <summary>Ends the transfer: compares the count and the checksum of the entries, awaits the journal barrier and completes the copy at the transferred index.</summary>
     /// <param name="header">The transfer to end, with its verified sender and term.</param>
     /// <param name="sequence">The sequence number of the message.</param>
@@ -206,6 +198,18 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             },
             cancellationToken);
 
+    /// <summary>Writes a batch of entries through the sink.</summary>
+    /// <param name="header">The transfer the batch belongs to, with its verified sender and term.</param>
+    /// <param name="sequence">The sequence number of the message.</param>
+    /// <param name="entries">The entries, in the order the leader sends them.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Accepted, or the refusal; a batch that does not decode ends the transfer as checksum-mismatch.</returns>
+    internal Task<ReplicaTransferReply>
+        EntriesAsync(in ReplicaTransferHeader header, int sequence, ReadOnlyMemory<ReplicaStateEntry> entries, CancellationToken cancellationToken) => StepAsync(
+        header,
+        new ReplicaTransferMessage { Step = ReplicaTransferStep.Entries, GroupId = header.GroupId, TransferId = header.TransferId, Sequence = sequence, Entries = entries },
+        cancellationToken);
+
     /// <summary>Reports a refusal without changing the held transfer or the stored copy.</summary>
     /// <param name="groupId">The replica group.</param>
     /// <param name="term">The term returned to the sender.</param>
@@ -214,7 +218,13 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     /// <param name="validationFailure">The exact validation condition, or no additional diagnostic.</param>
     /// <param name="step">The rejected transfer step.</param>
     /// <returns>The refusal response.</returns>
-    internal ReplicaTransferReply Refuse(string groupId, ulong term, string refusalCode, in ReplicaTransferHeader header = default, string? validationFailure = null, string step = "Begin")
+    internal ReplicaTransferReply Refuse(
+        string groupId,
+        ulong term,
+        string refusalCode,
+        in ReplicaTransferHeader header = default,
+        string? validationFailure = null,
+        string step = "Begin")
     {
         if (validationFailure != null)
             ReplicaTransferLog.Invalid(_log, _nodeId, in header, step, validationFailure);
@@ -238,8 +248,12 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     /// </remarks>
     internal async Task ReleaseAsync(string groupId, CancellationToken cancellationToken)
     {
-        if (!_slots.TryGetValue(groupId, out var slot))
-            return;
+        ReplicaTransferSlot? slot;
+        lock (_slotsGate)
+        {
+            if (!_slots.TryGetValue(groupId, out slot))
+                return;
+        }
 
         // The gate is taken before the ticket is looked at: a begin that holds the apply driver but has not opened its ticket is not missed.
         await slot.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -261,56 +275,42 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     /// <param name="chunk">The bytes of the chunk.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Accepted, or the refusal; a malformed image ends the transfer as checksum-mismatch and the copy is untouched.</returns>
-    internal Task<ReplicaTransferReply> SnapshotAsync(in ReplicaTransferHeader header, int sequence, long offset, ReadOnlyMemory<byte> chunk, CancellationToken cancellationToken) =>
-        StepAsync(
-            header,
-            new ReplicaTransferMessage
-            {
-                Step = ReplicaTransferStep.Snapshot,
-                GroupId = header.GroupId,
-                TransferId = header.TransferId,
-                Sequence = sequence,
-                Offset = offset,
-                Chunk = chunk,
-            },
-            cancellationToken);
+    internal Task<ReplicaTransferReply> SnapshotAsync(
+        in ReplicaTransferHeader header,
+        int sequence,
+        long offset,
+        ReadOnlyMemory<byte> chunk,
+        CancellationToken cancellationToken) => StepAsync(
+        header,
+        new ReplicaTransferMessage
+        {
+            Step = ReplicaTransferStep.Snapshot,
+            GroupId = header.GroupId,
+            TransferId = header.TransferId,
+            Sequence = sequence,
+            Offset = offset,
+            Chunk = chunk,
+        },
+        cancellationToken);
 
     /// <summary>Removes keys of the group, a bounded number per call; the first call marks the copy incomplete before any key is removed.</summary>
     /// <param name="header">The transfer the step belongs to, with its verified sender and term.</param>
     /// <param name="sequence">The sequence number of the message.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Accepted with <see cref="ReplicaTransferReply.More" /> set until the group has no key left; otherwise the refusal of the copy or of the transfer.</returns>
-    internal Task<ReplicaTransferReply> WipeAsync(in ReplicaTransferHeader header, int sequence, CancellationToken cancellationToken) =>
-        StepAsync(
-            header,
-            new ReplicaTransferMessage { Step = ReplicaTransferStep.Wipe, GroupId = header.GroupId, TransferId = header.TransferId, Sequence = sequence },
-            cancellationToken);
-
-    /// <summary>Takes over a group whose held transfer is of a lower term or has been silent for the idle timeout.</summary>
-    /// <param name="slot">The install gate of the group, whose message gate the caller holds.</param>
-    /// <param name="header">The transfer that begins.</param>
-    /// <returns><see cref="RefusalCodes.TransferBusy" /> when the held transfer stays; otherwise <see langword="null" />, the group being free.</returns>
-    private static string? ReplaceHeld(ReplicaTransferSlot slot, in ReplicaTransferHeader header)
-    {
-        if (slot.Current is not { } held)
-            return null;
-
-        if (header.LeaderTerm > held.Header.LeaderTerm)
-            _ = slot.Drop(held, ReplicaTransferEnd.Superseded);
-        else if (slot.IsIdle(held))
-            _ = slot.Drop(held, ReplicaTransferEnd.Expired);
-        else
-            return RefusalCodes.TransferBusy;
-
-        return null;
-    }
+    internal Task<ReplicaTransferReply> WipeAsync(in ReplicaTransferHeader header, int sequence, CancellationToken cancellationToken) => StepAsync(
+        header,
+        new ReplicaTransferMessage { Step = ReplicaTransferStep.Wipe, GroupId = header.GroupId, TransferId = header.TransferId, Sequence = sequence },
+        cancellationToken);
 
     private async ValueTask<ReplicaTransferReply> DispatchAsync(
         (ReplicaTransferSlot Slot, IFollowerLog Log) group,
         ReplicaTransferTicket ticket,
         ReplicaTransferMessage message,
         ulong term,
-        CancellationToken cancellationToken) => message.Step switch
+        CancellationToken cancellationToken)
+    {
+        return message.Step switch
         {
             ReplicaTransferStep.Snapshot => ReceiveChunk(group.Slot, ticket, in message, term),
             ReplicaTransferStep.Wipe => await WipeStepAsync(group, ticket, term, cancellationToken).ConfigureAwait(false),
@@ -318,6 +318,7 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             ReplicaTransferStep.End => await FinishAsync(group, ticket, message, term, cancellationToken).ConfigureAwait(false),
             _ => throw new ArgumentOutOfRangeException(nameof(message), message.Step, "Unsupported transfer step."),
         };
+    }
 
     /// <summary>Diagnoses an optional validation failure and releases the transfer without marking its copy complete.</summary>
     /// <param name="slot">The group slot whose gate the caller holds.</param>
@@ -353,22 +354,40 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             return Refuse(ticket.Header.GroupId, term, RefusalCodes.TransferStale);
 
         // The sink awaits the journal durability barrier before it reports what it wrote, so the complete record below follows the barrier.
-        var totals = await _sink.SealAsync(ticket.Header.GroupId, cancellationToken).ConfigureAwait(false);
+        var snapshot = ticket.Snapshot;
+        var catalog = !snapshot.CatalogImage.IsEmpty;
+        var totals = catalog ? default : await _sink.SealAsync(ticket.Header.GroupId, cancellationToken).ConfigureAwait(false);
         if (totals.EntryCount != message.EntryCount || totals.Crc != message.EntriesCrc)
         {
             ReplicaTransferLog.TotalsMismatch(_log, _nodeId, ticket.Header, new ReplicaStateTotals(message.EntryCount, message.EntriesCrc), totals);
             return Fail(group.Slot, ticket, RefusalCodes.ChecksumMismatch, term);
         }
 
+        if (!catalog && (snapshot.RangeImage.IsEmpty ? !_sink.ValidatesData(in snapshot) : !_sink.ValidatesRange(in snapshot)))
+            return Fail(group.Slot, ticket, RefusalCodes.TransferStale, term);
+
         var installed = await group.Log.CompleteStateInstallAsync(ticket.Snapshot, ticket.Leader, cancellationToken).ConfigureAwait(false);
         if (!installed.Success)
             return Fail(group.Slot, ticket, installed.Refusal, term);
 
         // The apply driver is still held, so no pass runs between the complete record and the reseed.
+        if (catalog)
+            _sink.AdoptCatalog(in snapshot);
         _sink.ResetAppliedTo(ticket.Header.GroupId, ticket.Baseline.Index);
         ticket.Entries = totals.EntryCount;
         _ = group.Slot.Drop(ticket, ReplicaTransferEnd.Completed);
         return ReplicaTransferReply.Accepted(ticket.Header.LeaderTerm);
+    }
+
+    private ReplicaTransferReply FinishWipe(ReplicaTransferSlot slot, ReplicaTransferTicket ticket, ulong term, ReplicaWipeStep step)
+    {
+        if (step == ReplicaWipeStep.JournalBusy)
+            return _sink.IsSnapshotFailed ? Fail(slot, ticket, RefusalCodes.JournalFull, term) : Refuse(ticket.Header.GroupId, term, RefusalCodes.JournalBusy);
+
+        if (step == ReplicaWipeStep.Done)
+            ticket.Phase = ReplicaTransferPhase.Entries;
+
+        return ReplicaTransferReply.Accepted(ticket.Header.LeaderTerm, step == ReplicaWipeStep.More);
     }
 
     private void ObserveContact(string groupId, string leaderNodeId, ulong term)
@@ -406,14 +425,23 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             return Refuse(ticket.Header.GroupId, term, RefusalCodes.TransferStale);
 
         if (!ticket.TryReceive(message.Offset, message.Chunk.Span, out var overflow))
-            return overflow ? Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, "snapshot-chunk-exceeds-declared-length", "Snapshot") : Refuse(ticket.Header.GroupId, term, RefusalCodes.TransferStale);
+        {
+            return overflow
+                ? Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, "snapshot-chunk-exceeds-declared-length", "Snapshot")
+                : Refuse(ticket.Header.GroupId, term, RefusalCodes.TransferStale);
+        }
 
         if (!ticket.IsImageComplete)
             return ReplicaTransferReply.Accepted(term);
 
         // A malformed image ends the transfer before anything durable was written: the copy is untouched.
-        if (!ticket.TryDecode(_options.MaxSnapshotBytes, out var failure))
+        var catalog = _registry.EntryPolicy.IsCatalogGroup(ticket.Header.GroupId);
+        if (!ticket.TryDecode(_options.MaxSnapshotBytes, out var failure, catalog ? null : _registry.EntryPolicy.RangeCluster))
             return Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, failure, "Snapshot");
+
+        var snapshot = ticket.Snapshot;
+        if (catalog == snapshot.CatalogImage.IsEmpty || (catalog && !_sink.ValidatesCatalog(in snapshot)))
+            return Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, "snapshot-catalog-mismatch", "Snapshot");
 
         ticket.ReleaseImage();
         ticket.Phase = ReplicaTransferPhase.Wipe;
@@ -431,6 +459,8 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
             if (slot.Admit(in header, message.Sequence) is not { } ticket)
                 return Refuse(message.GroupId, status.CurrentTerm, RefusalCodes.TransferStale);
+            if (!_members.IsMember(message.GroupId, ticket.Header.LeaderNodeId))
+                return Fail(slot, ticket, RefusalCodes.NotMember, status.CurrentTerm);
 
             var reply = default(ReplicaTransferReply);
             var handled = false;
@@ -464,8 +494,21 @@ internal sealed class ReplicaTransferReceiver : IDisposable
 
     private bool TryResolve(string groupId, [NotNullWhen(true)] out ReplicaTransferSlot? slot, [NotNullWhen(true)] out IFollowerLog? log)
     {
-        log = null;
-        return _slots.TryGetValue(groupId, out slot) && _registry.TryGetLog(groupId, out log);
+        lock (_slotsGate)
+        {
+            slot = null;
+            log = null;
+            if (Volatile.Read(ref _disposed) != 0 || !_registry.TryGetPeerLog(groupId, _members, out log))
+                return false;
+
+            if (!_slots.TryGetValue(groupId, out slot))
+            {
+                slot = new ReplicaTransferSlot(_clock, _options.IdleTimeout, OnEnded);
+                _slots.Add(groupId, slot);
+            }
+
+            return true;
+        }
     }
 
     private async ValueTask<ReplicaTransferReply> WipeStepAsync(
@@ -477,25 +520,42 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         if (ticket.Phase != ReplicaTransferPhase.Wipe)
             return Refuse(ticket.Header.GroupId, term, RefusalCodes.TransferStale);
 
+        var snapshot = ticket.Snapshot;
+        if (!snapshot.RangeImage.IsEmpty && !_sink.ValidatesRange(in snapshot))
+            return Fail(group.Slot, ticket, RefusalCodes.TransferStale, term);
+
         // The incomplete record is durable in both metadata slots before the first key is removed; a repeated begin only publishes it again.
         if (!ticket.InstallBegun)
         {
+            // An out-of-date mirror can omit a deleted key from the wipe. No incoming entry would reveal the error.
+            if (snapshot.CatalogImage.IsEmpty && snapshot.RangeImage.IsEmpty && !_sink.ValidatesData(in snapshot))
+                return Fail(group.Slot, ticket, RefusalCodes.TransferStale, term);
+
+            if (!snapshot.RangeImage.IsEmpty && !await _sink.PrepareRangeAsync(ticket.Header.GroupId, cancellationToken).ConfigureAwait(false))
+                return Fail(group.Slot, ticket, RefusalCodes.NotReady, term);
+
             var baseline = ticket.Baseline;
-            var refusal = await group.Log.BeginStateInstallAsync(ticket.Leader, baseline.Index, baseline.Fingerprint, baseline.Generation, ticket.Snapshot, cancellationToken).ConfigureAwait(false);
+            var refusal = await group.Log.BeginStateInstallAsync(ticket.Leader, baseline.Index, baseline.Fingerprint, baseline.Generation, ticket.Snapshot, cancellationToken)
+                                     .ConfigureAwait(false);
             if (refusal != null)
                 return Fail(group.Slot, ticket, refusal, term);
 
             ticket.InstallBegun = true;
         }
 
-        var step = await _sink.WipeStepAsync(ticket.Header.GroupId, _options.WipeStepKeys, cancellationToken).ConfigureAwait(false);
-        if (step == ReplicaWipeStep.JournalBusy)
-            return _sink.IsSnapshotFailed ? Fail(group.Slot, ticket, RefusalCodes.JournalFull, term) : Refuse(ticket.Header.GroupId, term, RefusalCodes.JournalBusy);
+        ReplicaWipeStep step;
+        try
+        {
+            step = ticket.Snapshot.CatalogImage.IsEmpty
+                ? await _sink.WipeStepAsync(ticket.Header.GroupId, _options.WipeStepKeys, cancellationToken).ConfigureAwait(false)
+                : ReplicaWipeStep.Done;
+        }
+        catch (InvalidDataException ex) when (!snapshot.RangeImage.IsEmpty)
+        {
+            return Fail(group.Slot, ticket, RefusalCodes.TransferStale, term, ex.Message, "Wipe");
+        }
 
-        if (step == ReplicaWipeStep.Done)
-            ticket.Phase = ReplicaTransferPhase.Entries;
-
-        return ReplicaTransferReply.Accepted(ticket.Header.LeaderTerm, step == ReplicaWipeStep.More);
+        return FinishWipe(group.Slot, ticket, term, step);
     }
 
     /// <summary>Resumes a partially written batch, retaining its progress while the journal is busy and ending invalid transfers.</summary>
@@ -514,6 +574,13 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     {
         if (ticket.Phase != ReplicaTransferPhase.Entries)
             return Refuse(ticket.Header.GroupId, term, RefusalCodes.TransferStale);
+
+        if (!ticket.Snapshot.CatalogImage.IsEmpty)
+            return Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, "catalog-snapshot-cannot-write-cache-entries", "Entries");
+
+        var snapshot = ticket.Snapshot;
+        if (!snapshot.RangeImage.IsEmpty && !_sink.ValidatesRange(in snapshot))
+            return Fail(slot, ticket, RefusalCodes.TransferStale, term);
 
         // A resent batch is the batch the journal took in part: it continues from the first entry not written.
         var start = ticket.ResumeAt;

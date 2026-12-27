@@ -24,6 +24,22 @@ internal sealed class TracingCacheDecorator<T> : IRequestCache<T>
         _nodeId = string.IsNullOrWhiteSpace(nodeId) ? throw new ArgumentException("Node id is required.", nameof(nodeId)) : nodeId;
     }
 
+    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
+    {
+        return TraceAsync(
+            CacheOperationNames.GetOrAdd,
+            static (inner, args, ct, context) => inner.AddOrGetAsync(args.OperationId, args.Key, args.Entry, ct, context),
+            new SetEntryArgs<T>(operationId, cacheKey, entry),
+            CacheOperationClassifier.ClassifyAddOrGetResult,
+            request,
+            cancellationToken);
+    }
+
     public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         return TraceAsync(
@@ -31,17 +47,6 @@ internal sealed class TracingCacheDecorator<T> : IRequestCache<T>
             static (inner, args, ct, context) => inner.GetEntryAsync(args, ct, context),
             cacheKey,
             CacheOperationClassifier.ClassifyNullableReferenceResult,
-            request,
-            cancellationToken);
-    }
-
-    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
-    {
-        return TraceAsync(
-            CacheOperationNames.GetEntry,
-            static (inner, args, ct, context) => inner.GetValueWithDeadlineAsync(args, ct, context),
-            cacheKey,
-            static result => result.Found ? CacheOperationResults.Ok : CacheOperationResults.NotFound,
             request,
             cancellationToken);
     }
@@ -65,6 +70,17 @@ internal sealed class TracingCacheDecorator<T> : IRequestCache<T>
             CacheOperationClassifier.ClassifyCacheValueResult,
             request,
             cancellationToken);
+
+    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        return TraceAsync(
+            CacheOperationNames.GetEntry,
+            static (inner, args, ct, context) => inner.GetValueWithDeadlineAsync(args, ct, context),
+            cacheKey,
+            static result => result.Found ? CacheOperationResults.Ok : CacheOperationResults.NotFound,
+            request,
+            cancellationToken);
+    }
 
     public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
@@ -141,22 +157,6 @@ internal sealed class TracingCacheDecorator<T> : IRequestCache<T>
             cancellationToken);
     }
 
-    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(
-        string operationId,
-        CacheKey cacheKey,
-        NodeCacheEntry<T> entry,
-        CancellationToken cancellationToken,
-        ICacheRequestContext? request = null)
-    {
-        return TraceAsync(
-            CacheOperationNames.GetOrAdd,
-            static (inner, args, ct, context) => inner.AddOrGetAsync(args.OperationId, args.Key, args.Entry, ct, context),
-            new SetEntryArgs<T>(operationId, cacheKey, entry),
-            CacheOperationClassifier.ClassifyAddOrGetResult,
-            request,
-            cancellationToken);
-    }
-
     public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, T? value, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         return TraceAsync(
@@ -210,6 +210,14 @@ internal sealed class TracingCacheDecorator<T> : IRequestCache<T>
         ICacheRequestContext? request,
         CancellationToken cancellationToken) => ActivitySourceHolder.HasListeners ? TraceCoreAsync(operation, invoke, state, request, cancellationToken) : invoke(_inner, state, cancellationToken, request);
 
+    private ValueTask<TResult> TraceAsync<TState, TResult>(
+        string operation,
+        Func<IRequestCache<T>, TState, CancellationToken, ICacheRequestContext?, ValueTask<TResult>> invoke,
+        TState state,
+        Func<TResult, string> classifyResult,
+        ICacheRequestContext? request,
+        CancellationToken cancellationToken) => ActivitySourceHolder.HasListeners ? TraceCoreAsync(operation, invoke, state, classifyResult, request, cancellationToken) : invoke(_inner, state, cancellationToken, request);
+
     /// <summary>Runs the operation inside a span that starts and ends in this async method.</summary>
     /// <typeparam name="TState">The operation argument type.</typeparam>
     /// <param name="operation">The cache operation name.</param>
@@ -245,14 +253,6 @@ internal sealed class TracingCacheDecorator<T> : IRequestCache<T>
             RecordResult(activity, result);
         }
     }
-
-    private ValueTask<TResult> TraceAsync<TState, TResult>(
-        string operation,
-        Func<IRequestCache<T>, TState, CancellationToken, ICacheRequestContext?, ValueTask<TResult>> invoke,
-        TState state,
-        Func<TResult, string> classifyResult,
-        ICacheRequestContext? request,
-        CancellationToken cancellationToken) => ActivitySourceHolder.HasListeners ? TraceCoreAsync(operation, invoke, state, classifyResult, request, cancellationToken) : invoke(_inner, state, cancellationToken, request);
 
     /// <summary>Runs the operation inside a span that starts and ends in this async method, and classifies its result.</summary>
     /// <typeparam name="TState">The operation argument type.</typeparam>
@@ -294,8 +294,8 @@ internal sealed class TracingCacheDecorator<T> : IRequestCache<T>
     private static class SpanNames
     {
         internal const string Get = "squirix.cache.get";
-        internal const string GetOrAdd = "squirix.cache.get_or_add";
         internal const string GetEntry = "squirix.cache.get_entry";
+        internal const string GetOrAdd = "squirix.cache.get_or_add";
         internal const string Remove = "squirix.cache.remove";
         internal const string RemoveExpiration = "squirix.cache.remove_expiration";
         internal const string Set = "squirix.cache.set";

@@ -34,8 +34,7 @@ public static class PortListenerProbe
             return;
 
         var sockets = await DescribeSocketsAsync(port, cancellationToken).ConfigureAwait(false);
-        throw new InvalidOperationException(
-            string.Create(CultureInfo.InvariantCulture, $"127.0.0.1:{port} still has a listener: {failure}.{Environment.NewLine}{sockets}"));
+        throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture, $"127.0.0.1:{port} still has a listener: {failure}.{Environment.NewLine}{sockets}"));
     }
 
     /// <summary>Checks the connection result, retrying resets within one shared deadline.</summary>
@@ -79,37 +78,11 @@ public static class PortListenerProbe
         }
     }
 
-    /// <summary>Binds the port exclusively and releases it.</summary>
-    /// <param name="port">The port.</param>
-    /// <returns>Why the bind failed, or <see langword="null" /> when it succeeded.</returns>
-    private static string? ExclusiveBindFailure(int port)
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, port);
-        listener.Server.ExclusiveAddressUse = true;
-        try
-        {
-            listener.Start();
-            listener.Stop();
-            return null;
-        }
-        catch (SocketException exception)
-        {
-            return $"an exclusive bind failed with {exception.SocketErrorCode}";
-        }
-    }
-
-    /// <summary>Connects to the port.</summary>
-    /// <param name="port">The port.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>What happened instead of a refusal, or <see langword="null" /> when the connection was refused.</returns>
-    private static Task<string?> ConnectionFailureAsync(int port, CancellationToken cancellationToken) =>
-        ProbeConnectionAsync(port, static (socket, endpoint, token) => socket.ConnectAsync(endpoint, token), cancellationToken);
-
     /// <summary>Lists the sockets that use the port with the system tool, so a failure shows which socket holds it and in which state.</summary>
     /// <param name="port">The port.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The listing, or why it could not be taken.</returns>
-    private static async Task<string> DescribeSocketsAsync(int port, CancellationToken cancellationToken)
+    internal static async Task<string> DescribeSocketsAsync(int port, CancellationToken cancellationToken)
     {
         var windows = OperatingSystem.IsWindows();
         var start = new ProcessStartInfo(windows ? "netstat" : "lsof", windows ? "-ano -p tcp" : string.Create(CultureInfo.InvariantCulture, $"-nP -iTCP:{port}"))
@@ -145,6 +118,47 @@ public static class PortListenerProbe
         }
     }
 
+    /// <summary>Connects to the port.</summary>
+    /// <param name="port">The port.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>What happened instead of a refusal, or <see langword="null" /> when the connection was refused.</returns>
+    private static Task<string?> ConnectionFailureAsync(int port, CancellationToken cancellationToken) => ProbeConnectionAsync(
+        port,
+        static (socket, endpoint, token) => socket.ConnectAsync(endpoint, token),
+        cancellationToken);
+
+    /// <summary>Binds the port exclusively and releases it.</summary>
+    /// <param name="port">The port.</param>
+    /// <returns>Why the bind failed, or <see langword="null" /> when it succeeded.</returns>
+    private static string? ExclusiveBindFailure(int port)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, port);
+        listener.Server.ExclusiveAddressUse = true;
+        try
+        {
+            listener.Start();
+            listener.Stop();
+            return null;
+        }
+        catch (SocketException exception)
+        {
+            return $"an exclusive bind failed with {exception.SocketErrorCode}";
+        }
+    }
+
+    private static string LinesNaming(string output, int port)
+    {
+        var suffix = string.Create(CultureInfo.InvariantCulture, $":{port} ");
+        var lines = new StringBuilder();
+        foreach (var line in output.AsSpan().EnumerateLines())
+        {
+            if (line.Contains(suffix, StringComparison.Ordinal))
+                _ = lines.Append(line).AppendLine();
+        }
+
+        return lines.ToString();
+    }
+
     /// <summary>Kills a listing tool that is still running, so a hung tool does not outlive the test, and disposes it.</summary>
     /// <param name="process">The tool, or <see langword="null" /> when it did not start.</param>
     private static void StopListing(Process? process)
@@ -165,18 +179,5 @@ public static class PortListenerProbe
         {
             process.Dispose();
         }
-    }
-
-    private static string LinesNaming(string output, int port)
-    {
-        var suffix = string.Create(CultureInfo.InvariantCulture, $":{port} ");
-        var lines = new StringBuilder();
-        foreach (var line in output.AsSpan().EnumerateLines())
-        {
-            if (line.Contains(suffix, StringComparison.Ordinal))
-                _ = lines.Append(line).AppendLine();
-        }
-
-        return lines.ToString();
     }
 }

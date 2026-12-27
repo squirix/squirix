@@ -29,8 +29,7 @@ internal static class ReplicaCatchUpOutcomeNames
     /// <param name="outcome">The catch-up outcome.</param>
     /// <returns>The snake-case outcome name.</returns>
     /// <exception cref="ArgumentOutOfRangeException">The outcome is not a named value.</exception>
-    internal static string Of(ReplicaCatchUpOutcome outcome) =>
-        Names.TryGetValue(outcome, out var name)
-            ? name
-            : throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "Unsupported replica catch-up outcome.");
+    internal static string Of(ReplicaCatchUpOutcome outcome) => Names.TryGetValue(outcome, out var name)
+        ? name
+        : throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "Unsupported replica catch-up outcome.");
 }

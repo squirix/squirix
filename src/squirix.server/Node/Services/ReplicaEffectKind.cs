@@ -14,4 +14,7 @@ internal enum ReplicaEffectKind
 
     /// <summary>Touches no cache at all: a leader-term no-op, which names no cache and no key.</summary>
     NoCacheEffect = 4,
+
+    /// <summary>Removes all keys in one validated atomic removal.</summary>
+    DeleteMany = 5,
 }

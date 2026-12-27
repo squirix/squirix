@@ -114,13 +114,7 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
             await source.OpenSeededAsync(cancellationToken);
             _ = await source.AppendAsync(Append(1UL, "source-1"), cancellationToken);
             _ = await source.AppendAsync(
-                new FollowerLogAppendRequest(
-                    "leader",
-                    2UL,
-                    1UL,
-                    1UL,
-                    0UL,
-                    ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, 2UL, Encoding.UTF8.GetBytes("source-2")))),
+                new FollowerLogAppendRequest("leader", 2UL, 1UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, 2UL, Encoding.UTF8.GetBytes("source-2")))),
                 cancellationToken);
             _ = await source.AdvanceCommitAsync(2UL, cancellationToken);
             _ = await FollowerSnapshotScenario.CompactThroughAsync(source, dir, 2UL, cancellationToken);
@@ -135,7 +129,10 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
         }
 
         GroupSnapshotFile.Copy(dir, GroupId, dir2, GroupId);
-        await WriteMetadataAsync(dir2, new GroupLogMetadata(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, string.Empty, 1UL, 0UL, GroupMemberState.Complete, false), cancellationToken);
+        await WriteMetadataAsync(
+            dir2,
+            new GroupLogMetadata(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, string.Empty, 1UL, 0UL, GroupMemberState.Complete, false),
+            cancellationToken);
 
         await using (var recovered = new FollowerLog(dir2, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
             await recovered.OpenAsync(cancellationToken);
@@ -205,7 +202,10 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
         await using (var initialTarget = new FollowerLog(dir2, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
             await initialTarget.OpenSeededAsync(cancellationToken);
 
-        await WriteMetadataAsync(dir2, new GroupLogMetadata(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, "node-1", 0UL, 0UL, GroupMemberState.Complete, false), cancellationToken);
+        await WriteMetadataAsync(
+            dir2,
+            new GroupLogMetadata(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, "node-1", 0UL, 0UL, GroupMemberState.Complete, false),
+            cancellationToken);
 
         await using (var target = new FollowerLog(dir2, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
         {
@@ -379,7 +379,11 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
 
         var options = new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, MaxSnapshotBytes = 64 };
         await using var reopened = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, options);
-        var exception = await NodeAsyncAssert.ThrowsAnyAsync<InvalidDataException>(reopened.OpenAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var exception = await NodeAsyncAssert.ThrowsAnyAsync<InvalidDataException>(
+            reopened.OpenAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(exception.Message).Contains("previous replica snapshot format is unsupported", StringComparison.Ordinal);
         _ = await Assert.That(reopened.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
     }
@@ -446,7 +450,11 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
         var malformed = new GroupSnapshot(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, 5UL, 2UL, Array.Empty<GroupIdempotencyRecord>(), DateTime.UnixEpoch);
         var store = new GroupSnapshotStore(dir, GroupId);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(store.PublishAsync(malformed, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            store.PublishAsync(malformed, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(store.SnapshotExists).IsFalse();
     }
@@ -481,7 +489,10 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
         await using (var target = new FollowerLog(dir2, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
             await target.OpenSeededAsync(cancellationToken);
 
-        await WriteMetadataAsync(dir2, new GroupLogMetadata(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, "node-1", 0UL, 0UL, GroupMemberState.Complete, false), cancellationToken);
+        await WriteMetadataAsync(
+            dir2,
+            new GroupLogMetadata(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, "node-1", 0UL, 0UL, GroupMemberState.Complete, false),
+            cancellationToken);
 
         GroupSnapshotFile.Copy(dir, GroupId, dir2, GroupId);
 
@@ -519,13 +530,7 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
             await source.OpenSeededAsync(cancellationToken);
             _ = await source.AppendAsync(Append(1UL, "source-1"), cancellationToken);
             _ = await source.AppendAsync(
-                new FollowerLogAppendRequest(
-                    "leader",
-                    2UL,
-                    1UL,
-                    1UL,
-                    0UL,
-                    ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, 2UL, Encoding.UTF8.GetBytes("source-2")))),
+                new FollowerLogAppendRequest("leader", 2UL, 1UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, 2UL, Encoding.UTF8.GetBytes("source-2")))),
                 cancellationToken);
             _ = await source.AdvanceCommitAsync(2UL, cancellationToken);
             _ = await FollowerSnapshotScenario.CompactThroughAsync(source, dir, 2UL, cancellationToken);
@@ -542,7 +547,10 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
         GroupSnapshotFile.Copy(dir, GroupId, dir2, GroupId);
 
         var commit = committedSuffix ? 3UL : 2UL;
-        await WriteMetadataAsync(dir2, new GroupLogMetadata(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 2UL, string.Empty, commit, 2UL, GroupMemberState.Complete, false), cancellationToken);
+        await WriteMetadataAsync(
+            dir2,
+            new GroupLogMetadata(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 2UL, string.Empty, commit, 2UL, GroupMemberState.Complete, false),
+            cancellationToken);
 
         await using var reopened = new FollowerLog(dir2, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
         if (committedSuffix)
@@ -635,7 +643,13 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
         // Publication mirrors the recovery refusal: a non-empty snapshot with an unverifiable zero included term
         // must never replace a previously published, readable snapshot.
         var store = new GroupSnapshotStore(dir, GroupId);
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(store.PublishAsync(new GroupSnapshot(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 0UL, 1UL, 1UL, Array.Empty<GroupIdempotencyRecord>(), DateTime.UnixEpoch), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            store.PublishAsync(
+                new GroupSnapshot(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 0UL, 1UL, 1UL, Array.Empty<GroupIdempotencyRecord>(), DateTime.UnixEpoch),
+                cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         await using (var seed = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
         {
@@ -661,7 +675,11 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
         await GroupSnapshotFile.WriteImageAsync(dir, GroupId, bytes, true, cancellationToken);
 
         await using var reopened = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        var exception = await NodeAsyncAssert.ThrowsAnyAsync<InvalidDataException>(reopened.OpenAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var exception = await NodeAsyncAssert.ThrowsAnyAsync<InvalidDataException>(
+            reopened.OpenAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(exception.Message).Contains("included term is zero", StringComparison.Ordinal);
         _ = await Assert.That(reopened.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
     }
@@ -687,7 +705,9 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
             _ = await seed.AdvanceCommitAsync(1UL, cancellationToken);
         }
 
-        await store.PublishAsync(new GroupSnapshot(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, 3UL, 3UL, Array.Empty<GroupIdempotencyRecord>(), DateTime.UnixEpoch), cancellationToken);
+        await store.PublishAsync(
+            new GroupSnapshot(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, 3UL, 3UL, Array.Empty<GroupIdempotencyRecord>(), DateTime.UnixEpoch),
+            cancellationToken);
 
         var candidate = new GroupLogMetadata(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, string.Empty, 3UL, 3UL, GroupMemberState.Complete, false);
         await WriteMetadataAsync(dir, in candidate, cancellationToken);
@@ -716,7 +736,11 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
 
         var nullOutcomes = default(GroupSnapshot) with { GroupId = GroupId };
         var store = new GroupSnapshotStore(dir, GroupId);
-        _ = await NodeAsyncAssert.ThrowsAsync<ArgumentNullException>(store.PublishAsync(nullOutcomes, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ArgumentNullException>(
+            store.PublishAsync(nullOutcomes, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     /// <summary>An intact snapshot skips damaged WAL frames that only its fallback needs.</summary>
@@ -789,7 +813,11 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
             1UL);
         var snapshot = new GroupSnapshot(GroupId, ReadOnlyMemory<byte>.Empty, 1UL, 1UL, 1UL, 1UL, [unresolvedRecord], DateTime.UnixEpoch);
 
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<InvalidOperationException>(store.PublishAsync(snapshot, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<InvalidOperationException>(
+            store.PublishAsync(snapshot, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(store.SnapshotExists).IsFalse();
     }
 
@@ -833,12 +861,18 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
             await seed.OpenSeededAsync(cancellationToken);
 
         var storeA = new GroupSnapshotStore(dir, "grp-a");
-        await storeA.PublishAsync(new GroupSnapshot("grp-a", ReadOnlyMemory<byte>.Empty, 0UL, 1UL, 1UL, 1UL, Array.Empty<GroupIdempotencyRecord>(), DateTime.UnixEpoch), cancellationToken);
+        await storeA.PublishAsync(
+            new GroupSnapshot("grp-a", ReadOnlyMemory<byte>.Empty, 0UL, 1UL, 1UL, 1UL, Array.Empty<GroupIdempotencyRecord>(), DateTime.UnixEpoch),
+            cancellationToken);
 
         GroupSnapshotFile.Copy(dir, "grp-a", dir, "grp-b");
 
         var storeB = new GroupSnapshotStore(dir, "grp-b");
-        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(storeB.ReadPublishedAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            storeB.ReadPublishedAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(exception.Message).Contains("different group", StringComparison.Ordinal);
     }
@@ -874,7 +908,10 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
         await using (var target = new FollowerLog(dir2, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
             await target.OpenSeededAsync(cancellationToken);
 
-        await WriteMetadataAsync(dir2, new GroupLogMetadata(GroupId, new byte[] { 5, 6, 7, 8 }, 2UL, 0UL, string.Empty, 0UL, 0UL, GroupMemberState.Complete, false), cancellationToken);
+        await WriteMetadataAsync(
+            dir2,
+            new GroupLogMetadata(GroupId, new byte[] { 5, 6, 7, 8 }, 2UL, 0UL, string.Empty, 0UL, 0UL, GroupMemberState.Complete, false),
+            cancellationToken);
 
         GroupSnapshotFile.Copy(dir, GroupId, dir2, GroupId);
 
@@ -1118,6 +1155,8 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     /// <param name="metadata">The metadata instance to encode.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when the file has been written.</returns>
-    private static Task WriteMetadataAsync(TempDirectory dir, in GroupLogMetadata metadata, CancellationToken cancellationToken) =>
-        GroupMetadataFile.WriteAsync(GroupStoragePaths.GetMetadataPath(dir, metadata.GroupId), in metadata, cancellationToken);
+    private static Task WriteMetadataAsync(TempDirectory dir, in GroupLogMetadata metadata, CancellationToken cancellationToken) => GroupMetadataFile.WriteAsync(
+        GroupStoragePaths.GetMetadataPath(dir, metadata.GroupId),
+        in metadata,
+        cancellationToken);
 }

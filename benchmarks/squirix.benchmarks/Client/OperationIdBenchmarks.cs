@@ -10,8 +10,8 @@ namespace Squirix.Benchmarks.Client;
 public class OperationIdBenchmarks
 {
     private const int BufferSize = 4096;
-    private const int IdBytes = 16;
     private const int CallsPerThread = 20_000;
+    private const int IdBytes = 16;
 
     [ThreadStatic]
     private static byte[]? _buffer;
@@ -23,10 +23,9 @@ public class OperationIdBenchmarks
     [Params(8, 32)]
     public int Threads { get; set; }
 
-    /// <summary>Measures <c language="csharp">Guid.NewGuid().ToString("N")</c>.</summary>
-    /// <returns>The identifier.</returns>
-    [Benchmark(Baseline = true)]
-    public string GuidSingle() => Guid.NewGuid().ToString("N");
+    /// <summary>Measures the buffered random source on several threads.</summary>
+    [Benchmark]
+    public void BufferedParallel() => RunParallel(true);
 
     /// <summary>Measures a buffered random source with hex formatting.</summary>
     /// <returns>The identifier.</returns>
@@ -37,9 +36,22 @@ public class OperationIdBenchmarks
     [Benchmark]
     public void GuidParallel() => RunParallel(false);
 
-    /// <summary>Measures the buffered random source on several threads.</summary>
-    [Benchmark]
-    public void BufferedParallel() => RunParallel(true);
+    /// <summary>Measures <c language="csharp">Guid.NewGuid().ToString("N")</c>.</summary>
+    /// <returns>The identifier.</returns>
+    [Benchmark(Baseline = true)]
+    public string GuidSingle() => Guid.NewGuid().ToString("N");
+
+    private static void BufferedWork()
+    {
+        for (var n = 0; n < CallsPerThread; n++)
+            _ = NextBuffered();
+    }
+
+    private static void GuidWork()
+    {
+        for (var n = 0; n < CallsPerThread; n++)
+            _ = Guid.NewGuid().ToString("N");
+    }
 
     private static string NextBuffered()
     {
@@ -53,18 +65,6 @@ public class OperationIdBenchmarks
         var id = Convert.ToHexStringLower(buffer.AsSpan(_position, IdBytes));
         _position += IdBytes;
         return id;
-    }
-
-    private static void GuidWork()
-    {
-        for (var n = 0; n < CallsPerThread; n++)
-            _ = Guid.NewGuid().ToString("N");
-    }
-
-    private static void BufferedWork()
-    {
-        for (var n = 0; n < CallsPerThread; n++)
-            _ = NextBuffered();
     }
 
     private void RunParallel(bool buffered)

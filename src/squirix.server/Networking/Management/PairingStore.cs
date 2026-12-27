@@ -12,16 +12,18 @@ namespace Squirix.Server.Networking.Management;
 internal sealed class PairingStore
 {
     private const UnixFileMode DirectoryMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+    private readonly TimeProvider _clock;
     private readonly string _directory;
     private readonly string _origin;
-    private readonly TimeProvider _clock;
 
     internal PairingStore(string directory, string origin, TimeProvider clock)
     {
-        if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal) ||
-            uri.UserInfo.Length != 0 || !string.Equals(uri.AbsolutePath, "/", StringComparison.Ordinal) || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
-            (!string.Equals(origin, uri.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase) &&
-             !string.Equals(origin, uri.GetLeftPart(UriPartial.Authority) + "/", StringComparison.OrdinalIgnoreCase)))
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal) || uri.UserInfo.Length != 0 ||
+            !string.Equals(uri.AbsolutePath, "/", StringComparison.Ordinal) || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
+            (!string.Equals(origin, uri.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase) && !string.Equals(
+                origin,
+                uri.GetLeftPart(UriPartial.Authority) + "/",
+                StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("Pairing requires an HTTPS origin.");
         _clock = clock;
         _directory = Path.GetFullPath(directory);
@@ -49,36 +51,6 @@ internal sealed class PairingStore
         return true;
     }
 
-    internal string Issue()
-    {
-        using var guard = Acquire();
-        var state = Read();
-        if (state.Count >= 65)
-            throw new InvalidOperationException("Revoke a monitoring grant before issuing another link.");
-        var ticket = Secret();
-        state[0] = Hash(ticket) + " " + _clock.GetUtcNow().AddSeconds(300).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
-        Write(state);
-        return _origin + "/#pair=" + ticket;
-    }
-
-    internal string? Redeem(string ticket)
-    {
-        if (!IsSecret(ticket))
-            return null;
-        using var guard = Acquire();
-        var state = Read();
-        var parts = state[0].Split(' ');
-        if (parts.Length != 2 || !Matches(parts[0], ticket) ||
-            !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var expiry) ||
-            _clock.GetUtcNow().ToUnixTimeSeconds() >= expiry || state.Count >= 65)
-            return null;
-        var credential = Secret();
-        state[0] = "-";
-        state.Add(Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture) + " " + Hash(credential));
-        Write(state);
-        return credential;
-    }
-
     internal bool Authenticate(string credential)
     {
         if (!IsSecret(credential))
@@ -95,6 +67,18 @@ internal sealed class PairingStore
         return false;
     }
 
+    internal string Issue()
+    {
+        using var guard = Acquire();
+        var state = Read();
+        if (state.Count >= 65)
+            throw new InvalidOperationException("Revoke a monitoring grant before issuing another link.");
+        var ticket = Secret();
+        state[0] = Hash(ticket) + " " + _clock.GetUtcNow().AddSeconds(300).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+        Write(state);
+        return _origin + "/#pair=" + ticket;
+    }
+
     internal string[] List()
     {
         using var guard = Acquire(true);
@@ -103,6 +87,23 @@ internal sealed class PairingStore
         for (var i = 1; i < state.Count; i++)
             result[i - 1] = state[i].Split(' ')[0];
         return result;
+    }
+
+    internal string? Redeem(string ticket)
+    {
+        if (!IsSecret(ticket))
+            return null;
+        using var guard = Acquire();
+        var state = Read();
+        var parts = state[0].Split(' ');
+        if (parts.Length != 2 || !Matches(parts[0], ticket) || !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var expiry) ||
+            _clock.GetUtcNow().ToUnixTimeSeconds() >= expiry || state.Count >= 65)
+            return null;
+        var credential = Secret();
+        state[0] = "-";
+        state.Add(Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture) + " " + Hash(credential));
+        Write(state);
+        return credential;
     }
 
     internal bool Revoke(string id)
@@ -121,16 +122,17 @@ internal sealed class PairingStore
         return false;
     }
 
-    private static string Secret() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-
     private static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(value)));
 
-    private static bool Matches(string verifier, string value) => IsSecret(verifier) &&
-        CryptographicOperations.FixedTimeEquals(Convert.FromHexString(verifier), SHA256.HashData(Encoding.ASCII.GetBytes(value)));
+    private static bool Matches(string verifier, string value) => IsSecret(verifier) && CryptographicOperations.FixedTimeEquals(
+        Convert.FromHexString(verifier),
+        SHA256.HashData(Encoding.ASCII.GetBytes(value)));
+
+    private static string MissingConfiguration() => throw new InvalidOperationException("Both pairing directory and HTTPS origin are required.");
 
     private static string Required(string? value) => string.IsNullOrEmpty(value) ? MissingConfiguration() : value;
 
-    private static string MissingConfiguration() => throw new InvalidOperationException("Both pairing directory and HTTPS origin are required.");
+    private static string Secret() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
 
     private static bool ValidLine(string line, int index)
     {
@@ -142,19 +144,14 @@ internal sealed class PairingStore
             : Guid.TryParseExact(parts[0], "N", out _) && IsSecret(parts[1]));
     }
 
-    private void ValidateDirectory()
-    {
-        if (OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException("Pairing storage requires a private Unix directory.");
-        var info = new DirectoryInfo(_directory);
-        if (!info.Exists || info.LinkTarget != null || File.GetUnixFileMode(_directory) != DirectoryMode)
-            throw new InvalidOperationException("Pairing storage must be an existing owner-only directory (0700).");
-    }
-
     private SafeFileHandle Acquire(bool readOnly = false)
     {
         ValidateDirectory();
-        return File.OpenHandle(Path.Join(_directory, "pairing.lock"), FileMode.OpenOrCreate, readOnly ? FileAccess.Read : FileAccess.ReadWrite, readOnly ? FileShare.Read : FileShare.None);
+        return File.OpenHandle(
+            Path.Join(_directory, "pairing.lock"),
+            FileMode.OpenOrCreate,
+            readOnly ? FileAccess.Read : FileAccess.ReadWrite,
+            readOnly ? FileShare.Read : FileShare.None);
     }
 
     private List<string> Read()
@@ -188,6 +185,15 @@ internal sealed class PairingStore
         }
 
         return [.. lines];
+    }
+
+    private void ValidateDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Pairing storage requires a private Unix directory.");
+        var info = new DirectoryInfo(_directory);
+        if (!info.Exists || info.LinkTarget != null || File.GetUnixFileMode(_directory) != DirectoryMode)
+            throw new InvalidOperationException("Pairing storage must be an existing owner-only directory (0700).");
     }
 
     private void Write(List<string> state)

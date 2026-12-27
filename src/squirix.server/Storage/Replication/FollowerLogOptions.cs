@@ -22,24 +22,8 @@ internal sealed class FollowerLogOptions
     /// <summary>Gets the fault hooks used by failure-injection tests.</summary>
     internal IFollowerLogFaultHooks? FaultHooks { get; init; }
 
-    /// <summary>Gets the time source used by idempotency retention only; the shutdown budget never follows it.</summary>
-    internal required TimeProvider TimeProvider { get; init; }
-
-    /// <summary>Gets the time source of the shutdown budget.</summary>
-    /// <remarks>Hosted composition sets the system clock, so a host clock that never advances cannot park a dispose.</remarks>
-    internal required TimeProvider ShutdownTimeProvider { get; init; }
-
     /// <summary>Gets the maximum number of retained idempotency records.</summary>
     internal int IdempotencyCapacity { get; init; } = 1024;
-
-    /// <summary>Gets the idempotency retention window; <see langword="null" /> selects <see cref="GroupIdempotencyState.DefaultRetention" />, <see cref="TimeSpan.Zero" /> means explicit immediate expiration.</summary>
-    internal TimeSpan? IdempotencyRetention { get; init; }
-
-    /// <summary>
-    /// Gets the minimum retention: a full idempotency table gives up its oldest resolved outcome to a new operation only once that outcome is this old.
-    /// <see langword="null" /> selects <see cref="IdempotencyRetention" />, so no unexpired outcome is evicted.
-    /// </summary>
-    internal TimeSpan? IdempotencyMinRetention { get; init; }
 
     /// <summary>
     /// Initializes the most bytes the idempotency outcomes are charged before a new operation needs an older outcome to make way;
@@ -50,6 +34,21 @@ internal sealed class FollowerLogOptions
     /// turns the byte bound off so a test can show what the bound prevents.
     /// </remarks>
     internal long? IdempotencyMaxOutcomeBytes { private get; init; }
+
+    /// <summary>
+    /// Gets the minimum retention: a full idempotency table gives up its oldest resolved outcome to a new operation only once that outcome is this old.
+    /// <see langword="null" /> selects <see cref="IdempotencyRetention" />, so no unexpired outcome is evicted.
+    /// </summary>
+    internal TimeSpan? IdempotencyMinRetention { get; init; }
+
+    /// <summary>
+    /// Gets the idempotency retention window; <see langword="null" /> selects <see cref="GroupIdempotencyState.DefaultRetention" />, <see cref="TimeSpan.Zero" /> means explicit
+    /// immediate expiration.
+    /// </summary>
+    internal TimeSpan? IdempotencyRetention { get; init; }
+
+    /// <summary>Gets the local node identity used to authorize ballots under durable voting configurations.</summary>
+    internal string? LocalNodeId { get; init; }
 
     /// <summary>Gets the maximum accepted snapshot size in bytes.</summary>
     internal int MaxSnapshotBytes { get; init; } = GroupSnapshotStore.DefaultMaxSnapshotBytes;
@@ -66,6 +65,13 @@ internal sealed class FollowerLogOptions
             field = value;
         }
     }
+
+    /// <summary>Gets the time source of the shutdown budget.</summary>
+    /// <remarks>Hosted composition sets the system clock, so a host clock that never advances cannot park a dispose.</remarks>
+    internal required TimeProvider ShutdownTimeProvider { get; init; }
+
+    /// <summary>Gets the time source used by idempotency retention only; the shutdown budget never follows it.</summary>
+    internal required TimeProvider TimeProvider { get; init; }
 
     /// <summary>Returns the byte bound of the idempotency outcomes: the value set, checked against the snapshot limit, or one derived from it.</summary>
     /// <returns>The byte bound.</returns>

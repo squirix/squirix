@@ -15,8 +15,8 @@ namespace Squirix.Server.Node.Hosting;
 internal sealed class ServerApplication : IAsyncDisposable
 {
     private static readonly TimeSpan StopBudget = TimeSpan.FromSeconds(30);
-    private readonly IDisposable? _configuration;
     private readonly TimeProvider _clock;
+    private readonly IDisposable? _configuration;
     private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ServerLifetime _lifetime;
     private readonly bool _listenForSignals;
@@ -24,9 +24,9 @@ internal sealed class ServerApplication : IAsyncDisposable
     private readonly IAsyncDisposable _owner;
     private readonly List<PosixSignalRegistration> _signals = [];
     private readonly List<INodeService> _started = [];
-    private readonly List<Task> _workers = [];
     private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<bool> _withinBudget = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly List<Task> _workers = [];
     private int _disposeStarted;
     private int _stopStarted;
 
@@ -105,6 +105,113 @@ internal sealed class ServerApplication : IAsyncDisposable
         return true;
     }
 
+    private async Task DisposeCoreAsync()
+    {
+        for (var index = 0; index < _signals.Count; index++)
+            _signals[index].Dispose();
+
+        var direct = Interlocked.Exchange(ref _stopStarted, 1) == 0;
+        if (direct)
+            _ = RunStopAsync(false, CancellationToken.None);
+
+        var timely = await _withinBudget.Task.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        if (!timely)
+            _disposed.SetResult();
+
+        try
+        {
+            // Explicit StopAsync reports timely failures. Deferred failures belong to this continuation.
+            var options = direct || !timely ? ConfigureAwaitOptions.None : ConfigureAwaitOptions.SuppressThrowing;
+            await _stopped.Task.WaitAsync(CancellationToken.None).ConfigureAwait(options);
+        }
+        finally
+        {
+            await ReleaseAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task DrainJournalsAsync(List<Exception> failures)
+    {
+        // The journal has its own flush budget after all writers have stopped.
+        for (var index = _started.Count - 1; index >= 0; index--)
+        {
+            if (_started[index] is not JournalStopService lifecycle)
+                continue;
+
+            try
+            {
+                await lifecycle.DrainAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                failures.Add(ex);
+            }
+        }
+    }
+
+    private async Task ObserveWorkerAsync(NodeWorkerBase worker, CancellationToken stopping)
+    {
+        try
+        {
+#pragma warning disable VSTHRD003 // The background service owns its worker task. It runs on the thread pool.
+            await worker.ExecuteTask!.ConfigureAwait(false);
+#pragma warning restore VSTHRD003
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+        {
+            // The service observed its shutdown token.
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                DiagnosticsLog.ServerWorkerFailed(_logger, worker.GetType().Name, ex);
+            }
+            finally
+            {
+                _lifetime.StopApplication();
+            }
+        }
+    }
+
+    private void OnSignal(PosixSignalContext context)
+    {
+        context.Cancel = true;
+        _lifetime.StopApplication();
+    }
+
+    private void OnTimeout()
+    {
+        _ = _withinBudget.TrySetResult(false);
+        _ = Isolated.Run(_logger, static logger => ShutdownLog.WorkerShutdownTimeout(logger));
+    }
+
+    private async Task ReleaseAsync()
+    {
+        try
+        {
+            await _owner.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _configuration?.Dispose();
+        }
+    }
+
+    private async Task RunDisposeAsync()
+    {
+        try
+        {
+            await DisposeCoreAsync().ConfigureAwait(false);
+            _ = _disposed.TrySetResult();
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed.TrySetException(ex))
+                _ = Isolated.Run((_logger, ex), static state => ShutdownLog.DeferredReleaseFailed(state._logger, state.ex));
+        }
+    }
+
     private async Task RunStopAsync(bool graceful, CancellationToken token)
     {
         try
@@ -143,12 +250,6 @@ internal sealed class ServerApplication : IAsyncDisposable
         }
     }
 
-    private void OnTimeout()
-    {
-        _ = _withinBudget.TrySetResult(false);
-        _ = Isolated.Run(_logger, static logger => ShutdownLog.WorkerShutdownTimeout(logger));
-    }
-
     private async Task StopServicesAsync(List<Exception> failures, CancellationToken token)
     {
         for (var index = _started.Count - 1; index >= 0; index--)
@@ -181,107 +282,6 @@ internal sealed class ServerApplication : IAsyncDisposable
         {
             failures.Add(ex);
         }
-    }
-
-    private async Task DrainJournalsAsync(List<Exception> failures)
-    {
-        // The journal has its own flush budget after all writers have stopped.
-        for (var index = _started.Count - 1; index >= 0; index--)
-        {
-            if (_started[index] is not JournalStopService lifecycle)
-                continue;
-
-            try
-            {
-                await lifecycle.DrainAsync().ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                failures.Add(ex);
-            }
-        }
-    }
-
-    private async Task RunDisposeAsync()
-    {
-        try
-        {
-            await DisposeCoreAsync().ConfigureAwait(false);
-            _ = _disposed.TrySetResult();
-        }
-        catch (Exception ex)
-        {
-            if (!_disposed.TrySetException(ex))
-                _ = Isolated.Run((_logger, ex), static state => ShutdownLog.DeferredReleaseFailed(state._logger, state.ex));
-        }
-    }
-
-    private async Task DisposeCoreAsync()
-    {
-        for (var index = 0; index < _signals.Count; index++)
-            _signals[index].Dispose();
-
-        var direct = Interlocked.Exchange(ref _stopStarted, 1) == 0;
-        if (direct)
-            _ = RunStopAsync(false, CancellationToken.None);
-
-        var timely = await _withinBudget.Task.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-        if (!timely)
-            _disposed.SetResult();
-
-        try
-        {
-            // Explicit StopAsync reports timely failures. Deferred failures belong to this continuation.
-            var options = direct || !timely ? ConfigureAwaitOptions.None : ConfigureAwaitOptions.SuppressThrowing;
-            await _stopped.Task.WaitAsync(CancellationToken.None).ConfigureAwait(options);
-        }
-        finally
-        {
-            await ReleaseAsync().ConfigureAwait(false);
-        }
-    }
-
-    private async Task ReleaseAsync()
-    {
-        try
-        {
-            await _owner.DisposeAsync().ConfigureAwait(false);
-        }
-        finally
-        {
-            _configuration?.Dispose();
-        }
-    }
-
-    private async Task ObserveWorkerAsync(NodeWorkerBase worker, CancellationToken stopping)
-    {
-        try
-        {
-#pragma warning disable VSTHRD003 // The background service owns its worker task. It runs on the thread pool.
-            await worker.ExecuteTask!.ConfigureAwait(false);
-#pragma warning restore VSTHRD003
-        }
-        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
-        {
-            // The service observed its shutdown token.
-        }
-        catch (Exception ex)
-        {
-            try
-            {
-                DiagnosticsLog.ServerWorkerFailed(_logger, worker.GetType().Name, ex);
-            }
-            finally
-            {
-                _lifetime.StopApplication();
-            }
-        }
-    }
-
-    private void OnSignal(PosixSignalContext context)
-    {
-        context.Cancel = true;
-        _lifetime.StopApplication();
     }
 
     private void TrackWorker(NodeWorkerBase worker)

@@ -20,8 +20,14 @@ public sealed class LoggerArchitectureTests : ServerUnitTestBase
 {
     private static readonly string AssemblyPath = Path.Join(AppContext.BaseDirectory, "Squirix.Server.dll");
 
-    private static readonly Lazy<LoggerScanResult> Findings =
-        new(static () => LoggerArchitectureScanner.Scan(AssemblyPath));
+    private static readonly Lazy<LoggerScanResult> Findings = new(static () => LoggerArchitectureScanner.Scan(AssemblyPath));
+
+    private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(1);
+
+    private static readonly Regex NullLoggerPattern = new(
+        @"\bNullLogger(?:Factory|Provider)?\b|\bLoggerFactory\s*\.\s*Create\s*\(|\bnew\s+LoggerFactory\s*\(",
+        RegexOptions.CultureInvariant,
+        MatchTimeout);
 
     private static readonly string[] ProductionSourceRoots =
     [
@@ -30,28 +36,6 @@ public sealed class LoggerArchitectureTests : ServerUnitTestBase
         Path.Join("src", "squirix.server.host"),
         Path.Join("src", "shared"),
     ];
-
-    private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(1);
-
-    private static readonly Regex NullLoggerPattern = new(@"\bNullLogger(?:Factory|Provider)?\b|\bLoggerFactory\s*\.\s*Create\s*\(|\bnew\s+LoggerFactory\s*\(", RegexOptions.CultureInvariant, MatchTimeout);
-
-    /// <summary>Ensures no static field, property or method holds or returns a logger.</summary>
-    [Test]
-    public async Task StaticMembersShouldNotHoldLoggers()
-    {
-        var violations = Findings.Value.StaticMembers;
-
-        _ = await Assert.That(violations.AsMemory()).IsEmpty().Because(string.Join(Environment.NewLine, violations.AsSpan()));
-    }
-
-    /// <summary>Ensures static classes take no logger parameters apart from source-generated logging methods.</summary>
-    [Test]
-    public async Task StaticClassesShouldNotTakeLoggers()
-    {
-        var violations = Findings.Value.StaticClassParameters;
-
-        _ = await Assert.That(violations.AsMemory()).IsEmpty().Because(string.Join(Environment.NewLine, violations.AsSpan()));
-    }
 
     /// <summary>Ensures logger parameters, fields and properties are required and immutable.</summary>
     [Test]
@@ -89,5 +73,23 @@ public sealed class LoggerArchitectureTests : ServerUnitTestBase
         }
 
         _ = await Assert.That(violations).IsEmpty().Because(string.Join(Environment.NewLine, violations));
+    }
+
+    /// <summary>Ensures static classes take no logger parameters apart from source-generated logging methods.</summary>
+    [Test]
+    public async Task StaticClassesShouldNotTakeLoggers()
+    {
+        var violations = Findings.Value.StaticClassParameters;
+
+        _ = await Assert.That(violations.AsMemory()).IsEmpty().Because(string.Join(Environment.NewLine, violations.AsSpan()));
+    }
+
+    /// <summary>Ensures no static field, property or method holds or returns a logger.</summary>
+    [Test]
+    public async Task StaticMembersShouldNotHoldLoggers()
+    {
+        var violations = Findings.Value.StaticMembers;
+
+        _ = await Assert.That(violations.AsMemory()).IsEmpty().Because(string.Join(Environment.NewLine, violations.AsSpan()));
     }
 }

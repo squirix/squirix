@@ -1,51 +1,25 @@
 using System;
-using System.Collections.Generic;
-using System.Text;
 using Squirix.Server.Attributes;
 
 namespace Squirix.Server.TestKit;
 
-/// <summary>Key ownership helper mirroring server consistent-hash route behavior for multi-node tests.</summary>
+/// <summary>Key ownership helper mirroring the initial range map for multi-node tests.</summary>
 [Immutable]
 public sealed class TestKeyOwnerHelper
 {
-    /// <summary>Shared ring for smoke tests that label peers <c language="csharp">A</c> and <c language="csharp">B</c>.</summary>
+    /// <summary>Shared partition for smoke tests that label peers <c language="csharp">A</c> and <c language="csharp">B</c>.</summary>
     public static readonly TestKeyOwnerHelper SmokeTwoNode = new(["A", "B"]);
 
-    /// <summary>Shared ring for the default two-node topology (<c language="csharp">node-a</c>, <c language="csharp">node-b</c>).</summary>
+    /// <summary>Shared partition for the default two-node topology (<c language="csharp">node-a</c>, <c language="csharp">node-b</c>).</summary>
     public static readonly TestKeyOwnerHelper TwoNode = new(["node-a", "node-b"]);
 
-    private readonly (ulong Hash, string Node)[] _ring;
+    private readonly FixtureRangeLocator _partition;
 
     /// <summary>Initializes a new instance of the <see cref="TestKeyOwnerHelper" /> class.</summary>
-    /// <param name="nodeIds">Node identifiers participating in the ring.</param>
-    /// <param name="virtualNodes">Number of virtual nodes per physical node.</param>
-    public TestKeyOwnerHelper(ReadOnlySpan<string> nodeIds, int virtualNodes = 128)
+    /// <param name="nodeIds">Node identifiers participating in the partition.</param>
+    public TestKeyOwnerHelper(ReadOnlySpan<string> nodeIds)
     {
-        var uniqueNodes = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var nodeId in nodeIds)
-        {
-            if (!string.IsNullOrWhiteSpace(nodeId))
-                _ = uniqueNodes.Add(nodeId);
-        }
-
-        if (uniqueNodes.Count == 0)
-            throw new ArgumentException("At least one node is required.", nameof(nodeIds));
-
-        var nodes = new string[uniqueNodes.Count];
-        uniqueNodes.CopyTo(nodes);
-
-        var ring = new (ulong Hash, string Node)[nodes.Length * virtualNodes];
-        var writeIndex = 0;
-        for (var i = 0; i < nodes.Length; i++)
-        {
-            var node = nodes[i];
-            for (var vnode = 0; vnode < virtualNodes; vnode++)
-                ring[writeIndex++] = (HashVNode(node, vnode), node);
-        }
-
-        Array.Sort(ring, static (a, b) => a.Hash.CompareTo(b.Hash));
-        _ring = ring;
+        _partition = new FixtureRangeLocator(nodeIds);
     }
 
     /// <summary>Returns a cache key owned by <paramref name="ownerId" />.</summary>
@@ -60,109 +34,31 @@ public sealed class TestKeyOwnerHelper
         for (var i = 0; i < maxAttempts; i++)
         {
             var candidate = NodeInvariantIndexStrings.FormatPrefixed(prefix, i);
-            if (string.Equals(GetOwner(cacheName, candidate), ownerId, StringComparison.Ordinal))
+            if (string.Equals(_partition.GetOwner(cacheName, candidate), ownerId, StringComparison.Ordinal))
                 return candidate;
         }
 
         throw new InvalidOperationException("Unable to find a key owned by the requested node.");
     }
 
-    private static int CountDigits(int value)
+    /// <summary>Builds distinct benchmark keys for a single range owner.</summary>
+    /// <param name="cacheName">Name of the cache.</param>
+    /// <param name="ownerId">Expected range owner.</param>
+    /// <param name="count">Number of keys.</param>
+    /// <param name="prefix">Candidate key prefix.</param>
+    /// <returns>Distinct keys owned by the requested node.</returns>
+    /// <exception cref="InvalidOperationException">The search budget was exhausted.</exception>
+    public string[] FindKeysOwnedBy(string cacheName, string ownerId, int count, string prefix)
     {
-        var digits = 1;
-        while (value >= 10)
+        var keys = new string[count];
+        var found = 0;
+        for (var i = 0; i < 200_000 && found < count; i++)
         {
-            value /= 10;
-            digits++;
+            var candidate = NodeInvariantIndexStrings.FormatPrefixed(prefix, i);
+            if (string.Equals(_partition.GetOwner(cacheName, candidate), ownerId, StringComparison.Ordinal))
+                keys[found++] = candidate;
         }
 
-        return digits;
-    }
-
-    private static ulong HashBytes(ReadOnlySpan<byte> bytes) => RingHash.Hash(bytes);
-
-    private static ulong HashCacheRouteKey(string cacheName, string key)
-    {
-        var canonical = string.IsNullOrWhiteSpace(cacheName) ? "default" : cacheName;
-        var byteCount = checked(CountDigits(canonical.Length) + 1 + Encoding.UTF8.GetByteCount(canonical) + 1 + Encoding.UTF8.GetByteCount(key));
-        if (byteCount <= 512)
-        {
-            Span<byte> buffer = stackalloc byte[byteCount];
-            WriteRouteKey(canonical, key, buffer);
-            return HashBytes(buffer);
-        }
-
-        var owned = new byte[byteCount];
-        WriteRouteKey(canonical, key, owned);
-        return HashBytes(owned);
-    }
-
-    private static ulong HashVNode(string node, int index)
-    {
-        var byteCount = checked(Encoding.UTF8.GetByteCount(node) + 1 + CountDigits(index));
-        if (byteCount <= 512)
-        {
-            Span<byte> buffer = stackalloc byte[byteCount];
-            return HashBytes(WriteVNodeKey(node, index, buffer));
-        }
-
-        var owned = new byte[byteCount];
-        return HashBytes(WriteVNodeKey(node, index, owned));
-    }
-
-    private static int WriteNonNegativeIntUtf8(int value, Span<byte> destination)
-    {
-        var digitsUtf8 = "0123456789"u8;
-        var digits = CountDigits(value);
-        for (var i = digits - 1; i >= 0; i--)
-        {
-            destination[i] = digitsUtf8[value % 10];
-            value /= 10;
-        }
-
-        return digits;
-    }
-
-    private static void WriteRouteKey(string canonical, string key, Span<byte> buffer)
-    {
-        const byte colon = 58;
-        const byte unitSeparator = 0x1F;
-        var written = WriteNonNegativeIntUtf8(canonical.Length, buffer);
-        buffer[written++] = colon;
-        written += Encoding.UTF8.GetBytes(canonical, buffer[written..]);
-        buffer[written++] = unitSeparator;
-        _ = Encoding.UTF8.GetBytes(key, buffer[written..]);
-    }
-
-    private static ReadOnlySpan<byte> WriteVNodeKey(string node, int index, Span<byte> buffer)
-    {
-        const byte hash = 35;
-        var written = Encoding.UTF8.GetBytes(node, buffer);
-        buffer[written++] = hash;
-        written += WriteNonNegativeIntUtf8(index, buffer[written..]);
-        return buffer[..written];
-    }
-
-    private int FindFirstGreaterOrEqual(ulong hash)
-    {
-        var lo = 0;
-        var hi = _ring.Length - 1;
-        while (lo <= hi)
-        {
-            var mid = (lo + hi) >> 1;
-            if (_ring[mid].Hash < hash)
-                lo = mid + 1;
-            else
-                hi = mid - 1;
-        }
-
-        return lo == _ring.Length ? 0 : lo;
-    }
-
-    private string GetOwner(string cacheName, string key)
-    {
-        var hash = HashCacheRouteKey(cacheName, key);
-        var idx = FindFirstGreaterOrEqual(hash);
-        return _ring[idx].Node;
+        return found == count ? keys : throw new InvalidOperationException("Unable to find enough benchmark keys owned by the requested node.");
     }
 }

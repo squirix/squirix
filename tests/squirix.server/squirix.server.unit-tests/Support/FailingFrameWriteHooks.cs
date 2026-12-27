@@ -11,8 +11,8 @@ namespace Squirix.Server.UnitTests.Support;
 [ThreadSafe]
 internal sealed class FailingFrameWriteHooks : IFollowerLogFaultHooks
 {
-    private int _failures;
     private Exception? _failure;
+    private int _failures;
     private Exception? _flushFailure;
 
     /// <summary>Gets how many frame writes and flushes the hooks failed.</summary>

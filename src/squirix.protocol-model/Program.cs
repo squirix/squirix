@@ -142,7 +142,8 @@ public static class Program
 
     private static Task WriteHelpAsync()
     {
-        var help = "Squirix.ProtocolModel — Raft-equivalent safety explorer\n  --profile full|small|transfer\n  --output <dir>\n" + "  --broken vote|current-term-commit|read-index|repair-ceiling|log-order|transfer-hint|transfer-hint-stale|none\n" +
+        var help = "Squirix.ProtocolModel — Raft-equivalent safety explorer\n  --profile full|small|transfer\n  --output <dir>\n" +
+                   "  --broken vote|current-term-commit|read-index|repair-ceiling|log-order|transfer-hint|transfer-hint-stale|none\n" +
                    $"modelVersionHash={ExploreRunner.ModelVersionHash}\nculture={CultureInfo.InvariantCulture.Name}\n";
         return Console.Out.WriteAsync(help.AsMemory(), CancellationToken.None);
     }

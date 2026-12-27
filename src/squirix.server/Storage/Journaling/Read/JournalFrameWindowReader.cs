@@ -80,23 +80,6 @@ internal sealed class JournalFrameWindowReader : IDisposable
     private static bool ChecksumMatches(ReadOnlySpan<byte> payload, ReadOnlySpan<byte> checksumBytes) =>
         Crc32C.Compute(payload) == BinaryPrimitives.ReadUInt32LittleEndian(checksumBytes);
 
-    private JournalFrameReadResult ReadFrame(long frameOffset, out byte[]? payloadBuffer, out int payloadLength)
-    {
-        payloadBuffer = null;
-        payloadLength = 0;
-        var declared = BinaryPrimitives.ReadInt32LittleEndian(_window.AsSpan(_windowOffset));
-        if (declared is < 0 or > JournalSegmentLimits.MaxFramePayloadBytes)
-            return new JournalFrameReadResult(JournalFrameReadStatus.OversizedFrame, frameOffset);
-
-        payloadLength = declared;
-        return (frameOffset + JournalFrameEnvelope.HeaderSize + declared > _fileLength, JournalFrameEnvelope.TotalLength(declared) <= _windowSize) switch
-        {
-            (true, _) => new JournalFrameReadResult(JournalFrameReadStatus.TruncatedPayload, frameOffset),
-            (false, true) => ReadFrameFromWindow(frameOffset, declared, out payloadBuffer),
-            (false, false) => ReadLargeFrame(frameOffset, declared, out payloadBuffer),
-        };
-    }
-
     private byte[] EnsurePayloadBuffer(int length)
     {
         if (_payload != null && _payload.Length >= length)
@@ -138,6 +121,23 @@ internal sealed class JournalFrameWindowReader : IDisposable
         }
 
         return Math.Min(wanted, _windowLength);
+    }
+
+    private JournalFrameReadResult ReadFrame(long frameOffset, out byte[]? payloadBuffer, out int payloadLength)
+    {
+        payloadBuffer = null;
+        payloadLength = 0;
+        var declared = BinaryPrimitives.ReadInt32LittleEndian(_window.AsSpan(_windowOffset));
+        if (declared is < 0 or > JournalSegmentLimits.MaxFramePayloadBytes)
+            return new JournalFrameReadResult(JournalFrameReadStatus.OversizedFrame, frameOffset);
+
+        payloadLength = declared;
+        return (frameOffset + JournalFrameEnvelope.HeaderSize + declared > _fileLength, JournalFrameEnvelope.TotalLength(declared) <= _windowSize) switch
+        {
+            (true, _) => new JournalFrameReadResult(JournalFrameReadStatus.TruncatedPayload, frameOffset),
+            (false, true) => ReadFrameFromWindow(frameOffset, declared, out payloadBuffer),
+            (false, false) => ReadLargeFrame(frameOffset, declared, out payloadBuffer),
+        };
     }
 
     private JournalFrameReadResult ReadFrameFromWindow(long frameOffset, int declared, out byte[]? payloadBuffer)

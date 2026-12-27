@@ -12,10 +12,34 @@ internal sealed class BinaryRequestSlots
     internal const int Capacity = 128;
     private readonly Lock _gate = new();
     private readonly LinkedList<Waiter> _waiters = new();
-    private ulong _low = ulong.MaxValue;
-    private ulong _high = ulong.MaxValue;
-    private volatile bool _queued;
     private volatile bool _closed;
+    private ulong _high = ulong.MaxValue;
+    private ulong _low = ulong.MaxValue;
+    private volatile bool _queued;
+
+    internal void Close()
+    {
+        lock (_gate)
+        {
+            _closed = true;
+            while (_waiters.First is { } first)
+            {
+                _waiters.RemoveFirst();
+                first.Value.Finish(-1);
+            }
+
+            SetQueued(false);
+        }
+    }
+
+    internal void Release(int id)
+    {
+        _ = id < 64 ? Interlocked.Or(ref _low, 1UL << id) : Interlocked.Or(ref _high, 1UL << (id - 64));
+        if (!_queued)
+            return;
+        lock (_gate)
+            Drain();
+    }
 
     internal bool TryTake(out int id)
     {
@@ -42,30 +66,6 @@ internal sealed class BinaryRequestSlots
         }
     }
 
-    internal void Release(int id)
-    {
-        _ = id < 64 ? Interlocked.Or(ref _low, 1UL << id) : Interlocked.Or(ref _high, 1UL << (id - 64));
-        if (!_queued)
-            return;
-        lock (_gate)
-            Drain();
-    }
-
-    internal void Close()
-    {
-        lock (_gate)
-        {
-            _closed = true;
-            while (_waiters.First is { } first)
-            {
-                _waiters.RemoveFirst();
-                first.Value.Finish(-1);
-            }
-
-            SetQueued(false);
-        }
-    }
-
     private static bool Take(ref ulong bits, out int id)
     {
         var available = Volatile.Read(ref bits);
@@ -85,17 +85,17 @@ internal sealed class BinaryRequestSlots
         return false;
     }
 
-    private bool TakeAvailable(out int id)
+    private void Cancel(Waiter waiter)
     {
-        if (Take(ref _low, out id))
-            return true;
-        if (!Take(ref _high, out id))
-            return false;
-        id += 64;
-        return true;
+        lock (_gate)
+        {
+            if (waiter.Node.List == null)
+                return;
+            _waiters.Remove(waiter.Node);
+            SetQueued(_waiters.Count != 0);
+            _ = waiter.TrySetCanceled(waiter.Token);
+        }
     }
-
-    private void SetQueued(bool queued) => _queued = queued;
 
     private void Drain()
     {
@@ -108,16 +108,16 @@ internal sealed class BinaryRequestSlots
         SetQueued(_waiters.Count != 0);
     }
 
-    private void Cancel(Waiter waiter)
+    private void SetQueued(bool queued) => _queued = queued;
+
+    private bool TakeAvailable(out int id)
     {
-        lock (_gate)
-        {
-            if (waiter.Node.List == null)
-                return;
-            _waiters.Remove(waiter.Node);
-            SetQueued(_waiters.Count != 0);
-            _ = waiter.TrySetCanceled(waiter.Token);
-        }
+        if (Take(ref _low, out id))
+            return true;
+        if (!Take(ref _high, out id))
+            return false;
+        id += 64;
+        return true;
     }
 
     private sealed class Waiter : TaskCompletionSource<int>
@@ -133,8 +133,15 @@ internal sealed class BinaryRequestSlots
             Node = new LinkedListNode<Waiter>(this);
         }
 
-        internal CancellationToken Token { get; }
         internal LinkedListNode<Waiter> Node { get; }
+
+        internal CancellationToken Token { get; }
+
+        internal void Finish(int id)
+        {
+            _ = _registration.Unregister();
+            _ = id >= 0 ? TrySetResult(id) : TrySetException(new ChannelClosedException());
+        }
 
         internal void Watch() => _registration = Token.UnsafeRegister(
             static state =>
@@ -143,11 +150,5 @@ internal sealed class BinaryRequestSlots
                     waiter._owner.Cancel(waiter);
             },
             this);
-
-        internal void Finish(int id)
-        {
-            _ = _registration.Unregister();
-            _ = id >= 0 ? TrySetResult(id) : TrySetException(new ChannelClosedException());
-        }
     }
 }

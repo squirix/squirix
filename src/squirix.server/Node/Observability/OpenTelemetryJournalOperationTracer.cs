@@ -61,9 +61,7 @@ internal sealed class OpenTelemetryJournalOperationTracer : IJournalOperationTra
     }
 
     private static string GetSpanName(JournalOperationKind kind) =>
-        SpanNames.TryGetValue(kind, out var name)
-            ? name
-            : throw new ArgumentOutOfRangeException(nameof(kind), "Unsupported journal operation kind.");
+        SpanNames.TryGetValue(kind, out var name) ? name : throw new ArgumentOutOfRangeException(nameof(kind), "Unsupported journal operation kind.");
 
     [Immutable]
     private sealed class OpenTelemetryJournalOperationTraceScope : IJournalOperationTraceScope

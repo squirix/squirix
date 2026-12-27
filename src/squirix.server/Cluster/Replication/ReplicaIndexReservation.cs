@@ -9,8 +9,8 @@ namespace Squirix.Server.Cluster.Replication;
 [ThreadSafe]
 internal sealed class ReplicaIndexReservation : IDisposable
 {
-    private ReplicaLogIndexSequencer? _owner;
     private AsyncLockHolder _holder;
+    private ReplicaLogIndexSequencer? _owner;
 
     internal ReplicaIndexReservation(ReplicaLogIndexSequencer owner, AsyncLockHolder holder, ulong index, int count = 1)
     {
@@ -21,10 +21,10 @@ internal sealed class ReplicaIndexReservation : IDisposable
         Count = count;
     }
 
-    internal ulong Index { get; }
-
     /// <summary>Gets the number of dense indexes reserved, starting at <see cref="Index" />.</summary>
     internal int Count { get; }
+
+    internal ulong Index { get; }
 
     public void Dispose() => Finish(false);
 

@@ -14,9 +14,9 @@ namespace Squirix.Server.UnitTests.Hosting;
 [Immutable]
 public sealed class PairingStoreTests
 {
-    /// <summary>Replacement invalidates the old ticket and revocation survives a new store instance.</summary>
+    /// <summary>Two separate store instances cannot both redeem one ticket.</summary>
     [Test]
-    public async Task ReplacementReplayAndRevocationPersist()
+    public async Task ConcurrentRedemptionHasOneWinner()
     {
         if (OperatingSystem.IsWindows())
             return;
@@ -25,26 +25,22 @@ public sealed class PairingStoreTests
         try
         {
             var store = new PairingStore(path, "https://localhost:7443", TimeProvider.System);
-            var first = store.Issue().Split('=')[1];
+            var other = new PairingStore(path, "https://localhost:7443", TimeProvider.System);
             var ticket = store.Issue().Split('=')[1];
-            _ = await Assert.That(store.Redeem(first)).IsNull();
-            var key = store.Redeem(ticket)!;
-            _ = await Assert.That(PairingStore.IsSecret(key)).IsTrue();
-            _ = await Assert.That(string.Equals(key, ticket, StringComparison.Ordinal)).IsFalse();
-            var restarted = new PairingStore(path, "https://localhost:7443", TimeProvider.System);
-            _ = await Assert.That(restarted.Redeem(ticket)).IsNull();
-            _ = await Assert.That(restarted.Authenticate(key)).IsTrue();
-            _ = await Assert.That((await File.ReadAllTextAsync(Path.Join(path, "pairing.state"), CancellationToken.None)).Contains(key, StringComparison.Ordinal)).IsFalse();
-            var otherKey = restarted.Redeem(restarted.Issue().Split('=')[1])!;
-            using (var reader = File.OpenHandle(Path.Join(path, "pairing.lock")))
+            using var start = new Barrier(2);
+            var first = Task.Factory.StartNew(() => RedeemTogether(store, ticket, start), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var second = Task.Factory.StartNew(() => RedeemTogether(other, ticket, start), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var results = await Task.WhenAll(first, second);
+            var winners = 0;
+            foreach (var result in results)
             {
-                _ = await Assert.That(store.Authenticate(key)).IsTrue();
-                _ = await Assert.That(restarted.List().Length).IsEqualTo(2);
+                if (result != null)
+                    winners++;
             }
 
-            _ = await Assert.That(restarted.Revoke(restarted.List()[0])).IsTrue();
-            _ = await Assert.That(store.Authenticate(key)).IsFalse();
-            _ = await Assert.That(store.Authenticate(otherKey)).IsTrue();
+            _ = await Assert.That(winners).IsEqualTo(1);
+            _ = await Assert.That(store.List().Length).IsEqualTo(1);
+            _ = await Assert.That(store.Redeem(ticket)).IsNull();
         }
         finally
         {
@@ -75,9 +71,9 @@ public sealed class PairingStoreTests
         }
     }
 
-    /// <summary>Two separate store instances cannot both redeem one ticket.</summary>
+    /// <summary>Replacement invalidates the old ticket and revocation survives a new store instance.</summary>
     [Test]
-    public async Task ConcurrentRedemptionHasOneWinner()
+    public async Task ReplacementReplayAndRevocationPersist()
     {
         if (OperatingSystem.IsWindows())
             return;
@@ -86,22 +82,26 @@ public sealed class PairingStoreTests
         try
         {
             var store = new PairingStore(path, "https://localhost:7443", TimeProvider.System);
-            var other = new PairingStore(path, "https://localhost:7443", TimeProvider.System);
+            var first = store.Issue().Split('=')[1];
             var ticket = store.Issue().Split('=')[1];
-            using var start = new Barrier(2);
-            var first = Task.Factory.StartNew(() => RedeemTogether(store, ticket, start), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            var second = Task.Factory.StartNew(() => RedeemTogether(other, ticket, start), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            var results = await Task.WhenAll(first, second);
-            var winners = 0;
-            foreach (var result in results)
+            _ = await Assert.That(store.Redeem(first)).IsNull();
+            var key = store.Redeem(ticket)!;
+            _ = await Assert.That(PairingStore.IsSecret(key)).IsTrue();
+            _ = await Assert.That(string.Equals(key, ticket, StringComparison.Ordinal)).IsFalse();
+            var restarted = new PairingStore(path, "https://localhost:7443", TimeProvider.System);
+            _ = await Assert.That(restarted.Redeem(ticket)).IsNull();
+            _ = await Assert.That(restarted.Authenticate(key)).IsTrue();
+            _ = await Assert.That((await File.ReadAllTextAsync(Path.Join(path, "pairing.state"), CancellationToken.None)).Contains(key, StringComparison.Ordinal)).IsFalse();
+            var otherKey = restarted.Redeem(restarted.Issue().Split('=')[1])!;
+            using (var unused = File.OpenHandle(Path.Join(path, "pairing.lock")))
             {
-                if (result != null)
-                    winners++;
+                _ = await Assert.That(store.Authenticate(key)).IsTrue();
+                _ = await Assert.That(restarted.List().Length).IsEqualTo(2);
             }
 
-            _ = await Assert.That(winners).IsEqualTo(1);
-            _ = await Assert.That(store.List().Length).IsEqualTo(1);
-            _ = await Assert.That(store.Redeem(ticket)).IsNull();
+            _ = await Assert.That(restarted.Revoke(restarted.List()[0])).IsTrue();
+            _ = await Assert.That(store.Authenticate(key)).IsFalse();
+            _ = await Assert.That(store.Authenticate(otherKey)).IsTrue();
         }
         finally
         {

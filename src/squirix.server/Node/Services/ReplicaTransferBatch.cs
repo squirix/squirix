@@ -14,10 +14,10 @@ namespace Squirix.Server.Node.Services;
 /// </remarks>
 internal sealed class ReplicaTransferBatch : IDisposable
 {
+    private const int KeyBufferBytes = 64 * 1024;
+
     /// <summary>The most entries one message carries.</summary>
     private const int MaxEntries = 512;
-
-    private const int KeyBufferBytes = 64 * 1024;
 
     private readonly List<byte[]> _buffers = [];
     private readonly ReplicaStateEntry[] _entries = ArrayPool<ReplicaStateEntry>.Shared.Rent(MaxEntries);

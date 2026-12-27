@@ -131,10 +131,8 @@ public sealed class ElectionHistoryTests
             : [new ModelElectionRecord(2, 0), new ModelElectionRecord(2, 0), new ModelElectionRecord(1, 1), new ModelElectionRecord(2, 2), new ModelElectionRecord(1, 0)];
         var state = ClusterState.CreateInitial(3).With(elections: history);
         var before = state.Fingerprint(false);
-        var violation = SafetyChecker.Check(state);
-
-        _ = await Assert.That(violation).IsNotNull();
-        _ = await Assert.That(violation!.Invariant).IsEqualTo("ElectionSafety");
+        var violation = await Assert.That(SafetyChecker.Check(state)).IsNotNull();
+        _ = await Assert.That(violation.Invariant).IsEqualTo("ElectionSafety");
         _ = await Assert.That(violation.Detail).IsEqualTo(detail);
         _ = await Assert.That(violation.StateFingerprint).IsEqualTo(before);
         _ = await Assert.That(state.Fingerprint(false)).IsEqualTo(before);

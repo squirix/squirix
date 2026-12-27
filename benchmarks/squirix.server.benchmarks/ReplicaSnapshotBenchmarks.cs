@@ -43,6 +43,10 @@ public class ReplicaSnapshotBenchmarks
         _dir2?.Dispose();
     }
 
+    /// <summary>Rebuilds the source log before each compaction iteration so every run snapshots and compacts a fully populated journal.</summary>
+    [IterationSetup(Target = nameof(CompactThroughAsync))]
+    public void CompactIterationSetup() => RebuildSourceLogAsync().GetAwaiter().GetResult();
+
     /// <summary>
     /// Compacts the committed, applied prefix the way the node's compaction step does: the snapshot is built and durably
     /// published, then the journal prefix it covers is dropped.
@@ -58,14 +62,6 @@ public class ReplicaSnapshotBenchmarks
             throw new InvalidOperationException($"Compaction was not performed: {outcome}.");
     }
 
-    /// <summary>Rebuilds the source log before each compaction iteration so every run snapshots and compacts a fully populated journal.</summary>
-    [IterationSetup(Target = nameof(CompactThroughAsync))]
-    public void CompactIterationSetup() => RebuildSourceLogAsync().GetAwaiter().GetResult();
-
-    /// <summary>Rebuilds the target log before each install iteration and marks it incomplete, so every run completes the transfer of a fresh replica.</summary>
-    [IterationSetup(Target = nameof(CompleteStateInstallAsync))]
-    public void InstallIterationSetup() => BeginTargetStateInstallAsync().GetAwaiter().GetResult();
-
     /// <summary>Completes the state transfer of the prepared snapshot into an incomplete replica log: snapshot, log replacement and complete record.</summary>
     /// <returns>A task that completes after the install is durable.</returns>
     /// <exception cref="InvalidOperationException">Thrown when setup is incomplete or the install is refused.</exception>
@@ -77,6 +73,10 @@ public class ReplicaSnapshotBenchmarks
         if (!result.Success)
             throw new InvalidOperationException($"Snapshot install was refused: {result.Refusal}.");
     }
+
+    /// <summary>Rebuilds the target log before each install iteration and marks it incomplete, so every run completes the transfer of a fresh replica.</summary>
+    [IterationSetup(Target = nameof(CompleteStateInstallAsync))]
+    public void InstallIterationSetup() => BeginTargetStateInstallAsync().GetAwaiter().GetResult();
 
     /// <summary>Rebuilds the target log before each restore iteration so every run restores into a fresh replica with an empty idempotency map.</summary>
     [IterationSetup(Target = nameof(RestoreIdempotencyRecords))]
@@ -126,7 +126,8 @@ public class ReplicaSnapshotBenchmarks
         var target = ThrowHelper.Required(_target, "Benchmark target log was not initialized.");
         await SeedSourceLogAsync(target, false).ConfigureAwait(false);
         var status = await target.GetStatusAsync(CancellationToken.None).ConfigureAwait(false);
-        var refusal = await target.BeginStateInstallAsync(Leader, SnapshotIndex, status.TopologyFingerprint, status.ConfigurationGeneration, _snapshot, CancellationToken.None).ConfigureAwait(false);
+        var refusal = await target.BeginStateInstallAsync(Leader, SnapshotIndex, status.TopologyFingerprint, status.ConfigurationGeneration, _snapshot, CancellationToken.None)
+                                  .ConfigureAwait(false);
         if (refusal != null)
             throw new InvalidOperationException($"Beginning the state install was refused: {refusal}.");
     }

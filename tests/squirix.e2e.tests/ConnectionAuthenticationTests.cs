@@ -80,6 +80,36 @@ public sealed class ConnectionAuthenticationTests
         _ = await Assert.That(Volatile.Read(ref providerCalls)).IsEqualTo(2);
     }
 
+    /// <summary>Retains an authenticated primary when a secondary rejects the bootstrap credential.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DeniedSecondaryKeepsWorkingPrimary(CancellationToken cancellationToken)
+    {
+        var credentials = TestJwtHelper.CreateRandomCredentials();
+        var wrongKey = TestJwtHelper.CreateRandomCredentials(credentials.Issuer, credentials.Audience);
+        await using var primary = await HostedCluster.StartSingleNodeAsync(
+            nameof(DeniedSecondaryKeepsWorkingPrimary),
+            TestNodeSecurityOptions.FromJwtCredentials(credentials),
+            timeProvider: TimeProvider.System,
+            cancellationToken: cancellationToken);
+        await using var secondary = await HostedCluster.StartSingleNodeAsync(
+            nameof(DeniedSecondaryKeepsWorkingPrimary) + "Secondary",
+            TestNodeSecurityOptions.FromJwtCredentials(wrongKey),
+            timeProvider: TimeProvider.System,
+            cancellationToken: cancellationToken);
+        var tlsOptions = LoopbackHttp.CreateTlsOptions();
+        var token = TestJwtHelper.CreateBearerToken(credentials);
+        var options = new SquirixClientOptions { BearerTokenProvider = _ => ValueTask.FromResult(token) };
+        options.Endpoints.Add(primary.GetUri("nodeA"));
+        options.Endpoints.Add(secondary.GetUri("nodeA"));
+
+        await using var client = await SquirixClient.ConnectAsync(options, tlsOptions, cancellationToken);
+        var cache = await client.GetCacheAsync<string>("default", cancellationToken);
+        await cache.SetAsync("key", "primary-value", cancellationToken: cancellationToken);
+        var result = await cache.GetValueAsync("key", cancellationToken);
+        _ = await Assert.That(result.Value).IsEqualTo("primary-value");
+    }
+
     /// <summary>Maps a real handshake denial to a terminal SDK authentication failure without retries or bootstrap failover.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -138,41 +168,40 @@ public sealed class ConnectionAuthenticationTests
         _ = await Assert.That(Volatile.Read(ref providerCalls)).IsEqualTo(1);
     }
 
-    /// <summary>Retains an authenticated primary when a secondary rejects the bootstrap credential.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DeniedSecondaryKeepsWorkingPrimary(CancellationToken cancellationToken)
-    {
-        var credentials = TestJwtHelper.CreateRandomCredentials();
-        var wrongKey = TestJwtHelper.CreateRandomCredentials(credentials.Issuer, credentials.Audience);
-        await using var primary = await HostedCluster.StartSingleNodeAsync(
-            nameof(DeniedSecondaryKeepsWorkingPrimary),
-            TestNodeSecurityOptions.FromJwtCredentials(credentials),
-            timeProvider: TimeProvider.System,
-            cancellationToken: cancellationToken);
-        await using var secondary = await HostedCluster.StartSingleNodeAsync(
-            nameof(DeniedSecondaryKeepsWorkingPrimary) + "Secondary",
-            TestNodeSecurityOptions.FromJwtCredentials(wrongKey),
-            timeProvider: TimeProvider.System,
-            cancellationToken: cancellationToken);
-        var tlsOptions = LoopbackHttp.CreateTlsOptions();
-        var token = TestJwtHelper.CreateBearerToken(credentials);
-        var options = new SquirixClientOptions { BearerTokenProvider = _ => ValueTask.FromResult(token) };
-        options.Endpoints.Add(primary.GetUri("nodeA"));
-        options.Endpoints.Add(secondary.GetUri("nodeA"));
-
-        await using var client = await SquirixClient.ConnectAsync(options, tlsOptions, cancellationToken);
-        var cache = await client.GetCacheAsync<string>("default", cancellationToken);
-        await cache.SetAsync("key", "primary-value", cancellationToken: cancellationToken);
-        var result = await cache.GetValueAsync("key", cancellationToken);
-        _ = await Assert.That(result.Value).IsEqualTo("primary-value");
-    }
-
     private static string CreateToken(TestJwtCredentials credentials, TimeSpan lifetime)
     {
         var now = DateTime.UtcNow;
-        var token = new JwtSecurityToken(credentials.Issuer, credentials.Audience, notBefore: now.AddMinutes(-1), expires: now.Add(lifetime), signingCredentials: new SigningCredentials(new SymmetricSecurityKey(credentials.GetSigningKey()), SecurityAlgorithms.HmacSha256));
+        var token = new JwtSecurityToken(
+            credentials.Issuer,
+            credentials.Audience,
+            notBefore: now.AddMinutes(-1),
+            expires: now.Add(lifetime),
+            signingCredentials: new SigningCredentials(new SymmetricSecurityKey(credentials.GetSigningKey()), SecurityAlgorithms.HmacSha256));
         return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
+    private sealed class ExpiryProbe
+    {
+        private int _armed;
+
+        internal TaskCompletionSource<Action> Connection { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal void Arm() => Volatile.Write(ref _armed, 1);
+
+        internal Task AuthorizeAsync(CancellationToken cancellationToken)
+        {
+            if (Interlocked.Exchange(ref _armed, 0) == 0)
+                return Task.CompletedTask;
+
+            _ = Entered.TrySetResult();
+            return Release.Task.WaitAsync(cancellationToken);
+        }
+
+        internal void CaptureConnection(Action requestClose) => _ = Connection.TrySetResult(requestClose);
     }
 
     private sealed class SecondaryProbe
@@ -186,29 +215,5 @@ public sealed class ConnectionAuthenticationTests
             ArgumentNullException.ThrowIfNull(requestClose);
             _ = Interlocked.Increment(ref _handshakes);
         }
-    }
-
-    private sealed class ExpiryProbe
-    {
-        private int _armed;
-
-        internal TaskCompletionSource<Action> Connection { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        internal Task AuthorizeAsync(CancellationToken cancellationToken)
-        {
-            if (Interlocked.Exchange(ref _armed, 0) == 0)
-                return Task.CompletedTask;
-
-            _ = Entered.TrySetResult();
-            return Release.Task.WaitAsync(cancellationToken);
-        }
-
-        internal void CaptureConnection(Action requestClose) => _ = Connection.TrySetResult(requestClose);
-
-        internal void Arm() => Volatile.Write(ref _armed, 1);
     }
 }

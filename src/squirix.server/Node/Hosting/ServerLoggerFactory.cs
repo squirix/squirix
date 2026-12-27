@@ -66,7 +66,13 @@ internal sealed class ServerLoggerFactory : IServerLoggerFactory
         public void Log<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
             LogWithScope(logLevel, eventId, state, exception, formatter, null);
 
-        public void LogWithScope<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter, object? scope)
+        public void LogWithScope<TState>(
+            ServerLogLevel logLevel,
+            ServerLogEventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter,
+            object? scope)
         {
             if (!IsEnabled(logLevel))
                 return;
@@ -93,8 +99,12 @@ internal sealed class ServerLoggerFactory : IServerLoggerFactory
             var settings = _owner._settings.Values;
             _json = string.Equals(settings.GetValueOrDefault("Console:FormatterName"), "json", StringComparison.OrdinalIgnoreCase);
             _minimum = FindLevel(settings, "Console:LogLevel:") ?? FindLevel(settings, "LogLevel:") ?? ServerLogLevel.Warning;
-            _includeScopes = bool.TryParse(settings.GetValueOrDefault("Console:FormatterOptions:IncludeScopes") ?? settings.GetValueOrDefault("Console:IncludeScopes"), out var enabled) && enabled;
+            _includeScopes = bool.TryParse(
+                settings.GetValueOrDefault("Console:FormatterOptions:IncludeScopes") ?? settings.GetValueOrDefault("Console:IncludeScopes"),
+                out var enabled) && enabled;
         }
+
+        private static bool IsDecimalNumber(object value) => value is byte or sbyte or short or ushort or int or uint or long or ulong or decimal;
 
         private static void WriteProperties(Utf8JsonWriter json, string? message, IReadOnlyList<KeyValuePair<string, object?>> fields)
         {
@@ -134,8 +144,14 @@ internal sealed class ServerLoggerFactory : IServerLoggerFactory
             }
         }
 
-        private static bool IsDecimalNumber(object value) =>
-            value is byte or sbyte or short or ushort or int or uint or long or ulong or decimal;
+        private static void WriteScope(object scope, Utf8JsonWriter writer)
+        {
+            var text = Convert.ToString(scope, CultureInfo.InvariantCulture);
+            if (scope is IReadOnlyList<KeyValuePair<string, object?>> properties)
+                WriteProperties(writer, text, properties);
+            else
+                writer.WriteStringValue(text);
+        }
 
         private static void WriteScopes<T>(object scope, Action<object, T> write, T target)
         {
@@ -147,15 +163,6 @@ internal sealed class ServerLoggerFactory : IServerLoggerFactory
 
             for (var i = 0; i < scopes.Count; i++)
                 write(scopes[i], target);
-        }
-
-        private static void WriteScope(object scope, Utf8JsonWriter writer)
-        {
-            var text = Convert.ToString(scope, CultureInfo.InvariantCulture);
-            if (scope is IReadOnlyList<KeyValuePair<string, object?>> properties)
-                WriteProperties(writer, text, properties);
-            else
-                writer.WriteStringValue(text);
         }
 
         private ServerLogLevel? FindLevel(IReadOnlyDictionary<string, string?> levels, string prefix)

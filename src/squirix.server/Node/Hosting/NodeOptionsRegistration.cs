@@ -42,9 +42,7 @@ internal static class NodeOptionsRegistration
     {
         _ = services.Use(source);
         _ = services.Own<ISettingsRule<TOptions>>(static _ => new TValidator());
-        _ = services.RunService(static sp => new StartupOptionsValidator<TOptions>(
-            sp.Require<TOptions>(),
-            sp.Require<ISettingsRule<TOptions>>()));
+        _ = services.RunService(static sp => new StartupOptionsValidator<TOptions>(sp.Require<TOptions>(), sp.Require<ISettingsRule<TOptions>>()));
     }
 
     private static void AddValidatedMtlsOptions(NodeServices services, ValidatedOptionsArgs args)
@@ -52,9 +50,7 @@ internal static class NodeOptionsRegistration
         _ = services.Use(args.MtlsOptions);
 
         _ = services.Own<ISettingsRule<MtlsOptions>>(static sp => new MtlsOptionsValidator(sp.Require<TopologyOptions>()));
-        _ = services.RunService(static sp => new StartupOptionsValidator<MtlsOptions>(
-            sp.Require<MtlsOptions>(),
-            sp.Require<ISettingsRule<MtlsOptions>>()));
+        _ = services.RunService(static sp => new StartupOptionsValidator<MtlsOptions>(sp.Require<MtlsOptions>(), sp.Require<ISettingsRule<MtlsOptions>>()));
 
         // The node owns the loader's certificate hold. Outbound clients and listeners retain separate
         // holds until their connections drain; the last holder releases the certificate material.

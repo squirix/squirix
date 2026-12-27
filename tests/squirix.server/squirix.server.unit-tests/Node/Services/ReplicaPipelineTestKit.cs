@@ -20,15 +20,19 @@ internal static class ReplicaPipelineTestKit
 
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
-    internal static Task<ReplicaGroupCommitPipeline> CreatePipelineAsync(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway, CancellationToken cancellationToken, ReplicaReadIndexRound? readIndex = null, bool allowEarlyReplication = true) =>
-        CreatePipelineAsync(
-            registry,
-            gateway,
-            (GroupId, 0),
-            new ReplicaLaggingFollowers(GroupId, new ReplicaEligibility(3), new ReplicaRepairQueue(3), NullLogger.Instance),
-            cancellationToken,
-            readIndex,
-            allowEarlyReplication);
+    internal static Task<ReplicaGroupCommitPipeline> CreatePipelineAsync(
+        ReplicaGroupRegistry registry,
+        IReplicaRpcGateway gateway,
+        CancellationToken cancellationToken,
+        ReplicaReadIndexRound? readIndex = null,
+        bool allowEarlyReplication = true) => CreatePipelineAsync(
+        registry,
+        gateway,
+        (GroupId, 0),
+        new ReplicaLaggingFollowers(GroupId, new ReplicaEligibility(3), new ReplicaRepairQueue(3), NullLogger.Instance),
+        cancellationToken,
+        readIndex,
+        allowEarlyReplication);
 
     internal static Task<ReplicaGroupCommitPipeline> CreatePipelineAsync(
         ReplicaGroupRegistry registry,
@@ -37,8 +41,14 @@ internal static class ReplicaPipelineTestKit
         ReplicaLaggingFollowers lagging,
         CancellationToken cancellationToken,
         ReplicaReadIndexRound? readIndex = null,
-        bool allowEarlyReplication = true) =>
-        CreateTimedPipelineAsync(registry, gateway, leader, lagging, TimeProvider.System, cancellationToken, (readIndex, allowEarlyReplication));
+        bool allowEarlyReplication = true) => CreateTimedPipelineAsync(
+        registry,
+        gateway,
+        leader,
+        lagging,
+        TimeProvider.System,
+        cancellationToken,
+        (readIndex, allowEarlyReplication));
 
     internal static async Task<ReplicaGroupCommitPipeline> CreateTimedPipelineAsync(
         ReplicaGroupRegistry registry,

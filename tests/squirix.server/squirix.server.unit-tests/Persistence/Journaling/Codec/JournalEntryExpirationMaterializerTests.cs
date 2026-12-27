@@ -17,33 +17,6 @@ public sealed class JournalEntryExpirationMaterializerTests
 {
     private static readonly DateTime Boundary = new(2026, 1, 1, 0, 0, 0, 5, DateTimeKind.Utc);
 
-    /// <summary>A deadline on a millisecond boundary is unchanged and no deadline stays none.</summary>
-    [Test]
-    public async Task PinKeepsBoundaryAndNone()
-    {
-        _ = await Assert.That(JournalEntryExpirationMaterializer.PinToJournalPrecision(Boundary)).IsEqualTo(Boundary);
-        _ = await Assert.That(JournalEntryExpirationMaterializer.PinToJournalPrecision(null)).IsNull();
-    }
-
-    /// <summary>A deadline between milliseconds rounds up so the entry never lives shorter than requested.</summary>
-    [Test]
-    public async Task PinRoundsUpToNextMillisecond()
-    {
-        var pinned = JournalEntryExpirationMaterializer.PinToJournalPrecision(Boundary.AddTicks(1));
-
-        _ = await Assert.That(pinned).IsEqualTo(Boundary.AddMilliseconds(1));
-    }
-
-    /// <summary>A deadline near the largest date clamps to the largest whole millisecond instead of overflowing.</summary>
-    [Test]
-    public async Task PinClampsAtLargestWholeMillisecond()
-    {
-        var pinned = JournalEntryExpirationMaterializer.PinToJournalPrecision(DateTime.MaxValue);
-
-        _ = await Assert.That(pinned!.Value.Ticks % TimeSpan.TicksPerMillisecond).IsEqualTo(0L);
-        _ = await Assert.That(pinned.Value <= DateTime.MaxValue).IsTrue();
-    }
-
     /// <summary>A durable write pins a relative deadline and an absolute-only deadline alike.</summary>
     [Test]
     public async Task DurableWritePinsEffectiveDeadline()
@@ -100,6 +73,52 @@ public sealed class JournalEntryExpirationMaterializerTests
         _ = await Assert.That(JournalEntryExpirationMaterializer.IsExpiredForRecovery(deadline, null, 0, deadline)).IsTrue();
     }
 
+    /// <summary>A journal frame takes an absolute deadline as is.</summary>
+    [Test]
+    public async Task JournalWriteKeepsAbsoluteDeadline()
+    {
+        _ = await Assert.That(JournalEntryExpirationMaterializer.ForJournalWrite(Boundary, null)).IsEqualTo(Boundary);
+        _ = await Assert.That(JournalEntryExpirationMaterializer.ForJournalWrite(null, null)).IsNull();
+    }
+
+    /// <summary>A relative expiration reaching the journal write is refused: it must be resolved on the server clock first.</summary>
+    [Test]
+    public async Task JournalWriteRejectsRelativeExpiration()
+    {
+        var thrown = NodeExceptionAssert.For<InvalidOperationException>().Throws(
+            TimeSpan.FromSeconds(1),
+            static relative => _ = JournalEntryExpirationMaterializer.ForJournalWrite(null, relative));
+
+        _ = await Assert.That(thrown.Message).Contains("server clock", StringComparison.Ordinal);
+    }
+
+    /// <summary>A deadline near the largest date clamps to the largest whole millisecond instead of overflowing.</summary>
+    [Test]
+    public async Task PinClampsAtLargestWholeMillisecond()
+    {
+        var pinned = JournalEntryExpirationMaterializer.PinToJournalPrecision(DateTime.MaxValue);
+
+        _ = await Assert.That(pinned!.Value.Ticks % TimeSpan.TicksPerMillisecond).IsEqualTo(0L);
+        _ = await Assert.That(pinned.Value <= DateTime.MaxValue).IsTrue();
+    }
+
+    /// <summary>A deadline on a millisecond boundary is unchanged and no deadline stays none.</summary>
+    [Test]
+    public async Task PinKeepsBoundaryAndNone()
+    {
+        _ = await Assert.That(JournalEntryExpirationMaterializer.PinToJournalPrecision(Boundary)).IsEqualTo(Boundary);
+        _ = await Assert.That(JournalEntryExpirationMaterializer.PinToJournalPrecision(null)).IsNull();
+    }
+
+    /// <summary>A deadline between milliseconds rounds up so the entry never lives shorter than requested.</summary>
+    [Test]
+    public async Task PinRoundsUpToNextMillisecond()
+    {
+        var pinned = JournalEntryExpirationMaterializer.PinToJournalPrecision(Boundary.AddTicks(1));
+
+        _ = await Assert.That(pinned).IsEqualTo(Boundary.AddMilliseconds(1));
+    }
+
     /// <summary>Recovery insert saturates a relative deadline exceeding the DateTime range instead of throwing.</summary>
     [Test]
     public async Task RecoveryInsertSaturatesHugeDeadline()
@@ -152,23 +171,6 @@ public sealed class JournalEntryExpirationMaterializerTests
         var writtenUnixMs = new DateTimeOffset(Boundary).ToUnixTimeMilliseconds();
 
         _ = await Assert.That(JournalEntryExpirationMaterializer.IsExpiredForRecovery(null, TimeSpan.MaxValue, writtenUnixMs, Boundary)).IsFalse();
-    }
-
-    /// <summary>A journal frame takes an absolute deadline as is.</summary>
-    [Test]
-    public async Task JournalWriteKeepsAbsoluteDeadline()
-    {
-        _ = await Assert.That(JournalEntryExpirationMaterializer.ForJournalWrite(Boundary, null)).IsEqualTo(Boundary);
-        _ = await Assert.That(JournalEntryExpirationMaterializer.ForJournalWrite(null, null)).IsNull();
-    }
-
-    /// <summary>A relative expiration reaching the journal write is refused: it must be resolved on the server clock first.</summary>
-    [Test]
-    public async Task JournalWriteRejectsRelativeExpiration()
-    {
-        var thrown = NodeExceptionAssert.For<InvalidOperationException>().Throws(TimeSpan.FromSeconds(1), static relative => _ = JournalEntryExpirationMaterializer.ForJournalWrite(null, relative));
-
-        _ = await Assert.That(thrown.Message).Contains("server clock", StringComparison.Ordinal);
     }
 
     /// <summary>An entry with only a relative expiration measures the same encoded length as its frame once the deadline is resolved.</summary>

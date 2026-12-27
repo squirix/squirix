@@ -16,25 +16,13 @@ namespace Squirix.Server.UnitTests.Node.Endpoint;
 [Immutable]
 public sealed class InboundEndpointCacheOperationsTests
 {
-    /// <summary>Only the bounded set of cached facades remains alive with the singleton.</summary>
+    /// <summary>All allowed name characters are accepted.</summary>
     [Test]
-    public async Task FacadeRetentionIsBoundedTest()
+    public async Task AllowedCharactersAreAccepted()
     {
         var operations = CreateOperations();
-        var references = CreateRequestFacades(operations);
-#pragma warning disable S1215 // A forced collection verifies that the live singleton retains only the bounded set of facades.
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
-#pragma warning restore S1215
 
-        var retained = 0;
-        foreach (var reference in references)
-        {
-            if (reference.IsAlive)
-                retained++;
-        }
-
-        GC.KeepAlive(operations);
-        _ = await Assert.That(retained).IsEqualTo(InboundEndpointCacheLimits.MaxCachedFacades);
+        _ = await Assert.That(operations.ForCache("Az09._-")).IsNotNull();
     }
 
     /// <summary>Repeated names reuse their facade, including after the retention limit is reached.</summary>
@@ -72,13 +60,25 @@ public sealed class InboundEndpointCacheOperationsTests
         _ = await Assert.That(retained).IsEqualTo(InboundEndpointCacheLimits.MaxCachedFacades);
     }
 
-    /// <summary>All allowed name characters are accepted.</summary>
+    /// <summary>Only the bounded set of cached facades remains alive with the singleton.</summary>
     [Test]
-    public async Task AllowedCharactersAreAccepted()
+    public async Task FacadeRetentionIsBoundedTest()
     {
         var operations = CreateOperations();
+        var references = CreateRequestFacades(operations);
+#pragma warning disable S1215 // A forced collection verifies that the live singleton retains only the bounded set of facades.
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
+#pragma warning restore S1215
 
-        _ = await Assert.That(operations.ForCache("Az09._-")).IsNotNull();
+        var retained = 0;
+        foreach (var reference in references)
+        {
+            if (reference.IsAlive)
+                retained++;
+        }
+
+        GC.KeepAlive(operations);
+        _ = await Assert.That(retained).IsEqualTo(InboundEndpointCacheLimits.MaxCachedFacades);
     }
 
     /// <summary>An invalid name throws on every call, including after valid names were used.</summary>
@@ -126,6 +126,14 @@ public sealed class InboundEndpointCacheOperationsTests
         _ = await Assert.That(accented.Message).Contains("invalid characters", StringComparison.Ordinal);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference[] CreateConcurrentRequestFacades(InboundEndpointCacheOperations<string> operations)
+    {
+        var references = new WeakReference[InboundEndpointCacheLimits.MaxCachedFacades * 4];
+        _ = Parallel.For(0, references.Length, i => references[i] = new WeakReference(operations.ForCache($"parallel-{i}")));
+        return references;
+    }
+
     private static InboundEndpointCacheOperations<string> CreateOperations() => new(IRequestCache<string>.Mock(MockBehavior.Strict).Object);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -135,14 +143,6 @@ public sealed class InboundEndpointCacheOperationsTests
         for (var i = 0; i < references.Length; i++)
             references[i] = new WeakReference(operations.ForCache($"cache-{i}"));
 
-        return references;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference[] CreateConcurrentRequestFacades(InboundEndpointCacheOperations<string> operations)
-    {
-        var references = new WeakReference[InboundEndpointCacheLimits.MaxCachedFacades * 4];
-        _ = Parallel.For(0, references.Length, i => references[i] = new WeakReference(operations.ForCache($"parallel-{i}")));
         return references;
     }
 }

@@ -57,6 +57,18 @@ internal static class BinaryJournalCodec
         return DispatchDecode(frameBuffer, frameBody, in header, cacheKey, offset);
     }
 
+    internal static int Encode(JournalRecord record, Span<byte> destination, in EncodeContext context)
+    {
+        WriteFixedPrefix(destination, record, context.KeyNamespaceLength, context.KeyLength, context.PayloadUtf8Length);
+
+        var offset = FixedPrefixSize;
+        offset += Encoding.UTF8.GetBytes(record.Key.Namespace, destination[offset..]);
+        offset += Encoding.UTF8.GetBytes(record.Key.Key, destination[offset..]);
+        return WriteOperationPayload(record, destination, offset, in context);
+    }
+
+    internal static EncodeContext PrepareEncode(JournalRecord record) => EncodeContext.From(record);
+
     /// <summary>
     /// Reads only the sequence of a frame body. Checks the fixed prefix, the timestamp range, the opcode and that the key and payload fit the
     /// frame, as <see cref="Decode" /> does; the operation payload contents are not parsed, and replay still validates them.
@@ -73,18 +85,6 @@ internal static class BinaryJournalCodec
         ThrowIfPayloadTruncated(frameBody, FixedPrefixSize + header.NamespaceLength + header.KeyLength, header.PayloadLength);
         return header.Sequence;
     }
-
-    internal static int Encode(JournalRecord record, Span<byte> destination, in EncodeContext context)
-    {
-        WriteFixedPrefix(destination, record, context.KeyNamespaceLength, context.KeyLength, context.PayloadUtf8Length);
-
-        var offset = FixedPrefixSize;
-        offset += Encoding.UTF8.GetBytes(record.Key.Namespace, destination[offset..]);
-        offset += Encoding.UTF8.GetBytes(record.Key.Key, destination[offset..]);
-        return WriteOperationPayload(record, destination, offset, in context);
-    }
-
-    internal static EncodeContext PrepareEncode(JournalRecord record) => EncodeContext.From(record);
 
     private static NotSupportedException CreateOperationNotEncodableException() => new("Journal operation cannot be encoded.");
 
@@ -180,13 +180,7 @@ internal static class BinaryJournalCodec
         };
     }
 
-    private static JournalRecord DecodeMutationWithoutPayload(
-        ulong seq,
-        long unixMs,
-        CacheKey cacheKey,
-        JournalOperationKind operation,
-        int payloadLen,
-        in MutationStamp stamp)
+    private static JournalRecord DecodeMutationWithoutPayload(ulong seq, long unixMs, CacheKey cacheKey, JournalOperationKind operation, int payloadLen, in MutationStamp stamp)
     {
         return payloadLen < stamp.PrefixLength
             ? throw new InvalidDataException("mutation frame payload is truncated.")
@@ -237,14 +231,8 @@ internal static class BinaryJournalCodec
         {
             JournalOpcode.Put => DecodePut(header.Sequence, header.UnixMs, cacheKey, frameBuffer, offset, payloadLen, default),
             JournalOpcode.PutWithEviction => DecodePutWithEviction(header.Sequence, header.UnixMs, cacheKey, frameBuffer, offset, payloadLen, default),
-            JournalOpcode.PutWithMutationOperationId or JournalOpcode.PutWithEvictionAndMutationOperationId or JournalOpcode.RemoveWithMutationOperationId => DecodeMutationPrefixed(
-                    header.Opcode,
-                    header.Sequence,
-                    header.UnixMs,
-                    cacheKey,
-                    frameBuffer,
-                    offset,
-                    payloadLen),
+            JournalOpcode.PutWithMutationOperationId or JournalOpcode.PutWithEvictionAndMutationOperationId or JournalOpcode.RemoveWithMutationOperationId =>
+                DecodeMutationPrefixed(header.Opcode, header.Sequence, header.UnixMs, cacheKey, frameBuffer, offset, payloadLen),
             JournalOpcode.Remove => DecodeMutationWithoutPayload(header.Sequence, header.UnixMs, cacheKey, JournalOperationKind.Remove, payloadLen, default),
             JournalOpcode.IdempotencyOutcome => DecodeIdempotencyOutcome(header.Sequence, header.UnixMs, cacheKey, frameBuffer, frameBody, offset, payloadLen),
             JournalOpcode.IdempotencyStarted => DecodeIdempotencyStarted(header.Sequence, header.UnixMs, cacheKey, frameBody, offset, payloadLen),
@@ -292,6 +280,17 @@ internal static class BinaryJournalCodec
         return new CacheKey(ns, key);
     }
 
+    private static FrameHeader ReadCheckedFrameHeader(ReadOnlySpan<byte> frameBody)
+    {
+        if (frameBody.Length < FixedPrefixSize)
+            throw new InvalidDataException("binary journal frame body is truncated.");
+
+        var header = ReadFrameHeader(frameBody);
+
+        // Recovery turns the frame time into a DateTime; a value no DateTimeOffset holds is damage, reported as such.
+        return WireBounds.IsUnixMilliseconds(header.UnixMs) ? header : throw new InvalidDataException("binary journal frame timestamp is out of range.");
+    }
+
     private static FrameHeader ReadFrameHeader(ReadOnlySpan<byte> frameBody)
     {
         var seq = BinaryPrimitives.ReadUInt64LittleEndian(frameBody);
@@ -303,32 +302,10 @@ internal static class BinaryJournalCodec
         return new FrameHeader(seq, unixMs, opcode, nsLen, keyLen, payloadLen);
     }
 
-    private static FrameHeader ReadCheckedFrameHeader(ReadOnlySpan<byte> frameBody)
-    {
-        if (frameBody.Length < FixedPrefixSize)
-            throw new InvalidDataException("binary journal frame body is truncated.");
-
-        var header = ReadFrameHeader(frameBody);
-
-        // Recovery turns the frame time into a DateTime; a value no DateTimeOffset holds is damage, reported as such.
-        return WireBounds.IsUnixMilliseconds(header.UnixMs)
-            ? header
-            : throw new InvalidDataException("binary journal frame timestamp is out of range.");
-    }
-
     private static Span<byte> SliceFrameBody(byte[] frameBuffer, int frameLength)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(frameLength, frameBuffer.Length);
         return frameBuffer.AsSpan(SequenceOffset, frameLength);
-    }
-
-    private static void ValidateKeyBounds(ReadOnlySpan<byte> frameBody, in FrameHeader header)
-    {
-        if (header.NamespaceLength == 0 && header.Opcode is not (JournalOpcode.IdempotencyOutcome or JournalOpcode.IdempotencyStarted))
-            throw new InvalidDataException("binary journal mutation is missing its cache name.");
-
-        if (!WireBounds.Fits(header.NamespaceLength + header.KeyLength, FixedPrefixSize, frameBody.Length))
-            throw new InvalidDataException("binary journal frame key is truncated.");
     }
 
     private static void ThrowIfPayloadTruncated(ReadOnlySpan<byte> frameBody, int offset, int payloadLen)
@@ -358,6 +335,15 @@ internal static class BinaryJournalCodec
         };
     }
 
+    private static void ValidateKeyBounds(ReadOnlySpan<byte> frameBody, in FrameHeader header)
+    {
+        if (header is { NamespaceLength: 0, Opcode: not (JournalOpcode.IdempotencyOutcome or JournalOpcode.IdempotencyStarted) })
+            throw new InvalidDataException("binary journal mutation is missing its cache name.");
+
+        if (!WireBounds.Fits(header.NamespaceLength + header.KeyLength, FixedPrefixSize, frameBody.Length))
+            throw new InvalidDataException("binary journal frame key is truncated.");
+    }
+
     private static void WriteFixedPrefix(Span<byte> destination, JournalRecord record, int nsLen, int keyLen, int payloadLen)
     {
         BinaryPrimitives.WriteUInt64LittleEndian(destination, record.Sequence);
@@ -372,9 +358,14 @@ internal static class BinaryJournalCodec
     {
         JournalOperationKind.IdempotencyOutcome or JournalOperationKind.IdempotencyStarted => EncodeIdempotencyPayload(record, destination, offset, in context),
         JournalOperationKind.Put => WritePutPayload(record, destination, offset, in context),
-        JournalOperationKind.Remove => MutationOperationIdCodec.EncodeMutationOperationIdPrefix(record.MutationOperationId, record.MutationFingerprint, in context, destination, offset),
-        JournalOperationKind.AwaitDurabilityCommit or JournalOperationKind.WaitForStartup or JournalOperationKind.SnapshotCut
-            or JournalOperationKind.UnderSnapshotBarrier => throw CreateOperationNotEncodableException(),
+        JournalOperationKind.Remove => MutationOperationIdCodec.EncodeMutationOperationIdPrefix(
+            record.MutationOperationId,
+            record.MutationFingerprint,
+            in context,
+            destination,
+            offset),
+        JournalOperationKind.AwaitDurabilityCommit or JournalOperationKind.WaitForStartup or JournalOperationKind.SnapshotCut or JournalOperationKind.UnderSnapshotBarrier =>
+            throw CreateOperationNotEncodableException(),
         _ => throw CreateOperationNotEncodableException(),
     };
 
@@ -402,19 +393,19 @@ internal static class BinaryJournalCodec
     }
 
     [Immutable]
-    private readonly record struct MutationStamp(string? OperationId, string? Fingerprint, int PrefixLength);
-
-    [Immutable]
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct FrameHeader(ulong Sequence, long UnixMs, JournalOpcode Opcode, int NamespaceLength, int KeyLength, int PayloadLength);
+
+    [Immutable]
+    private readonly record struct MutationStamp(string? OperationId, string? Fingerprint, int PrefixLength);
 
     private static class JournalOpcodeWire
     {
         private const byte IdempotencyOutcomeWire = 3;
         private const byte IdempotencyStartedWire = 6;
         private const byte PutWire = 1;
-        private const byte PutWithEvictionWire = 7;
         private const byte PutWithEvictionAndMutationOpIdWire = 8;
+        private const byte PutWithEvictionWire = 7;
         private const byte PutWithMutationOpIdWire = 4;
         private const byte RemoveWire = 2;
         private const byte RemoveWithMutationOpIdWire = 5;

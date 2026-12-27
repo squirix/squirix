@@ -55,7 +55,13 @@ public sealed class LeaderAppendHoldTests : ServerUnitTestBase
 
         hooks.Arm();
         for (var i = 0UL; i < FailedWrites; i++)
-            _ = await NodeAsyncAssert.ThrowsOneOfAsync<SquirixException, ServerCallException>(committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        {
+            _ = await NodeAsyncAssert.ThrowsOneOfAsync<SquirixException, ServerCallException>(
+                committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
+        }
 
         hooks.Disarm();
         await committer.ConfirmReadAsync(cancellationToken);

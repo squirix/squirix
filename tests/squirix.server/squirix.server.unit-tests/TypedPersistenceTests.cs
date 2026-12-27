@@ -14,22 +14,6 @@ public sealed class TypedPersistenceTests
 {
     private const int Count = 256;
 
-    /// <summary>Repeatedly sizing and writing a prepared text entry allocates no objects.</summary>
-    [Test]
-    public async Task EncodingPreparedTextAllocatesNothing()
-    {
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("Привет"));
-        var prepared = JournalEntryPayload.PrepareEncode(entry);
-        var destination = new byte[prepared.EncodedLength];
-        _ = MeasureWrites(prepared, destination);
-        var allocated = MeasureWrites(prepared, destination);
-
-        _ = await Assert.That(allocated).IsEqualTo(0L);
-        _ = await Assert.That(CacheEntryCodec.TryRead<StoredValue>(destination, out var decoded, out var read)).IsTrue();
-        _ = await Assert.That(read).IsEqualTo(destination.Length);
-        _ = await Assert.That(decoded!.Value.Bytes.AsSpan().SequenceEqual("Привет"u8)).IsTrue();
-    }
-
     /// <summary>Decoding allocates the same bytes as constructing only the entries and their owned payloads.</summary>
     /// <param name="text">Whether to restore UTF-8 text or an inline integer.</param>
     [Test]
@@ -57,6 +41,22 @@ public sealed class TypedPersistenceTests
             _ = await Assert.That(decoded.Integer).IsEqualTo(expected.Integer);
     }
 
+    /// <summary>Repeatedly sizing and writing a prepared text entry allocates no objects.</summary>
+    [Test]
+    public async Task EncodingPreparedTextAllocatesNothing()
+    {
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("Привет"));
+        var prepared = JournalEntryPayload.PrepareEncode(entry);
+        var destination = new byte[prepared.EncodedLength];
+        _ = MeasureWrites(prepared, destination);
+        var allocated = MeasureWrites(prepared, destination);
+
+        _ = await Assert.That(allocated).IsEqualTo(0L);
+        _ = await Assert.That(CacheEntryCodec.TryRead<StoredValue>(destination, out var decoded, out var read)).IsTrue();
+        _ = await Assert.That(read).IsEqualTo(destination.Length);
+        _ = await Assert.That(decoded!.Value.Bytes.AsSpan().SequenceEqual("Привет"u8)).IsTrue();
+    }
+
     /// <summary>Preparing a typed entry allocates only the journal holder.</summary>
     [Test]
     public async Task PreparingTypedEntryOnlyAllocatesHolder()
@@ -71,24 +71,6 @@ public sealed class TypedPersistenceTests
         var referenceBytes = MeasureHolders(typed, reference);
         _ = await Assert.That(typedBytes).IsEqualTo(referenceBytes);
         _ = await Assert.That(retained[^1].EncodedLength).IsEqualTo(CacheEntryCodec.ComputeEncodedLength(typed));
-    }
-
-    private static long MeasureHolders(NodeCacheEntry<StoredValue> entry, Tuple<int, NodeCacheEntry<StoredValue>>[] retained)
-    {
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < retained.Length; i++)
-            retained[i] = Tuple.Create(i, entry);
-
-        return GC.GetAllocatedBytesForCurrentThread() - before;
-    }
-
-    private static long MeasurePreparation(NodeCacheEntry<StoredValue> entry, PreparedJournalEntryBase[] retained)
-    {
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < retained.Length; i++)
-            retained[i] = JournalEntryPayload.PrepareEncode(entry);
-
-        return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 
     private static long ConstructMany(bool text, int length, NodeCacheEntry<StoredValue>?[] retained)
@@ -108,6 +90,24 @@ public sealed class TypedPersistenceTests
             if (!CacheEntryCodec.TryRead(encoded, out retained[i], out _))
                 throw new InvalidOperationException("The test entry must decode.");
         }
+
+        return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+
+    private static long MeasureHolders(NodeCacheEntry<StoredValue> entry, Tuple<int, NodeCacheEntry<StoredValue>>[] retained)
+    {
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < retained.Length; i++)
+            retained[i] = Tuple.Create(i, entry);
+
+        return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+
+    private static long MeasurePreparation(NodeCacheEntry<StoredValue> entry, PreparedJournalEntryBase[] retained)
+    {
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < retained.Length; i++)
+            retained[i] = JournalEntryPayload.PrepareEncode(entry);
 
         return GC.GetAllocatedBytesForCurrentThread() - before;
     }

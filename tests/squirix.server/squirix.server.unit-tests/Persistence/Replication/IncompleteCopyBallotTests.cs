@@ -11,7 +11,7 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Persistence.Replication.StateInstallLeaders;
+using static Squirix.Server.UnitTests.Support.StateInstallLeaders;
 
 namespace Squirix.Server.UnitTests.Persistence.Replication;
 
@@ -109,13 +109,18 @@ public sealed class IncompleteCopyBallotTests : ServerUnitTestBase
             _ = await Assert.That((afterBegin.Granted, afterBegin.CurrentTerm)).IsEqualTo((true, 3UL));
 
             faults.FailSlotWrite(1);
-            _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(log.CompleteStateInstallAsync(snapshot, Leader(3UL), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(
+                log.CompleteStateInstallAsync(snapshot, Leader(3UL), cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
         }
 
         await using var reopened = StateInstallScenario.NewLog(dir);
         await reopened.OpenAsync(cancellationToken);
         var status = await reopened.GetStatusAsync(cancellationToken);
-        _ = await Assert.That((status.MemberState, status.LastLogIndex, status.LastLogTerm, status.CurrentTerm, status.VotedFor)).IsEqualTo((GroupMemberState.Incomplete, 3UL, 1UL, 3UL, "node-c"));
+        _ = await Assert.That((status.MemberState, status.LastLogIndex, status.LastLogTerm, status.CurrentTerm, status.VotedFor))
+                        .IsEqualTo((GroupMemberState.Incomplete, 3UL, 1UL, 3UL, "node-c"));
 
         var stale = await reopened.RequestVoteAsync(new ElectionVoteRequest("node-d", 4UL, 2UL, 1UL), cancellationToken);
         var current = await reopened.RequestVoteAsync(new ElectionVoteRequest("node-d", 4UL, 3UL, 1UL), cancellationToken);

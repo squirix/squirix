@@ -223,20 +223,20 @@ public sealed class ReplicaElectionServiceTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-election-service-startup");
         await using var registry = await OpenAsync(dir, cancellationToken, Brisk, false);
-        await ReplicaApplyServiceTests.SeedAsync(registry, "n2", 1UL, cancellationToken, "k1");
+        await ReplicaApplySetup.SeedAsync(registry, "n2", 1UL, cancellationToken, "k1");
         _ = registry.TryGetLog("n2", out var group);
         var before = await group!.GetStatusAsync(cancellationToken);
         var cache = TestDoubles.CreateCacheWithEntryWriteOverloads<StoredValue>();
         _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                  .ReturnsAsync(static (_, _, _, _, _) => ValueTask.FromException(new JournalCapacityExceededException()));
         using var meter = new Meter("test");
-        var appliers = ReplicaApplyServiceTests.CreateAppliers(registry, cache.Object, meter);
+        var appliers = ReplicaApplySetup.CreateAppliers(registry, cache.Object, meter);
         var log = new EventRecordingLogger();
         using var election = Create(registry, 3, new Leadership(), log);
         using var apply = new ReplicaApplyService(
             registry,
             appliers,
-            ReplicaApplyServiceTests.LeadOwnGroup(registry, appliers),
+            ReplicaApplySetup.LeadOwnGroup(registry, appliers),
             ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
             log,
             new FakeTimeProvider());

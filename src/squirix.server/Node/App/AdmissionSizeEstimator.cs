@@ -8,10 +8,10 @@ namespace Squirix.Server.Node.App;
 /// <typeparam name="T">The cache value type.</typeparam>
 internal sealed class AdmissionSizeEstimator<T> : IAdmissionSizeEstimator<T>
 {
-    private const int FixedPerEntryOverheadBytes = 136;
-    private const int EncodedNumberBytes = sizeof(long);
-    private const int UnknownTypedPayloadFallbackBytes = 128;
     private const int DeadlineIndexBytes = 2 * (24 + sizeof(long));
+    private const int EncodedNumberBytes = sizeof(long);
+    private const int FixedPerEntryOverheadBytes = 136;
+    private const int UnknownTypedPayloadFallbackBytes = 128;
 
     private readonly int _overhead;
 
@@ -25,21 +25,28 @@ internal sealed class AdmissionSizeEstimator<T> : IAdmissionSizeEstimator<T>
     }
 
     /// <inheritdoc />
-    public long EstimateBytes(CacheKey key, NodeCacheEntry<T> entry, bool payloadIsCounter) =>
-        _overhead + EstimateWithPayload(key, entry, payloadIsCounter ? sizeof(long) : EstimateTypedPayloadBytes(entry.Value));
-
-    /// <inheritdoc />
-    public long MeasureValue(T? value) => EstimateTypedPayloadBytes(value);
-
-    /// <inheritdoc />
-    public long EstimateBytesForMeasuredValue(CacheKey key, NodeCacheEntry<T> entry, long measuredValue) => _overhead + EstimateWithPayload(key, entry, measuredValue);
+    public long EstimateBytes(CacheKey key, NodeCacheEntry<T> entry, bool payloadIsCounter) => _overhead + EstimateWithPayload(
+        key,
+        entry,
+        payloadIsCounter ? sizeof(long) : EstimateTypedPayloadBytes(entry.Value));
 
     /// <inheritdoc />
     /// <remarks>Typed estimates derive from the value, so the known length is not used.</remarks>
     public long EstimateBytesForEncodedLength(CacheKey key, NodeCacheEntry<T> entry, int knownEncodedLength) => EstimateBytes(key, entry, false);
 
     /// <inheritdoc />
+    public long EstimateBytesForMeasuredValue(CacheKey key, NodeCacheEntry<T> entry, long measuredValue) => _overhead + EstimateWithPayload(key, entry, measuredValue);
+
+    /// <inheritdoc />
     public bool HasUnknownPayloadMagnitude(NodeCacheEntry<T> entry, bool isCounter) => !isCounter && IsUnknownTypedPayloadEstimate(entry.Value);
+
+    /// <inheritdoc />
+    public long MeasureValue(T? value) => EstimateTypedPayloadBytes(value);
+
+    /// <summary>Gets the additional index bytes when an entry gains an absolute deadline.</summary>
+    /// <param name="entry">The stored entry.</param>
+    /// <returns>The additional index bytes.</returns>
+    internal static long DeadlineIndexGrowthOf(NodeCacheEntry<T> entry) => DeadlineIndexBytes - DeadlineIndexBytesOf(entry);
 
     /// <summary>Includes the resident policy metadata in estimates used by admission.</summary>
     /// <param name="estimator">Base entry-size estimator.</param>
@@ -57,25 +64,17 @@ internal sealed class AdmissionSizeEstimator<T> : IAdmissionSizeEstimator<T>
         return new BoundedEstimator(estimator, overhead);
     }
 
-    /// <summary>Gets the additional index bytes when an entry gains an absolute deadline.</summary>
-    /// <param name="entry">The stored entry.</param>
-    /// <returns>The additional index bytes.</returns>
-    internal static long DeadlineIndexGrowthOf(NodeCacheEntry<T> entry) => DeadlineIndexBytes - DeadlineIndexBytesOf(entry);
-
     private static long DeadlineIndexBytesOf(NodeCacheEntry<T> entry) => HasDeadline(entry) ? DeadlineIndexBytes : 0;
 
-    private static bool HasDeadline(NodeCacheEntry<T> entry) => entry.ExpiresUtc != null || entry.Expiration != null;
-
-    private static long EstimateWithPayload(CacheKey key, NodeCacheEntry<T> entry, long payloadBytes)
+    private static long EstimateNumericOrFallbackBytes(T? value) => value switch
     {
-        long n = FixedPerEntryOverheadBytes;
-        n += Encoding.UTF8.GetByteCount(key.Namespace);
-        n += Encoding.UTF8.GetByteCount(key.Key);
-        n += DeadlineIndexBytesOf(entry);
-        n += EstimateTagsBytes(entry.Tags);
-        n += payloadBytes;
-        return n;
-    }
+        // The entry codec returns every number at its stored width after a restart or a replicated apply, so each counts at that width.
+        sbyte or byte => EncodedNumberBytes,
+        short or ushort => EncodedNumberBytes,
+        int or uint or float => EncodedNumberBytes,
+        long or ulong or double => EncodedNumberBytes,
+        _ => UnknownTypedPayloadFallbackBytes,
+    };
 
     private static long EstimateTagsBytes(FrozenDictionary<string, string>? tags)
     {
@@ -91,6 +90,38 @@ internal sealed class AdmissionSizeEstimator<T> : IAdmissionSizeEstimator<T>
 
         return sum;
     }
+
+    private static long EstimateTypedPayloadBytes(T? value)
+    {
+        // A dedicated null arm detects actual null presence for unconstrained T; comparing against
+        // default(T) would also zero-size valid payloads such as 0 or default-valued structs.
+        // Numeric arms live in EstimateNumericOrFallbackBytes so this dispatch stays small.
+        return value switch
+        {
+            null => 0,
+            StoredValue stored => stored.EstimatedPayloadBytes,
+            JsonUtf8Value json => json.Length + JsonUtf8Value.OverheadBytes,
+            string s => long.CreateChecked(s.Length) * sizeof(char),
+            byte[] bytes => bytes.LongLength,
+            bool => sizeof(bool),
+            char => sizeof(char),
+            decimal => sizeof(decimal),
+            _ => EstimateNumericOrFallbackBytes(value),
+        };
+    }
+
+    private static long EstimateWithPayload(CacheKey key, NodeCacheEntry<T> entry, long payloadBytes)
+    {
+        long n = FixedPerEntryOverheadBytes;
+        n += Encoding.UTF8.GetByteCount(key.Namespace);
+        n += Encoding.UTF8.GetByteCount(key.Key);
+        n += DeadlineIndexBytesOf(entry);
+        n += EstimateTagsBytes(entry.Tags);
+        n += payloadBytes;
+        return n;
+    }
+
+    private static bool HasDeadline(NodeCacheEntry<T> entry) => entry.ExpiresUtc != null || entry.Expiration != null;
 
     private static bool IsUnknownTypedPayloadEstimate(T? value)
     {
@@ -116,35 +147,6 @@ internal sealed class AdmissionSizeEstimator<T> : IAdmissionSizeEstimator<T>
         };
     }
 
-    private static long EstimateTypedPayloadBytes(T? value)
-    {
-        // A dedicated null arm detects actual null presence for unconstrained T; comparing against
-        // default(T) would also zero-size valid payloads such as 0 or default-valued structs.
-        // Numeric arms live in EstimateNumericOrFallbackBytes so this dispatch stays small.
-        return value switch
-        {
-            null => 0,
-            StoredValue stored => stored.EstimatedPayloadBytes,
-            JsonUtf8Value json => json.Length + JsonUtf8Value.OverheadBytes,
-            string s => long.CreateChecked(s.Length) * sizeof(char),
-            byte[] bytes => bytes.LongLength,
-            bool => sizeof(bool),
-            char => sizeof(char),
-            decimal => sizeof(decimal),
-            _ => EstimateNumericOrFallbackBytes(value),
-        };
-    }
-
-    private static long EstimateNumericOrFallbackBytes(T? value) => value switch
-    {
-        // The entry codec returns every number at its stored width after a restart or a replicated apply, so each counts at that width.
-        sbyte or byte => EncodedNumberBytes,
-        short or ushort => EncodedNumberBytes,
-        int or uint or float => EncodedNumberBytes,
-        long or ulong or double => EncodedNumberBytes,
-        _ => UnknownTypedPayloadFallbackBytes,
-    };
-
     /// <summary>The bounded node adds 40 bytes. Sampled LRU also reserves one to two eight-byte array slots per resident.</summary>
     private sealed class BoundedEstimator : IAdmissionSizeEstimator<T>
     {
@@ -157,18 +159,16 @@ internal sealed class AdmissionSizeEstimator<T> : IAdmissionSizeEstimator<T>
             _overhead = overhead;
         }
 
-        public long EstimateBytes(CacheKey key, NodeCacheEntry<T> entry, bool payloadIsCounter) =>
-            _overhead + _inner.EstimateBytes(key, entry, payloadIsCounter);
+        public long EstimateBytes(CacheKey key, NodeCacheEntry<T> entry, bool payloadIsCounter) => _overhead + _inner.EstimateBytes(key, entry, payloadIsCounter);
 
         public long EstimateBytesForEncodedLength(CacheKey key, NodeCacheEntry<T> entry, int knownEncodedLength) =>
             _overhead + _inner.EstimateBytesForEncodedLength(key, entry, knownEncodedLength);
 
-        public long MeasureValue(T? value) => _inner.MeasureValue(value);
-
         public long EstimateBytesForMeasuredValue(CacheKey key, NodeCacheEntry<T> entry, long measuredValue) =>
             _overhead + _inner.EstimateBytesForMeasuredValue(key, entry, measuredValue);
 
-        public bool HasUnknownPayloadMagnitude(NodeCacheEntry<T> entry, bool isCounter) =>
-            _inner.HasUnknownPayloadMagnitude(entry, isCounter);
+        public bool HasUnknownPayloadMagnitude(NodeCacheEntry<T> entry, bool isCounter) => _inner.HasUnknownPayloadMagnitude(entry, isCounter);
+
+        public long MeasureValue(T? value) => _inner.MeasureValue(value);
     }
 }

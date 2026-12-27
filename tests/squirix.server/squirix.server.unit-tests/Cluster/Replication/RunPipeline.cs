@@ -16,24 +16,30 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [ThreadSafe]
 internal sealed class RunPipeline : IReplicaCommitPipeline
 {
+    private readonly List<(int Count, TaskCompletionSource Done)> _appliedWaiters = [];
     private readonly TaskCompletionSource _applyEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _applyReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TaskCompletionSource _heldReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly List<(int Count, TaskCompletionSource Done)> _appliedWaiters = [];
     private readonly List<(int Count, TaskCompletionSource Done)> _failedApplyWaiters = [];
-    private readonly Lock _sync = new();
+    private readonly TaskCompletionSource _heldReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _lateReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Lock _sync = new();
     private int _failApplyStopped;
     private int _failedApplies;
 
-    internal Exception? LocalFailure { get; set; }
+    internal ulong AckThrough { get; init; } = ulong.MaxValue;
 
     internal Exception? AdvanceFailure { get; set; }
 
-    internal ulong AckThrough { get; init; } = ulong.MaxValue;
+    internal ConcurrentQueue<ulong> Applied { get; } = new();
 
-    /// <summary>Gets the highest index each listed follower acknowledges at once; a follower not listed uses <see cref="AckThrough" />.</summary>
-    internal Dictionary<int, ulong> ReplicaAckThrough { get; init; } = [];
+    /// <summary>Gets the ambient value seen by each apply, in apply order.</summary>
+    internal ConcurrentQueue<string?> AppliedScopes { get; } = new();
+
+    internal Task ApplyEntered => _applyEntered.Task;
+
+    internal ConcurrentQueue<ulong> CommitIndexes { get; } = new();
+
+    internal ulong FailApplyAt { get; init; }
 
     /// <summary>Gets the indexes whose follower append fails at once, on every follower.</summary>
     internal HashSet<ulong> FaultFollowerAt { get; init; } = [];
@@ -41,24 +47,18 @@ internal sealed class RunPipeline : IReplicaCommitPipeline
     /// <summary>Gets the indexes whose follower append is acknowledged only once <see cref="ReleaseHeld" /> runs, on every follower.</summary>
     internal HashSet<ulong> HoldFollowerAt { get; init; } = [];
 
-    internal ulong FailApplyAt { get; init; }
-
-    /// <summary>Gets the ambient value seen by each apply, in apply order.</summary>
-    internal ConcurrentQueue<string?> AppliedScopes { get; } = new();
-
     /// <summary>Gets the ambient value a test sets before it commits; <see cref="AppliedScopes" /> shows which applies still see it.</summary>
     /// <summary>Gets the replica slot and log index of every follower reported lagging, in report order.</summary>
     internal ConcurrentQueue<(int ReplicaIndex, ulong LogIndex)> LaggingReplicas { get; } = new();
 
-    internal bool StallApply { get; init; }
-
-    internal ConcurrentQueue<ulong> Applied { get; } = new();
-
-    internal Task ApplyEntered => _applyEntered.Task;
-
-    internal ConcurrentQueue<ulong> CommitIndexes { get; } = new();
+    internal Exception? LocalFailure { get; set; }
 
     internal ConcurrentQueue<(ulong First, int Count)> LocalRuns { get; } = new();
+
+    /// <summary>Gets the highest index each listed follower acknowledges at once; a follower not listed uses <see cref="AckThrough" />.</summary>
+    internal Dictionary<int, ulong> ReplicaAckThrough { get; init; } = [];
+
+    internal bool StallApply { get; init; }
 
     public ValueTask AdvanceCommitIndexAsync(ulong commitIndex, CancellationToken cancellationToken)
     {
@@ -109,6 +109,19 @@ internal sealed class RunPipeline : IReplicaCommitPipeline
 
     public void RecordLaggingReplica(int replicaIndex, ulong logIndex) => LaggingReplicas.Enqueue((replicaIndex, logIndex));
 
+    internal Task AppliedAsync(int count)
+    {
+        lock (_sync)
+        {
+            if (Applied.Count >= count)
+                return Task.CompletedTask;
+
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _appliedWaiters.Add((count, done));
+            return done.Task;
+        }
+    }
+
     /// <summary>Completes once the apply of <see cref="FailApplyAt" /> failed the given number of times.</summary>
     /// <param name="count">The number of failed attempts.</param>
     /// <returns>A task that completes when the failures happened.</returns>
@@ -129,29 +142,22 @@ internal sealed class RunPipeline : IReplicaCommitPipeline
         }
     }
 
-    internal void StopFailingApply() => Volatile.Write(ref _failApplyStopped, 1);
-
-    internal Task AppliedAsync(int count)
-    {
-        lock (_sync)
-        {
-            if (Applied.Count >= count)
-                return Task.CompletedTask;
-
-            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _appliedWaiters.Add((count, done));
-            return done.Task;
-        }
-    }
-
     internal void ReleaseApply() => _ = _applyReleased.TrySetResult();
 
     internal void ReleaseHeld() => _ = _heldReleased.TrySetResult();
 
     internal void ReleaseLate() => _ = _lateReleased.TrySetResult();
 
-    private static ReplicaDurableAcknowledgement Acknowledge(PreparedReplicaMutation mutation) =>
-        new(mutation.GroupId, mutation.Term, mutation.LogIndex, mutation.OperationFingerprint, mutation.PayloadChecksum, true, true);
+    internal void StopFailingApply() => Volatile.Write(ref _failApplyStopped, 1);
+
+    private static ReplicaDurableAcknowledgement Acknowledge(PreparedReplicaMutation mutation) => new(
+        mutation.GroupId,
+        mutation.Term,
+        mutation.LogIndex,
+        mutation.OperationFingerprint,
+        mutation.PayloadChecksum,
+        true,
+        true);
 
     private async Task<ReplicaDurableAcknowledgement> HeldAsync(PreparedReplicaMutation mutation)
     {
@@ -163,22 +169,6 @@ internal sealed class RunPipeline : IReplicaCommitPipeline
     {
         await _lateReleased.Task.ConfigureAwait(false);
         return Acknowledge(mutation);
-    }
-
-    private void RecordFailedApply()
-    {
-        lock (_sync)
-        {
-            _failedApplies++;
-            for (var i = _failedApplyWaiters.Count - 1; i >= 0; i--)
-            {
-                if (_failedApplies < _failedApplyWaiters[i].Count)
-                    continue;
-
-                _ = _failedApplyWaiters[i].Done.TrySetResult();
-                _failedApplyWaiters.RemoveAt(i);
-            }
-        }
     }
 
     private void RecordApplied(PreparedReplicaMutation mutation)
@@ -194,6 +184,22 @@ internal sealed class RunPipeline : IReplicaCommitPipeline
 
                 _ = _appliedWaiters[i].Done.TrySetResult();
                 _appliedWaiters.RemoveAt(i);
+            }
+        }
+    }
+
+    private void RecordFailedApply()
+    {
+        lock (_sync)
+        {
+            _failedApplies++;
+            for (var i = _failedApplyWaiters.Count - 1; i >= 0; i--)
+            {
+                if (_failedApplies < _failedApplyWaiters[i].Count)
+                    continue;
+
+                _ = _failedApplyWaiters[i].Done.TrySetResult();
+                _failedApplyWaiters.RemoveAt(i);
             }
         }
     }

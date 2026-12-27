@@ -45,8 +45,7 @@ public sealed class ServerProjectArchitectureTests : ServerUnitTestBase
         _ = await Assert.That(await index.RequirePropertyAsync("ToolCommandName")).IsEqualTo("squirix-server");
         _ = await Assert.That(await index.RequirePropertyAsync("Version")).IsEqualTo("$(SquirixPackageVersion)");
         _ = await Assert.That(await index.RequirePropertyAsync("PackageVersion")).IsEqualTo("$(SquirixPackageVersion)");
-        var projectReferences = index.GetIncludes("ProjectReference");
-        _ = await Assert.That(projectReferences).IsNotNull();
+        var projectReferences = await Assert.That<List<string>>(index.GetIncludes("ProjectReference")).IsNotNull();
         _ = await Assert.That(projectReferences[0]).IsEqualTo(@"..\squirix.server\Squirix.Server.csproj");
     }
 
@@ -56,7 +55,8 @@ public sealed class ServerProjectArchitectureTests : ServerUnitTestBase
     {
         var index = ServerArchitectureFixtures.GetServerProjectIndex();
         _ = await Assert.That(index.GetIncludes("PackageReference")).DoesNotContain(static package => package.StartsWith("Grpc.", StringComparison.OrdinalIgnoreCase));
-        _ = await Assert.That(index.GetIncludes("PackageReference")).DoesNotContain(static package => package.StartsWith("Microsoft.AspNetCore.", StringComparison.OrdinalIgnoreCase));
+        _ = await Assert.That(index.GetIncludes("PackageReference"))
+                        .DoesNotContain(static package => package.StartsWith("Microsoft.AspNetCore.", StringComparison.OrdinalIgnoreCase));
         var frameworks = index.GetIncludes("FrameworkReference") ?? [];
         _ = await Assert.That(frameworks).DoesNotContain("Microsoft.AspNetCore.App");
         string[] excluded =
@@ -88,7 +88,7 @@ public sealed class ServerProjectArchitectureTests : ServerUnitTestBase
             "Squirix.Server.IntegrationTests",
             "Squirix.Server.TestKit",
             "Squirix.Server.Benchmarks",
-            "sqr-ring-distribution",
+            "sqr-range-distribution",
             "DynamicProxyGenAssembly2",
         ];
 

@@ -71,10 +71,9 @@ public sealed class SignedConnectionTokenTests
         }
 
         var token = WriteToken(issuerKey, algorithm);
-        var result = SignedConnectionToken.Verify(token, options, metadata, DateTime.UnixEpoch, out _);
-        _ = await Assert.That(result).IsNotNull();
+        var result = await Assert.That(SignedConnectionToken.Verify(token, options, metadata, DateTime.UnixEpoch, out _)).IsNotNull();
         await CheckInvalidSignaturesAsync(token, options, metadata);
-        var principal = result!.Principal;
+        var principal = result.Principal;
         _ = await Assert.That(principal.FindFirst(ClaimTypes.NameIdentifier)?.Value).IsEqualTo("subject");
         _ = await Assert.That(principal.IsInRole("operator")).IsTrue();
         _ = await Assert.That(principal.HasClaim("Tenant", "first")).IsTrue();
@@ -97,9 +96,8 @@ public sealed class SignedConnectionTokenTests
         metadata.SigningKeys.Add(JwtVerificationKey.FromJwk(document.RootElement)!);
         var options = new JwtValidationOptions { Audience = "cache" };
         var token = WriteToken(new RsaSecurityKey(rsa), "RS256");
-        var result = SignedConnectionToken.Verify(token, options, metadata, DateTime.UnixEpoch, out _);
-        _ = await Assert.That(result).IsNotNull();
-        _ = await Assert.That(result!.NotBefore).IsEqualTo(lower.AddMinutes(-2).UtcDateTime);
+        var result = await Assert.That(SignedConnectionToken.Verify(token, options, metadata, DateTime.UnixEpoch, out _)).IsNotNull();
+        _ = await Assert.That(result.NotBefore).IsEqualTo(lower.AddMinutes(-2).UtcDateTime);
         _ = await Assert.That(result.Expires).IsEqualTo(upper.AddMinutes(2).UtcDateTime);
         _ = await Assert.That(SignedConnectionToken.Verify(token, options, metadata, result.Expires, out _)).IsNull();
     }

@@ -58,13 +58,7 @@ internal sealed class ReplicaEntryCatchUpSession
         _maxBackUps = maxBackUps;
     }
 
-    /// <summary>Runs the session over <paramref name="lease" /> until the follower holds the leader's last index or a round ends it.</summary>
-    /// <param name="lease">The catch-up lease of the follower's sender; the session sends only through it.</param>
-    /// <param name="cancellationToken">Cancellation token; its cancellation ends the session by throwing.</param>
-    /// <returns>The outcome and what the follower is verified to hold.</returns>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled.</exception>
-    internal Task<ReplicaCatchUpResult> RunAsync(ReplicaFollowerCatchUp lease, CancellationToken cancellationToken) =>
-        RunCoreAsync(lease, false, int.MaxValue, cancellationToken);
+    internal ReplicaEntryPolicy EntryPolicy { private get; init; }
 
     /// <summary>Copies a fixed prefix without its final confirmation, so the owner can release the sender before taking its admission gate.</summary>
     /// <param name="lease">The leased follower sender.</param>
@@ -91,6 +85,13 @@ internal sealed class ReplicaEntryCatchUpSession
             return new ReplicaCatchUpResult(ReplicaCatchUpOutcome.Yielded, 0, 0, 0, 0, 0);
         }
     }
+
+    /// <summary>Runs the session over <paramref name="lease" /> until the follower holds the leader's last index or a round ends it.</summary>
+    /// <param name="lease">The catch-up lease of the follower's sender; the session sends only through it.</param>
+    /// <param name="cancellationToken">Cancellation token; its cancellation ends the session by throwing.</param>
+    /// <returns>The outcome and what the follower is verified to hold.</returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled.</exception>
+    internal Task<ReplicaCatchUpResult> RunAsync(ReplicaFollowerCatchUp lease, CancellationToken cancellationToken) => RunCoreAsync(lease, false, int.MaxValue, cancellationToken);
 
     /// <summary>Maps a failed send to the outcome that ends the session, or rethrows a cancellation the caller requested.</summary>
     /// <param name="lease">The lease the request went through.</param>
@@ -119,23 +120,6 @@ internal sealed class ReplicaEntryCatchUpSession
         _ => ReplicaCatchUpOutcome.Refused,
     };
 
-    private async Task<ReplicaCatchUpResult> RunCoreAsync(ReplicaFollowerCatchUp lease, bool copyOnly, int maxRounds, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(lease);
-
-        var target = (await _leaderLog.GetStatusAsync(cancellationToken).ConfigureAwait(false)).LastLogIndex;
-        var state = new Progress(target + 1UL);
-        for (var round = 0; round < maxRounds; round++)
-        {
-            if (copyOnly && round > 0 && state.Next > target)
-                return state.End(ReplicaCatchUpOutcome.PrefixCopied);
-            if (await RoundAsync(lease, state, target, cancellationToken).ConfigureAwait(false) is { } outcome)
-                return state.End(outcome);
-        }
-
-        return state.End(ReplicaCatchUpOutcome.Yielded);
-    }
-
     /// <summary>Applies the follower's answer: advances on a success, backs up on a log mismatch, ends on any other refusal.</summary>
     /// <param name="lease">The lease, told what the follower now holds.</param>
     /// <param name="state">The session position.</param>
@@ -143,12 +127,7 @@ internal sealed class ReplicaEntryCatchUpSession
     /// <param name="result">The follower's answer.</param>
     /// <param name="termStart">The start of the mismatched retained term run, or the current next index when no jump is available.</param>
     /// <returns>The outcome that ends the session, or <see langword="null" /> to run another round.</returns>
-    private ReplicaCatchUpOutcome? Apply(
-        ReplicaFollowerCatchUp lease,
-        Progress state,
-        in FollowerLogEntriesRead read,
-        in FollowerLogAppendResult result,
-        ulong termStart)
+    private ReplicaCatchUpOutcome? Apply(ReplicaFollowerCatchUp lease, Progress state, in FollowerLogEntriesRead read, in FollowerLogAppendResult result, ulong termStart)
     {
         if (result.Success)
         {
@@ -205,10 +184,11 @@ internal sealed class ReplicaEntryCatchUpSession
         if (!read.Retained)
             return read.PrevLogIndex > read.LastLogIndex ? ReplicaCatchUpOutcome.Diverged : ReplicaCatchUpOutcome.Compacted;
 
+        var groupId = EntryPolicy.IsDynamic ? _leaderLog.GroupId : string.Empty;
         for (var i = 0; i < read.Entries.Count; i++)
         {
             var entry = read.Entries[i];
-            if (!ReplicaLogCodec.IsWellFormed(entry.Payload.Span, entry.LogIndex, entry.Term))
+            if (!EntryPolicy.IsWellFormed(groupId, in entry))
                 return ReplicaCatchUpOutcome.Corrupt;
         }
 
@@ -224,10 +204,29 @@ internal sealed class ReplicaEntryCatchUpSession
             return outcome;
         }
 
-        var termStart = !result.Success && read.PrevLogIndex > 0UL && string.Equals(result.RefusalCode, RefusalCodes.LogMismatch, StringComparison.Ordinal) && result.LastLogIndex >= read.PrevLogIndex
-            ? await _leaderLog.GetTermStartAsync(read.PrevLogIndex, cancellationToken).ConfigureAwait(false)
-            : state.Next;
+        var termStart =
+            !result.Success && read.PrevLogIndex > 0UL && string.Equals(result.RefusalCode, RefusalCodes.LogMismatch, StringComparison.Ordinal) &&
+            result.LastLogIndex >= read.PrevLogIndex
+                ? await _leaderLog.GetTermStartAsync(read.PrevLogIndex, cancellationToken).ConfigureAwait(false)
+                : state.Next;
         return Apply(lease, state, in read, in result, termStart);
+    }
+
+    private async Task<ReplicaCatchUpResult> RunCoreAsync(ReplicaFollowerCatchUp lease, bool copyOnly, int maxRounds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+
+        var target = (await _leaderLog.GetStatusAsync(cancellationToken).ConfigureAwait(false)).LastLogIndex;
+        var state = new Progress(target + 1UL);
+        for (var round = 0; round < maxRounds; round++)
+        {
+            if (copyOnly && round > 0 && state.Next > target)
+                return state.End(ReplicaCatchUpOutcome.PrefixCopied);
+            if (await RoundAsync(lease, state, target, cancellationToken).ConfigureAwait(false) is { } outcome)
+                return state.End(outcome);
+        }
+
+        return state.End(ReplicaCatchUpOutcome.Yielded);
     }
 
     /// <summary>The position of one running session.</summary>

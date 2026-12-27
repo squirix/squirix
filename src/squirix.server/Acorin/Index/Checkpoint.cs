@@ -86,6 +86,18 @@ internal static class Checkpoint
         }
     }
 
+    private static void ReadExactly(SafeFileHandle file, Span<byte> dest, long pos)
+    {
+        while (!dest.IsEmpty)
+        {
+            var got = RandomAccess.Read(file, dest, pos);
+            if (got <= 0)
+                throw new EndOfStreamException();
+            dest = dest[got..];
+            pos += got;
+        }
+    }
+
     private static void ThrottleDirtyWrites(SafeFileHandle output, long end, ref long completed)
     {
         if (end - completed < WritebackWindow)
@@ -111,18 +123,6 @@ internal static class Checkpoint
         }
 
         completed += length;
-    }
-
-    private static void ReadExactly(SafeFileHandle file, Span<byte> dest, long pos)
-    {
-        while (!dest.IsEmpty)
-        {
-            var got = RandomAccess.Read(file, dest, pos);
-            if (got <= 0)
-                throw new EndOfStreamException();
-            dest = dest[got..];
-            pos += got;
-        }
     }
 
     private static void TransferDirectory(SafeFileHandle input, SafeFileHandle output, long directoryBytes, IncrementalHash? checksum, bool restore)

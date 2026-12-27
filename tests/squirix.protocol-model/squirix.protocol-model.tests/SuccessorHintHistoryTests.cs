@@ -11,23 +11,23 @@ namespace Squirix.ProtocolModel.Tests;
 
 /// <summary>The successor rule must still see a hint after that hint has left the message list.</summary>
 /// <remarks>
-/// <para>
-/// <see cref="ProtocolPolicyChecker.HintNamesOneSuccessor" /> used to count only the hints that remained in
-/// <see cref="ClusterState.Messages" />. A hint is delivered or dropped before the next step, so that count answered "how
-/// many hints are in flight" rather than "how many successors did this retirement name". Emitting a hint, letting it
-/// leave, and then naming a different successor in the same term was invisible to the check even though it is exactly
-/// the event the policy is about.
-/// </para>
-/// <para>
-/// The evidence in the first test is built from the transitions, not from the model's own bookkeeping: the walk records
-/// every hint it sees emitted and asks the checker about the states it reaches, so the test cannot be satisfied by the
-/// model agreeing with itself. The witness is taken only in a state with no transfer hint in flight, because a hint that
-/// is still in flight would be caught by the neighbouring rules and the reading would be about a different defect.
-/// </para>
-/// <para>
-/// The sound rule is the control: it produces a hint only from a retirement, and a retirement turns the leader into a
-/// follower in that term, so it cannot emit a second one.
-/// </para>
+///     <para>
+///     <see cref="ProtocolPolicyChecker.HintNamesOneSuccessor" /> used to count only the hints that remained in
+///     <see cref="ClusterState.Messages" />. A hint is delivered or dropped before the next step, so that count answered "how
+///     many hints are in flight" rather than "how many successors did this retirement name". Emitting a hint, letting it
+///     leave, and then naming a different successor in the same term was invisible to the check even though it is exactly
+///     the event the policy is about.
+///     </para>
+///     <para>
+///     The evidence in the first test is built from the transitions, not from the model's own bookkeeping: the walk records
+///     every hint it sees emitted and asks the checker about the states it reaches, so the test cannot be satisfied by the
+///     model agreeing with itself. The witness is taken only in a state with no transfer hint in flight, because a hint that
+///     is still in flight would be caught by the neighbouring rules and the reading would be about a different defect.
+///     </para>
+///     <para>
+///     The sound rule is the control: it produces a hint only from a retirement, and a retirement turns the leader into a
+///     follower in that term, so it cannot emit a second one.
+///     </para>
 /// </remarks>
 public sealed class SuccessorHintHistoryTests
 {
@@ -42,17 +42,11 @@ public sealed class SuccessorHintHistoryTests
     public async Task EvidenceOutlivesTheMessage()
     {
         ModelHintEmission[] record = [new(0, 1, 1, -1)];
-        var stillLeading = ClusterState.CreateInitial(3)
-            .WithNodes(Members(0, NodeRole.Leader, 1))
-            .With(hints: record);
-        var alreadySteppedDown = ClusterState.CreateInitial(3)
-            .WithNodes(Members(0, NodeRole.Follower, 1))
-            .With(hints: record);
+        var stillLeading = ClusterState.CreateInitial(3).WithNodes(Members(0, NodeRole.Leader, 1)).With(hints: record);
+        var alreadySteppedDown = ClusterState.CreateInitial(3).WithNodes(Members(0, NodeRole.Follower, 1)).With(hints: record);
 
-        _ = await Assert.That(stillLeading.HintEmissions.Count).IsEqualTo(1)
-            .Because("a leader that has not left can still name another successor in that term");
-        _ = await Assert.That(alreadySteppedDown.HintEmissions.Count).IsEqualTo(0)
-            .Because("a member that no longer leads the term cannot name anything in it");
+        _ = await Assert.That(stillLeading.HintEmissions.Count).IsEqualTo(1).Because("a leader that has not left can still name another successor in that term");
+        _ = await Assert.That(alreadySteppedDown.HintEmissions.Count).IsEqualTo(0).Because("a member that no longer leads the term cannot name anything in it");
         _ = await Assert.That(ProtocolPolicyChecker.Check(alreadySteppedDown)).IsNull();
     }
 
@@ -67,29 +61,27 @@ public sealed class SuccessorHintHistoryTests
 
         _ = await Assert.That(acrossTerms.Count).IsEqualTo(2);
         _ = await Assert.That(acrossTerms[0].SecondSuccessor < 0).IsTrue();
-        _ = await Assert.That(acrossTerms[1].SecondSuccessor < 0).IsTrue()
-            .Because("each term named one successor, whatever the other term did");
+        _ = await Assert.That(acrossTerms[1].SecondSuccessor < 0).IsTrue().Because("each term named one successor, whatever the other term did");
 
         var sameTerm = ModelHintHistory.With(firstTerm, 0, 1, 2);
         _ = await Assert.That(sameTerm.Count).IsEqualTo(1);
-        _ = await Assert.That(sameTerm[0].SecondSuccessor).IsEqualTo(2)
-            .Because("the same term naming a different member is the event the policy is about");
+        _ = await Assert.That(sameTerm[0].SecondSuccessor).IsEqualTo(2).Because("the same term naming a different member is the event the policy is about");
     }
 
     /// <summary>A state the checker calls violating never shares its exploration key with a clean one.</summary>
     /// <returns>The assertion task.</returns>
     /// <remarks>
-    /// <para>
-    /// The exploration decides whether to look at a state by its key, and it does that before it asks the policy checker.
-    /// A violating state whose key equals a clean state's key is therefore discarded as already seen, and the violation it
-    /// carries is never recorded — the state retains the evidence and the search still loses it.
-    /// </para>
-    /// <para>
-    /// The states here come from the model's own transitions, not from a hand-built pair: the clean keys are the ones
-    /// <see cref="ExploreRunner.ReachableStates" /> returns and the checker calls clean, and the violating keys are on
-    /// successors <see cref="ExploreRunner.NextStates" /> produces from them. Nothing is fabricated and no history is
-    /// removed, so a collision found this way is one the real search can take.
-    /// </para>
+    ///     <para>
+    ///     The exploration decides whether to look at a state by its key, and it does that before it asks the policy checker.
+    ///     A violating state whose key equals a clean state's key is therefore discarded as already seen, and the violation it
+    ///     carries is never recorded — the state retains the evidence and the search still loses it.
+    ///     </para>
+    ///     <para>
+    ///     The states here come from the model's own transitions, not from a hand-built pair: the clean keys are the ones
+    ///     <see cref="ExploreRunner.ReachableStates" /> returns and the checker calls clean, and the violating keys are on
+    ///     successors <see cref="ExploreRunner.NextStates" /> produces from them. Nothing is fabricated and no history is
+    ///     removed, so a collision found this way is one the real search can take.
+    ///     </para>
     /// </remarks>
     [Test]
     public async Task ReachableViolationNeverSharesCleanKey()
@@ -113,8 +105,7 @@ public sealed class SuccessorHintHistoryTests
             for (var k = 0; k < successors.Count; k++)
             {
                 var violation = ProtocolPolicyChecker.Check(successors[k]);
-                if (violation == null
-                    || !string.Equals(violation.Policy, ProtocolPolicyChecker.HintNamesOneSuccessor, StringComparison.Ordinal))
+                if (violation == null || !string.Equals(violation.Policy, ProtocolPolicyChecker.HintNamesOneSuccessor, StringComparison.Ordinal))
                     continue;
 
                 violating++;
@@ -126,48 +117,42 @@ public sealed class SuccessorHintHistoryTests
             }
         }
 
-        _ = await Assert.That(violating).IsGreaterThan(0)
-            .Because("the fault names two successors in one term, so the walk must produce violating successors");
-        _ = await Assert.That(collision).IsNull()
-            .Because(
-                "the violating successor sits on a key the exploration already holds for a clean state, so the search " +
-                "discards it before the checker sees it: " + (collision ?? string.Empty));
+        _ = await Assert.That(violating).IsGreaterThan(0).Because("the fault names two successors in one term, so the walk must produce violating successors");
+        _ = await Assert.That(collision).IsNull().Because(
+            "the violating successor sits on a key the exploration already holds for a clean state, so the search discards it before the checker sees it: " +
+            (collision ?? string.Empty));
     }
 
     /// <summary>Evidence that already names a second successor survives the retirement that demotes its sender.</summary>
     /// <returns>The assertion task.</returns>
     /// <remarks>
-    /// <para>
-    /// The sequence: a leader names one successor while it still serves, that hint leaves the message list, and the leader
-    /// then retires in the same term naming a different successor. The retirement is also the step that demotes the
-    /// sender, and the state it produces was built by pruning the record against the new roles — so the record that held
-    /// the violation was dropped by the same step that established it, and the checker saw neither rule fire.
-    /// </para>
-    /// <para>
-    /// The witness asserts the demotion explicitly: a sequence where the sender still led the term would be the case the
-    /// message list already covers, and a reading taken there would say nothing about this one.
-    /// </para>
+    ///     <para>
+    ///     The sequence: a leader names one successor while it still serves, that hint leaves the message list, and the leader
+    ///     then retires in the same term naming a different successor. The retirement is also the step that demotes the
+    ///     sender, and the state it produces was built by pruning the record against the new roles — so the record that held
+    ///     the violation was dropped by the same step that established it, and the checker saw neither rule fire.
+    ///     </para>
+    ///     <para>
+    ///     The witness asserts the demotion explicitly: a sequence where the sender still led the term would be the case the
+    ///     message list already covers, and a reading taken there would say nothing about this one.
+    ///     </para>
     /// </remarks>
     [Test]
     public async Task RetirementKeepsEarlierSuccessorEvidence()
     {
         var witness = FindRetirementAfterEarlierSuccessor(BrokenMode.TransferHint);
 
-        _ = await Assert.That(witness).IsNotNull()
-            .Because("the fault lets a leader that is not leaving name a successor, and the retirement names another");
+        _ = await Assert.That(witness).IsNotNull().Because("the fault lets a leader that is not leaving name a successor, and the retirement names another");
 
         _ = await Assert.That(witness!.State.Nodes[witness.Sender].Role).IsNotEqualTo(NodeRole.Leader)
-            .Because("the retirement demoted the sender, which is the step that used to drop the evidence");
+                        .Because("the retirement demoted the sender, which is the step that used to drop the evidence");
 
         var violation = ProtocolPolicyChecker.Check(witness.State);
 
-        _ = await Assert.That(violation).IsNotNull()
-            .Because(
-                "node " + witness.Sender.ToString(CultureInfo.InvariantCulture) + " named " +
-                witness.First.ToString(CultureInfo.InvariantCulture) + " and " +
-                witness.Second.ToString(CultureInfo.InvariantCulture) + " in term " +
-                witness.Term.ToString(CultureInfo.InvariantCulture) +
-                ", the first hint has left the message list, and the second named a different member");
+        _ = await Assert.That(violation).IsNotNull().Because(
+            "node " + witness.Sender.ToString(CultureInfo.InvariantCulture) + " named " + witness.First.ToString(CultureInfo.InvariantCulture) + " and " +
+            witness.Second.ToString(CultureInfo.InvariantCulture) + " in term " + witness.Term.ToString(CultureInfo.InvariantCulture) +
+            ", the first hint has left the message list, and the second named a different member");
         _ = await Assert.That(violation!.Policy).IsEqualTo(ProtocolPolicyChecker.HintNamesOneSuccessor);
         _ = await Assert.That(violation.Detail).Contains("did not name one");
     }
@@ -183,8 +168,7 @@ public sealed class SuccessorHintHistoryTests
 
         _ = await Assert.That(once.Count).IsEqualTo(1);
         _ = await Assert.That(twice.Count).IsEqualTo(1).Because("naming the same successor again says nothing new");
-        _ = await Assert.That(twice[0].SecondSuccessor < 0).IsTrue()
-            .Because("both hints name member 1, so the retirement still named one successor");
+        _ = await Assert.That(twice[0].SecondSuccessor < 0).IsTrue().Because("both hints name member 1, so the retirement still named one successor");
     }
 
     /// <summary>A second successor named in one term is reachable under the fault, and the checker must report it.</summary>
@@ -194,16 +178,12 @@ public sealed class SuccessorHintHistoryTests
     {
         var witness = FindSecondSuccessor(BrokenMode.TransferHint);
 
-        _ = await Assert.That(witness).IsNotNull()
-            .Because("the fault lets a leader that is not leaving emit again, so the sequence should be reachable");
+        _ = await Assert.That(witness).IsNotNull().Because("the fault lets a leader that is not leaving emit again, so the sequence should be reachable");
 
         var violation = ProtocolPolicyChecker.Check(witness!.State);
-        _ = await Assert.That(violation).IsNotNull()
-            .Because(
-                "node " + witness.Sender.ToString(CultureInfo.InvariantCulture) + " named successors " +
-                JoinSuccessors(witness.Successors) + " in term " +
-                witness.Term.ToString(CultureInfo.InvariantCulture) +
-                " and no transfer hint is in flight, so nothing in the message list carries the second successor");
+        _ = await Assert.That(violation).IsNotNull().Because(
+            "node " + witness.Sender.ToString(CultureInfo.InvariantCulture) + " named successors " + JoinSuccessors(witness.Successors) + " in term " +
+            witness.Term.ToString(CultureInfo.InvariantCulture) + " and no transfer hint is in flight, so nothing in the message list carries the second successor");
         _ = await Assert.That(violation!.Policy).IsEqualTo(ProtocolPolicyChecker.HintNamesOneSuccessor);
         _ = await Assert.That(violation.Detail).Contains("did not name one");
     }
@@ -219,8 +199,7 @@ public sealed class SuccessorHintHistoryTests
     {
         var witness = FindSecondSuccessor(BrokenMode.None);
 
-        _ = await Assert.That(witness).IsNull()
-            .Because("a retirement demotes the leader in the same term, so one term can name one successor");
+        _ = await Assert.That(witness).IsNull().Because("a retirement demotes the leader in the same term, so one term can name one successor");
     }
 
     /// <summary>Takes the first hint out of flight, then looks for a retirement that names another successor.</summary>
@@ -301,10 +280,7 @@ public sealed class SuccessorHintHistoryTests
     /// <param name="before">The state the transition started from.</param>
     /// <param name="after">The state it produced.</param>
     /// <returns>The emissions along the path, including this one.</returns>
-    private static Dictionary<(int Sender, int Term), SortedSet<int>> Extend(
-        Dictionary<(int Sender, int Term), SortedSet<int>> previous,
-        ClusterState before,
-        ClusterState after)
+    private static Dictionary<(int Sender, int Term), SortedSet<int>> Extend(Dictionary<(int Sender, int Term), SortedSet<int>> previous, ClusterState before, ClusterState after)
     {
         Dictionary<(int Sender, int Term), SortedSet<int>>? extended = null;
         for (var i = 0; i < after.Messages.Count; i++)
@@ -466,8 +442,7 @@ public sealed class SuccessorHintHistoryTests
         for (var i = 0; i < after.Messages.Count; i++)
         {
             var message = after.Messages[i];
-            if (message.Kind == MsgKind.TransferHint && message.From == sender && message.Term == term
-                && message.Id >= before.NextMessageId)
+            if (message.Kind == MsgKind.TransferHint && message.From == sender && message.Term == term && message.Id >= before.NextMessageId)
                 return message.To;
         }
 
@@ -494,9 +469,7 @@ public sealed class SuccessorHintHistoryTests
     /// already see: with a hint still queued the message list holds the evidence, and the reading would be attributed to
     /// a rule that was never the one at fault.
     /// </remarks>
-    private static SuccessorWitness? WitnessFor(
-        ClusterState state,
-        Dictionary<(int Sender, int Term), SortedSet<int>> history)
+    private static SuccessorWitness? WitnessFor(ClusterState state, Dictionary<(int Sender, int Term), SortedSet<int>> history)
     {
         foreach (var (key, targets) in history)
         {
@@ -516,21 +489,12 @@ public sealed class SuccessorHintHistoryTests
     /// <param name="Term">The term both namings happened in.</param>
     /// <param name="First">The successor named while the sender still served.</param>
     /// <param name="Second">The different successor the retirement named.</param>
-    private sealed record RetirementWitness(
-        ClusterState State,
-        int Sender,
-        int Term,
-        int First,
-        int Second);
+    private sealed record RetirementWitness(ClusterState State, int Sender, int Term, int First, int Second);
 
     /// <summary>A state whose path named more than one successor in one term, with none of them still in flight.</summary>
     /// <param name="State">The state reached.</param>
     /// <param name="Sender">The member that named them.</param>
     /// <param name="Term">The term they were named in.</param>
     /// <param name="Successors">The distinct successors named.</param>
-    private sealed record SuccessorWitness(
-        ClusterState State,
-        int Sender,
-        int Term,
-        SortedSet<int> Successors);
+    private sealed record SuccessorWitness(ClusterState State, int Sender, int Term, SortedSet<int> Successors);
 }

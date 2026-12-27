@@ -14,8 +14,8 @@ internal sealed class InFlightRequestTracker
     private int _active;
     private int _activeAtStop;
     private long _lastFinished;
-    private int _stopping;
     private long _stopStarted;
+    private int _stopping;
 
     internal Func<CancellationToken, ValueTask>? OnEnter { get; set; }
 

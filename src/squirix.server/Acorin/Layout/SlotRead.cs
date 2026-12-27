@@ -7,9 +7,9 @@ namespace Squirix.Server.Acorin.Layout;
 /// <typeparam name="T">The cache value type.</typeparam>
 internal readonly record struct SlotRead<T>
 {
+    private const long DeadlineStateOffset = 2;
     private const long MissState = 0;
     private const long NoDeadlineState = 1;
-    private const long DeadlineStateOffset = 2;
 
     private readonly long _state;
 
@@ -26,18 +26,18 @@ internal readonly record struct SlotRead<T>
         _state = expiresUtc is { } deadline ? deadline.Ticks + DeadlineStateOffset : NoDeadlineState;
     }
 
+    /// <summary>Gets the absolute UTC deadline of the stored entry, or <see langword="null" /> for none or for a miss.</summary>
+    internal DateTime? ExpiresUtc => _state >= DeadlineStateOffset ? new DateTime(_state - DeadlineStateOffset, DateTimeKind.Utc) : null;
+
     /// <summary>Gets a value indicating whether the key was present.</summary>
     internal bool Found => _state != MissState;
 
     /// <summary>Gets the stored value (may be <see langword="null" />); the default for a miss.</summary>
     internal T? Value { get; }
 
-    /// <summary>Gets the absolute UTC deadline of the stored entry, or <see langword="null" /> for none or for a miss.</summary>
-    internal DateTime? ExpiresUtc => _state >= DeadlineStateOffset ? new DateTime(_state - DeadlineStateOffset, DateTimeKind.Utc) : null;
+    /// <inheritdoc />
+    public override int GetHashCode() => HashCode.Combine(_state, Value);
 
     /// <inheritdoc />
     public bool Equals(SlotRead<T> other) => _state == other._state && EqualityComparer<T?>.Default.Equals(Value, other.Value);
-
-    /// <inheritdoc />
-    public override int GetHashCode() => HashCode.Combine(_state, Value);
 }

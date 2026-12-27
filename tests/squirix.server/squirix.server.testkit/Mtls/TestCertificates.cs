@@ -65,12 +65,6 @@ public static class TestCertificates
         return caRequest.CreateSelfSigned(notBefore, notAfter);
     }
 
-    /// <summary>Loads an exportable certificate copy suitable for Schannel client and server authentication.</summary>
-    /// <param name="certificate">Source certificate with private key.</param>
-    /// <returns>Exportable certificate copy.</returns>
-    internal static X509Certificate2 LoadExportableCertificate(X509Certificate2 certificate) =>
-        X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
-
     internal static SslClientAuthenticationOptions CreatePeerTlsOptions(X509CertificateCollection? clientCertificates, X509Certificate2 trustAnchor, string expectedPeerNodeId)
     {
         ArgumentNullException.ThrowIfNull(trustAnchor);
@@ -89,6 +83,12 @@ public static class TestCertificates
             RemoteCertificateValidationCallback = validator.Validate,
         };
     }
+
+    /// <summary>Loads an exportable certificate copy suitable for Schannel client and server authentication.</summary>
+    /// <param name="certificate">Source certificate with private key.</param>
+    /// <returns>Exportable certificate copy.</returns>
+    internal static X509Certificate2 LoadExportableCertificate(X509Certificate2 certificate) =>
+        X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
 
     [ThreadSafe]
     private sealed class PeerCertificateValidator
@@ -117,7 +117,7 @@ public static class TestCertificates
             return IsExpectedPeer(copy);
         }
 
-        private bool IsExpectedPeer(X509Certificate2 certificate) =>
-            _chains.TryVerify(certificate, TimeProvider.System.GetUtcNow(), out var verdict) && string.Equals(verdict.NodeId, _expectedPeerNodeId, StringComparison.Ordinal);
+        private bool IsExpectedPeer(X509Certificate2 certificate) => _chains.TryVerify(certificate, TimeProvider.System.GetUtcNow(), out var verdict) &&
+                                                                     string.Equals(verdict.NodeId, _expectedPeerNodeId, StringComparison.Ordinal);
     }
 }

@@ -9,7 +9,7 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Cluster.Replication.ElectionTestDoubles;
+using static Squirix.Server.UnitTests.Support.ElectionTestDoubles;
 
 namespace Squirix.Server.UnitTests.Cluster.Replication;
 
@@ -63,6 +63,8 @@ public sealed class ReplicaOwnerRecoveryTests : ServerUnitTestBase
         _ = await Assert.That((await reopened.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(1UL);
     }
 
+    private static FollowerLogVoteResult? Grant(VoteCall call) => new(true, string.Empty, call.PreVote ? 0UL : call.Term);
+
     private static async Task<FollowerLog> ReopenOwnerAsync(ElectionScope scope, bool committed, CancellationToken token, bool compacted = false)
     {
         var entry = new FollowerLogEntry(1UL, 1UL, new byte[] { 1 });
@@ -88,6 +90,4 @@ public sealed class ReplicaOwnerRecoveryTests : ServerUnitTestBase
         _ = await Assert.That((retention.RetainedEntries, retention.SnapshotIndex)).IsEqualTo((0, 1UL));
         return reopened;
     }
-
-    private static FollowerLogVoteResult? Grant(VoteCall call) => new(true, string.Empty, call.PreVote ? 0UL : call.Term);
 }

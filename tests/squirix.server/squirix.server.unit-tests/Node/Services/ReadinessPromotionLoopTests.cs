@@ -26,11 +26,11 @@ public sealed class ReadinessPromotionLoopTests : ServerUnitTestBase
 
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
-    /// <summary>How long the test watches for the report of a second loop after the first one reported.</summary>
-    private static readonly TimeSpan SecondLoopWindow = TimeSpan.FromSeconds(2);
-
     /// <summary>A pass of each loop runs once, then waits far longer than the test: every loop reports its first outcome exactly once.</summary>
     private static readonly ReplicaReadinessOptions OnePass = new() { InitialDelay = TimeSpan.FromHours(1), MaxDelay = TimeSpan.FromHours(1) };
+
+    /// <summary>How long the test watches for the report of a second loop after the first one reported.</summary>
+    private static readonly TimeSpan SecondLoopWindow = TimeSpan.FromSeconds(2);
 
     /// <summary>A leadership promoted before the service starts is verified by one loop, not by one more for the led set read at start.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -74,7 +74,6 @@ public sealed class ReadinessPromotionLoopTests : ServerUnitTestBase
             await service.StopAsync(cancellationToken);
         }
 
-        _ = await Assert.That((promoted, events.Count(VerificationPendingEventId), service.ExecuteTask?.Status))
-            .IsEqualTo((false, 1, TaskStatus.RanToCompletion));
+        _ = await Assert.That((promoted, events.Count(VerificationPendingEventId), service.ExecuteTask?.Status)).IsEqualTo((false, 1, TaskStatus.RanToCompletion));
     }
 }

@@ -10,15 +10,44 @@ namespace Squirix.Server.Benchmarks;
 [MemoryDiagnoser]
 public class NodeCacheTableBenchmarks
 {
-    private const int KeyCount = 32_768;
-    private const int Overwrites = 4_096;
-
     /// <summary>Growth begins at 24,577 keys. Another 511 inserts populate destination pages while leaving work for the full batch.</summary>
     private const int GrowingCount = 25_088;
+
+    private const int KeyCount = 32_768;
+    private const int Overwrites = 4_096;
     private readonly NodeCacheEntry<string> _entry = new("12345678");
-    private readonly NodeCacheEntry<string> _replacement = new("abcdefgh");
     private readonly CacheKey[] _keys = new CacheKey[KeyCount * 2];
+    private readonly NodeCacheEntry<string> _replacement = new("abcdefgh");
     private ICacheOwner<string> _cache = CreateCache();
+
+    /// <summary>Inserts distinct keys into a fresh table, including its initial allocation and expansions.</summary>
+    [Benchmark(OperationsPerInvoke = KeyCount)]
+    public void InsertThroughGrowth()
+    {
+        Populate(KeyCount);
+        VerifyEntries(KeyCount, _keys[KeyCount - 1], _entry);
+    }
+
+    /// <summary>Overwrites the same key with the same values after the table has stabilized.</summary>
+    [Benchmark(OperationsPerInvoke = Overwrites)]
+    public void OverwriteAfterGrowth() => OverwriteBatch(GrowingCount);
+
+    /// <summary>Overwrites one key while the insertion workload still has buckets to migrate.</summary>
+    [Benchmark(OperationsPerInvoke = Overwrites)]
+    public void OverwriteDuringGrowth() => OverwriteBatch(GrowingCount);
+
+    /// <summary>Finishes the same resize before measuring the control.</summary>
+    [IterationSetup(Target = nameof(OverwriteAfterGrowth))]
+    public void PrepareAfterGrowth()
+    {
+        Populate(GrowingCount);
+        for (var i = 0; i < KeyCount; i++)
+            _cache.Set(_keys[0], _entry, CancellationToken.None, 8);
+    }
+
+    /// <summary>Positions the current incremental table partway through a resize.</summary>
+    [IterationSetup(Target = nameof(OverwriteDuringGrowth))]
+    public void PrepareGrowth() => Populate(GrowingCount);
 
     /// <summary>Prepares disjoint sets of short and long keys outside the timed region.</summary>
     [GlobalSetup(Targets = [nameof(InsertThroughGrowth), nameof(RemoveAndRefill), nameof(ReplaceOneAtATime)])]
@@ -31,40 +60,9 @@ public class NodeCacheTableBenchmarks
         }
     }
 
-    /// <summary>Warms the overwrite path before setting up either timed table state.</summary>
-    [GlobalSetup(Targets = [nameof(OverwriteDuringGrowth), nameof(OverwriteAfterGrowth)])]
-    public void WarmOverwrites()
-    {
-        PrepareKeys();
-        _cache.Set(_keys[0], _entry, CancellationToken.None, 8);
-        for (var i = 0; i < 1_024; i++)
-            OverwriteBatch(1);
-    }
-
     /// <summary>Starts each remove/refill batch with the original keys present.</summary>
     [IterationSetup(Targets = [nameof(RemoveAndRefill), nameof(ReplaceOneAtATime)])]
     public void PrepareRemoval() => Populate(KeyCount);
-
-    /// <summary>Positions the current incremental table partway through a resize.</summary>
-    [IterationSetup(Target = nameof(OverwriteDuringGrowth))]
-    public void PrepareGrowth() => Populate(GrowingCount);
-
-    /// <summary>Finishes the same resize before measuring the control.</summary>
-    [IterationSetup(Target = nameof(OverwriteAfterGrowth))]
-    public void PrepareAfterGrowth()
-    {
-        Populate(GrowingCount);
-        for (var i = 0; i < KeyCount; i++)
-            _cache.Set(_keys[0], _entry, CancellationToken.None, 8);
-    }
-
-    /// <summary>Inserts distinct keys into a fresh table, including its initial allocation and expansions.</summary>
-    [Benchmark(OperationsPerInvoke = KeyCount)]
-    public void InsertThroughGrowth()
-    {
-        Populate(KeyCount);
-        VerifyEntries(KeyCount, _keys[KeyCount - 1], _entry);
-    }
 
     /// <summary>Removes every original key and fills the cache with disjoint replacements. One operation is a remove/insert pair.</summary>
     /// <exception cref="InvalidOperationException">An original key was missing.</exception>
@@ -97,22 +95,17 @@ public class NodeCacheTableBenchmarks
         VerifyEntries(KeyCount, _keys[^1], _replacement);
     }
 
-    /// <summary>Overwrites one key while the insertion workload still has buckets to migrate.</summary>
-    [Benchmark(OperationsPerInvoke = Overwrites)]
-    public void OverwriteDuringGrowth() => OverwriteBatch(GrowingCount);
-
-    /// <summary>Overwrites the same key with the same values after the table has stabilized.</summary>
-    [Benchmark(OperationsPerInvoke = Overwrites)]
-    public void OverwriteAfterGrowth() => OverwriteBatch(GrowingCount);
+    /// <summary>Warms the overwrite path before setting up either timed table state.</summary>
+    [GlobalSetup(Targets = [nameof(OverwriteDuringGrowth), nameof(OverwriteAfterGrowth)])]
+    public void WarmOverwrites()
+    {
+        PrepareKeys();
+        _cache.Set(_keys[0], _entry, CancellationToken.None, 8);
+        for (var i = 0; i < 1_024; i++)
+            OverwriteBatch(1);
+    }
 
     private static ICacheOwner<string> CreateCache() => BenchmarkCache.Create<string>(TimeProvider.System);
-
-    private void Populate(int count)
-    {
-        _cache = CreateCache();
-        for (var i = 0; i < count; i++)
-            _cache.Set(_keys[i], _entry, CancellationToken.None, 8);
-    }
 
     private void OverwriteBatch(int count)
     {
@@ -120,6 +113,13 @@ public class NodeCacheTableBenchmarks
         for (var i = 0; i < Overwrites; i++)
             _cache.Set(key, (i & 1) == 0 ? _entry : _replacement, CancellationToken.None, 8);
         VerifyEntries(count, key, _replacement);
+    }
+
+    private void Populate(int count)
+    {
+        _cache = CreateCache();
+        for (var i = 0; i < count; i++)
+            _cache.Set(_keys[i], _entry, CancellationToken.None, 8);
     }
 
     private void VerifyEntries(int count, CacheKey key, NodeCacheEntry<string> expected)

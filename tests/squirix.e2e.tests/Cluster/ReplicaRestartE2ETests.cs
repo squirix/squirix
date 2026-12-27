@@ -40,46 +40,6 @@ public sealed class ReplicaRestartE2ETests
         _ = await Assert.That((await afterCache.GetValueAsync(key, linked.Token)).Value).IsEqualTo("after-restart");
     }
 
-    /// <summary>
-    /// A group owner killed after a write reached only its own durable log recovers that write once it restarts next to followers that
-    /// never received it: the write is committed and applied before any new one, and the group accepts writes again without a wipe.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task UncommittedTailRestartRegainsQuorum(CancellationToken cancellationToken)
-    {
-        var options = new MultiNodeStartOptions { ReplicaCount = 3 };
-        await using var cluster = await HostedCluster.StartThreeNodeAsync(nameof(UncommittedTailRestartRegainsQuorum), options, true, cancellationToken);
-        var tailKey = KeyOwnerHelper.ThreeNode.FindKeyOwnedBy("restart-tail", "nodeA", "restart-tail");
-        var newKey = KeyOwnerHelper.ThreeNode.FindKeyOwnedBy("restart-tail", "nodeA", "restart-new");
-        var beforeCache = await cluster.GetCacheAsync<string>("restart-tail", cancellationToken: cancellationToken);
-        await beforeCache.SetAsync(tailKey, "committed", cancellationToken: cancellationToken);
-
-        // Without its followers the owner appends the write durably but cannot commit it: the outcome is unknown.
-        await cluster.StopNodeAsync("nodeB");
-        await cluster.StopNodeAsync("nodeC");
-
-        // A client attempt that times out before the server reports the unknown outcome surfaces as a deadline error. The tail assertion
-        // below then covers the case where the server had not yet appended the write before the abrupt shutdown.
-        var refused = await NodeAsyncAssert.ThrowsOneOfAsync<CommitOutcomeUnknownException, SquirixTransportException>(beforeCache.SetAsync(tailKey, "tail", cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var unknownOrDeadline = refused is CommitOutcomeUnknownException or SquirixTransportException { StatusCode: CacheTransportStatusCode.DeadlineExceeded };
-        _ = await Assert.That(unknownOrDeadline).IsTrue().Because($"A write without its followers must end with an unknown outcome or a deadline error; observed {refused.GetType()}.");
-        await cluster.AbruptShutdownNodeAsync("nodeA");
-        await cluster.RestartNodeAsync("nodeB", cancellationToken);
-        await cluster.RestartNodeAsync("nodeC", cancellationToken);
-        await cluster.RestartNodeAsync("nodeA", cancellationToken);
-
-        // Writes are refused until the owner's readiness verification re-sends the tail and commits it, so the first write is retried
-        // within a bound that only distinguishes a recovering group from a permanently stalled one.
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        var afterCache = await cluster.GetCacheAsync<string>("restart-tail", cancellationToken: linked.Token);
-        await SetWhenWritableAsync(afterCache, newKey, "after-restart", linked.Token);
-
-        _ = await Assert.That((await afterCache.GetValueAsync(tailKey, linked.Token)).Value).IsEqualTo("tail");
-        _ = await Assert.That((await afterCache.GetValueAsync(newKey, linked.Token)).Value).IsEqualTo("after-restart");
-    }
-
     /// <summary>A restarted group owner commits on the remaining majority while one follower is down.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -101,6 +61,51 @@ public sealed class ReplicaRestartE2ETests
         await afterCache.SetAsync(key, "after-restart", cancellationToken: linked.Token);
 
         _ = await Assert.That((await afterCache.GetValueAsync(key, linked.Token)).Value).IsEqualTo("after-restart");
+    }
+
+    /// <summary>
+    /// A group owner killed after a write reached only its own durable log recovers that write once it restarts next to followers that
+    /// never received it: the write is committed and applied before any new one, and the group accepts writes again without a wipe.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task UncommittedTailRestartRegainsQuorum(CancellationToken cancellationToken)
+    {
+        var options = new MultiNodeStartOptions { ReplicaCount = 3 };
+        await using var cluster = await HostedCluster.StartThreeNodeAsync(nameof(UncommittedTailRestartRegainsQuorum), options, true, cancellationToken);
+        var tailKey = KeyOwnerHelper.ThreeNode.FindKeyOwnedBy("restart-tail", "nodeA", "restart-tail");
+        var newKey = KeyOwnerHelper.ThreeNode.FindKeyOwnedBy("restart-tail", "nodeA", "restart-new");
+        var beforeCache = await cluster.GetCacheAsync<string>("restart-tail", cancellationToken: cancellationToken);
+        await beforeCache.SetAsync(tailKey, "committed", cancellationToken: cancellationToken);
+
+        // Without its followers the owner appends the write durably but cannot commit it: the outcome is unknown.
+        await cluster.StopNodeAsync("nodeB");
+        await cluster.StopNodeAsync("nodeC");
+
+        // A client attempt that times out before the server reports the unknown outcome surfaces as a deadline error. The tail assertion
+        // below then covers the case where the server had not yet appended the write before the abrupt shutdown.
+        var refused = await NodeAsyncAssert.ThrowsOneOfAsync<CommitOutcomeUnknownException, SquirixTransportException>(
+            beforeCache.SetAsync(tailKey, "tail", cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var unknownOrDeadline = refused is CommitOutcomeUnknownException or SquirixTransportException { StatusCode: CacheTransportStatusCode.DeadlineExceeded };
+        _ = await Assert.That(unknownOrDeadline).IsTrue()
+                        .Because($"A write without its followers must end with an unknown outcome or a deadline error; observed {refused.GetType()}.");
+        await cluster.AbruptShutdownNodeAsync("nodeA");
+        await cluster.RestartNodeAsync("nodeB", cancellationToken);
+        await cluster.RestartNodeAsync("nodeC", cancellationToken);
+        await cluster.RestartNodeAsync("nodeA", cancellationToken);
+
+        // Writes are refused until the owner's readiness verification re-sends the tail and commits it, so the first write is retried
+        // within a bound that only distinguishes a recovering group from a permanently stalled one.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        var afterCache = await cluster.GetCacheAsync<string>("restart-tail", cancellationToken: linked.Token);
+        await SetWhenWritableAsync(afterCache, newKey, "after-restart", linked.Token);
+
+        _ = await Assert.That((await afterCache.GetValueAsync(tailKey, linked.Token)).Value).IsEqualTo("tail");
+        _ = await Assert.That((await afterCache.GetValueAsync(newKey, linked.Token)).Value).IsEqualTo("after-restart");
     }
 
     private static async Task SetWhenWritableAsync(ICache<string> cache, string key, string value, CancellationToken cancellationToken)

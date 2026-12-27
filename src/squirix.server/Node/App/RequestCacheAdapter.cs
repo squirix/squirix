@@ -42,7 +42,13 @@ internal sealed class RequestCacheAdapter<T> : IRequestCache<T>
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, int? encodedLength, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    public ValueTask SetEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        int? encodedLength,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
         _adapter.Set(cacheKey, entry, cancellationToken, encodedLength);
         return ValueTask.CompletedTask;
@@ -51,14 +57,27 @@ internal sealed class RequestCacheAdapter<T> : IRequestCache<T>
     public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
         ValueTask.FromResult(_adapter.Touch(cacheKey, expiration, cancellationToken));
 
-    public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
-        ValueTask.FromResult(_adapter.TryAdd(cacheKey, entry, cancellationToken));
+    public ValueTask<bool> TryAddEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null) => ValueTask.FromResult(_adapter.TryAdd(cacheKey, entry, cancellationToken));
 
-    public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, int? encodedLength, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
-        ValueTask.FromResult(_adapter.TryAdd(cacheKey, entry, cancellationToken, encodedLength));
+    public ValueTask<bool> TryAddEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        int? encodedLength,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null) => ValueTask.FromResult(_adapter.TryAdd(cacheKey, entry, cancellationToken, encodedLength));
 
-    public ValueTask<bool> TryReplaceEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
-        ValueTask.FromResult(_adapter.TryReplace(cacheKey, entry, cancellationToken));
+    public ValueTask<bool> TryReplaceEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null) => ValueTask.FromResult(_adapter.TryReplace(cacheKey, entry, cancellationToken));
 
     public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, T? value, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
         ValueTask.FromResult(_adapter.Update(cacheKey, value, cancellationToken));

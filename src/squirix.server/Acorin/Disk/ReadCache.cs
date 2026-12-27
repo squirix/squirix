@@ -6,14 +6,16 @@ namespace Squirix.Server.Acorin.Disk;
 /// <summary>Clean copies of small backing records that could not enter a resident slot.</summary>
 internal sealed class ReadCache
 {
+    private const int AdmissionInterval = 2 * Ways;
+    private const int Buckets = 256;
+
     /// <summary>Includes the entry table, cursors and array headers in addition to the payloads.</summary>
     private const long Charge = 2L << 20;
-    private const int Buckets = 256;
-    private const int Ways = 4;
-    private const int AdmissionInterval = 2 * Ways;
+
     private const int MaximumRecordBytes = 1536;
-    private readonly Entry[] _entries = new Entry[Buckets * Ways];
+    private const int Ways = 4;
     private readonly Admission[] _admission = new Admission[Buckets];
+    private readonly Entry[] _entries = new Entry[Buckets * Ways];
     private readonly int _stripeMask;
 
     private ReadCache(int stripes)
@@ -40,6 +42,13 @@ internal sealed class ReadCache
         return new ArraySegment<byte>(record, key.Length, record.Length - key.Length);
     }
 
+    internal void Forget(int home, ulong hash, ReadOnlySpan<byte> key)
+    {
+        var index = IndexOf(Bucket(home, hash), hash, key);
+        if (index >= 0)
+            _entries[index] = default;
+    }
+
     internal void Remember(int home, ulong hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value)
     {
         if (key.Length > MaximumRecordBytes - value.Length)
@@ -60,15 +69,20 @@ internal sealed class ReadCache
         _entries[index] = new Entry(hash, key.Length, record);
     }
 
-    internal void Forget(int home, ulong hash, ReadOnlySpan<byte> key)
-    {
-        var index = IndexOf(Bucket(home, hash), hash, key);
-        if (index >= 0)
-            _entries[index] = default;
-    }
+    private int Bucket(int home, ulong hash) => (home & _stripeMask) | (int.CreateTruncating(hash >> 32) & (Buckets - 1) & ~_stripeMask);
 
-    private int Bucket(int home, ulong hash) =>
-        (home & _stripeMask) | (int.CreateTruncating(hash >> 32) & (Buckets - 1) & ~_stripeMask);
+    private int IndexOf(int bucket, ulong hash, ReadOnlySpan<byte> key)
+    {
+        var first = bucket * Ways;
+        for (var i = first; i < first + Ways; i++)
+        {
+            ref readonly var entry = ref _entries[i];
+            if (entry.Record != null && entry.Hash == hash && entry.KeyLength == key.Length && key.SequenceEqual(entry.Record.AsSpan(0, key.Length)))
+                return i;
+        }
+
+        return -1;
+    }
 
     private int SelectSlot(int bucket, ulong hash)
     {
@@ -99,21 +113,6 @@ internal sealed class ReadCache
         return victim;
     }
 
-    private int IndexOf(int bucket, ulong hash, ReadOnlySpan<byte> key)
-    {
-        var first = bucket * Ways;
-        for (var i = first; i < first + Ways; i++)
-        {
-            ref readonly var entry = ref _entries[i];
-            if (entry.Record != null && entry.Hash == hash && entry.KeyLength == key.Length && key.SequenceEqual(entry.Record.AsSpan(0, key.Length)))
-                return i;
-        }
-
-        return -1;
-    }
-
-    private readonly record struct Entry(ulong Hash, int KeyLength, byte[] Record);
-
     [StructLayout(LayoutKind.Auto)]
     private struct Admission
     {
@@ -121,4 +120,6 @@ internal sealed class ReadCache
         internal int Next;
         internal int Skipped;
     }
+
+    private readonly record struct Entry(ulong Hash, int KeyLength, byte[] Record);
 }

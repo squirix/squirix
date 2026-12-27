@@ -31,64 +31,6 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
 
     private readonly Meter _testMeter = new("test");
 
-    /// <summary>A checkpoint ack faulted by a failing fsync aborts the snapshot: no manifest entry, no completion event.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PublishAbortsWhenCheckpointAckFaults(CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        var snapshots = CreateCoordinator(journal);
-
-        await StallNextFlushAsync(journal, cancellationToken);
-        var snapshot = snapshots.SnapshotAsync(journal.Journal, cancellationToken).AsTask();
-        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        journal.Writer.Flush.ReleaseWithFailure(new IOException("simulated fsync failure"));
-
-        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(snapshot, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var manifest = await journal.Ledger.ReadCurrentOrDefaultAsync(cancellationToken);
-        _ = await Assert.That(manifest.LastSnapshot).IsNull();
-        _ = await Assert.That(snapshots.IsInFlight).IsFalse();
-    }
-
-    /// <summary>A snapshot canceled while it waits for its checkpoint ack is not published, even though the flush later succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PublishAbortsWhenAckWaitCanceled(CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        var snapshots = CreateCoordinator(journal);
-        using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-
-        await StallNextFlushAsync(journal, cancellationToken);
-        var snapshot = snapshots.SnapshotAsync(journal.Journal, caller.Token).AsTask();
-        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        await caller.CancelAsync();
-        journal.Writer.Flush.Release();
-
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(snapshot, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var manifest = await journal.Ledger.ReadCurrentOrDefaultAsync(cancellationToken);
-        _ = await Assert.That(manifest.LastSnapshot).IsNull();
-    }
-
-    /// <summary>A snapshot publishes while the node reports critical memory pressure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SnapshotPublishesWhileMemoryIsCritical(CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        var cache = TestCache.CreateStoredValue(TimeProvider.System);
-        cache.Set(CacheKey.Default("k"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v")), cancellationToken);
-        var pressure = new CriticalMemoryPressureReader(new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 1 }), new MemoryUsageAccounting(cache));
-        var snapshots = CreateCoordinator(journal, cache);
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("k"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
-
-        _ = await Assert.That(await snapshots.SnapshotAsync(journal.Journal, cancellationToken)).IsTrue();
-
-        var manifest = await journal.Ledger.ReadCurrentOrDefaultAsync(cancellationToken);
-        _ = await Assert.That(pressure.IsCritical()).IsTrue();
-        _ = await Assert.That(manifest.LastSnapshot).IsNotNull();
-    }
-
     /// <summary>Once a snapshot has published, the capture buffers hold no entry or idempotency record references.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -105,12 +47,7 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
                         return ValueTask.CompletedTask;
                     });
         var opt = ServerJsonSerializer.Deserialize<TriggerOptions>("""{"minGapBetweenSnapshots":"00:00:00","snapshotEveryNOps":1}""")!;
-        var deps = new CoordinatorDependencies(
-            capture.Object,
-            StoreFactory.CreateWriter(journal.Journal.Options),
-            journal.Ledger,
-            "n",
-            NoOpSnapshotTelemetry.Instance);
+        var deps = new CoordinatorDependencies(capture.Object, StoreFactory.CreateWriter(journal.Journal.Options), journal.Ledger, "n", NoOpSnapshotTelemetry.Instance);
         var snapshots = new Coordinator(opt, journal.Journal, deps, TimeProvider.System);
         await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
 
@@ -118,8 +55,8 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
 
         var manifest = await journal.Ledger.ReadCurrentOrDefaultAsync(cancellationToken);
         _ = await Assert.That(manifest.LastSnapshot).IsNotNull();
-        _ = await Assert.That(items).IsNotNull();
-        _ = await Assert.That(items!.Count).IsEqualTo(0);
+        var snapshotItems = await Assert.That<List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>>(items).IsNotNull();
+        _ = await Assert.That(snapshotItems.Count).IsEqualTo(0);
     }
 
     /// <summary>A manifest rewritten while the snapshot waits for its checkpoint ack, as a compaction does, aborts the publish.</summary>
@@ -147,6 +84,64 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
         _ = await Assert.That(manifest.LastSnapshot?.Index).IsEqualTo(7);
     }
 
+    /// <summary>A snapshot canceled while it waits for its checkpoint ack is not published, even though the flush later succeeds.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PublishAbortsWhenAckWaitCanceled(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
+        var snapshots = CreateCoordinator(journal);
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        await StallNextFlushAsync(journal, cancellationToken);
+        var snapshot = snapshots.SnapshotAsync(journal.Journal, caller.Token).AsTask();
+        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        await caller.CancelAsync();
+        journal.Writer.Flush.Release();
+
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(snapshot, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var manifest = await journal.Ledger.ReadCurrentOrDefaultAsync(cancellationToken);
+        _ = await Assert.That(manifest.LastSnapshot).IsNull();
+    }
+
+    /// <summary>A checkpoint ack faulted by a failing fsync aborts the snapshot: no manifest entry, no completion event.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PublishAbortsWhenCheckpointAckFaults(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
+        var snapshots = CreateCoordinator(journal);
+
+        await StallNextFlushAsync(journal, cancellationToken);
+        var snapshot = snapshots.SnapshotAsync(journal.Journal, cancellationToken).AsTask();
+        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        journal.Writer.Flush.ReleaseWithFailure(new IOException("simulated fsync failure"));
+
+        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(snapshot, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var manifest = await journal.Ledger.ReadCurrentOrDefaultAsync(cancellationToken);
+        _ = await Assert.That(manifest.LastSnapshot).IsNull();
+        _ = await Assert.That(snapshots.IsInFlight).IsFalse();
+    }
+
+    /// <summary>A snapshot publishes while the node reports critical memory pressure.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SnapshotPublishesWhileMemoryIsCritical(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
+        var cache = TestCache.CreateStoredValue(TimeProvider.System);
+        cache.Set(CacheKey.Default("k"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v")), cancellationToken);
+        var pressure = new CriticalMemoryPressureReader(new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 1 }), new MemoryUsageAccounting(cache));
+        var snapshots = CreateCoordinator(journal, cache);
+        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("k"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
+
+        _ = await Assert.That(await snapshots.SnapshotAsync(journal.Journal, cancellationToken)).IsTrue();
+
+        var manifest = await journal.Ledger.ReadCurrentOrDefaultAsync(cancellationToken);
+        _ = await Assert.That(pressure.IsCritical()).IsTrue();
+        _ = await Assert.That(manifest.LastSnapshot).IsNotNull();
+    }
+
     /// <inheritdoc />
     protected override void DisposeManaged()
     {
@@ -154,24 +149,19 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
         _testMeter.Dispose();
     }
 
-    private static async Task StallNextFlushAsync(StallableJournal journal, CancellationToken cancellationToken)
-    {
-        // An unflushed frame makes the cut's checkpoint issue a real fsync, which is what the stall blocks.
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
-        journal.Writer.Flush.Arm();
-    }
-
     private static Coordinator CreateCoordinator(StallableJournal journal, ICacheOwner<StoredValue>? existingCache = null)
     {
         var persistence = journal.Journal.Options;
         var opt = ServerJsonSerializer.Deserialize<TriggerOptions>("""{"minGapBetweenSnapshots":"00:00:00","snapshotEveryNOps":1}""")!;
         var cache = existingCache ?? TestCache.CreateStoredValue(TimeProvider.System);
-        var deps = new CoordinatorDependencies(
-            new CacheSnapshotCapture(cache),
-            StoreFactory.CreateWriter(persistence),
-            journal.Ledger,
-            "n",
-            NoOpSnapshotTelemetry.Instance);
+        var deps = new CoordinatorDependencies(new CacheSnapshotCapture(cache), StoreFactory.CreateWriter(persistence), journal.Ledger, "n", NoOpSnapshotTelemetry.Instance);
         return new Coordinator(opt, journal.Journal, deps, TimeProvider.System);
+    }
+
+    private static async Task StallNextFlushAsync(StallableJournal journal, CancellationToken cancellationToken)
+    {
+        // An unflushed frame makes the cut's checkpoint issue a real fsync, which is what the stall blocks.
+        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
+        journal.Writer.Flush.Arm();
     }
 }

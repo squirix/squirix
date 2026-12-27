@@ -12,10 +12,4 @@ namespace Squirix.Server.Cluster.Replication;
 /// <param name="Rounds">The number of append requests the session sent.</param>
 [Immutable]
 [StructLayout(LayoutKind.Auto)]
-internal readonly record struct ReplicaCatchUpResult(
-    ReplicaCatchUpOutcome Outcome,
-    ulong HeldThrough,
-    ulong HeldTerm,
-    ulong FollowerTerm,
-    int EntriesSent,
-    int Rounds);
+internal readonly record struct ReplicaCatchUpResult(ReplicaCatchUpOutcome Outcome, ulong HeldThrough, ulong HeldTerm, ulong FollowerTerm, int EntriesSent, int Rounds);

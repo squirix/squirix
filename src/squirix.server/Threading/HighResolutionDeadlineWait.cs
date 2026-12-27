@@ -16,8 +16,9 @@ internal sealed class HighResolutionDeadlineWait : IDisposable
     /// <summary>Slack added to the handle wait so a timer that never fires cannot hold the thread past this bound.</summary>
     private const int BackstopMs = 32;
 
-    private const int TimerHandleIndex = 1;
     private const long TicksPerMillisecond = 10_000;
+
+    private const int TimerHandleIndex = 1;
     private readonly AutoResetEvent _workSignal;
     private bool _armed;
     private int _disposed;
@@ -34,7 +35,10 @@ internal sealed class HighResolutionDeadlineWait : IDisposable
     /// <summary>Gets a value indicating whether a finite wait currently uses the high-resolution timer.</summary>
     internal bool IsHighResolutionActive => _timer != null && !IsHighResolutionUnavailable;
 
-    /// <summary>Gets a value indicating whether the Windows high-resolution timer is not in use: disabled by the caller, or it failed to create or arm. Always <see langword="false" /> on other platforms unless disabled by the caller.</summary>
+    /// <summary>
+    /// Gets a value indicating whether the Windows high-resolution timer is not in use: disabled by the caller, or it failed to create or arm. Always <see langword="false" /> on
+    /// other platforms unless disabled by the caller.
+    /// </summary>
     internal bool IsHighResolutionUnavailable { get; private set; }
 
     public void Dispose()

@@ -32,6 +32,54 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
 
     private string OwnerDir => Path.Join(Dir, "owner");
 
+    /// <summary>
+    /// A node whose memory the copies of followed groups fill refuses a write that grows memory in a group it leads, still applies the entries
+    /// that group committed since, and still admits a remove.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FilledNodeRefusesGrowthStillApplies(CancellationToken cancellationToken)
+    {
+        using var meter = new Meter("squirix-follower-memory");
+        await using var followers = await OpenFollowersAsync(cancellationToken);
+        var gateway = new FollowerLogRoutingGateway(followers.Logs);
+        await using var registry = await OpenRegistryAsync(OwnerDir, cancellationToken);
+        await using var committer = CreateCommitter(registry, gateway);
+        var estimator = new AdmissionSizeEstimator<StoredValue>();
+        var copy = new FollowerCopy("n2");
+        await CommitAsync(committer, 3, cancellationToken);
+        await gateway.AppendedAsync("n2", 3).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        await copy.CatchUpAsync(followers.Logs["n2"], cancellationToken);
+        ICacheStats stats = copy.Cache;
+        var filledBytes = stats.EstimatedBytes;
+        var filledEntries = stats.EntryCount;
+        var options = new PressureOptions { MaxEstimatedCacheBytes = filledBytes };
+        var gateOfNode = new PressureGate(new StateEvaluator(options), new MemoryUsageAccounting(copy.Cache), "n2", meter);
+        var admission = new MemoryAdmissionCacheDecorator<StoredValue>(copy.Local, gateOfNode, estimator);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(
+            SetLedKeyAsync(admission, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        await CommitAsync(committer, 3, cancellationToken, 4);
+        await gateway.AppendedAsync("n2", 6).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        await copy.CatchUpAsync(followers.Logs["n2"], cancellationToken);
+        var appliedBytes = stats.EstimatedBytes;
+        var removed = await admission.RemoveAsync(NewOperationId(), new CacheKey(CacheName, "k1"), cancellationToken);
+
+        _ = await Assert.That(filledEntries).IsGreaterThan(0);
+        _ = await Assert.That(stats.EntryCount).IsGreaterThan(filledEntries);
+        _ = await Assert.That(appliedBytes).IsGreaterThan(filledBytes);
+        _ = await Assert.That(removed).IsTrue();
+        _ = await Assert.That(stats.EstimatedBytes).IsLessThan(appliedBytes);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(
+            SetLedKeyAsync(admission, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+    }
+
     /// <summary>Each follower that applied the committed entries of the group accounts exactly the entries it holds.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -58,45 +106,7 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
         }
     }
 
-    /// <summary>
-    /// A node whose memory the copies of followed groups fill refuses a write that grows memory in a group it leads, still applies the entries
-    /// that group committed since, and still admits a remove.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FilledNodeRefusesGrowthStillApplies(CancellationToken cancellationToken)
-    {
-        using var meter = new Meter("squirix-follower-memory");
-        await using var followers = await OpenFollowersAsync(cancellationToken);
-        var gateway = new FollowerLogRoutingGateway(followers.Logs);
-        await using var registry = await OpenRegistryAsync(OwnerDir, cancellationToken);
-        await using var committer = CreateCommitter(registry, gateway);
-        var estimator = new AdmissionSizeEstimator<StoredValue>();
-        var copy = new FollowerCopy("n2");
-        await CommitAsync(committer, 3, cancellationToken);
-        await gateway.AppendedAsync("n2", 3).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-        await copy.CatchUpAsync(followers.Logs["n2"], cancellationToken);
-        ICacheStats stats = copy.Cache;
-        var filledBytes = stats.EstimatedBytes;
-        var filledEntries = stats.EntryCount;
-        var options = new PressureOptions { MaxEstimatedCacheBytes = filledBytes };
-        var gateOfNode = new PressureGate(new StateEvaluator(options), new MemoryUsageAccounting(copy.Cache), "n2", meter);
-        var admission = new MemoryAdmissionCacheDecorator<StoredValue>(copy.Local, gateOfNode, estimator);
-
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(SetLedKeyAsync(admission, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        await CommitAsync(committer, 3, cancellationToken, 4);
-        await gateway.AppendedAsync("n2", 6).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-        await copy.CatchUpAsync(followers.Logs["n2"], cancellationToken);
-        var appliedBytes = stats.EstimatedBytes;
-        var removed = await admission.RemoveAsync(NewOperationId(), new CacheKey(CacheName, "k1"), cancellationToken);
-
-        _ = await Assert.That(filledEntries).IsGreaterThan(0);
-        _ = await Assert.That(stats.EntryCount).IsGreaterThan(filledEntries);
-        _ = await Assert.That(appliedBytes).IsGreaterThan(filledBytes);
-        _ = await Assert.That(removed).IsTrue();
-        _ = await Assert.That(stats.EstimatedBytes).IsLessThan(appliedBytes);
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(SetLedKeyAsync(admission, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 
     private static async Task CommitAsync(ReplicaGroupCommitter committer, int count, CancellationToken cancellationToken, int first = 1)
     {
@@ -106,8 +116,6 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
             await committer.CommitSetAsync(NewOperationId(), CacheName, key, Entry(key), cancellationToken).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
         }
     }
-
-    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 
     private static int CountOf(ICacheStats stats) => stats.EntryCount;
 
@@ -144,18 +152,6 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
         return followers;
     }
 
-    /// <summary>The follower logs of the group, disposed together.</summary>
-    private sealed class Followers : IAsyncDisposable
-    {
-        internal ConcurrentDictionary<string, FollowerLog> Logs { get; } = new(StringComparer.Ordinal);
-
-        public async ValueTask DisposeAsync()
-        {
-            foreach (var (_, log) in Logs)
-                await log.DisposeAsync();
-        }
-    }
-
     /// <summary>The memory of a follower node and the applier that fills it with the committed entries of the group.</summary>
     private sealed class FollowerCopy
     {
@@ -181,6 +177,18 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
             await FollowerLogTestKit.MakeCommitDurableAsync(log, cancellationToken);
             var status = await log.GetStatusAsync(cancellationToken);
             await Applier.CatchUpAsync(log, status.LastAppliedIndex, status.CommitIndex, cancellationToken);
+        }
+    }
+
+    /// <summary>The follower logs of the group, disposed together.</summary>
+    private sealed class Followers : IAsyncDisposable
+    {
+        internal ConcurrentDictionary<string, FollowerLog> Logs { get; } = new(StringComparer.Ordinal);
+
+        public async ValueTask DisposeAsync()
+        {
+            foreach (var (_, log) in Logs)
+                await log.DisposeAsync();
         }
     }
 }

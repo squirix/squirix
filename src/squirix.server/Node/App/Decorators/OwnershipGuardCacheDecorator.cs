@@ -11,22 +11,22 @@ namespace Squirix.Server.Node.App.Decorators;
 
 /// <summary>Refuses operations on keys of groups this node does not lead with authority before anything commits, journals or takes a key gate.</summary>
 /// <remarks>
-/// <para>
-/// The group of a key is named by its ring owner. Without elections the owner leads its group statically, so a key another node owns is
-/// refused with the same stale-owner failure a trusted internal call gets, and nothing else changes.
-/// </para>
-/// <para>
-/// When elections lead the groups, a key passes only while this node leads its group with authority. Otherwise the refusal comes from the
-/// leader view: stale-term when a higher term deposed this node, stale-owner naming the known leader in the hint trailers, or the retryable
-/// Unavailable refusal while no leader is known. A group this node does not serve is refused as a stale owner naming the ring owner, which
-/// serves it. Reads and writes are guarded alike.
-/// </para>
-/// <para>
-/// The guard refuses before the group log is consulted, so a retry of an operation whose entry a deposed node appended but never resolved
-/// gets a stale marker here rather than the unknown outcome. That is safe: a reroute keeps the operation id, and the current leader answers
-/// it from the group log: it replays a committed entry, reports an unresolved one as unknown, and runs the operation once when the entry
-/// was truncated.
-/// </para>
+///     <para>
+///     The group of a key is named by its ring owner. Without elections the owner leads its group statically, so a key another node owns is
+///     refused with the same stale-owner failure a trusted internal call gets, and nothing else changes.
+///     </para>
+///     <para>
+///     When elections lead the groups, a key passes only while this node leads its group with authority. Otherwise the refusal comes from the
+///     leader view: stale-term when a higher term deposed this node, stale-owner naming the known leader in the hint trailers, or the retryable
+///     Unavailable refusal while no leader is known. A group this node does not serve is refused as a stale owner naming the ring owner, which
+///     serves it. Reads and writes are guarded alike.
+///     </para>
+///     <para>
+///     The guard refuses before the group log is consulted, so a retry of an operation whose entry a deposed node appended but never resolved
+///     gets a stale marker here rather than the unknown outcome. That is safe: a reroute keeps the operation id, and the current leader answers
+///     it from the group log: it replays a committed entry, reports an unresolved one as unknown, and runs the operation once when the entry
+///     was truncated.
+///     </para>
 /// </remarks>
 /// <typeparam name="T">The cache value type.</typeparam>
 [Immutable]
@@ -36,8 +36,8 @@ internal sealed class OwnershipGuardCacheDecorator<T> : IRequestCache<T>
     private readonly bool _leaderHints;
     private readonly IGroupLeaderTable _leaders;
     private readonly INodeLocator _locator;
-    private readonly string _self;
     private readonly IRoutedKeyContext? _routing;
+    private readonly string _self;
 
     /// <summary>Initializes a new instance of the <see cref="OwnershipGuardCacheDecorator{T}" /> class.</summary>
     /// <param name="self">This node.</param>
@@ -60,6 +60,20 @@ internal sealed class OwnershipGuardCacheDecorator<T> : IRequestCache<T>
         _routing = routing;
     }
 
+    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
+        EnsureLocalOwner(cacheName, key, request);
+        return _inner.AddOrGetAsync(operationId, cacheKey, entry, cancellationToken, request);
+    }
+
     public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
@@ -69,15 +83,6 @@ internal sealed class OwnershipGuardCacheDecorator<T> : IRequestCache<T>
         return _inner.GetEntryAsync(cacheKey, cancellationToken, request);
     }
 
-    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
-    {
-        var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
-
-        EnsureLocalOwner(cacheName, key, request);
-        return _inner.GetValueWithDeadlineAsync(cacheKey, cancellationToken, request);
-    }
-
     public ValueTask<NodeCacheValueResult<T>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
@@ -85,6 +90,15 @@ internal sealed class OwnershipGuardCacheDecorator<T> : IRequestCache<T>
 
         EnsureLocalOwner(cacheName, key, request);
         return _inner.GetValueAsync(cacheKey, cancellationToken, request);
+    }
+
+    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
+        EnsureLocalOwner(cacheName, key, request);
+        return _inner.GetValueWithDeadlineAsync(cacheKey, cancellationToken, request);
     }
 
     public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
@@ -123,7 +137,12 @@ internal sealed class OwnershipGuardCacheDecorator<T> : IRequestCache<T>
         return _inner.TouchAsync(operationId, cacheKey, expiration, cancellationToken, request);
     }
 
-    public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    public ValueTask<bool> TryAddEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
@@ -132,22 +151,18 @@ internal sealed class OwnershipGuardCacheDecorator<T> : IRequestCache<T>
         return _inner.TryAddEntryAsync(operationId, cacheKey, entry, cancellationToken, request);
     }
 
-    public ValueTask<bool> TryReplaceEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    public ValueTask<bool> TryReplaceEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
 
         EnsureLocalOwner(cacheName, key, request);
         return _inner.TryReplaceEntryAsync(operationId, cacheKey, entry, cancellationToken, request);
-    }
-
-    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
-    {
-        var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
-
-        EnsureLocalOwner(cacheName, key, request);
-        return _inner.AddOrGetAsync(operationId, cacheKey, entry, cancellationToken, request);
     }
 
     public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, T? value, CancellationToken cancellationToken, ICacheRequestContext? request = null)

@@ -31,7 +31,12 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
         /// <param name="cancellationToken">Cancellation token before the journal append.</param>
         /// <param name="scope">Explicit request log correlation context.</param>
         /// <returns>The original payload when requested and present.</returns>
-        internal async ValueTask<ReadOnlyMemory<byte>?> AccessDistributedAsync(string operationId, CacheKey cacheKey, bool refresh, CancellationToken cancellationToken, object? scope = null)
+        internal async ValueTask<ReadOnlyMemory<byte>?> AccessDistributedAsync(
+            string operationId,
+            CacheKey cacheKey,
+            bool refresh,
+            CancellationToken cancellationToken,
+            object? scope = null)
         {
             using var upsert = new DecidedUpsert();
             var state = new DistributedAccessState(_owner, operationId, cacheKey, refresh, upsert);
@@ -48,7 +53,16 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
             return result.Item1;
         }
 
-        private static async ValueTask<DurableMutationCondition<ValueTuple<ReadOnlyMemory<byte>?>>> PrepareDistributedAccessAsync(DistributedAccessState state, CancellationToken cancellationToken)
+        private static async ValueTask<ValueTuple<ReadOnlyMemory<byte>?>> ApplyDistributedAccessAsync(DistributedAccessState state, CancellationToken cancellationToken)
+        {
+            var entry = state.Upsert.Entry ?? ThrowHelper.Throw<NodeCacheEntry<T>>(new InvalidOperationException("The distributed renewal was not prepared."));
+            await state.Self._inner.SetEntryAsync(state.OperationId, state.CacheKey, entry, state.Upsert.Payload.Length, cancellationToken).ConfigureAwait(false);
+            return ValueTuple.Create(state.Refresh ? default(ReadOnlyMemory<byte>?) : DistributedCacheAccess.ReadPayload(entry.Value, out _));
+        }
+
+        private static async ValueTask<DurableMutationCondition<ValueTuple<ReadOnlyMemory<byte>?>>> PrepareDistributedAccessAsync(
+            DistributedAccessState state,
+            CancellationToken cancellationToken)
         {
             var current = await state.Self.ReadCurrentAsync(state.CacheKey, cancellationToken).ConfigureAwait(false);
             var (payload, renewTo, _) = DistributedCacheAccess.Decide(current, state.Self.UtcNow);
@@ -64,19 +78,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
             return DurableMutationCondition<ValueTuple<ReadOnlyMemory<byte>?>>.Apply();
         }
 
-        private static async ValueTask<ValueTuple<ReadOnlyMemory<byte>?>> ApplyDistributedAccessAsync(DistributedAccessState state, CancellationToken cancellationToken)
-        {
-            var entry = state.Upsert.Entry ?? ThrowHelper.Throw<NodeCacheEntry<T>>(new InvalidOperationException("The distributed renewal was not prepared."));
-            await state.Self._inner.SetEntryAsync(state.OperationId, state.CacheKey, entry, state.Upsert.Payload.Length, cancellationToken).ConfigureAwait(false);
-            return ValueTuple.Create(state.Refresh ? default(ReadOnlyMemory<byte>?) : DistributedCacheAccess.ReadPayload(entry.Value, out _));
-        }
-
         [Immutable]
-        private readonly record struct DistributedAccessState(
-            JournalLoggingCacheDecorator<T> Self,
-            string OperationId,
-            CacheKey CacheKey,
-            bool Refresh,
-            DecidedUpsert Upsert);
+        private readonly record struct DistributedAccessState(JournalLoggingCacheDecorator<T> Self, string OperationId, CacheKey CacheKey, bool Refresh, DecidedUpsert Upsert);
     }
 }

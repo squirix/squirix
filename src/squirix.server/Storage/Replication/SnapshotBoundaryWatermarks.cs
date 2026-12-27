@@ -26,8 +26,7 @@ internal static class SnapshotBoundaryWatermarks
         EnsureCommittedPrefixCovered(owner, snapshotBase);
 
         // Only a frame the walk found above its base counts as held by the log.
-        await RaiseAppliedToBoundaryAsync(journal, owner, snapshotBase, owner.LastLogIndex > walk.BaseIndex ? owner.LastLogIndex : 0UL, cancellationToken)
-           .ConfigureAwait(false);
+        await RaiseAppliedToBoundaryAsync(journal, owner, snapshotBase, owner.LastLogIndex > walk.BaseIndex ? owner.LastLogIndex : 0UL, cancellationToken).ConfigureAwait(false);
 
         // Releases the applied entry payloads from memory, retaining their durable frame offsets.
         journal.ReleaseAppliedEntries(owner.Meta.LastAppliedIndex);
@@ -47,8 +46,8 @@ internal static class SnapshotBoundaryWatermarks
         // The log holds no frame, so nothing above the snapshot base is left to apply.
         return
 
-        // The log holds no frame, so nothing above the snapshot base is left to apply.
-        RaiseAppliedToBoundaryAsync(journal, owner, snapshotBase, 0UL, cancellationToken);
+            // The log holds no frame, so nothing above the snapshot base is left to apply.
+            RaiseAppliedToBoundaryAsync(journal, owner, snapshotBase, 0UL, cancellationToken);
     }
 
     private static void EnsureCommittedPrefixCovered(IFollowerLogContext owner, ulong snapshotBase)

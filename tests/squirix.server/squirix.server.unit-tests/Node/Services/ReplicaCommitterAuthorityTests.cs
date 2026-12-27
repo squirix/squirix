@@ -31,6 +31,29 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
 
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
+    /// <summary>The restart of an authorized leadership probes every follower: a held probe blocks the write until it is released, and is never given up.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AuthorizedRestartProbesEveryFollower(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-authority-restart-probes");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var gateway = new ProbeHoldingGateway();
+        var (committer, _) = await LeadAsync(registry, gateway, TimeProvider.System, cancellationToken);
+        await using var owned = committer;
+        committer.DropStartedState();
+        gateway.HeldNode = "n3";
+        gateway.HoldProbes = true;
+
+        var write = committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
+        await gateway.ProbeHeld.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        var blocked = !write.IsCompleted;
+        gateway.ReleaseProbes();
+        await write.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That((blocked, gateway.HeldProbeCanceled)).IsEqualTo((true, false));
+    }
+
     /// <summary>A higher term seen after the write was routed refuses it with stale-term before the append.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -43,10 +66,89 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
         registry.StateFor(Group).ObserveHigherTerm(3UL);
         var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(last);
+    }
+
+    /// <summary>A log whose durable term moved past the led term refuses the local append; the write fails with stale-term, nothing appended.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LogStaleTermMapsToStaleTerm(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-authority-log-term");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var (committer, log) = await LeadAsync(registry, new ScriptedGateway(), TimeProvider.System, cancellationToken);
+        await using var owned = committer;
+        _ = await log.ObserveTermAsync(3UL, cancellationToken);
+        var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
+
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
+        _ = await Assert.That(refused.FindTrailer("squirix-error-code")).IsEqualTo("stale-term");
+        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(last);
+    }
+
+    /// <summary>A leader whose election state has not granted authority yet refuses retryably.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PromotionPendingRefusesUnavailable(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-authority-pending");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var log = await TermAsync(registry, cancellationToken);
+        await using var committer = Create(registry, new ScriptedGateway(), TimeProvider.System);
+        _ = await Assert.That(await committer.PromoteAsync(2UL, cancellationToken)).IsTrue();
+        var state = registry.StateFor(Group);
+        state.SetElectionDriven(true);
+        _ = state.BecomeLeader(2UL);
+        var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
+
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
+        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(last);
+    }
+
+    /// <summary>After a stale-term append, the restart of the dropped coordinator finds the higher log term and refuses with stale-term.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RestartAfterStaleTermIsStaleTerm(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-authority-restart");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var (committer, log) = await LeadAsync(registry, new ScriptedGateway(), TimeProvider.System, cancellationToken);
+        await using var owned = committer;
+        _ = await log.ObserveTermAsync(3UL, cancellationToken);
+        var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
+        _ = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
+        _ = await Assert.That((committer.IsStarted, (await log.GetStatusAsync(cancellationToken)).LastLogIndex)).IsEqualTo((false, last));
     }
 
     /// <summary>Authority the election state grants in another term than the tenure of the committer refuses retryably.</summary>
@@ -63,48 +165,14 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
         _ = state.GrantAuthority(4UL);
         var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(last);
-    }
-
-    /// <summary>A log whose durable term moved past the led term refuses the local append; the write fails with stale-term, nothing appended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LogStaleTermMapsToStaleTerm(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-authority-log-term");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var (committer, log) = await LeadAsync(registry, new ScriptedGateway(), TimeProvider.System, cancellationToken);
-        await using var owned = committer;
-        _ = await log.ObserveTermAsync(3UL, cancellationToken);
-        var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
-
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
-        _ = await Assert.That(refused.FindTrailer("squirix-error-code")).IsEqualTo("stale-term");
-        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(last);
-    }
-
-    /// <summary>After a stale-term append, the restart of the dropped coordinator finds the higher log term and refuses with stale-term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RestartAfterStaleTermIsStaleTerm(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-authority-restart");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var (committer, log) = await LeadAsync(registry, new ScriptedGateway(), TimeProvider.System, cancellationToken);
-        await using var owned = committer;
-        _ = await log.ObserveTermAsync(3UL, cancellationToken);
-        var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
-        _ = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
-        _ = await Assert.That((committer.IsStarted, (await log.GetStatusAsync(cancellationToken)).LastLogIndex)).IsEqualTo((false, last));
     }
 
     /// <summary>A higher term seen while the write waits for the restart of the coordinator refuses it by the last check, before the append.</summary>
@@ -139,29 +207,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(last);
     }
 
-    /// <summary>The restart of an authorized leadership probes every follower: a held probe blocks the write until it is released, and is never given up.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task AuthorizedRestartProbesEveryFollower(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-authority-restart-probes");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var gateway = new ProbeHoldingGateway();
-        var (committer, _) = await LeadAsync(registry, gateway, TimeProvider.System, cancellationToken);
-        await using var owned = committer;
-        committer.DropStartedState();
-        gateway.HeldNode = "n3";
-        gateway.HoldProbes = true;
-
-        var write = committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
-        await gateway.ProbeHeld.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-        var blocked = !write.IsCompleted;
-        gateway.ReleaseProbes();
-        await write.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That((blocked, gateway.HeldProbeCanceled)).IsEqualTo((true, false));
-    }
-
     /// <summary>A retry of an operation whose entry is in the log but unresolved stays unknown on a deposed leader, never a stale marker.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -183,31 +228,20 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
         var first = await NodeAsyncAssert.ThrowsAsync<SquirixException>(write, HangGuard, TimeProvider.System, cancellationToken);
         registry.StateFor(Group).ObserveHigherTerm(3UL);
 
-        var retried = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(operationId, CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var retried = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(operationId, CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That((first.Code, retried.Code)).IsEqualTo((SquirixErrorCode.CommitOutcomeUnknown, SquirixErrorCode.CommitOutcomeUnknown));
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(3UL).Because("the unresolved entry stays in the log");
     }
 
-    /// <summary>A leader whose election state has not granted authority yet refuses retryably.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PromotionPendingRefusesUnavailable(CancellationToken cancellationToken)
+    private static ReplicaGroupCommitter Create(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway, TimeProvider budgetClock)
     {
-        using var dir = new TempDirectory("squirix-authority-pending");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var log = await TermAsync(registry, cancellationToken);
-        await using var committer = Create(registry, new ScriptedGateway(), TimeProvider.System);
-        _ = await Assert.That(await committer.PromoteAsync(2UL, cancellationToken)).IsTrue();
-        var state = registry.StateFor(Group);
-        state.SetElectionDriven(true);
-        _ = state.BecomeLeader(2UL);
-        var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
-
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
-        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(last);
+        var cache = new StubCache();
+        return CreateElectedBudgetCommitter(registry, Group, gateway, (cache, new ReplicaGroupApplier(cache, NullLogger.Instance, Group, "n1")), budgetClock);
     }
 
     /// <summary>Promotes n1 into term 2 of group n2, grants the authority, and commits one write to prove the leadership serves writes.</summary>
@@ -233,12 +267,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
         return (committer, log);
     }
 
-    private static ReplicaGroupCommitter Create(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway, TimeProvider budgetClock)
-    {
-        var cache = new StubCache();
-        return CreateElectedBudgetCommitter(registry, Group, gateway, (cache, new ReplicaGroupApplier(cache, NullLogger.Instance, Group, "n1")), budgetClock);
-    }
-
     private static async Task<IFollowerLog> TermAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken)
     {
         if (!registry.TryGetLog(Group, out var log))
@@ -259,9 +287,9 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
 
         internal Task EntriesHeld => _entriesHeld.Task;
 
-        internal bool HeldProbeCanceled { get; private set; }
-
         internal string? HeldNode { get; set; }
+
+        internal bool HeldProbeCanceled { get; private set; }
 
         internal bool HoldEntries { get; set; }
 

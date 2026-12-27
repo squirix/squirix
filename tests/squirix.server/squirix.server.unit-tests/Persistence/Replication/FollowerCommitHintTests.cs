@@ -191,8 +191,13 @@ public sealed class FollowerCommitHintTests : ServerUnitTestBase
         _ = await Assert.That(log.IsComplete).IsTrue();
     }
 
-    private static FollowerLogAppendRequest Heartbeat(ulong prevLogIndex, ulong leaderCommitIndex) =>
-        new(LeaderId, Term, prevLogIndex, Term, leaderCommitIndex, ReadOnlyMemory<FollowerLogEntry>.Empty);
+    private static FollowerLogAppendRequest Heartbeat(ulong prevLogIndex, ulong leaderCommitIndex) => new(
+        LeaderId,
+        Term,
+        prevLogIndex,
+        Term,
+        leaderCommitIndex,
+        ReadOnlyMemory<FollowerLogEntry>.Empty);
 
     private static FollowerLog Open(TempDirectory dir) => new(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
 

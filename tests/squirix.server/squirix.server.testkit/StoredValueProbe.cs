@@ -6,14 +6,14 @@ namespace Squirix.Server.TestKit;
 
 internal static class StoredValueProbe
 {
+    internal static byte[] Binary(StoredValue? value) => value is { Kind: StoredValueKind.Binary } binary
+        ? binary.Bytes
+        : throw new InvalidOperationException("Expected a binary cache value.");
+
     internal static string? Text(StoredValue? value) => value switch
     {
         null => null,
         { Kind: StoredValueKind.Text } text => Encoding.UTF8.GetString(text.Bytes),
         _ => throw new InvalidOperationException("Expected a text cache value."),
     };
-
-    internal static byte[] Binary(StoredValue? value) => value is { Kind: StoredValueKind.Binary } binary
-        ? binary.Bytes
-        : throw new InvalidOperationException("Expected a binary cache value.");
 }

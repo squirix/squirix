@@ -19,14 +19,14 @@ internal sealed class CacheRequestAdmission
         _clients = clients;
     }
 
-    internal void Grant(CacheRequestContext call) => call.SetAdmissionGate(_gate);
-
     internal ValueTask<(Decision Decision, Lease Lease)> AcquireAsync(string operationName, CacheRequestContext call, CancellationToken cancellationToken)
     {
         var clientId = ResolveClientId(call);
         call.AdmissionClientId = clientId;
         return _gate.AcquireAsync(CacheOperationNames.CacheTransport, operationName, clientId, cancellationToken);
     }
+
+    internal void Grant(CacheRequestContext call) => call.SetAdmissionGate(_gate);
 
     internal string ResolveClientId(CacheRequestContext call) => (call.Forwarded, _clients) switch
     {

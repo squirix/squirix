@@ -64,6 +64,17 @@ public sealed class AsyncSemaphoreTests : ServerUnitTestBase
         _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(semaphore.WaitAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
 
+    /// <summary>A non-blocking acquire on a disposed semaphore returns false even when permits are free.</summary>
+    [Test]
+    public async Task NonBlockingAcquireFailsAfterDispose()
+    {
+        var semaphore = new AsyncSemaphore(1);
+
+        semaphore.Dispose();
+
+        _ = await Assert.That(semaphore.TryAcquire()).IsFalse();
+    }
+
     /// <summary>A non-blocking acquire takes a free permit, fails without queuing when none is free, and succeeds again after a release.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -94,17 +105,6 @@ public sealed class AsyncSemaphoreTests : ServerUnitTestBase
 
         _ = await Assert.That(semaphore.TryAcquire()).IsFalse();
         await waiter;
-    }
-
-    /// <summary>A non-blocking acquire on a disposed semaphore returns false even when permits are free.</summary>
-    [Test]
-    public async Task NonBlockingAcquireFailsAfterDispose()
-    {
-        var semaphore = new AsyncSemaphore(1);
-
-        semaphore.Dispose();
-
-        _ = await Assert.That(semaphore.TryAcquire()).IsFalse();
     }
 
     /// <summary>The semaphore hands out as many permits as it was created with, then queues the next wait until one is released.</summary>

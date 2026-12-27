@@ -45,10 +45,10 @@ public sealed class ModelCommitHistoryTests
                 wiped = successors[i];
         }
 
-        _ = await Assert.That(wiped).IsNotNull();
-        _ = await Assert.That(wiped!.CommittedEntries.Count).IsEqualTo(1);
-        _ = await Assert.That(wiped.CommittedEntries[0]).IsEqualTo(before.CommittedEntries[0]);
-        foreach (var node in wiped.Nodes)
+        var wipedState = await Assert.That(wiped).IsNotNull();
+        _ = await Assert.That(wipedState.CommittedEntries.Count).IsEqualTo(1);
+        _ = await Assert.That(wipedState.CommittedEntries[0]).IsEqualTo(before.CommittedEntries[0]);
+        foreach (var node in wipedState.Nodes)
             _ = await Assert.That(node.CommitIndex).IsEqualTo(0);
     }
 
@@ -82,6 +82,12 @@ public sealed class ModelCommitHistoryTests
         NodeState.CreateInitial(2),
     ]);
 
-    private static NodeState Node(int id, NodeRole role, int term, int committed) =>
-        new(id, role, term, -1, [new LogEntry(1, 1)], NodeRuntime.Create(committed, committed, 0, 0, 0, false), false);
+    private static NodeState Node(int id, NodeRole role, int term, int committed) => new(
+        id,
+        role,
+        term,
+        -1,
+        [new LogEntry(1, 1)],
+        NodeRuntime.Create(committed, committed, 0, 0, 0, false),
+        false);
 }

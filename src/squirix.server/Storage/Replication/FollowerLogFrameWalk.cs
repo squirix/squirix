@@ -195,10 +195,10 @@ internal static class FollowerLogFrameWalk
     /// <returns>The recovery result when the frame must be truncated; otherwise <see langword="null" />.</returns>
     private static FollowerLogWalkResult? RecordFrame(FollowerLogJournal journal, IFollowerLogContext owner, ulong nextLogIndex, long lastValidEnd, ReadOnlySpan<byte> frame)
     {
-        // Frames at or below the applied watermark need only their index and term, not their payload.
+        // An applied cache payload need not be materialized. Membership applies to elections until superseded.
         if (nextLogIndex <= owner.Meta.LastAppliedIndex)
         {
-            if (!GroupLogCodec.TryReadFrameFields(frame, out var logIndex, out var term))
+            if (!GroupLogCodec.TryReadFramePayload(frame, out var logIndex, out var term, out var payloadStart, out var payloadLength))
                 return UncommittedTail(owner, lastValidEnd, nextLogIndex);
 
             if (logIndex != nextLogIndex)
@@ -207,7 +207,7 @@ internal static class FollowerLogFrameWalk
             if (DivergentBoundary(journal, logIndex, term) is { } divergent)
                 return divergent;
 
-            journal.AddEntryOffset(logIndex, lastValidEnd, term);
+            journal.AddEntryOffset(logIndex, lastValidEnd, term, frame.Slice(payloadStart, payloadLength));
             owner.LastLogIndex = logIndex;
             return null;
         }

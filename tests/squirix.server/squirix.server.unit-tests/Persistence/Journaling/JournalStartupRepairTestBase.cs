@@ -35,10 +35,10 @@ public abstract class JournalStartupRepairTestBase : IsolatedStorageTestBase
         return result;
     }
 
-    private protected static byte[] GoodHeader() => [0x53, 0x4A, 0x52, 0x4E, JournalFraming.Version];
-
     private protected static async Task<bool> FileEqualsAsync(string path, byte[] expected, CancellationToken cancellationToken) =>
         (await File.ReadAllBytesAsync(path, cancellationToken)).AsSpan().SequenceEqual(expected);
+
+    private protected static byte[] GoodHeader() => [0x53, 0x4A, 0x52, 0x4E, JournalFraming.Version];
 
     private protected static bool IsSingleRepair(IReadOnlyList<JournalRepair> repairs, string path, JournalRepairKind kind, long originalLength, long discardedBytes) =>
         repairs.Count == 1 && repairs[0] == new JournalRepair(path, kind, originalLength, discardedBytes);
@@ -72,10 +72,9 @@ public abstract class JournalStartupRepairTestBase : IsolatedStorageTestBase
 
     private protected IReadOnlyList<JournalRepair> Prepare() => JournalRecoveryScan.PrepareActiveSegmentForSequenceScan(NewManifest(), NewPersistence(Dir));
 
-    private protected InvalidDataException Repair() =>
-        NodeExceptionAssert.For<InvalidDataException>().Throws(
-            (Manifest: NewManifest(), Persistence: NewPersistence(Dir)),
-            static state => JournalRecoveryScan.PrepareActiveSegmentForSequenceScan(state.Manifest, state.Persistence));
+    private protected InvalidDataException Repair() => NodeExceptionAssert.For<InvalidDataException>().Throws(
+        (Manifest: NewManifest(), Persistence: NewPersistence(Dir)),
+        static state => JournalRecoveryScan.PrepareActiveSegmentForSequenceScan(state.Manifest, state.Persistence));
 
     private protected async Task<string> WriteSegmentFileAsync(int segmentIndex, byte[] content, CancellationToken cancellationToken)
     {

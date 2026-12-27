@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Logging;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Threading;
 using Squirix.Server.Utils;
 
@@ -81,7 +82,13 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// </summary>
     private int _readiness = FollowerLogReadinessValue.Unknown;
 
-    internal FollowerLog(string persistenceRoot, string groupId, GroupComposition composition, IServerLogger<FollowerLog> log, FollowerLogOptions options)
+    internal FollowerLog(
+        string persistenceRoot,
+        string groupId,
+        GroupComposition composition,
+        IServerLogger<FollowerLog> log,
+        FollowerLogOptions options,
+        Guid? rangeCluster = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
         ArgumentNullException.ThrowIfNull(composition);
@@ -92,15 +99,20 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         _log = log;
         GroupId = groupId;
         var paths = FollowerLogPaths.Create(persistenceRoot, groupId);
-        var snapshot = new GroupSnapshotStore(persistenceRoot, groupId, options.MaxSnapshotBytes, _faults);
-        _journal = new FollowerLogJournal(paths, snapshot, new GroupMetadataStore(paths.MetadataPath, paths.MetadataTempPath, groupId, _faults, log));
+        var snapshot = new GroupSnapshotStore(persistenceRoot, groupId, options.MaxSnapshotBytes, _faults, rangeCluster);
+        var metadata = new GroupMetadataStore(paths.MetadataPath, paths.MetadataTempPath, groupId, _faults, log) { Resources = _durability.Resources };
+        _journal = new FollowerLogJournal(paths, snapshot, metadata, options.LocalNodeId)
+        {
+            RangeCluster = rangeCluster,
+        };
         _mirror = new FollowerLogMirror(_journal, log, groupId, options.ShutdownBudget, options.ShutdownTimeProvider);
         _idempotency = new GroupIdempotencyState(
             options.IdempotencyCapacity,
             options.IdempotencyRetention ?? GroupIdempotencyState.DefaultRetention,
             options.TimeProvider,
             options.IdempotencyMinRetention,
-            options.ResolveIdempotencyMaxOutcomeBytes());
+            options.ResolveIdempotencyMaxOutcomeBytes(),
+            rangeCluster != null);
         Idempotency = _idempotency;
     }
 
@@ -193,6 +205,8 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// <summary>Gets the store of the durable group metadata.</summary>
     internal GroupMetadataStore Metadata => _journal.Metadata;
 
+    internal GroupResourceCounters Resources => _durability.Resources;
+
     /// <summary>Gets the published snapshot file path, or <see langword="null" /> when none is published.</summary>
     internal string? SnapshotPath => _journal.Snapshot.SnapshotExists ? _journal.Snapshot.SnapshotPath : null;
 
@@ -208,6 +222,8 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
             return !IsDisposed && Readiness == FollowerLogReadiness.Ready;
         }
     }
+
+    private bool LocalVoteDenied => _journal.Voting.RefusesLocalVote(_lastLogIndex);
 
     /// <summary>
     /// Gets the refusal marker of a refused call: <see cref="FollowerLogRefusal.Incomplete" /> for an open log whose copy is marked incomplete,
@@ -285,9 +301,11 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
 
         using (lockGuard)
         {
-            return CaptureStatus().IsTopologyMismatch(topologyFingerprint, configurationGeneration)
+            var conflicts = request.EffectiveVoting is { } voting &&
+                            (voting.Term > request.CurrentTerm || !voting.CanVote(request.LeaderNodeId) || _journal.Voting.ConflictsWith(voting, _meta.CommitIndex));
+            return conflicts || CaptureStatus().IsTopologyMismatch(topologyFingerprint, configurationGeneration)
                 ? new FollowerLogAppendResult(false, FollowerLogRefusal.TopologyMismatch, _meta.CurrentTerm, _lastLogIndex)
-                : await AppendLockedAsync(request, cancellationToken).ConfigureAwait(false);
+                : await AppendLockedAsync(request, cancellationToken, enforceVoting: true).ConfigureAwait(false);
         }
     }
 
@@ -318,6 +336,15 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     }
 
     /// <inheritdoc />
+    void IFollowerLog.BindRangeCapture(Guid cluster, Func<ulong, ReadOnlyMemory<byte>> capture)
+    {
+        if (_journal.RangeCluster != cluster)
+            throw new InvalidDataException("A range snapshot provider belongs to another cluster.");
+
+        _journal.RangeCapture = capture;
+    }
+
+    /// <inheritdoc />
     public async Task<(GroupCompactionOutcome Outcome, GroupSnapshotCompaction? Capture)> CaptureCompactionAsync(ulong index, CancellationToken cancellationToken)
     {
         using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
@@ -342,6 +369,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         {
             (true, _) => new FollowerLogVoteResult(false, RefusalCode, _meta.CurrentTerm),
             (false, true) => new FollowerLogVoteResult(false, FollowerLogRefusal.StaleTerm, _meta.CurrentTerm),
+            (false, false) when LocalVoteDenied => new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, _meta.CurrentTerm),
             (false, false) => FollowerLogElection.CheckPreVote(_journal, this, in request),
         };
     }
@@ -530,6 +558,22 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
             : await FollowerLogRead.ReadRangeAsync(_journal, this, fromIndex, maxCount, maxPayloadBytes, cancellationToken).ConfigureAwait(false);
     }
 
+    async ValueTask<RangeGroupImage?> IFollowerLog.ReadRangeImageAsync(CancellationToken token)
+    {
+        using var guard = await _gate.LockAsync(token).ConfigureAwait(false);
+        if (!IsOpen || _journal.RangeCluster == null)
+            throw new InvalidOperationException("Range recovery requires an open range WAL.");
+
+        var baseline = _journal.SnapshotBaseline;
+        if (baseline.LastIncludedIndex == 0)
+            return null;
+
+        var image = RangeGroupImage.ReadBaseline(baseline.RangeImage);
+        var invalid = image.Cluster != _journal.RangeCluster || !string.Equals(image.Group.ToString("N"), GroupId, StringComparison.Ordinal) ||
+                      image.Configuration != baseline.VotingConfiguration?.Index || image.Applied != new HandoffLogPosition(baseline.LastIncludedIndex, baseline.LastIncludedTerm);
+        return invalid ? throw new InvalidDataException("The range image differs from the recovered WAL boundary.") : image;
+    }
+
     /// <inheritdoc />
     public async Task<FollowerLogVoteResult> RequestVoteAsync(ElectionVoteRequest request, CancellationToken cancellationToken)
     {
@@ -541,6 +585,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         {
             (true, _) => new FollowerLogVoteResult(false, RefusalCode, _meta.CurrentTerm),
             (false, true) => new FollowerLogVoteResult(false, FollowerLogRefusal.StaleTerm, _meta.CurrentTerm),
+            (false, false) when LocalVoteDenied => new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, _meta.CurrentTerm),
             (false, false) => await FollowerLogElection.RequestVoteAsync(_journal, this, request, cancellationToken).ConfigureAwait(false),
         };
     }
@@ -668,13 +713,22 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// <param name="request">The appending request.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="onScheduled">Optional notification after frames are handed to storage.</param>
+    /// <param name="enforceVoting">Whether the append is from an authenticated remote leader.</param>
     /// <returns>The outcome of the appending attempt.</returns>
     /// <exception cref="ReplicaShutdownRefusedException">The shutdown refused or cut the term write, so no frame was scheduled.</exception>
     /// <remarks>Callers hold <c language="csharp">_gate</c>.</remarks>
-    private async Task<FollowerLogAppendResult> AppendLockedAsync(FollowerLogAppendRequest request, CancellationToken cancellationToken, Action? onScheduled = null)
+    private async Task<FollowerLogAppendResult> AppendLockedAsync(
+        FollowerLogAppendRequest request,
+        CancellationToken cancellationToken,
+        Action? onScheduled = null,
+        bool enforceVoting = false)
     {
         if (Refuses)
             return new FollowerLogAppendResult(false, RefusalCode, _meta.CurrentTerm, _lastLogIndex);
+
+        if (enforceVoting && _journal.Voting.At(_lastLogIndex)?.CanVote(request.LeaderNodeId) == false &&
+            _journal.Voting.At(_meta.CommitIndex)?.CanVote(request.LeaderNodeId) == false)
+            return new FollowerLogAppendResult(false, FollowerLogRefusal.NotMember, _meta.CurrentTerm, _lastLogIndex);
 
         FollowerLogAppendResult? termError;
         try

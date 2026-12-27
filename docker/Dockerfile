@@ -41,7 +41,7 @@ RUN mkdir -p /https \
         -keyout /https/squirix.key \
         -out /https/squirix.crt \
         -subj "/CN=localhost" \
-        -addext "subjectAltName=DNS:localhost,DNS:squirix-node-a,DNS:squirix-node-b,DNS:squirix-node-c,IP:127.0.0.1" \
+        -addext "subjectAltName=DNS:localhost,DNS:squirix-node-a,DNS:squirix-node-b,DNS:squirix-node-c,DNS:squirix-node-d,IP:127.0.0.1" \
     && openssl pkcs12 -export -out /https/squirix.pfx \
         -inkey /https/squirix.key -in /https/squirix.crt \
         -passout pass:
@@ -52,7 +52,7 @@ RUN sh /tmp/create-dev-mtls.sh
 
 FROM mcr.microsoft.com/dotnet/runtime:10.0.16 AS final
 
-# Selects which node certificate this image carries (A, B, or C). Each service image receives only
+# Selects which node certificate this image carries (A, B, C, or D). Each service image receives only
 # its assigned node PFX plus the cluster CA certificate; the CA key and other node identities stay
 # in the build stage and never reach runtime images.
 ARG NODE_LETTER=A

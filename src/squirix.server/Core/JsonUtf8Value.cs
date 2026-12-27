@@ -24,11 +24,6 @@ internal sealed class JsonUtf8Value
     /// <summary>Gets the length of the JSON text in bytes.</summary>
     internal int Length => Bytes.Length;
 
-    /// <summary>Wraps bytes the caller owns and never changes.</summary>
-    /// <param name="ownedBytes">The JSON text; the value keeps a reference to it without copying.</param>
-    /// <returns>The value.</returns>
-    internal static JsonUtf8Value FromOwned(ReadOnlyMemory<byte> ownedBytes) => new(ownedBytes);
-
     /// <summary>Copies bytes that may be overwritten later, such as a pooled buffer.</summary>
     /// <param name="bytes">The JSON text.</param>
     /// <returns>The value over a copy of the bytes.</returns>
@@ -39,13 +34,18 @@ internal sealed class JsonUtf8Value
         return new JsonUtf8Value(copy);
     }
 
-    /// <summary>Wraps serializer output, which the value takes over without copying.</summary>
-    /// <param name="serialized">The serializer output.</param>
-    /// <returns>The value.</returns>
-    internal static JsonUtf8Value FromSerialized(byte[] serialized) => FromOwned(serialized);
-
     /// <summary>Copies the raw text of an object, array or number element without parsing or rewriting it.</summary>
     /// <param name="element">A defined element.</param>
     /// <returns>The value over a copy of the element text.</returns>
     internal static JsonUtf8Value FromElement(JsonElement element) => FromCopy(JsonMarshal.GetRawUtf8Value(element));
+
+    /// <summary>Wraps bytes the caller owns and never changes.</summary>
+    /// <param name="ownedBytes">The JSON text; the value keeps a reference to it without copying.</param>
+    /// <returns>The value.</returns>
+    internal static JsonUtf8Value FromOwned(ReadOnlyMemory<byte> ownedBytes) => new(ownedBytes);
+
+    /// <summary>Wraps serializer output, which the value takes over without copying.</summary>
+    /// <param name="serialized">The serializer output.</param>
+    /// <returns>The value.</returns>
+    internal static JsonUtf8Value FromSerialized(byte[] serialized) => FromOwned(serialized);
 }

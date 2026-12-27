@@ -17,58 +17,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class ReplicaPendingAppliesTests : ServerUnitTestBase
 {
-    /// <summary>A commit applies only its covered prefix, even when retained indexes arrive out of order.</summary>
-    [Test]
-    public async Task RetainAppliesInLogIndexOrder()
-    {
-        var pipeline = new RunPipeline();
-        var pending = new ReplicaPendingApplies(pipeline, ReplicaBatchKit.NewIdempotency(), static _ => { });
-        _ = await Assert.That(pending.IsEmpty).IsTrue();
-        _ = await Assert.That(pending.LastIndex).IsEqualTo(0UL);
-        _ = await Assert.That(pending.Covers(ulong.MaxValue)).IsFalse();
-        await pending.ApplyThroughAsync(0);
-        _ = await Assert.That(pipeline.Applied).IsEmpty();
-        foreach (var index in new[] { 7UL, 3UL, 9UL, 1UL, 5UL })
-            pending.Retain(Mutation(index));
-
-        _ = await Assert.That(pending.LastIndex).IsEqualTo(9UL);
-        _ = await Assert.That(pending.Covers(0)).IsFalse();
-        _ = await Assert.That(pending.Covers(1)).IsTrue();
-        await pending.ApplyThroughAsync(4);
-
-        await SequenceAssert.EqualAsync([1UL, 3UL], pipeline.Applied.ToArray());
-        _ = await Assert.That(pending.IsEmpty).IsFalse();
-        _ = await Assert.That(pending.Covers(4)).IsFalse();
-        _ = await Assert.That(pending.Covers(5)).IsTrue();
-        _ = await Assert.That(pending.LastIndex).IsEqualTo(9UL);
-        await pending.ApplyThroughAsync(9);
-
-        await SequenceAssert.EqualAsync([1UL, 3UL, 5UL, 7UL, 9UL], pipeline.Applied.ToArray());
-        _ = await Assert.That(pending.IsEmpty).IsTrue();
-        _ = await Assert.That(pending.LastIndex).IsEqualTo(0UL);
-        _ = await Assert.That(pending.Covers(ulong.MaxValue)).IsFalse();
-    }
-
-    /// <summary>Retaining the same index replaces its payload and term rather than keeping or duplicating the old entry.</summary>
-    [Test]
-    public async Task RetainReplacesSameLogIndex()
-    {
-        var pipeline = new RunPipeline();
-        List<PreparedReplicaMutation> resolved = [];
-        var pending = new ReplicaPendingApplies(pipeline, ReplicaBatchKit.NewIdempotency(), resolved.Add);
-        var replacement = Mutation(2, 3);
-        pending.Retain(Mutation(2));
-        pending.Retain(Mutation(1));
-        pending.Retain(replacement);
-        pending.Retain(Mutation(3));
-        await pending.ApplyThroughAsync(3, 1, 3, true);
-
-        await SequenceAssert.EqualAsync([1UL, 2UL, 3UL], pipeline.Applied.ToArray());
-        _ = await Assert.That(resolved.Count).IsEqualTo(3);
-        _ = await Assert.That(resolved[1]).IsSameReferenceAs(replacement);
-        _ = await Assert.That(pending.IsEmpty).IsTrue();
-    }
-
     /// <summary>Failed apply retains the failed entry and the suffix while the successful prefix stays removed on retry.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -119,6 +67,58 @@ public sealed class ReplicaPendingAppliesTests : ServerUnitTestBase
         await pending.ApplyThroughAsync(ulong.MaxValue);
 
         await SequenceAssert.EqualAsync([1UL, high - 1, high, ulong.MaxValue], pipeline.Applied.ToArray());
+        _ = await Assert.That(pending.IsEmpty).IsTrue();
+    }
+
+    /// <summary>A commit applies only its covered prefix, even when retained indexes arrive out of order.</summary>
+    [Test]
+    public async Task RetainAppliesInLogIndexOrder()
+    {
+        var pipeline = new RunPipeline();
+        var pending = new ReplicaPendingApplies(pipeline, ReplicaBatchKit.NewIdempotency(), static _ => { });
+        _ = await Assert.That(pending.IsEmpty).IsTrue();
+        _ = await Assert.That(pending.LastIndex).IsEqualTo(0UL);
+        _ = await Assert.That(pending.Covers(ulong.MaxValue)).IsFalse();
+        await pending.ApplyThroughAsync(0);
+        _ = await Assert.That(pipeline.Applied).IsEmpty();
+        foreach (var index in new[] { 7UL, 3UL, 9UL, 1UL, 5UL })
+            pending.Retain(Mutation(index));
+
+        _ = await Assert.That(pending.LastIndex).IsEqualTo(9UL);
+        _ = await Assert.That(pending.Covers(0)).IsFalse();
+        _ = await Assert.That(pending.Covers(1)).IsTrue();
+        await pending.ApplyThroughAsync(4);
+
+        await SequenceAssert.EqualAsync([1UL, 3UL], pipeline.Applied.ToArray());
+        _ = await Assert.That(pending.IsEmpty).IsFalse();
+        _ = await Assert.That(pending.Covers(4)).IsFalse();
+        _ = await Assert.That(pending.Covers(5)).IsTrue();
+        _ = await Assert.That(pending.LastIndex).IsEqualTo(9UL);
+        await pending.ApplyThroughAsync(9);
+
+        await SequenceAssert.EqualAsync([1UL, 3UL, 5UL, 7UL, 9UL], pipeline.Applied.ToArray());
+        _ = await Assert.That(pending.IsEmpty).IsTrue();
+        _ = await Assert.That(pending.LastIndex).IsEqualTo(0UL);
+        _ = await Assert.That(pending.Covers(ulong.MaxValue)).IsFalse();
+    }
+
+    /// <summary>Retaining the same index replaces its payload and term rather than keeping or duplicating the old entry.</summary>
+    [Test]
+    public async Task RetainReplacesSameLogIndex()
+    {
+        var pipeline = new RunPipeline();
+        List<PreparedReplicaMutation> resolved = [];
+        var pending = new ReplicaPendingApplies(pipeline, ReplicaBatchKit.NewIdempotency(), resolved.Add);
+        var replacement = Mutation(2, 3);
+        pending.Retain(Mutation(2));
+        pending.Retain(Mutation(1));
+        pending.Retain(replacement);
+        pending.Retain(Mutation(3));
+        await pending.ApplyThroughAsync(3, 1, 3, true);
+
+        await SequenceAssert.EqualAsync([1UL, 2UL, 3UL], pipeline.Applied.ToArray());
+        _ = await Assert.That(resolved.Count).IsEqualTo(3);
+        _ = await Assert.That(resolved[1]).IsSameReferenceAs(replacement);
         _ = await Assert.That(pending.IsEmpty).IsTrue();
     }
 

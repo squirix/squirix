@@ -36,6 +36,25 @@ public sealed class ElectionFailoverTests : NodeIntegrationTestBase
 
     private static readonly string[] Nodes = [OwnerId, "node-b", "node-c"];
 
+    /// <summary>Without automatic failover no election runs: the owner leads its group statically, as before.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FlagOffRegistersNoElection(CancellationToken cancellationToken)
+    {
+        await using var cluster = CreateCluster(
+            [new ClusterNode(Nodes[0], GetNextHttpUri()), new ClusterNode(Nodes[1], GetNextHttpUri()), new ClusterNode(Nodes[2], GetNextHttpUri())]);
+        var options = new IntegrationStartOptions { ReplicaCount = 3, UsePersistence = true, ExtraScope = "election-flag-off" };
+        var host = await cluster.StartNodeAsync(OwnerId, options, cancellationToken);
+
+        var electionRegistered = false;
+        foreach (var service in host.GetServices<INodeService>())
+            electionRegistered |= service is ReplicaElectionService;
+
+        _ = await Assert.That(electionRegistered).IsFalse();
+        _ = await Assert.That(host.GetRequiredService<ReplicaGroupCommitters>().Leads(OwnerId)).IsTrue();
+        _ = await Assert.That(host.GetRequiredService<ReplicaGroupRegistry>().StateFor(OwnerId).IsElectionDriven).IsFalse();
+    }
+
     /// <summary>
     /// The group of the owner gets a leader with authority; once that leader stops, another node gains local authority over the group in a
     /// later term with its own leader-term entry committed, and the restarted former leader follows that term without authority.
@@ -94,25 +113,6 @@ public sealed class ElectionFailoverTests : NodeIntegrationTestBase
         }
 
         throw new SkipTestException($"The owner lost term one to an election in each of {OwnerSetupAttempts} setups: the machine is too loaded for its peers to answer in time.");
-    }
-
-    /// <summary>Without automatic failover no election runs: the owner leads its group statically, as before.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FlagOffRegistersNoElection(CancellationToken cancellationToken)
-    {
-        await using var cluster = CreateCluster(
-            [new ClusterNode(Nodes[0], GetNextHttpUri()), new ClusterNode(Nodes[1], GetNextHttpUri()), new ClusterNode(Nodes[2], GetNextHttpUri())]);
-        var options = new IntegrationStartOptions { ReplicaCount = 3, UsePersistence = true, ExtraScope = "election-flag-off" };
-        var host = await cluster.StartNodeAsync(OwnerId, options, cancellationToken);
-
-        var electionRegistered = false;
-        foreach (var service in host.GetServices<INodeService>())
-            electionRegistered |= service is ReplicaElectionService;
-
-        _ = await Assert.That(electionRegistered).IsFalse();
-        _ = await Assert.That(host.GetRequiredService<ReplicaGroupCommitters>().Leads(OwnerId)).IsTrue();
-        _ = await Assert.That(host.GetRequiredService<ReplicaGroupRegistry>().StateFor(OwnerId).IsElectionDriven).IsFalse();
     }
 
     /// <summary>Stops the leader of the owner group, waits for the next leader, checks its leader-term entry, and restarts the former leader.</summary>

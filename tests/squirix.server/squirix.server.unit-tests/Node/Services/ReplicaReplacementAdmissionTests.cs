@@ -9,6 +9,7 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
+using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -22,6 +23,68 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Verifies admission against the replica leader's prepare-time entry.</summary>
 public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
 {
+    /// <summary>A replacement accounts for queued writes to other keys before it is admitted.</summary>
+    /// <param name="firstIsSet">Whether the preceding write in the queue is an ordinary set.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    [Timeout(30_000)]
+    public async Task QueuedReplacementsRespectBudget(bool firstIsSet, CancellationToken cancellationToken)
+    {
+        var estimator = new AdmissionSizeEstimator<StoredValue>();
+        var physical = TestCache.CreateStoredValue(TimeProvider.System);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
+        var original = Entry();
+        var replacement = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('b', 512)), Version = 1 };
+        await local.SetEntryAsync(string.Empty, new CacheKey(Cache, "alpha"), original, cancellationToken);
+        await local.SetEntryAsync(string.Empty, new CacheKey(Cache, "beta"), original, cancellationToken);
+        await local.SetEntryAsync(string.Empty, new CacheKey(Cache, "gate"), original, cancellationToken);
+
+        var usage = new MemoryUsageAccounting(physical);
+        var delta = estimator.EstimateBytes(new CacheKey(Cache, "alpha"), replacement, false) - estimator.EstimateBytes(new CacheKey(Cache, "alpha"), original, false);
+        var limit = usage.ReadEstimatedBytes() + delta + (delta / 2);
+        var pressure = new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = limit, CriticalPressureThresholdPercent = 100 });
+        var admission = new ReplacementAdmission<StoredValue>(new PressureGate(pressure, usage, OwnedGroup, null), estimator);
+        var gateway = new ParkingGateway();
+        gateway.ArmForEntries();
+        await using var registry = await OpenRegistryAsync(Dir, DefaultOptions(), cancellationToken);
+
+        // Parking the follower controls queue order. Only the stall guards should measure wall time.
+        var budgetTime = new FakeTimeProvider();
+        await using var committer = CreateCommitter(registry, local, gateway, (budgetTime, null), admission);
+
+        var firstOperationId = NewOperationId();
+        var blocked = SetAsync(committer, "gate", cancellationToken);
+        try
+        {
+            await gateway.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            var first = firstIsSet
+                ? committer.CommitSetAsync(NewOperationId(), Cache, "alpha", replacement, cancellationToken)
+                : committer.CommitReplaceEntryAsync(firstOperationId, Cache, "alpha", replacement, cancellationToken);
+            var second = committer.CommitReplaceEntryAsync(NewOperationId(), Cache, "beta", replacement, cancellationToken);
+            gateway.Release();
+
+            await first;
+            _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(second, StallTimeout, TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            gateway.Release();
+            await blocked;
+        }
+
+        var updated = await local.GetEntryAsync(new CacheKey(Cache, "alpha"), cancellationToken);
+        var unchanged = await local.GetEntryAsync(new CacheKey(Cache, "beta"), cancellationToken);
+        _ = await Assert.That(updated!.Value.Memory.Span.SequenceEqual(replacement.Value.Memory.Span)).IsTrue();
+        _ = await Assert.That(unchanged!.Value.Memory.Span.SequenceEqual(original.Value.Memory.Span)).IsTrue();
+        _ = await Assert.That(usage.ReadEstimatedBytes()).IsLessThan(limit);
+        _ = await Assert.That((await GetOwnedLog(registry).GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(2UL);
+
+        if (!firstIsSet)
+            await AssertReplayUnderPressureAsync(committer, local, firstOperationId, replacement, cancellationToken);
+    }
+
     /// <summary>After a shrink, a replacement that grows the entry is refused under local or member pressure.</summary>
     /// <param name="memberPressure">Whether the pressure comes from a follower rather than the leader.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -57,65 +120,6 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
             TimeSpan.FromSeconds(10),
             TimeProvider.System,
             cancellationToken);
-    }
-
-    /// <summary>A replacement accounts for queued writes to other keys before it is admitted.</summary>
-    /// <param name="firstIsSet">Whether the preceding write in the queue is an ordinary set.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    [Timeout(30_000)]
-    public async Task QueuedReplacementsRespectBudget(bool firstIsSet, CancellationToken cancellationToken)
-    {
-        var estimator = new AdmissionSizeEstimator<StoredValue>();
-        var physical = TestCache.CreateStoredValue(TimeProvider.System);
-        var local = new RequestCacheAdapter<StoredValue>(physical);
-        var original = Entry();
-        var replacement = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('b', 512)), Version = 1 };
-        await local.SetEntryAsync(string.Empty, new CacheKey(Cache, "alpha"), original, cancellationToken);
-        await local.SetEntryAsync(string.Empty, new CacheKey(Cache, "beta"), original, cancellationToken);
-        await local.SetEntryAsync(string.Empty, new CacheKey(Cache, "gate"), original, cancellationToken);
-
-        var usage = new MemoryUsageAccounting(physical);
-        var delta = estimator.EstimateBytes(new CacheKey(Cache, "alpha"), replacement, false) - estimator.EstimateBytes(new CacheKey(Cache, "alpha"), original, false);
-        var limit = usage.ReadEstimatedBytes() + delta + (delta / 2);
-        var pressure = new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = limit, CriticalPressureThresholdPercent = 100 });
-        var admission = new ReplacementAdmission<StoredValue>(new PressureGate(pressure, usage, OwnedGroup, null), estimator);
-        var gateway = new ParkingGateway();
-        gateway.ArmForEntries();
-        await using var registry = await OpenRegistryAsync(Dir, DefaultOptions(), cancellationToken);
-        await using var committer = CreateCommitter(registry, local, gateway, (TimeProvider.System, null), admission);
-
-        var firstOperationId = NewOperationId();
-        var blocked = SetAsync(committer, "gate", cancellationToken);
-        try
-        {
-            await gateway.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            var first = firstIsSet
-                ? committer.CommitSetAsync(NewOperationId(), Cache, "alpha", replacement, cancellationToken)
-                : committer.CommitReplaceEntryAsync(firstOperationId, Cache, "alpha", replacement, cancellationToken);
-            var second = committer.CommitReplaceEntryAsync(NewOperationId(), Cache, "beta", replacement, cancellationToken);
-            gateway.Release();
-
-            await first;
-            _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(second, StallTimeout, TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            gateway.Release();
-            await blocked;
-        }
-
-        var updated = await local.GetEntryAsync(new CacheKey(Cache, "alpha"), cancellationToken);
-        var unchanged = await local.GetEntryAsync(new CacheKey(Cache, "beta"), cancellationToken);
-        _ = await Assert.That(updated!.Value.Memory.Span.SequenceEqual(replacement.Value.Memory.Span)).IsTrue();
-        _ = await Assert.That(unchanged!.Value.Memory.Span.SequenceEqual(original.Value.Memory.Span)).IsTrue();
-        _ = await Assert.That(usage.ReadEstimatedBytes()).IsLessThan(limit);
-        _ = await Assert.That((await GetOwnedLog(registry).GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(2UL);
-
-        if (!firstIsSet)
-            await AssertReplayUnderPressureAsync(committer, local, firstOperationId, replacement, cancellationToken);
     }
 
     private static async Task AssertReplayUnderPressureAsync(

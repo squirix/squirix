@@ -77,7 +77,10 @@ internal sealed class EndpointFailover
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The operation result.</returns>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    internal async ValueTask<TResult> ExecuteAsync<TState, TResult>(Func<string, TState, DeadlineBudget, CancellationToken, ValueTask<TResult>> action, TState state, CancellationToken cancellationToken)
+    internal async ValueTask<TResult> ExecuteAsync<TState, TResult>(
+        Func<string, TState, DeadlineBudget, CancellationToken, ValueTask<TResult>> action,
+        TState state,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(action);
 
@@ -130,6 +133,8 @@ internal sealed class EndpointFailover
         throw lastFailure ?? new InvalidOperationException("Bootstrap endpoint failover failed without a captured exception.");
     }
 
+    private static bool CanFailOver(Exception exception, bool hasMoreEndpoints) => hasMoreEndpoints && ConnectionRejectedException.Map(exception) == null;
+
     /// <summary>Determines whether the shared absolute deadline already passed.</summary>
     /// <param name="budget">The single monotonic operation budget.</param>
     /// <returns><see langword="true" /> when the deadline already passed; otherwise <see langword="false" />.</returns>
@@ -146,9 +151,8 @@ internal sealed class EndpointFailover
     /// <param name="ex">The transport exception from the attempted endpoint.</param>
     /// <returns><see langword="true" /> for retryable transport status codes; otherwise <see langword="false" />.</returns>
     private static bool IsRetryableTransport(SquirixTransportException ex) => !ex.Status.PayloadTooLarge && ConnectionRejectedException.Map(ex) == null &&
-        ex.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded or CacheTransportStatusCode.Internal or CacheTransportStatusCode.ResourceExhausted;
-
-    private static bool CanFailOver(Exception exception, bool hasMoreEndpoints) => hasMoreEndpoints && ConnectionRejectedException.Map(exception) == null;
+                                                                              ex.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded
+                                                                                  or CacheTransportStatusCode.Internal or CacheTransportStatusCode.ResourceExhausted;
 
     /// <summary>
     /// Determines whether <paramref name="ex" /> reports a stale term from a deposed endpoint.

@@ -49,6 +49,14 @@ internal sealed class LeaderRouteProbe
         }
     }
 
+    /// <summary>Gets the writes the entry node forwarded since it was armed, in order.</summary>
+    /// <returns>The targets and operation ids.</returns>
+    internal (string Target, string OperationId)[] Forwards()
+    {
+        lock (_gate)
+            return [.. _forwards];
+    }
+
     /// <summary>Records the writes the entry node forwards for a group, without pinning any route.</summary>
     /// <param name="entry">The entry node.</param>
     /// <param name="group">The group.</param>
@@ -61,14 +69,6 @@ internal sealed class LeaderRouteProbe
         }
     }
 
-    /// <summary>Gets the writes the entry node forwarded since it was armed, in order.</summary>
-    /// <returns>The targets and operation ids.</returns>
-    internal (string Target, string OperationId)[] Forwards()
-    {
-        lock (_gate)
-            return [.. _forwards];
-    }
-
     /// <summary>Wraps the leader table and the client pool of a node.</summary>
     /// <param name="services">The node service collection.</param>
     internal void Register(TestServiceCollection services)
@@ -76,6 +76,13 @@ internal sealed class LeaderRouteProbe
         ArgumentNullException.ThrowIfNull(services);
         Decorate<IGroupLeaderTable>(services, (sp, inner) => new PinnedTable(inner, sp.GetRequiredService<TopologyOptions>().NodeId, this));
         Decorate<IServerClientPool>(services, (sp, inner) => new RecordingPool(inner, sp.GetRequiredService<TopologyOptions>().NodeId, this));
+    }
+
+    private static T Create<T>(TestServiceRegistration descriptor, IServiceProvider sp)
+        where T : class
+    {
+        var instance = descriptor.ImplementationInstance ?? descriptor.ImplementationFactory?.Invoke(sp);
+        return ThrowHelper.Required(instance as T, $"The registration of {typeof(T).Name} built another type.");
     }
 
     private static void Decorate<T>(TestServiceCollection services, Func<IServiceProvider, T, T> wrap)
@@ -93,11 +100,13 @@ internal sealed class LeaderRouteProbe
         _ = services.AddSingleton(sp => wrap(sp, Create<T>(found, sp)));
     }
 
-    private static T Create<T>(TestServiceRegistration descriptor, IServiceProvider sp)
-        where T : class
+    private void RecordForward(string node, string target, string operationId)
     {
-        var instance = descriptor.ImplementationInstance ?? descriptor.ImplementationFactory?.Invoke(sp);
-        return ThrowHelper.Required(instance as T, $"The registration of {typeof(T).Name} built another type.");
+        lock (_gate)
+        {
+            if (string.Equals(node, _entry, StringComparison.Ordinal))
+                _forwards.Add((target, operationId));
+        }
     }
 
     private bool TryGetPinned(string node, string group, out LeaderRoute route)
@@ -119,15 +128,6 @@ internal sealed class LeaderRouteProbe
             _refuted = true;
 
         return true;
-    }
-
-    private void RecordForward(string node, string target, string operationId)
-    {
-        lock (_gate)
-        {
-            if (string.Equals(node, _entry, StringComparison.Ordinal))
-                _forwards.Add((target, operationId));
-        }
     }
 
     /// <summary>The leader table of a node, reporting the pinned route on the entry node until it is refuted.</summary>
@@ -172,6 +172,38 @@ internal sealed class LeaderRouteProbe
             _inner.WaitForLeaderChangeAsync(groupId, previous, timeout, cancellationToken);
     }
 
+    /// <summary>A peer client that records the forwarded writes and passes reads through unrecorded.</summary>
+    [Immutable]
+    private sealed class RecordingClient : IPeerDeadlineClient
+    {
+        private readonly IPeerClient _inner;
+        private readonly RecordingPool _pool;
+        private readonly string _target;
+
+        internal RecordingClient(IPeerClient inner, string target, RecordingPool pool)
+        {
+            _inner = inner;
+            _target = target;
+            _pool = pool;
+        }
+
+        public Task<T> SendAsync<T>(PeerOperation operation, WireMessage request, WireParser<T> parser, CancellationToken cancellationToken)
+            where T : WireMessage => SendWithDeadlineAsync(operation, request, parser, null, cancellationToken);
+
+        public Task<T> SendWithDeadlineAsync<T>(
+            PeerOperation operation,
+            WireMessage request,
+            WireParser<T> parser,
+            ServerDeadlineBudget? budget,
+            CancellationToken cancellationToken)
+            where T : WireMessage
+        {
+            if (request is SetEntryAsyncRequest set)
+                _pool.Record(_target, set.OperationId);
+            return PeerDeadline.SendAsync(_inner, operation, request, parser, budget, cancellationToken);
+        }
+    }
+
     /// <summary>The client pool of a node, recording the writes the entry node forwards.</summary>
     [ThreadSafe]
     private sealed class RecordingPool : IServerClientPool
@@ -196,33 +228,5 @@ internal sealed class LeaderRouteProbe
         public IServerCallPolicy PolicyFor(string nodeId) => _inner.PolicyFor(nodeId);
 
         internal void Record(string target, string operationId) => _probe.RecordForward(_node, target, operationId);
-    }
-
-    /// <summary>A peer client that records the forwarded writes and passes reads through unrecorded.</summary>
-    [Immutable]
-    private sealed class RecordingClient : IPeerDeadlineClient
-    {
-        private readonly IPeerClient _inner;
-        private readonly RecordingPool _pool;
-        private readonly string _target;
-
-        internal RecordingClient(IPeerClient inner, string target, RecordingPool pool)
-        {
-            _inner = inner;
-            _target = target;
-            _pool = pool;
-        }
-
-        public Task<T> SendAsync<T>(PeerOperation operation, WireMessage request, WireParser<T> parser, CancellationToken cancellationToken)
-            where T : WireMessage =>
-            SendWithDeadlineAsync(operation, request, parser, null, cancellationToken);
-
-        public Task<T> SendWithDeadlineAsync<T>(PeerOperation operation, WireMessage request, WireParser<T> parser, ServerDeadlineBudget? budget, CancellationToken cancellationToken)
-            where T : WireMessage
-        {
-            if (request is SetEntryAsyncRequest set)
-                _pool.Record(_target, set.OperationId);
-            return PeerDeadline.SendAsync(_inner, operation, request, parser, budget, cancellationToken);
-        }
     }
 }

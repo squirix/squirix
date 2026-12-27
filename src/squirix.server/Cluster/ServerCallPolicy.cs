@@ -75,7 +75,11 @@ internal sealed class ServerCallPolicy : IServerCallPolicy
         }
     }
 
-    public async ValueTask<T> ExecuteAsync<TState, T>(TState state, Func<TState, CancellationToken, ValueTask<T>> action, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null)
+    public async ValueTask<T> ExecuteAsync<TState, T>(
+        TState state,
+        Func<TState, CancellationToken, ValueTask<T>> action,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null)
     {
         _activeOperations.Enter();
         try
@@ -182,8 +186,6 @@ internal sealed class ServerCallPolicy : IServerCallPolicy
             _rpcMetrics = rpcMetrics;
         }
 
-        internal bool UsesClock(TimeProvider clock) => ReferenceEquals(_timeProvider, clock);
-
         internal async ValueTask<T> RunExecutionAsync<TState, T>(
             TState state,
             Func<TState, CancellationToken, ValueTask<T>> action,
@@ -212,15 +214,9 @@ internal sealed class ServerCallPolicy : IServerCallPolicy
             }
         }
 
+        internal bool UsesClock(TimeProvider clock) => ReferenceEquals(_timeProvider, clock);
+
         private static bool ShouldUseEffectiveTokenDirectly(TimeSpan? budgetRemaining, TimeSpan perAttempt) => budgetRemaining != null && perAttempt >= budgetRemaining.Value;
-
-        private ServerCallException CreateBudgetExceeded()
-        {
-            _rpcMetrics.TimeoutsTotal?.Add(_peer, "overall", "deadline_budget");
-            return new ServerCallException(FrameStatus.DeadlineExceeded, "Request deadline exceeded.");
-        }
-
-        private bool IsSharedBudgetSpent(ServerDeadlineBudget? budget) => budget is { } value && UsesClock(value.Clock) && value.Remaining <= TimeSpan.Zero;
 
         private Task BackoffAsync(TimeSpan d, CancellationToken outerCt)
         {
@@ -274,6 +270,12 @@ internal sealed class ServerCallPolicy : IServerCallPolicy
             return TimeSpan.FromMilliseconds(finalMs);
         }
 
+        private ServerCallException CreateBudgetExceeded()
+        {
+            _rpcMetrics.TimeoutsTotal?.Add(_peer, "overall", "deadline_budget");
+            return new ServerCallException(FrameStatus.DeadlineExceeded, "Request deadline exceeded.");
+        }
+
         private TimeSpan GetAttemptTimeoutForRemaining(TimeSpan? remaining) => remaining switch
         {
             null => _timeoutPerAttempt,
@@ -282,6 +284,8 @@ internal sealed class ServerCallPolicy : IServerCallPolicy
             { } r when r < _timeoutPerAttempt => r,
             _ => _timeoutPerAttempt,
         };
+
+        private bool IsSharedBudgetSpent(ServerDeadlineBudget? budget) => budget is { } value && UsesClock(value.Clock) && value.Remaining <= TimeSpan.Zero;
 
         private async ValueTask<AttemptOutcome<T>> MapHttpFailureAsync<T>(HttpRequestException ex, int attempt, ServerDeadlineBudget? budget, CancellationToken effectiveToken)
         {
@@ -343,6 +347,51 @@ internal sealed class ServerCallPolicy : IServerCallPolicy
             return AttemptOutcome<T>.Retry(await BackoffOrCaptureCancellationAsync(BackoffWithJitter(attempt), rx, budget, effectiveToken).ConfigureAwait(false));
         }
 
+        private async ValueTask<AttemptOutcome<T>> OneAttemptAsync<TState, T>(
+            TState state,
+            Func<TState, CancellationToken, ValueTask<T>> action,
+            int attempt,
+            ServerDeadlineBudget? deadlineBudget,
+            CancellationToken effectiveToken,
+            CancellationToken cancellationToken)
+        {
+            var budget = deadlineBudget?.Remaining;
+            var remaining = GetAttemptTimeoutForRemaining(budget);
+
+            // Shared-clock calls use one attempt timer for both limits; independent clocks retain their operation-wide token.
+            var sharedClockBudget = deadlineBudget is { } value && UsesClock(value.Clock) && effectiveToken == cancellationToken;
+            var attemptScope = !sharedClockBudget && ShouldUseEffectiveTokenDirectly(budget, remaining) ? null : new TimedCancellation(remaining, _timeProvider, effectiveToken);
+            var attemptToken = attemptScope?.Token ?? effectiveToken;
+            var attemptBoundsBudget = sharedClockBudget && budget is { } budgetRemaining && remaining >= budgetRemaining;
+            Exception failure;
+            try
+            {
+                return AttemptOutcome<T>.Success(await action(state, attemptToken).ConfigureAwait(false));
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ServerCallException or HttpRequestException)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                // Attempt cancellation is no longer needed while failure mapping waits for retry backoff.
+                attemptScope?.Dispose();
+            }
+
+            // The timer records which limit won even if its callback precedes the next timestamp observation.
+            return failure switch
+            {
+                ServerCallException rpc when ServerOpContractClassifier.IsCommitOutcomeUnknownDetail(rpc.Message) || RingMismatchFailure.IsRefusal(rpc) => AttemptOutcome<T>.Stop(
+                    rpc),
+                _ when attemptBoundsBudget && attemptToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested => throw CreateBudgetExceeded(),
+                OperationCanceledException oce => await MapOperationCanceledFailureAsync<T>(oce, attempt, deadlineBudget, effectiveToken, cancellationToken, attemptToken)
+                   .ConfigureAwait(false),
+                ServerCallException rx => await MapRpcFailureAsync<T>(rx, attempt, deadlineBudget, effectiveToken).ConfigureAwait(false),
+                HttpRequestException http => await MapHttpFailureAsync<T>(http, attempt, deadlineBudget, effectiveToken).ConfigureAwait(false),
+                _ => throw new InvalidOperationException("Unreachable attempt failure classification."),
+            };
+        }
+
         private async ValueTask<T> RunRetryLoopAsync<TState, T>(
             TState state,
             Func<TState, CancellationToken, ValueTask<T>> action,
@@ -381,7 +430,9 @@ internal sealed class ServerCallPolicy : IServerCallPolicy
                 throw last switch
                 {
                     TaskCanceledException or OperationCanceledException => new ServerCallException(FrameStatus.DeadlineExceeded, "All attempts timed out."),
-                    ServerCallException { StatusCode: FrameStatus.Cancelled } => new ServerCallException(FrameStatus.DeadlineExceeded, "All attempts Canceled by per-attempt timeout."),
+                    ServerCallException { StatusCode: FrameStatus.Cancelled } => new ServerCallException(
+                        FrameStatus.DeadlineExceeded,
+                        "All attempts Canceled by per-attempt timeout."),
                     _ => last!,
                 };
             }
@@ -397,49 +448,6 @@ internal sealed class ServerCallPolicy : IServerCallPolicy
 
             _metrics.IncrementDrainRejectsTotal(_peer, 1);
             throw new ServerCallException(FrameStatus.Unavailable, "ServerPeer client pool is draining.");
-        }
-
-        private async ValueTask<AttemptOutcome<T>> OneAttemptAsync<TState, T>(
-            TState state,
-            Func<TState, CancellationToken, ValueTask<T>> action,
-            int attempt,
-            ServerDeadlineBudget? deadlineBudget,
-            CancellationToken effectiveToken,
-            CancellationToken cancellationToken)
-        {
-            var budget = deadlineBudget?.Remaining;
-            var remaining = GetAttemptTimeoutForRemaining(budget);
-
-            // Shared-clock calls use one attempt timer for both limits; independent clocks retain their operation-wide token.
-            var sharedClockBudget = deadlineBudget is { } value && UsesClock(value.Clock) && effectiveToken == cancellationToken;
-            var attemptScope = !sharedClockBudget && ShouldUseEffectiveTokenDirectly(budget, remaining) ? null : new TimedCancellation(remaining, _timeProvider, effectiveToken);
-            var attemptToken = attemptScope?.Token ?? effectiveToken;
-            var attemptBoundsBudget = sharedClockBudget && budget is { } budgetRemaining && remaining >= budgetRemaining;
-            Exception failure;
-            try
-            {
-                return AttemptOutcome<T>.Success(await action(state, attemptToken).ConfigureAwait(false));
-            }
-            catch (Exception ex) when (ex is OperationCanceledException or ServerCallException or HttpRequestException)
-            {
-                failure = ex;
-            }
-            finally
-            {
-                // Attempt cancellation is no longer needed while failure mapping waits for retry backoff.
-                attemptScope?.Dispose();
-            }
-
-            // The timer records which limit won even if its callback precedes the next timestamp observation.
-            return failure switch
-            {
-                ServerCallException rpc when ServerOpContractClassifier.IsCommitOutcomeUnknownDetail(rpc.Message) || RingMismatchFailure.IsRefusal(rpc) => AttemptOutcome<T>.Stop(rpc),
-                _ when attemptBoundsBudget && attemptToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested => throw CreateBudgetExceeded(),
-                OperationCanceledException oce => await MapOperationCanceledFailureAsync<T>(oce, attempt, deadlineBudget, effectiveToken, cancellationToken, attemptToken).ConfigureAwait(false),
-                ServerCallException rx => await MapRpcFailureAsync<T>(rx, attempt, deadlineBudget, effectiveToken).ConfigureAwait(false),
-                HttpRequestException http => await MapHttpFailureAsync<T>(http, attempt, deadlineBudget, effectiveToken).ConfigureAwait(false),
-                _ => throw new InvalidOperationException("Unreachable attempt failure classification."),
-            };
         }
 
         [Immutable]

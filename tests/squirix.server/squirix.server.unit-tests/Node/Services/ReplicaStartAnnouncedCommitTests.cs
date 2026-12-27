@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
@@ -15,7 +16,10 @@ using static Squirix.Server.UnitTests.Node.Services.ReplicaCommitterDoubles;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
-/// <summary>A node that starts leading a group makes the commit index it learned as a follower durable first, so the entries a previous leader committed are not recovered as an uncommitted tail.</summary>
+/// <summary>
+/// A node that starts leading a group makes the commit index it learned as a follower durable first, so the entries a previous leader committed are not recovered as an
+/// uncommitted tail.
+/// </summary>
 [Immutable]
 public sealed class ReplicaStartAnnouncedCommitTests : IsolatedStorageTestBase
 {
@@ -49,7 +53,7 @@ public sealed class ReplicaStartAnnouncedCommitTests : IsolatedStorageTestBase
         for (var i = 0; i < entries.Length; i++)
         {
             var index = ulong.CreateChecked(i + 1);
-            var key = "k" + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var key = "k" + (i + 1).ToString(CultureInfo.InvariantCulture);
             entries[i] = new FollowerLogEntry(index, 1UL, factory.PrepareSet(NewOperationId(), Cache, key, Entry(), index).CanonicalPayload);
         }
 

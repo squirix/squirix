@@ -55,7 +55,11 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
         var bigPayload = Convert.ToInt32(MaxBytes - usedBeforeBacklog - BacklogPayload);
         var bigFrame = FrameLength("big", bigPayload);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("big"), new byte[bigPayload], cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
+            journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("big"), new byte[bigPayload], cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         journal.Writer.Write.Release();
         await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
         var usedAfterBacklog = journal.Journal.UsedBytes;
@@ -117,13 +121,19 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
         await using (var first = await StallableJournal.CreateAsync(Dir, false, 1, cancellationToken))
         {
             await AppendDurablyAsync(first, "a", SmallPayload, cancellationToken);
-            _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(first.Journal.AppendPutUnderGateAsync(CacheKey.Default("big"), new byte[MaxBytes + 1024L], cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
+                first.Journal.AppendPutUnderGateAsync(CacheKey.Default("big"), new byte[MaxBytes + 1024L], cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             watermark = await first.Journal.ExecuteSnapshotCutAsync(
                 0,
                 static (_, sequence, _) => ValueTask.FromResult(sequence),
                 static (_, sequence, _, _) => ValueTask.FromResult(sequence),
                 cancellationToken);
-            await first.Ledger.WriteAsync(new State { CurrentJournal = 1, LastSnapshot = new SnapshotRef { CreatedUtc = DateTime.UtcNow, Index = 1, LastAppliedSequence = watermark } }, cancellationToken);
+            await first.Ledger.WriteAsync(
+                new State { CurrentJournal = 1, LastSnapshot = new SnapshotRef { CreatedUtc = DateTime.UtcNow, Index = 1, LastAppliedSequence = watermark } },
+                cancellationToken);
         }
 
         await using var restarted = await StallableJournal.CreateAsync(Dir, false, 1, cancellationToken);
@@ -152,7 +162,11 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
             cancellationToken);
         await AppendDurablyAsync(journal, "a", SmallPayload, cancellationToken);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("big"), new byte[MaxBytes + 1024L], cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
+            journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("big"), new byte[MaxBytes + 1024L], cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         await AppendDurablyAsync(journal, "b", SmallPayload, cancellationToken);
         var failed = journal.Journal.GetJournalThreadFailure() != null;
         await journal.ShutdownAsync();
@@ -161,6 +175,29 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
         _ = await Assert.That(failed).IsFalse();
         _ = await Assert.That(JournalReadPath.EnumerateSegments(Dir, 1).Length).IsEqualTo(1);
         _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(Keys("a", "b"));
+    }
+
+    /// <summary>
+    /// A restart over a nearly full current segment at the segment count limit: the frame that would roll is refused at admission (the
+    /// pipeline keeps running) before any append opened the segment, and a smaller frame that fits is written.
+    /// </summary>
+    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RestartRefusesRollAtCountLimit(bool groupCommit, CancellationToken cancellationToken)
+    {
+        await using (var first = await CreateSingleSegmentJournalAsync(groupCommit, cancellationToken))
+            await FillSegmentAsync(first, cancellationToken);
+
+        await using var restarted = await CreateSingleSegmentJournalAsync(groupCommit, cancellationToken);
+        var failed = await RefuseRollThenFitAsync(restarted, cancellationToken);
+        await restarted.ShutdownAsync();
+
+        _ = await Assert.That(failed).IsFalse();
+        _ = await Assert.That(restarted.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(Keys("fill", "fits"));
+        _ = await Assert.That(JournalReadPath.EnumerateSegments(Dir, 1).Length).IsEqualTo(1);
     }
 
     /// <summary>
@@ -188,29 +225,6 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
         _ = await Assert.That(segmentCount).IsEqualTo(2);
         _ = await Assert.That(failed).IsFalse();
         _ = await Assert.That(restarted.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(Keys("fill", "roll"));
-    }
-
-    /// <summary>
-    /// A restart over a nearly full current segment at the segment count limit: the frame that would roll is refused at admission (the
-    /// pipeline keeps running) before any append opened the segment, and a smaller frame that fits is written.
-    /// </summary>
-    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task RestartRefusesRollAtCountLimit(bool groupCommit, CancellationToken cancellationToken)
-    {
-        await using (var first = await CreateSingleSegmentJournalAsync(groupCommit, cancellationToken))
-            await FillSegmentAsync(first, cancellationToken);
-
-        await using var restarted = await CreateSingleSegmentJournalAsync(groupCommit, cancellationToken);
-        var failed = await RefuseRollThenFitAsync(restarted, cancellationToken);
-        await restarted.ShutdownAsync();
-
-        _ = await Assert.That(failed).IsFalse();
-        _ = await Assert.That(restarted.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(Keys("fill", "fits"));
-        _ = await Assert.That(JournalReadPath.EnumerateSegments(Dir, 1).Length).IsEqualTo(1);
     }
 
     /// <summary>
@@ -312,7 +326,11 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
     /// <returns>Whether the journal pipeline failed meanwhile.</returns>
     private static async Task<bool> RefuseRollThenFitAsync(StallableJournal journal, CancellationToken cancellationToken)
     {
-        var refused = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("roll"), new byte[(2 * FillPayload) + 1024], cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
+            journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("roll"), new byte[(2 * FillPayload) + 1024], cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(refused.Message).Contains("segment count");
         await AppendDurablyAsync(journal, "fits", FillPayload, cancellationToken);
         return journal.Journal.GetJournalThreadFailure() != null;

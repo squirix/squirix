@@ -36,6 +36,19 @@ public sealed class ReferenceCountTests : ServerUnitTestBase
         _ = await Assert.That(count.Release()).IsTrue();
     }
 
+    /// <summary>A negative initial count is rejected.</summary>
+    [Test]
+    public void NegativeInitialCountThrows() => _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(static () => _ = new ReferenceCount(-1));
+
+    /// <summary>A new count holds one reference that is not released yet.</summary>
+    [Test]
+    public async Task NewCountHoldsOneReference()
+    {
+        var count = new ReferenceCount();
+
+        _ = await Assert.That(count.IsReleased).IsFalse();
+    }
+
     /// <summary>A racing release of the initial reference never lets a concurrent retain succeed after the count reached zero, and exactly one release reports zero.</summary>
     [Test]
     public async Task RacingReleaseReachesZeroOnce()
@@ -60,20 +73,6 @@ public sealed class ReferenceCountTests : ServerUnitTestBase
         _ = await Assert.That(race.Zeroes).IsEqualTo(1);
         _ = await Assert.That(race.Count.IsReleased).IsTrue();
         _ = await Assert.That(race.Count.TryRetain()).IsFalse();
-    }
-
-    /// <summary>A negative initial count is rejected.</summary>
-    [Test]
-    public void NegativeInitialCountThrows() =>
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(static () => _ = new ReferenceCount(-1));
-
-    /// <summary>A new count holds one reference that is not released yet.</summary>
-    [Test]
-    public async Task NewCountHoldsOneReference()
-    {
-        var count = new ReferenceCount();
-
-        _ = await Assert.That(count.IsReleased).IsFalse();
     }
 
     /// <summary>Releasing more references than were held fails and leaves the count released.</summary>

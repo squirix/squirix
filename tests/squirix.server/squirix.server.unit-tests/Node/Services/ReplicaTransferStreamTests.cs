@@ -95,8 +95,8 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
         gateway.Release();
         _ = await run;
 
-        _ = await Assert.That(before).IsNotNull();
-        _ = await Assert.That(Convert.ToHexString(during)).IsEqualTo(Convert.ToHexString(before!));
+        var originalBytes = await Assert.That<byte[]>(before).IsNotNull();
+        _ = await Assert.That(Convert.ToHexString(during)).IsEqualTo(Convert.ToHexString(originalBytes));
         _ = await Assert.That(held[0].ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
     }
 
@@ -132,13 +132,17 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
         var gateway = new ScriptedTransferGateway();
         gateway.BusyFor("entries", 5);
         var paused = 0;
-        var run = new ReplicaTransferStream(gateway, new ReplicaTransferOptions(), Header(), "n1", clock) { Paused = () => Interlocked.Increment(ref paused) }.RunAsync(Snapshot(), walk, cancellationToken);
+        var run = new ReplicaTransferStream(gateway, new ReplicaTransferOptions(), Header(), "n1", clock) { Paused = () => Interlocked.Increment(ref paused) }.RunAsync(
+            Snapshot(),
+            walk,
+            cancellationToken);
 
         var delays = await DriveBackoffsAsync(clock, run, cancellationToken);
         var result = await run;
 
         _ = await Assert.That(result.Outcome).IsEqualTo(ReplicaTransferOutcome.Transferred);
-        _ = await Assert.That(string.Join(',', delays.ConvertAll(static delay => delay.TotalMilliseconds.ToString(CultureInfo.InvariantCulture)))).IsEqualTo("250,500,1000,2000,2000");
+        _ = await Assert.That(string.Join(',', delays.ConvertAll(static delay => delay.TotalMilliseconds.ToString(CultureInfo.InvariantCulture))))
+                        .IsEqualTo("250,500,1000,2000,2000");
         _ = await Assert.That(string.Join(',', gateway.Calls)).IsEqualTo("begin,snapshot,wipe,entries,entries,entries,entries,entries,entries,end");
         _ = await Assert.That(string.Join(',', gateway.Sequences)).IsEqualTo("1,2,3,3,3,3,3,3,4");
         _ = await Assert.That(string.Join(',', gateway.Batches)).IsEqualTo("3,3,3,3,3,3");
@@ -155,7 +159,10 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
         var (_, walk, clock) = Leader(1, cancellationToken);
         using var draining = new CancellationTokenSource();
         var drained = new ScriptedTransferGateway { HoldAt = "wipe" };
-        var drain = new ReplicaTransferStream(drained, new ReplicaTransferOptions(), Header(), "n1", clock) { Draining = draining.Token }.RunAsync(Snapshot(), walk, cancellationToken);
+        var drain = new ReplicaTransferStream(drained, new ReplicaTransferOptions(), Header(), "n1", clock) { Draining = draining.Token }.RunAsync(
+            Snapshot(),
+            walk,
+            cancellationToken);
         await drained.Held.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
         await draining.CancelAsync();
         var aborted = await drain;
@@ -191,7 +198,10 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
         var gateway = new ScriptedTransferGateway();
         gateway.BusyFor("wipe", int.MaxValue);
         using var draining = new CancellationTokenSource();
-        var run = new ReplicaTransferStream(gateway, new ReplicaTransferOptions(), Header(), "n1", clock) { Draining = draining.Token }.RunAsync(Snapshot(), walk, cancellationToken);
+        var run = new ReplicaTransferStream(gateway, new ReplicaTransferOptions(), Header(), "n1", clock) { Draining = draining.Token }.RunAsync(
+            Snapshot(),
+            walk,
+            cancellationToken);
         while (clock.BackoffCount == 0 && !run.IsCompleted)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -213,7 +223,10 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
         var (_, walk, clock) = Leader(1, cancellationToken);
         using var draining = new CancellationTokenSource();
         var gateway = new ScriptedTransferGateway { HoldAt = "wipe", CancelFailsInTransport = true };
-        var run = new ReplicaTransferStream(gateway, new ReplicaTransferOptions(), Header(), "n1", clock) { Draining = draining.Token }.RunAsync(Snapshot(), walk, cancellationToken);
+        var run = new ReplicaTransferStream(gateway, new ReplicaTransferOptions(), Header(), "n1", clock) { Draining = draining.Token }.RunAsync(
+            Snapshot(),
+            walk,
+            cancellationToken);
         await gateway.Held.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
 
         await draining.CancelAsync();
@@ -275,7 +288,10 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
     public async Task OversizedEntryTravelsAlone(CancellationToken cancellationToken)
     {
         var (cache, walk, clock) = Leader(2, cancellationToken);
-        cache.Set(new CacheKey(CacheName, "big"), new NodeCacheEntry<StoredValue>(StoredValue.FromText(new string('x', ReplicaTransferOptions.MessageBudgetBytes + 1024))), cancellationToken);
+        cache.Set(
+            new CacheKey(CacheName, "big"),
+            new NodeCacheEntry<StoredValue>(StoredValue.FromText(new string('x', ReplicaTransferOptions.MessageBudgetBytes + 1024))),
+            cancellationToken);
         var gateway = new ScriptedTransferGateway();
 
         var result = await StreamTo(gateway, clock).RunAsync(Snapshot(), walk, cancellationToken);
@@ -352,19 +368,36 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
         _ = await Assert.That((seen.Count, seen[0].Term)).IsEqualTo((1, term));
     }
 
-    /// <summary>A follower that stays busy for the stall budget gets an abort, and the stream ends as refused as journal-full.</summary>
+    /// <summary>A busy follower maintains election contact until the stall budget ends in journal-full.</summary>
+    /// <param name="milliseconds">Election interval, or zero for a stream without elections.</param>
+    /// <param name="seconds">Journal stall budget.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task StallBudgetEndsAsJournalFull(CancellationToken cancellationToken)
+    [Arguments(0, 30)]
+    [Arguments(400, 3)]
+    [Arguments(2000, 3)]
+    public async Task StallBudgetEndsAsJournalFull(int milliseconds, int seconds, CancellationToken cancellationToken)
     {
         var (_, walk, _) = Leader(3, cancellationToken);
         var clock = new TimerSpyClock();
         var gateway = new ScriptedTransferGateway();
         gateway.BusyFor("wipe", int.MaxValue);
-        var options = new ReplicaTransferOptions { JournalStallBudget = TimeSpan.FromSeconds(30) };
-        var run = new ReplicaTransferStream(gateway, options, Header(), "n1", clock).RunAsync(Snapshot(), walk, cancellationToken);
+        var options = new ReplicaTransferOptions { JournalStallBudget = TimeSpan.FromSeconds(seconds) };
+        var stream = new ReplicaTransferStream(gateway, options, Header(), "n1", clock)
+        {
+            ContactTimeout = milliseconds == 0 ? null : TimeSpan.FromMilliseconds(milliseconds),
+        };
+        var run = stream.RunAsync(Snapshot(), walk, cancellationToken);
+        var delays = await DriveBackoffsAsync(clock, run, cancellationToken);
+        var elapsed = TimeSpan.Zero;
+        foreach (var delay in delays)
+        {
+            if (milliseconds > 0)
+                _ = await Assert.That(delay).IsLessThanOrEqualTo(TimeSpan.FromMilliseconds(milliseconds) / 2);
+            elapsed += delay;
+        }
 
-        _ = await DriveBackoffsAsync(clock, run, cancellationToken);
+        _ = await Assert.That(elapsed).IsGreaterThanOrEqualTo(options.JournalStallBudget);
         var result = await run;
 
         _ = await Assert.That(result).IsEqualTo(new ReplicaTransferStream.Result(ReplicaTransferOutcome.FollowerRefused, RefusalCodes.JournalFull));
@@ -431,8 +464,7 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
         [],
         new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc));
 
-    private static ReplicaTransferStream StreamTo(ScriptedTransferGateway gateway, FakeTimeProvider clock) =>
-        new(gateway, new ReplicaTransferOptions(), Header(), "n1", clock);
+    private static ReplicaTransferStream StreamTo(ScriptedTransferGateway gateway, FakeTimeProvider clock) => new(gateway, new ReplicaTransferOptions(), Header(), "n1", clock);
 
     /// <summary>Routes the messages of a stream to a receiver, as the replication service does.</summary>
     private sealed class ReceiverGateway : IReplicaTransferGateway
@@ -447,17 +479,27 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
         public Task<ReplicaTransferReply> AbortAsync(string nodeId, ReplicaRpcHeader header, string transferId, CancellationToken cancellationToken) =>
             _receiver.AbortAsync(SenderOf(in header, transferId), cancellationToken);
 
-        public Task<ReplicaTransferReply> BeginAsync(string nodeId, ReplicaRpcHeader header, string transferId, ReplicaTransferBaseline baseline, CancellationToken cancellationToken) =>
-            _receiver.BeginAsync(SenderOf(in header, transferId), baseline, cancellationToken);
+        public Task<ReplicaTransferReply> BeginAsync(
+            string nodeId,
+            ReplicaRpcHeader header,
+            string transferId,
+            ReplicaTransferBaseline baseline,
+            CancellationToken cancellationToken) => _receiver.BeginAsync(SenderOf(in header, transferId), baseline, cancellationToken);
 
-        public Task<ReplicaTransferReply> SendAsync(string nodeId, ReplicaRpcHeader header, ReplicaTransferMessage message, CancellationToken cancellationToken) => message.Step switch
-        {
-            ReplicaTransferStep.Snapshot => _receiver.SnapshotAsync(SenderOf(in header, message.TransferId), message.Sequence, message.Offset, message.Chunk, cancellationToken),
-            ReplicaTransferStep.Wipe => _receiver.WipeAsync(SenderOf(in header, message.TransferId), message.Sequence, cancellationToken),
-            ReplicaTransferStep.Entries => _receiver.EntriesAsync(SenderOf(in header, message.TransferId), message.Sequence, message.Entries, cancellationToken),
-            ReplicaTransferStep.End => _receiver.EndAsync(SenderOf(in header, message.TransferId), message.Sequence, message.EntryCount, message.EntriesCrc, cancellationToken),
-            _ => throw new ArgumentOutOfRangeException(nameof(message), message.Step, "Unsupported transfer step."),
-        };
+        public Task<ReplicaTransferReply> SendAsync(string nodeId, ReplicaRpcHeader header, ReplicaTransferMessage message, CancellationToken cancellationToken) =>
+            message.Step switch
+            {
+                ReplicaTransferStep.Snapshot => _receiver.SnapshotAsync(
+                    SenderOf(in header, message.TransferId),
+                    message.Sequence,
+                    message.Offset,
+                    message.Chunk,
+                    cancellationToken),
+                ReplicaTransferStep.Wipe => _receiver.WipeAsync(SenderOf(in header, message.TransferId), message.Sequence, cancellationToken),
+                ReplicaTransferStep.Entries => _receiver.EntriesAsync(SenderOf(in header, message.TransferId), message.Sequence, message.Entries, cancellationToken),
+                ReplicaTransferStep.End => _receiver.EndAsync(SenderOf(in header, message.TransferId), message.Sequence, message.EntryCount, message.EntriesCrc, cancellationToken),
+                _ => throw new ArgumentOutOfRangeException(nameof(message), message.Step, "Unsupported transfer step."),
+            };
 
         private static ReplicaTransferHeader SenderOf(in ReplicaRpcHeader header, string transferId) => new(header.GroupId, transferId, header.LeaderNodeId, header.Term);
     }

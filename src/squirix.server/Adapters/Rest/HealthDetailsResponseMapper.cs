@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using Squirix.Server.Runtime.Diagnostics;
 
 namespace Squirix.Server.Adapters.Rest;
@@ -61,22 +62,6 @@ internal static class HealthDetailsResponseMapper
         };
     }
 
-    private static TimeSpan? ReadProcessAge()
-    {
-        try
-        {
-            using var process = Process.GetCurrentProcess();
-            var start = process.StartTime.ToUniversalTime();
-            var age = TimeProvider.System.GetUtcNow().UtcDateTime - start;
-            return age < TimeSpan.Zero ? TimeSpan.Zero : age;
-        }
-        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or NotSupportedException or UnauthorizedAccessException or System.IO.IOException)
-        {
-            // Restricted hosts can deny process inspection without affecting readiness.
-            return null;
-        }
-    }
-
     private static HealthReplicaGroupDetails[] BuildReplicaGroupDetails(IReadOnlyList<HealthReplicaGroupSnapshot> groups)
     {
         var details = new HealthReplicaGroupDetails[groups.Count];
@@ -91,5 +76,21 @@ internal static class HealthDetailsResponseMapper
         }
 
         return details;
+    }
+
+    private static TimeSpan? ReadProcessAge()
+    {
+        try
+        {
+            using var process = Process.GetCurrentProcess();
+            var start = process.StartTime.ToUniversalTime();
+            var age = TimeProvider.System.GetUtcNow().UtcDateTime - start;
+            return age < TimeSpan.Zero ? TimeSpan.Zero : age;
+        }
+        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or NotSupportedException or UnauthorizedAccessException or IOException)
+        {
+            // Restricted hosts can deny process inspection without affecting readiness.
+            return null;
+        }
     }
 }

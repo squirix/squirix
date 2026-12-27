@@ -13,14 +13,13 @@ public sealed class ClientLoggerArchitectureTests
 {
     private static readonly string AssemblyPath = PathKit.Combine(AppContext.BaseDirectory, "Squirix.dll");
 
-    private static readonly Lazy<LoggerScanResult> Findings =
-        new(static () => LoggerArchitectureScanner.Scan(AssemblyPath));
+    private static readonly Lazy<LoggerScanResult> Findings = new(static () => LoggerArchitectureScanner.Scan(AssemblyPath));
 
-    /// <summary>Ensures no static field, property or method holds or returns a logger.</summary>
+    /// <summary>Ensures logger parameters, fields and properties are required and immutable.</summary>
     [Test]
-    public async Task StaticMembersShouldNotHoldLoggers()
+    public async Task LoggersShouldBeRequired()
     {
-        var violations = Findings.Value.StaticMembers;
+        var violations = Findings.Value.OptionalLoggers;
 
         _ = await Assert.That(violations.AsMemory()).IsEmpty().Because(string.Join(Environment.NewLine, violations.AsSpan()));
     }
@@ -34,11 +33,11 @@ public sealed class ClientLoggerArchitectureTests
         _ = await Assert.That(violations.AsMemory()).IsEmpty().Because(string.Join(Environment.NewLine, violations.AsSpan()));
     }
 
-    /// <summary>Ensures logger parameters, fields and properties are required and immutable.</summary>
+    /// <summary>Ensures no static field, property or method holds or returns a logger.</summary>
     [Test]
-    public async Task LoggersShouldBeRequired()
+    public async Task StaticMembersShouldNotHoldLoggers()
     {
-        var violations = Findings.Value.OptionalLoggers;
+        var violations = Findings.Value.StaticMembers;
 
         _ = await Assert.That(violations.AsMemory()).IsEmpty().Because(string.Join(Environment.NewLine, violations.AsSpan()));
     }

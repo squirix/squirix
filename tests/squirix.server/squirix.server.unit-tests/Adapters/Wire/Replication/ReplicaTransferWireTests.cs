@@ -23,7 +23,10 @@ public sealed class ReplicaTransferWireTests
             new() { Begin = new ReplicaTransferBegin { Index = ulong.MaxValue, IndexTerm = 2, SnapshotBytes = 99, SnapshotChecksum = 17, CeilingChecked = true } },
             new() { Snapshot = new ReplicaTransferSnapshot { Offset = ulong.MaxValue, Chunk = Encoding.UTF8.GetBytes("snapshot") } },
             new() { Wipe = new ReplicaTransferWipe() },
-            new() { Entries = new ReplicaTransferEntries { Entries = new ReplicaStateEntry[] { new(string.Empty, Encoding.UTF8.GetBytes("k"), Encoding.UTF8.GetBytes("value"), -1) } } },
+            new()
+            {
+                Entries = new ReplicaTransferEntries { Entries = new ReplicaStateEntry[] { new(string.Empty, Encoding.UTF8.GetBytes("k"), Encoding.UTF8.GetBytes("value"), -1) } },
+            },
             new() { End = new ReplicaTransferEnd { EntryCount = ulong.MaxValue, EntriesCrc32C = uint.MaxValue } },
             new() { Abort = new ReplicaTransferAbort() },
         ];
@@ -37,6 +40,33 @@ public sealed class ReplicaTransferWireTests
             _ = await Assert.That(parsed.StepCase).IsEqualTo(request.StepCase);
             _ = await Assert.That(parsed.ToByteArray().AsSpan().SequenceEqual(bytes)).IsTrue();
         }
+    }
+
+    /// <summary>A generated transfer ID occupies sixteen raw bytes and one selector.</summary>
+    [Test]
+    public async Task EncodesCanonicalTransferId()
+    {
+        const string id = "00112233445566778899aabbccddeeff";
+        var request = new TransferReplicaStateRequest { TransferId = id, Wipe = new ReplicaTransferWipe() };
+        var bytes = request.ToByteArray();
+        byte[] expected = [0, 0, .. Convert.FromHexString(id), 0, 3];
+        _ = await Assert.That(bytes.AsSpan().SequenceEqual(expected)).IsTrue();
+        _ = await Assert.That(TransferReplicaStateRequest.Parser.ParseFrom(bytes).TransferId).IsEqualTo(id);
+    }
+
+    /// <summary>The version bit preserves both identity claims and an independent group identifier.</summary>
+    /// <param name="leader">The claimed leader.</param>
+    /// <param name="length">The expected size with both identities restored.</param>
+    [Test]
+    [Arguments("node-a", 13)]
+    [Arguments("node-b", 20)]
+    public async Task EncodesIndependentIdentityClaims(string leader, int length)
+    {
+        var header = new EnvelopeHeader { SchemaVersion = 1, GroupId = "g", SenderNodeId = "node-a", LeaderNodeId = leader };
+        var bytes = header.ToByteArray();
+        _ = await Assert.That(bytes.Length).IsEqualTo(length);
+        var parsed = EnvelopeHeader.Parser.ParseFrom(bytes);
+        _ = await Assert.That((parsed.GroupId, parsed.SenderNodeId, parsed.LeaderNodeId, parsed.SchemaVersion)).IsEqualTo(("g", "node-a", leader, 1U));
     }
 
     /// <summary>Homogeneous transfers send one name, while mixed transfers preserve names and order.</summary>
@@ -70,33 +100,6 @@ public sealed class ReplicaTransferWireTests
         _ = await Assert.That((parsed.Entries.Span[0].ExpiresUtcTicks, parsed.Entries.Span[1].ExpiresUtcTicks)).IsEqualTo((0L, 0L));
     }
 
-    /// <summary>The version bit preserves both identity claims and an independent group identifier.</summary>
-    /// <param name="leader">The claimed leader.</param>
-    /// <param name="length">The expected size with both identities restored.</param>
-    [Test]
-    [Arguments("node-a", 13)]
-    [Arguments("node-b", 20)]
-    public async Task EncodesIndependentIdentityClaims(string leader, int length)
-    {
-        var header = new EnvelopeHeader { SchemaVersion = 1, GroupId = "g", SenderNodeId = "node-a", LeaderNodeId = leader };
-        var bytes = header.ToByteArray();
-        _ = await Assert.That(bytes.Length).IsEqualTo(length);
-        var parsed = EnvelopeHeader.Parser.ParseFrom(bytes);
-        _ = await Assert.That((parsed.GroupId, parsed.SenderNodeId, parsed.LeaderNodeId, parsed.SchemaVersion)).IsEqualTo(("g", "node-a", leader, 1U));
-    }
-
-    /// <summary>A generated transfer ID occupies sixteen raw bytes and one selector.</summary>
-    [Test]
-    public async Task EncodesCanonicalTransferId()
-    {
-        const string id = "00112233445566778899aabbccddeeff";
-        var request = new TransferReplicaStateRequest { TransferId = id, Wipe = new ReplicaTransferWipe() };
-        var bytes = request.ToByteArray();
-        byte[] expected = [0, 0, .. Convert.FromHexString(id), 0, 3];
-        _ = await Assert.That(bytes.AsSpan().SequenceEqual(expected)).IsTrue();
-        _ = await Assert.That(TransferReplicaStateRequest.Parser.ParseFrom(bytes).TransferId).IsEqualTo(id);
-    }
-
     /// <summary>A shared name requires at least two entries and complete entry fields.</summary>
     [Test]
     public void RejectsInvalidSharedNameBatch()
@@ -113,7 +116,9 @@ public sealed class ReplicaTransferWireTests
         var bytes = request.ToByteArray();
         foreach (var length in new[] { 0, bytes.Length - 1 })
         {
-            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((bytes, length), static state => _ = TransferReplicaStateRequest.Parser.ParseFrom(state.bytes, 0, state.length));
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+                (bytes, length),
+                static state => _ = TransferReplicaStateRequest.Parser.ParseFrom(state.bytes, 0, state.length));
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes.AsMemory(0, length), static state => _ = TransferReplicaStateRequest.Parser.ParseBorrowed(state));
         }
 

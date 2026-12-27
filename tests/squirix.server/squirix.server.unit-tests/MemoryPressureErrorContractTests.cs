@@ -14,14 +14,6 @@ namespace Squirix.Server.UnitTests;
 [Immutable]
 public sealed class MemoryPressureErrorContractTests : ServerUnitTestBase
 {
-    /// <summary>Verifies stable codes across REST and gRPC projections for memory pressure.</summary>
-    [Test]
-    public Task PressureMapsToGrpcResourceExhausted() => ErrorContractTestKit.AssertResourceExhaustedGrpcMappingAsync(
-        ServerOpContract.MemoryPressure(),
-        SquirixErrorCode.MemoryPressure,
-        "MEMORY_PRESSURE",
-        ResourceExhaustedException.StableDetail);
-
     /// <summary>Checks the status, error code trailer and detail received by a binary client.</summary>
     [Test]
     public async Task BinaryPayloadUsesStableFields()
@@ -35,4 +27,12 @@ public sealed class MemoryPressureErrorContractTests : ServerUnitTestBase
         _ = await Assert.That(error.Trailers[0].Key).IsEqualTo(StaleOwnerMarkers.ErrorCodeMetadataKey);
         _ = await Assert.That(error.Trailers[0].Text).IsEqualTo("MEMORY_PRESSURE");
     }
+
+    /// <summary>Verifies stable codes across REST and gRPC projections for memory pressure.</summary>
+    [Test]
+    public Task PressureMapsToGrpcResourceExhausted() => ErrorContractTestKit.AssertResourceExhaustedGrpcMappingAsync(
+        ServerOpContract.MemoryPressure(),
+        SquirixErrorCode.MemoryPressure,
+        "MEMORY_PRESSURE",
+        ResourceExhaustedException.StableDetail);
 }

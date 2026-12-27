@@ -8,15 +8,18 @@ using Squirix.Server.Cluster.Replication;
 
 namespace Squirix.Server.UnitTests.Support;
 
-/// <summary>Nodes that call each other for the first start of their groups the way the replication adapter wakes the callee: every call that reaches a running node notifies its peer contact.</summary>
+/// <summary>
+/// Nodes that call each other for the first start of their groups the way the replication adapter wakes the callee: every call that reaches a running node notifies its peer
+/// contact.
+/// </summary>
 /// <remarks>A stateful fake: which nodes are up changes between calls, and the calls each node made are counted across the whole run.</remarks>
 [ThreadSafe]
 internal sealed class PeerBootstrapNetwork
 {
     private readonly ConcurrentDictionary<string, ReplicaPeerContact?> _contacts = new(StringComparer.Ordinal);
+    private readonly ReplicaMemberStatus _status;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _statusCallers = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _statusCalls = new(StringComparer.Ordinal);
-    private readonly ReplicaMemberStatus _status;
 
     /// <summary>Initializes a new instance of the <see cref="PeerBootstrapNetwork" /> class.</summary>
     /// <param name="status">The status every node that is up reports for the group of the caller.</param>
@@ -24,6 +27,20 @@ internal sealed class PeerBootstrapNetwork
     {
         _status = status;
     }
+
+    /// <summary>Brings a node up and lets it call every node that runs a first start, as its own first iteration does.</summary>
+    /// <param name="nodeId">The node.</param>
+    internal void Arrive(string nodeId)
+    {
+        _contacts[nodeId] = null;
+        foreach (var (_, contact) in _contacts)
+            contact?.Notify(nodeId);
+    }
+
+    /// <summary>Creates the gateway a node uses to call the others.</summary>
+    /// <param name="caller">The node.</param>
+    /// <returns>The gateway.</returns>
+    internal IReplicaBootstrapGateway GatewayOf(string caller) => new Gateway(this, caller);
 
     /// <summary>Gets the number of status calls a node made.</summary>
     /// <param name="caller">The node.</param>
@@ -34,15 +51,6 @@ internal sealed class PeerBootstrapNetwork
     /// <param name="nodeId">The node.</param>
     /// <param name="contact">The record of the peers that called the node; <see langword="null" /> for a node that runs no first start.</param>
     internal void Up(string nodeId, ReplicaPeerContact? contact) => _contacts[nodeId] = contact;
-
-    /// <summary>Brings a node up and lets it call every node that runs a first start, as its own first iteration does.</summary>
-    /// <param name="nodeId">The node.</param>
-    internal void Arrive(string nodeId)
-    {
-        _contacts[nodeId] = null;
-        foreach (var (_, contact) in _contacts)
-            contact?.Notify(nodeId);
-    }
 
     /// <summary>Waits until a node made a number of status calls since the last wait consumed them.</summary>
     /// <param name="caller">The node.</param>
@@ -56,22 +64,9 @@ internal sealed class PeerBootstrapNetwork
             await calls.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Creates the gateway a node uses to call the others.</summary>
-    /// <param name="caller">The node.</param>
-    /// <returns>The gateway.</returns>
-    internal IReplicaBootstrapGateway GatewayOf(string caller) => new Gateway(this, caller);
-
-    private Task<ReplicaMemberStatus> StatusAsync(string caller, string target)
-    {
-        _ = _statusCalls.AddOrUpdate(caller, 1, static (_, count) => count + 1);
-        _ = _statusCallers.GetOrAdd(caller, static _ => new SemaphoreSlim(0)).Release();
-        return Reach(caller, target) ? Task.FromResult(_status) : Task.FromException<ReplicaMemberStatus>(new IOException("member unreachable"));
-    }
-
-    private Task<ReplicaBootstrapOfferResult> OfferAsync(string caller, string target) =>
-        Reach(caller, target)
-            ? Task.FromResult(new ReplicaBootstrapOfferResult(true, _status.MemberState, string.Empty))
-            : Task.FromException<ReplicaBootstrapOfferResult>(new IOException("member unreachable"));
+    private Task<ReplicaBootstrapOfferResult> OfferAsync(string caller, string target) => Reach(caller, target)
+        ? Task.FromResult(new ReplicaBootstrapOfferResult(true, _status.MemberState, string.Empty))
+        : Task.FromException<ReplicaBootstrapOfferResult>(new IOException("member unreachable"));
 
     private bool Reach(string caller, string target)
     {
@@ -80,6 +75,13 @@ internal sealed class PeerBootstrapNetwork
 
         contact?.Notify(caller);
         return true;
+    }
+
+    private Task<ReplicaMemberStatus> StatusAsync(string caller, string target)
+    {
+        _ = _statusCalls.AddOrUpdate(caller, 1, static (_, count) => count + 1);
+        _ = _statusCallers.GetOrAdd(caller, static _ => new SemaphoreSlim(0)).Release();
+        return Reach(caller, target) ? Task.FromResult(_status) : Task.FromException<ReplicaMemberStatus>(new IOException("member unreachable"));
     }
 
     [Immutable]

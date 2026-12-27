@@ -86,13 +86,7 @@ public sealed class JournalInvalidHeaderRecoveryTests : DisposableServerUnitTest
         var recovery = new RecoveryService<object?>(
             new RecoveryOptions { BlockOnStart = true },
             NullLogger<RecoveryService<object?>>.Instance,
-            new RecoveryDependencies<object?>(
-                persistence,
-                scenario.Ledger,
-                scenario.Cache,
-                gate,
-                StoreFactory.CreateReader(),
-                TimeProvider.System));
+            new RecoveryDependencies<object?>(persistence, scenario.Ledger, scenario.Cache, gate, StoreFactory.CreateReader(), TimeProvider.System));
 
         var ex = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(recovery.StartAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 

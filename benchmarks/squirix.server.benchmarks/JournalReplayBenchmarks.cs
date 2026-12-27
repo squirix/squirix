@@ -16,8 +16,8 @@ namespace Squirix.Server.Benchmarks;
 [ShortRunJob]
 public class JournalReplayBenchmarks
 {
-    private const int EntrySize = 64;
     private const int BatchBytes = 1024 * 1024;
+    private const int EntrySize = 64;
     private const int FrameCount = 100_000;
     private const int SegmentIndex = 1;
     private string _dataDir = string.Empty;

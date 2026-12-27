@@ -1,0 +1,57 @@
+# Use with docker-compose.yml for RESP and the optional expansion node.
+services:
+  node-a:
+    environment:
+      SQUIRIX_RESP_ENABLED: "true"
+      SQUIRIX_RESP_BIND_ADDRESS: "0.0.0.0"
+      SQUIRIX_RESP_PORT: "6379"
+    volumes:
+      - dynamic-a-data:/data
+  node-b:
+    environment:
+      SQUIRIX_RESP_ENABLED: "true"
+      SQUIRIX_RESP_BIND_ADDRESS: "0.0.0.0"
+      SQUIRIX_RESP_PORT: "6379"
+    volumes:
+      - dynamic-b-data:/data
+  node-c:
+    environment:
+      SQUIRIX_RESP_ENABLED: "true"
+      SQUIRIX_RESP_BIND_ADDRESS: "0.0.0.0"
+      SQUIRIX_RESP_PORT: "6379"
+    volumes:
+      - dynamic-c-data:/data
+
+  node-d:
+    profiles: [expansion]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        NODE_LETTER: D
+    container_name: squirix-node-d
+    environment:
+      SQUIRIX_JWT_SIGNING_KEY: "ZGV2LXNxdWlyaXgtZG9ja2VyLWp3dC1rZXkhISEhISE="
+      SQUIRIX_JWT_ISSUER: "https://squirix.docker.dev"
+      SQUIRIX_JWT_AUDIENCE: "squirix"
+      SQUIRIX_CLUSTER_MTLS_CA_PATH: /mtls/cluster-ca.crt
+      SQUIRIX_CLUSTER_MTLS_CERT_PFX_PATH: /mtls/node-D.pfx
+      SQUIRIX_CLUSTER_MTLS_CERT_PFX_PASSWORD: dev-docker-mtls
+      SQUIRIX_CLUSTER_MTLS_INTERNAL_PORT: "5100"
+      SQUIRIX_RESP_ENABLED: "true"
+      SQUIRIX_RESP_BIND_ADDRESS: "0.0.0.0"
+      SQUIRIX_RESP_PORT: "6379"
+    command: ["run", "--persist", "--data-dir", "/data"]
+    ports:
+      - "127.0.0.1:5204:5002"
+    volumes:
+      - ./node-d/dynamic-appsettings.json:/app/appsettings.json:ro
+      - dynamic-d-data:/data
+    networks:
+      - squirix-net
+
+volumes:
+  dynamic-a-data: {}
+  dynamic-b-data: {}
+  dynamic-c-data: {}
+  dynamic-d-data: {}

@@ -62,19 +62,6 @@ public sealed class FakeClockSanityTests
         _ = await Assert.That(string.Join(',', calls)).IsEqualTo("tick,tick,stop");
     }
 
-    /// <summary>A periodic timer due at the final representable instant can fire and schedule its next tick.</summary>
-    /// <returns>The asynchronous assertion.</returns>
-    [Test]
-    public async Task PeriodicTimerFiresAtLastInstant()
-    {
-        var tick = TimeSpan.FromTicks(1);
-        var clock = new FakeTimeProvider(DateTimeOffset.MaxValue - tick);
-        var calls = 0;
-        await using var timer = clock.CreateTimer(_ => calls++, null, tick, tick);
-        clock.Advance(tick);
-        _ = await Assert.That(calls).IsEqualTo(1);
-    }
-
     /// <summary>Zero-delay timers fire immediately and a disposed timer cannot be rearmed.</summary>
     /// <returns>The asynchronous assertions.</returns>
     [Test]
@@ -89,6 +76,19 @@ public sealed class FakeClockSanityTests
         await timer.DisposeAsync();
         _ = await Assert.That(timer.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan)).IsFalse();
         clock.Advance(TimeSpan.FromSeconds(1));
+        _ = await Assert.That(calls).IsEqualTo(1);
+    }
+
+    /// <summary>A periodic timer due at the final representable instant can fire and schedule its next tick.</summary>
+    /// <returns>The asynchronous assertion.</returns>
+    [Test]
+    public async Task PeriodicTimerFiresAtLastInstant()
+    {
+        var tick = TimeSpan.FromTicks(1);
+        var clock = new FakeTimeProvider(DateTimeOffset.MaxValue - tick);
+        var calls = 0;
+        await using var timer = clock.CreateTimer(_ => calls++, null, tick, tick);
+        clock.Advance(tick);
         _ = await Assert.That(calls).IsEqualTo(1);
     }
 }

@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Squirix.Server.Attributes;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Cluster.Replication;
 
@@ -67,7 +68,7 @@ internal sealed class TopologyFingerprint : IEquatable<TopologyFingerprint>
         AppendString(hasher, inputs.ClusterId);
         AppendInt32(hasher, inputs.ReplicaCount);
         AppendInt32(hasher, inputs.Policy.MaxReplicaCount);
-        AppendInt32(hasher, inputs.VirtualNodes);
+        AppendInt32(hasher, RedisHashSlot.Count);
         AppendUInt64(hasher, inputs.ConfigurationGeneration);
         AppendString(hasher, inputs.MinClusterPackageVersion);
         AppendInt32(hasher, inputs.AutomaticFailoverEnabled ? 1 : 0);
@@ -117,7 +118,6 @@ internal sealed class TopologyFingerprint : IEquatable<TopologyFingerprint>
                 ClusterId = topology.ClusterId,
                 ConfigurationGeneration = topology.ConfigurationGeneration,
                 ReplicaCount = topology.ReplicaCount,
-                VirtualNodes = topology.VirtualNodes,
                 Peers = fingerprintPeers,
                 Policy = FingerprintPolicy.Default,
                 MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion,
@@ -126,6 +126,8 @@ internal sealed class TopologyFingerprint : IEquatable<TopologyFingerprint>
                 QuorumReadsEnabled = topology.QuorumReadsEnabled,
             });
     }
+
+    internal static TopologyFingerprint FromDigest(ReadOnlySpan<byte> digest) => new(digest);
 
     /// <summary>Appends the algorithm, durability and RF&gt;1 policy constants that close the M8 contract, in their canonical order.</summary>
     /// <param name="hasher">The digest being built.</param>

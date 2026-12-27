@@ -36,7 +36,11 @@ public sealed class ServerStartRetryTests
 
             WriteEmptySegment(Path.Join(dir.ToString(), $"{FilePrefixes.Journal}000001{FileExtensions.Journal}"));
 
-            _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(SquirixServer.StartAsync(configure, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(
+                SquirixServer.StartAsync(configure, cancellationToken).AsTask(),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             ports[0].Dispose();
             await JournalSegmentLeaseWait.WaitForReleasedAsync(dir, cancellationToken);
 

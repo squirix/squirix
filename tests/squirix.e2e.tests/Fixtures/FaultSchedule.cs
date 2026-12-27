@@ -60,14 +60,6 @@ internal sealed class FaultSchedule
         return string.IsNullOrWhiteSpace(text) ? FailoverTiming.SeedOf(name) : ParseSeed(text);
     }
 
-    /// <summary>Gets the nodes that are running and connected.</summary>
-    /// <returns>The nodes, in ring order.</returns>
-    internal string[] Healthy() => Select(true);
-
-    /// <summary>Gets the nodes that are running, isolated ones included.</summary>
-    /// <returns>The nodes, in ring order.</returns>
-    internal string[] Running() => Select(false);
-
     /// <summary>Hands out the steps that bring every stopped node back and restore every link, and clears the schedule.</summary>
     /// <returns>The steps, restarts first.</returns>
     internal List<FaultStep> Drain()
@@ -83,6 +75,10 @@ internal sealed class FaultSchedule
         _isolated.Clear();
         return steps;
     }
+
+    /// <summary>Gets the nodes that are running and connected.</summary>
+    /// <returns>The nodes, in ring order.</returns>
+    internal string[] Healthy() => Select(true);
 
     /// <summary>Chooses the next step and records its effect.</summary>
     /// <param name="leader">The leader of the watched group, or empty when none is known; a fault hits it about half of the time when it may.</param>
@@ -106,40 +102,13 @@ internal sealed class FaultSchedule
         return Take(kinds[NextBelow(kinds.Count)], leader);
     }
 
-    private static ulong ParseSeed(string text) =>
-        ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var seed)
-            ? seed
-            : throw new FormatException($"The environment variable {SeedVariable} must hold an unsigned integer, but holds '{text}'.");
+    /// <summary>Gets the nodes that are running, isolated ones included.</summary>
+    /// <returns>The nodes, in ring order.</returns>
+    internal string[] Running() => Select(false);
 
-    /// <summary>Applies a kind of fault to a node the schedule chooses, and records its effect.</summary>
-    /// <param name="kind">The kind of fault.</param>
-    /// <param name="leader">The leader of the watched group, or empty when none is known.</param>
-    /// <returns>The step.</returns>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="kind" /> is not a defined kind.</exception>
-    private FaultStep Take(FaultKind kind, string leader)
-    {
-        switch (kind)
-        {
-            case FaultKind.Restart:
-                var restarted = _stopped[NextBelow(_stopped.Count)];
-                _ = _stopped.Remove(restarted);
-                return new FaultStep(kind, restarted);
-            case FaultKind.Heal:
-                _isolated.Clear();
-                return new FaultStep(kind, string.Empty);
-            case FaultKind.Stop:
-            case FaultKind.AbruptStop:
-                var stopped = Victim(leader);
-                _stopped.Add(stopped);
-                return Fault(kind, stopped, leader);
-            case FaultKind.Isolate:
-                var cut = Victim(leader);
-                _isolated.Add(cut);
-                return Fault(kind, cut, leader);
-            default:
-                throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unsupported enum value.");
-        }
-    }
+    private static ulong ParseSeed(string text) => ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var seed)
+        ? seed
+        : throw new FormatException($"The environment variable {SeedVariable} must hold an unsigned integer, but holds '{text}'.");
 
     private FaultStep Fault(FaultKind kind, string victim, string leader)
     {
@@ -170,6 +139,36 @@ internal sealed class FaultSchedule
         }
 
         return [.. selected];
+    }
+
+    /// <summary>Applies a kind of fault to a node the schedule chooses, and records its effect.</summary>
+    /// <param name="kind">The kind of fault.</param>
+    /// <param name="leader">The leader of the watched group, or empty when none is known.</param>
+    /// <returns>The step.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="kind" /> is not a defined kind.</exception>
+    private FaultStep Take(FaultKind kind, string leader)
+    {
+        switch (kind)
+        {
+            case FaultKind.Restart:
+                var restarted = _stopped[NextBelow(_stopped.Count)];
+                _ = _stopped.Remove(restarted);
+                return new FaultStep(kind, restarted);
+            case FaultKind.Heal:
+                _isolated.Clear();
+                return new FaultStep(kind, string.Empty);
+            case FaultKind.Stop:
+            case FaultKind.AbruptStop:
+                var stopped = Victim(leader);
+                _stopped.Add(stopped);
+                return Fault(kind, stopped, leader);
+            case FaultKind.Isolate:
+                var cut = Victim(leader);
+                _isolated.Add(cut);
+                return Fault(kind, cut, leader);
+            default:
+                throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unsupported enum value.");
+        }
     }
 
     private string Victim(string leader)

@@ -12,6 +12,18 @@ namespace Squirix.E2ETests.Fixtures;
 [Immutable]
 internal sealed class MultiNodeStartOptions
 {
+    /// <summary>Gets the election timing applied to every node; null keeps the product defaults.</summary>
+    internal TestElectionTiming? ElectionTiming { get; init; }
+
+    internal Func<string, bool>? EnableRespOnNode { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether every node runs automatic failover with quorum reads: groups of three or more replicas elect their
+    /// leader and serve reads only with majority confirmation.
+    /// </summary>
+    /// <remarks>Elections run on the node clock, so a cluster that combines this switch with a <see cref="FakeTimeProvider" /> fails to start.</remarks>
+    internal bool Failover { get; init; }
+
     /// <summary>Initializes the internode mTLS profile for node A.</summary>
     internal TestNodeProfile NodeAProfile { private get; init; } = TestNodeProfile.Normal;
 
@@ -21,16 +33,6 @@ internal sealed class MultiNodeStartOptions
     /// <summary>Initializes the internode mTLS profile for node C.</summary>
     internal TestNodeProfile NodeCProfile { private get; init; } = TestNodeProfile.Normal;
 
-    /// <summary>Gets the election timing applied to every node; null keeps the product defaults.</summary>
-    internal TestElectionTiming? ElectionTiming { get; init; }
-
-    /// <summary>
-    /// Gets a value indicating whether every node runs automatic failover with quorum reads: groups of three or more replicas elect their
-    /// leader and serve reads only with majority confirmation.
-    /// </summary>
-    /// <remarks>Elections run on the node clock, so a cluster that combines this switch with a <see cref="FakeTimeProvider" /> fails to start.</remarks>
-    internal bool Failover { get; init; }
-
     /// <summary>Gets an optional per-node clock, receiving the node identifier; a null result falls back to <see cref="TimeProvider" />.</summary>
     internal Func<string, TimeProvider?>? NodeClock { get; init; }
 
@@ -38,16 +40,14 @@ internal sealed class MultiNodeStartOptions
     /// <remarks>The fabric must outlive the cluster.</remarks>
     internal PartitionFabric? PartitionFabric { get; init; }
 
+    /// <summary>Gets the replica factor applied to every node; 1 preserves single-copy routing.</summary>
+    internal int ReplicaCount { get; init; } = 1;
+
     /// <summary>Gets the number of retained entries at which every node compacts a replica group log; the product default when <see langword="null" />. Needs persistence.</summary>
     internal int? ReplicaLogCompactionEntries { get; init; }
 
     /// <summary>Gets the delay between two compaction passes of every node; the product default when <see langword="null" />.</summary>
     internal TimeSpan? ReplicaLogCompactionInterval { get; init; }
-
-    /// <summary>Gets the replica factor applied to every node; 1 preserves single-copy routing.</summary>
-    internal int ReplicaCount { get; init; } = 1;
-
-    internal Func<string, bool>? EnableRespOnNode { get; init; }
 
     /// <summary>Gets optional external auth settings applied to both nodes.</summary>
     internal TestNodeSecurityOptions? Security { get; init; }

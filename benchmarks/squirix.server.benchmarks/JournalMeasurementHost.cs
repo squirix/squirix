@@ -13,7 +13,10 @@ using Squirix.Server.Threading;
 
 namespace Squirix.Server.Benchmarks;
 
-/// <summary>Hosts a production <see cref="JournalCoordinator" /> and <see cref="DurableMutationExecutor" /> over a <see cref="JournalMeasuringSegmentWriter" /> for the measurement runners.</summary>
+/// <summary>
+/// Hosts a production <see cref="JournalCoordinator" /> and <see cref="DurableMutationExecutor" /> over a <see cref="JournalMeasuringSegmentWriter" /> for the measurement
+/// runners.
+/// </summary>
 [Immutable]
 internal sealed class JournalMeasurementHost : IAsyncDisposable
 {

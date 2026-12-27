@@ -204,7 +204,10 @@ public sealed class UnseededRepairTests : IsolatedStorageTestBase
         try
         {
             for (var i = 1; i <= 3; i++)
-                await leader.Committer.CommitSetAsync(NewOperationId(), "cache", $"k{i}", Entry($"k{i}"), cancellationToken).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            {
+                await leader.Committer.CommitSetAsync(NewOperationId(), "cache", $"k{i}", Entry($"k{i}"), cancellationToken)
+                            .WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            }
 
             return leader;
         }
@@ -226,7 +229,13 @@ public sealed class UnseededRepairTests : IsolatedStorageTestBase
 
         var locator = INodeLocator.Mock(MockBehavior.Strict);
         _ = locator.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns(GroupId);
-        return new ReplicaStateTransfers(gateway, new ReplicaGroupEntries(cache, locator.Object), Durable(), new ReplicaTransferOptions(), NullLogger<ReplicaStateTransfers>.Instance, null)
+        return new ReplicaStateTransfers(
+            gateway,
+            new ReplicaGroupEntries(cache, locator.Object),
+            Durable(),
+            new ReplicaTransferOptions(),
+            NullLogger<ReplicaStateTransfers>.Instance,
+            null)
         {
             TermCeiling = new ReplicaTermCeiling(statuses, HangGuard),
         };

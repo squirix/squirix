@@ -8,6 +8,23 @@ namespace Squirix.ProtocolModel.Tests;
 
 public sealed partial class ParallelHandoffModelTests
 {
+    /// <summary>Rejects double creation and cross-namespace observations for the same key.</summary>
+    [Test]
+    public async Task ClientTraceRejectsDuplicateCreates()
+    {
+        var source = Guid.NewGuid();
+        var model = new SlotRangeTrace([new SlotRangeObservation(7, source, 1, 0, 0, 0, false)]);
+        var create = new SlotClientOperation(7, source, 1, 0, "default", "key", "ADD", "ack", "first");
+        _ = await Assert.That(model.AcceptClient(create)).IsTrue();
+        _ = await Assert.That(model.AcceptClient(create with { Value = "second" })).IsFalse();
+        _ = await Assert.That(model.AcceptClient(create with { Group = Guid.NewGuid() })).IsFalse();
+        _ = await Assert.That(model.AcceptClient(create with { Result = "exists" })).IsTrue();
+        var read = create with { Command = "GET", Result = "value" };
+        _ = await Assert.That(model.AcceptClient(read)).IsTrue();
+        _ = await Assert.That(model.AcceptClient(read with { Cache = "resp" })).IsFalse();
+        _ = await Assert.That(model.AcceptClient(read with { Cache = "resp", Result = "miss", Value = null })).IsTrue();
+    }
+
     /// <summary>Checks client history across freeze, decision, publication and a later overwrite.</summary>
     [Test]
     public async Task ClientTraceRejectsStaleOrLostValues()
@@ -37,22 +54,5 @@ public sealed partial class ParallelHandoffModelTests
         _ = await Assert.That(model.AcceptClient(write with { Group = target, Epoch = 2, Value = "second" })).IsTrue();
         _ = await Assert.That(model.AcceptClient(read)).IsFalse();
         _ = await Assert.That(model.AcceptClient(read with { Value = "second" })).IsTrue();
-    }
-
-    /// <summary>Rejects double creation and cross-namespace observations for the same key.</summary>
-    [Test]
-    public async Task ClientTraceRejectsDuplicateCreates()
-    {
-        var source = Guid.NewGuid();
-        var model = new SlotRangeTrace([new SlotRangeObservation(7, source, 1, 0, 0, 0, false)]);
-        var create = new SlotClientOperation(7, source, 1, 0, "default", "key", "ADD", "ack", "first");
-        _ = await Assert.That(model.AcceptClient(create)).IsTrue();
-        _ = await Assert.That(model.AcceptClient(create with { Value = "second" })).IsFalse();
-        _ = await Assert.That(model.AcceptClient(create with { Group = Guid.NewGuid() })).IsFalse();
-        _ = await Assert.That(model.AcceptClient(create with { Result = "exists" })).IsTrue();
-        var read = create with { Command = "GET", Result = "value" };
-        _ = await Assert.That(model.AcceptClient(read)).IsTrue();
-        _ = await Assert.That(model.AcceptClient(read with { Cache = "resp" })).IsFalse();
-        _ = await Assert.That(model.AcceptClient(read with { Cache = "resp", Result = "miss", Value = null })).IsTrue();
     }
 }

@@ -25,24 +25,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 [Immutable]
 public sealed class JournalSequenceTests : IsolatedStorageTestBase
 {
-    /// <summary>The first frame of a fresh journal gets sequence one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FreshJournalStartsAtOne(CancellationToken cancellationToken)
-    {
-        var persistence = NewPersistence();
-        using var ledger = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        ulong nextBefore;
-        await using (var journal = CreateJournal(persistence, await ledger.ReadCurrentOrDefaultAsync(cancellationToken), ledger))
-        {
-            nextBefore = journal.NextSequence;
-            await AppendAsync(journal, "a", cancellationToken);
-        }
-
-        _ = await Assert.That(nextBefore).IsEqualTo(1UL);
-        _ = await Assert.That(Join(ReadSequences(persistence.DataDir, 1, cancellationToken))).IsEqualTo("1");
-    }
-
     /// <summary>A cut right after writes names the last frame as its watermark, and nothing is left above it.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -67,29 +49,22 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
         _ = await Assert.That(lastAllocated).IsEqualTo(watermark);
     }
 
-    /// <summary>
-    /// Restoring a snapshot at the cut watermark replays no frame: the snapshot deliberately lacks the key of the watermark frame, so any
-    /// replay of that frame would bring the key back.
-    /// </summary>
+    /// <summary>The first frame of a fresh journal gets sequence one.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task RestoreAtWatermarkReplaysNothing(CancellationToken cancellationToken)
+    public async Task FreshJournalStartsAtOne(CancellationToken cancellationToken)
     {
-        ulong watermark;
-        await using (var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken))
+        var persistence = NewPersistence();
+        using var ledger = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        ulong nextBefore;
+        await using (var journal = CreateJournal(persistence, await ledger.ReadCurrentOrDefaultAsync(cancellationToken), ledger))
         {
-            await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
-            await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("b"), JournalEntryPayloadKit.EncodePut("b"), cancellationToken);
-            await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
-            watermark = await CutAsync(journal.Journal, cancellationToken);
-            await journal.ShutdownAsync();
-
-            var snapshot = StallableJournal.Describe([CacheKey.Default("a").ToString()]);
-            _ = await Assert.That(journal.Recover(snapshot, watermark, cancellationToken)).IsEqualTo(snapshot);
-            _ = await Assert.That(journal.Recover(snapshot, watermark - 1UL, cancellationToken)).IsEqualTo(StallableJournal.Describe([CacheKey.Default("a").ToString(), CacheKey.Default("b").ToString()]));
+            nextBefore = journal.NextSequence;
+            await AppendAsync(journal, "a", cancellationToken);
         }
 
-        _ = await Assert.That(watermark).IsEqualTo(2UL);
+        _ = await Assert.That(nextBefore).IsEqualTo(1UL);
+        _ = await Assert.That(Join(ReadSequences(persistence.DataDir, 1, cancellationToken))).IsEqualTo("1");
     }
 
     /// <summary>A restart after a roll whose new segment is still empty continues above the highest frame on disk.</summary>
@@ -139,11 +114,46 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
         _ = await Assert.That(Join(ReadSequences(persistence.DataDir, 1, cancellationToken))).IsEqualTo("1,2,3");
     }
 
+    /// <summary>
+    /// Restoring a snapshot at the cut watermark replays no frame: the snapshot deliberately lacks the key of the watermark frame, so any
+    /// replay of that frame would bring the key back.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RestoreAtWatermarkReplaysNothing(CancellationToken cancellationToken)
+    {
+        ulong watermark;
+        await using (var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken))
+        {
+            await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
+            await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("b"), JournalEntryPayloadKit.EncodePut("b"), cancellationToken);
+            await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
+            watermark = await CutAsync(journal.Journal, cancellationToken);
+            await journal.ShutdownAsync();
+
+            var snapshot = StallableJournal.Describe([CacheKey.Default("a").ToString()]);
+            _ = await Assert.That(journal.Recover(snapshot, watermark, cancellationToken)).IsEqualTo(snapshot);
+            _ = await Assert.That(journal.Recover(snapshot, watermark - 1UL, cancellationToken))
+                            .IsEqualTo(StallableJournal.Describe([CacheKey.Default("a").ToString(), CacheKey.Default("b").ToString()]));
+        }
+
+        _ = await Assert.That(watermark).IsEqualTo(2UL);
+    }
+
     private static async Task AppendAsync(IJournalCoordinator journal, string key, CancellationToken cancellationToken)
     {
         await journal.AppendPutUnderGateAsync(CacheKey.Default(key), JournalEntryPayloadKit.EncodePut(key), cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
     }
+
+    private static IJournalCoordinator CreateJournal(PersistenceOptions persistence, State manifest, Ledger ledger) => JournalCoordinatorFactory.Create(
+        persistence,
+        manifest,
+        ledger,
+        new AsyncManualResetEvent(true),
+        NullLoggerFactory.Instance,
+        TimeProvider.System,
+        out _);
 
     private static ValueTask<ulong> CutAsync(IJournalCoordinator journal, CancellationToken cancellationToken) => journal.ExecuteSnapshotCutAsync(
         0,
@@ -174,15 +184,6 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
 
         return sequences;
     }
-
-    private static IJournalCoordinator CreateJournal(PersistenceOptions persistence, State manifest, Ledger ledger) => JournalCoordinatorFactory.Create(
-        persistence,
-        manifest,
-        ledger,
-        new AsyncManualResetEvent(true),
-        NullLoggerFactory.Instance,
-        TimeProvider.System,
-        out _);
 
     private PersistenceOptions NewPersistence() => new()
     {

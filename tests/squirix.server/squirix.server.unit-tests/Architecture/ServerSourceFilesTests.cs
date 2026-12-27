@@ -41,8 +41,7 @@ public sealed class ServerSourceFilesTests : IsolatedStorageTestBase
         var expected = new List<string>();
         foreach (var path in Directory.GetFiles(Dir, "*.cs", SearchOption.AllDirectories))
         {
-            if (!path.Contains($"{separator}obj{separator}", StringComparison.Ordinal) &&
-                (!excludeBin || !path.Contains($"{separator}bin{separator}", StringComparison.Ordinal)))
+            if (!path.Contains($"{separator}obj{separator}", StringComparison.Ordinal) && (!excludeBin || !path.Contains($"{separator}bin{separator}", StringComparison.Ordinal)))
                 expected.Add(path);
         }
 

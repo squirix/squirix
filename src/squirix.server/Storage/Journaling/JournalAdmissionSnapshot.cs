@@ -14,4 +14,11 @@ namespace Squirix.Server.Storage.Journaling;
 /// <param name="ActiveSegmentBytes">Active segment length; while the segment is not open, the length its next open will see.</param>
 /// <param name="SegmentCount">Journal segment count.</param>
 [Immutable]
-internal readonly record struct JournalAdmissionSnapshot(long PendingBytes, int PendingCount, bool OpenCreatesSegment, bool RollTargetCounted, long TotalBytes, long ActiveSegmentBytes, int SegmentCount);
+internal readonly record struct JournalAdmissionSnapshot(
+    long PendingBytes,
+    int PendingCount,
+    bool OpenCreatesSegment,
+    bool RollTargetCounted,
+    long TotalBytes,
+    long ActiveSegmentBytes,
+    int SegmentCount);

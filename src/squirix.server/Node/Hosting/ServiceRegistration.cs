@@ -18,14 +18,11 @@ internal static class ServiceRegistration
         /// <param name="callPolicyFactory">Optional per-endpoint call policy factory.</param>
         /// <param name="maxInFlight">Entry node maximum in-flight operations that sizes the per-owner forwarding permits.</param>
         /// <returns><paramref name="services" /> for chaining.</returns>
-        internal NodeServices AddSquirixClusterTransport(
-            TopologyOptions cluster,
-            Func<string, ServerCallPolicy>? callPolicyFactory,
-            int maxInFlight)
+        internal NodeServices AddSquirixClusterTransport(TopologyOptions cluster, Func<string, ServerCallPolicy>? callPolicyFactory, int maxInFlight)
         {
             _ = services.Own(sp => new ServerCallCorrelation(sp.Require<IServerLoggerFactory>().CreateLogger<ServerCallCorrelation>(), cluster.NodeId));
 
-            _ = services.Own<IServerClientPool>(sp =>
+            _ = services.Own(sp =>
             {
                 var certificate = sp.Require<MtlsCertificate>();
                 var mtlsOptions = sp.Require<MtlsOptions>();
@@ -48,12 +45,14 @@ internal static class ServiceRegistration
                         Certificate = certificate,
                         InterNodeMtlsEnabled = interNodeMtlsEnabled,
                         SocketOptions = sp.Find<Func<string, PeerSocketOptions>>(),
+                        ObserveExchange = sp.Find<Action<PeerExchangeTiming>>(),
                     },
                     sp.Require<ServerClientPoolMetrics>(),
                     sp.Require<IServerLoggerFactory>().CreateLogger<ServerClientPool>(),
                     sp.Require<IServerLoggerFactory>().CreateLogger<PeerHandshakeVerifier>());
             });
 
+            _ = services.Own<IServerClientPool>(static sp => sp.Require<ServerClientPool>());
             return services;
         }
     }

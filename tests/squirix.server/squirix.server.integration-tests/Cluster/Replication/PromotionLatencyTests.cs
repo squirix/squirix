@@ -73,9 +73,8 @@ public sealed class PromotionLatencyTests : NodeIntegrationTestBase
 
         _ = await Assert.That(authorized).IsEqualTo(nextTerm);
         _ = await Assert.That((noop.MutationKind, noop.Term, committed)).IsEqualTo((ReplicaMutationKinds.LeaderNoop, nextTerm, true));
-        _ = await Assert.That(promotion)
-                        .IsLessThan(allowed)
-                        .Because($"term {nextTerm} took {promotion.TotalMilliseconds:F0} ms from first seen to authority, allowed {allowed.TotalMilliseconds:F0} ms");
+        _ = await Assert.That(promotion).IsLessThan(allowed).Because(
+            $"term {nextTerm} took {promotion.TotalMilliseconds:F0} ms from first seen to authority, allowed {allowed.TotalMilliseconds:F0} ms");
 
         // The survivors stop with the test; a dial still hanging towards the black-holed leader would make each stop wait it out.
         fabric.HealAll();
@@ -97,9 +96,7 @@ public sealed class PromotionLatencyTests : NodeIntegrationTestBase
         var status = await log.GetStatusAsync(cancellationToken);
         var read = await log.ReadEntriesAsync(index, 1, cancellationToken);
         var record = read.Entries.Count == 1 ? ReplicaLogCodec.DecodeBorrowed(read.Entries[0].Payload) : null;
-        return record is { } noop
-            ? (noop, status.CommitIndex >= index)
-            : throw new InvalidOperationException($"The group log {Group} holds no decodable entry at {index}.");
+        return record is { } noop ? (noop, status.CommitIndex >= index) : throw new InvalidOperationException($"The group log {Group} holds no decodable entry at {index}.");
     }
 
     private static IntegrationStartOptions Options(PartitionFabric fabric) => new()
@@ -116,8 +113,8 @@ public sealed class PromotionLatencyTests : NodeIntegrationTestBase
     /// <summary>Records when the election state of each watched node first showed each term, and when it held authority in a term above a given one.</summary>
     private sealed class RouteWatch : IAsyncDisposable
     {
-        private readonly TaskCompletionSource<ulong> _authorized = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ConcurrentDictionary<ulong, long> _authorityAt = new();
+        private readonly TaskCompletionSource<ulong> _authorized = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ConcurrentDictionary<ulong, long> _firstSeen = new();
         private readonly Task[] _loops;
         private readonly CancellationTokenSource _stop = new();

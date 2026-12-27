@@ -32,26 +32,17 @@ internal sealed class RecordingStateSink : IReplicaStateSink
     /// <summary>Gets or sets a value indicating whether the snapshot service is reported failed for good.</summary>
     public bool IsSnapshotFailed { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether <see cref="EnterAsync" /> enters the group; <see langword="false" /> models a node that leads it.</summary>
-    internal bool Enters { get; set; } = true;
+    /// <summary>Gets or sets the number of the next wipe steps that answer journal-busy before they remove anything.</summary>
+    internal int BusyWipes { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the receiving catalog covers the incoming image.</summary>
+    internal bool CoversImage { get; set; } = true;
 
     /// <summary>Gets or sets the point where <see cref="EnterAsync" /> waits after it took the group, before it returns.</summary>
     internal SinkHold? EnterHold { get; set; }
 
-    /// <summary>Gets or sets the number of the next wipe steps that answer journal-busy before they remove anything.</summary>
-    internal int BusyWipes { get; set; }
-
-    /// <summary>Gets or sets the most entries the next write takes before it answers short, once; <see langword="null" /> takes every entry.</summary>
-    internal int? NextWriteLimit { get; set; }
-
-    /// <summary>Gets or sets the fault the next write throws, once, after it was recorded.</summary>
-    internal Exception? WriteFault { get; set; }
-
-    /// <summary>Gets or sets the fault the next wipe step throws, once, after it was recorded.</summary>
-    internal Exception? WipeFault { get; set; }
-
-    /// <summary>Gets or sets the point where a wipe step waits, honoring the token of the step.</summary>
-    internal SinkHold? WipeHold { get; set; }
+    /// <summary>Gets or sets a value indicating whether <see cref="EnterAsync" /> enters the group; <see langword="false" /> models a node that leads it.</summary>
+    internal bool Enters { get; set; } = true;
 
     /// <summary>Gets a value indicating whether the group was entered and not left.</summary>
     internal bool Held { get; private set; }
@@ -59,14 +50,26 @@ internal sealed class RecordingStateSink : IReplicaStateSink
     /// <summary>Gets or sets the number of keys of the group the wipe still has to remove.</summary>
     internal int Keys { get; set; }
 
+    /// <summary>Gets or sets the most entries the next write takes before it answers short, once; <see langword="null" /> takes every entry.</summary>
+    internal int? NextWriteLimit { get; set; }
+
     /// <summary>Gets the applied index the transfer reseeded; <see langword="null" /> before it.</summary>
     internal ulong? ResetIndex { get; private set; }
+
+    /// <summary>Gets the member state of both metadata slots at the first wipe step; <see langword="null" /> before it.</summary>
+    internal (GroupMemberState First, GroupMemberState Second)? SlotsAtFirstWipe { get; private set; }
 
     /// <summary>Gets the member state of both metadata slots when the journal barrier was awaited; <see langword="null" /> before it.</summary>
     internal (GroupMemberState First, GroupMemberState Second)? SlotsAtSeal { get; private set; }
 
-    /// <summary>Gets the member state of both metadata slots at the first wipe step; <see langword="null" /> before it.</summary>
-    internal (GroupMemberState First, GroupMemberState Second)? SlotsAtFirstWipe { get; private set; }
+    /// <summary>Gets or sets the fault the next wipe step throws, once, after it was recorded.</summary>
+    internal Exception? WipeFault { get; set; }
+
+    /// <summary>Gets or sets the point where a wipe step waits, honoring the token of the step.</summary>
+    internal SinkHold? WipeHold { get; set; }
+
+    /// <summary>Gets or sets the fault the next write throws, once, after it was recorded.</summary>
+    internal Exception? WriteFault { get; set; }
 
     public async ValueTask<bool> EnterAsync(string groupId, CancellationToken cancellationToken)
     {
@@ -95,13 +98,17 @@ internal sealed class RecordingStateSink : IReplicaStateSink
     public async ValueTask<ReplicaStateTotals> SealAsync(string groupId, CancellationToken cancellationToken)
     {
         Record("seal");
-        SlotsAtSeal = TransferFixtures.SlotStates(await GroupMetadataFile.ReadBytesAsync(GroupStoragePaths.GetMetadataPath(_dir, groupId), cancellationToken).ConfigureAwait(false));
+        SlotsAtSeal = TransferFixtures.SlotStates(
+            await GroupMetadataFile.ReadBytesAsync(GroupStoragePaths.GetMetadataPath(_dir, groupId), cancellationToken).ConfigureAwait(false));
         return new ReplicaStateTotals(_count, _crc);
     }
 
+    public bool ValidatesData(in GroupSnapshot snapshot) => CoversImage;
+
     public async ValueTask<ReplicaWipeStep> WipeStepAsync(string groupId, int maxExamined, CancellationToken cancellationToken)
     {
-        SlotsAtFirstWipe ??= TransferFixtures.SlotStates(await GroupMetadataFile.ReadBytesAsync(GroupStoragePaths.GetMetadataPath(_dir, groupId), cancellationToken).ConfigureAwait(false));
+        SlotsAtFirstWipe ??= TransferFixtures.SlotStates(
+            await GroupMetadataFile.ReadBytesAsync(GroupStoragePaths.GetMetadataPath(_dir, groupId), cancellationToken).ConfigureAwait(false));
         Record("wipe");
         if (WipeHold is { } hold)
             await hold.WaitAsync(cancellationToken).ConfigureAwait(false);

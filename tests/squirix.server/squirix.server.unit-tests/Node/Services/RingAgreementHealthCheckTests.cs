@@ -49,5 +49,5 @@ public sealed class RingAgreementHealthCheckTests
         _ = await Assert.That(result.Description).Contains("outbound", StringComparison.Ordinal);
     }
 
-    private static RingAgreement CreateAgreement() => new(RingFingerprint.Create("cluster", ["n1", "n2"], 128), new EventRecordingLogger());
+    private static RingAgreement CreateAgreement() => new(RingFingerprint.Create("cluster", ["n1", "n2"]), new EventRecordingLogger());
 }

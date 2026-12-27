@@ -9,6 +9,10 @@ internal sealed class BinaryTracedRequest : WireMessage
 
     internal static WireParser<BinaryTracedRequest> Parser { get; } = new(Read);
 
+    internal ReadOnlyMemory<byte> Payload { get; init; }
+
+    internal WireMessage? PayloadMessage { get; init; }
+
     internal string TraceParent
     {
         get => field ??= FormatParent();
@@ -16,10 +20,6 @@ internal sealed class BinaryTracedRequest : WireMessage
     }
 
     internal string TraceState { get; init; } = string.Empty;
-
-    internal WireMessage? PayloadMessage { get; init; }
-
-    internal ReadOnlyMemory<byte> Payload { get; init; }
 
     internal static BinaryTracedRequest Create(in ActivityContext parent, string state, WireMessage payload) =>
         new() { TraceState = state, PayloadMessage = payload, _parent = parent };

@@ -3,12 +3,17 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Diagnostics.Metrics;
 using System.Globalization;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
@@ -23,6 +28,7 @@ using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Observability.Metrics;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
@@ -48,92 +54,40 @@ internal static class ServerHostingComposition
     {
         var args = new CompositionArgs();
         configure?.Invoke(args);
-        return ConfigureBuilderCoreAsync(services, cluster, args, cancellationToken);
+        return ConfigureBuilderAsync(services, cluster, args, cancellationToken);
     }
 
-    /// <summary>Locks the data directory, checks the activated-topology stamp, then opens persistence and the replica group logs in the order that preserves container disposal order.</summary>
-    /// <param name="services">The built service provider.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>A task that completes when every storage component is open.</returns>
-    /// <remarks>
-    /// The data directory lock is taken first, so a directory held by another node is refused before anything reads or writes it; the only things changed before the stamp check are the directory, its lock file, and the modes of the node's own entries in it.
-    /// The topology stamp is checked before persistence opens, so a directory the node refuses is never repaired or otherwise modified.
-    /// The lock is resolved first so the container disposes it last, after the registry, the journal host and the ledger.
-    /// The registry is resolved next so the container disposes it after the journal host and the ledger.
-    /// Nothing here is undone on failure: the registry closes the logs it opened partially, and the container disposes every component it created, including the registry, when the application is disposed.
-    /// </remarks>
-    internal static async Task OpenStorageAsync(IServiceProvider services, CancellationToken cancellationToken)
+    internal static async Task ConfigureBuilderAsync(NodeServices services, TopologyOptions cluster, CompositionArgs args, CancellationToken cancellationToken)
     {
-        var persistence = services.Find<PersistenceOptions>();
-        if (persistence == null)
-            return;
+        if (args.DynamicJoin != null)
+            args.DynamicJoinReceipt = await CatalogHosting.PrepareJoinAsync(cluster, args, cancellationToken).ConfigureAwait(false);
 
-        // Resolved first so the container disposes the lock last, and so no other process touches the directory from here on.
-        _ = services.Require<DataDirectoryLock>();
-        var registry = services.Find<ReplicaGroupRegistry>();
-        var cluster = services.Require<TopologyOptions>();
-        if (cluster.ReplicaCount <= 1)
+        args.DynamicGenesis = args.DynamicJoinReceipt?.Manifest ?? args.DynamicGenesis?.Canonicalize();
+        if (args.DynamicGenesis == null && (cluster.ReplicaCount != 1 || cluster.Peers.Count != 1 ||
+                                            !string.Equals(cluster.Peers[0].NodeId, cluster.NodeId, StringComparison.Ordinal) || cluster.ReplicationEnabled ||
+                                            cluster.AutomaticFailoverEnabled || cluster.QuorumReadsEnabled || args.FoundationOnly))
+            throw new InvalidOperationException("Replicated or multi-node hosting requires a catalog identity.");
+
+        if (args.DynamicGenesis is { Version: GenesisManifest.RangeVersion } manifest)
         {
-            await EnsureNotActivatedAsync(persistence.DataDir, cancellationToken).ConfigureAwait(false);
-        }
-        else if (registry != null)
-        {
-            var activation = services.Require<ReplicaGroupActivation>();
-            await EnsureActivatedTopologyAsync(
-                persistence.DataDir,
-                activation.FingerprintBytes.AsMemory(),
-                cluster.ConfigurationGeneration,
-                cluster.ReplicaCount,
-                cancellationToken).ConfigureAwait(false);
+            if (args.Eviction?.Capacity is { } local && local != manifest.NamespaceCapacity)
+                throw new InvalidOperationException("The local entry limit conflicts with the catalog namespace capacity.");
+            if (manifest.NamespaceCapacity is { } limit && args.Eviction?.Capacity == null)
+            {
+                args.Eviction = new EvictionOptions
+                {
+                    Capacity = limit,
+                    Policy = args.Eviction?.Policy ?? EvictionPolicyType.Lru,
+                    EvictOnMemoryPressure = args.Eviction?.EvictOnMemoryPressure == true,
+                };
+            }
         }
 
-        await PersistenceServiceRegistration.OpenPersistenceAsync(services, cancellationToken).ConfigureAwait(false);
-        if (registry == null)
-            return;
-
-        await registry.OpenAsync(cancellationToken).ConfigureAwait(false);
+        var topology = CatalogHosting.ConfigureTopology(cluster, args.DynamicGenesis, args.DynamicJoinReceipt);
+        await ConfigureBuilderCoreAsync(services, topology, args, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Registers cluster locator, internode transport, and replication planning services.
-    /// Composition root for Cluster child namespaces (parent Cluster must not reference them).
-    /// </summary>
-    /// <remarks>
-    /// The repair service stays registered on every node, including RF=1 and foundation-only hosts: the idle
-    /// service parks on its queue read without burning a thread.
-    /// When background expiry is enabled, local-clock hosts remove due entries and activated hosts commit expiry tombstones.
-    /// </remarks>
-    /// <param name="services">Node component registrations.</param>
-    /// <param name="cluster">Cluster topology configuration.</param>
-    /// <param name="args">Hosting composition overrides for this node.</param>
-    private static void AddSquirixClusterStack(NodeServices services, TopologyOptions cluster, CompositionArgs args)
-    {
-        var feature = FeatureState.Resolve(cluster, args.FoundationOnly);
-        _ = services.AddSquirixClusterLocator(cluster, EntryLimits.ValueBytes(feature.NetworkReplicationEnabled));
-        _ = services.Use(new ReadinessCheck("ring_agreement", static sp => new RingAgreementHealthCheck(sp.Require<RingAgreement>())));
-        _ = services.AddSquirixClusterTransport(cluster, null, (args.BackpressureOptions ?? new AdmissionOptions()).MaxInFlight);
-        _ = services.AddSquirixClusterReplication(cluster, args.FoundationOnly);
-
-        RegisterLocalCacheMaintenance(services, args, feature);
-
-        if (!args.FoundationOnly && cluster.ReplicaCount <= 1)
-            return;
-        _ = services.Own(static sp => new SquirixReplicationServiceAdapter(
-            sp.Require<TopologyOptions>(),
-            sp.Require<MtlsOptions>(),
-            sp.Find<VerifiedPeerCertificates>(),
-            sp.Find<ReplicaGroupRegistry>(),
-            sp.Find<IReplicaMembership>(),
-            sp.Find<ReplicaTransferReceiver>(),
-            sp.Find<ICriticalMemoryPressureReader>()));
-        _ = services.Own(static sp => new ReplicaRpcGateway(sp.Require<IServerClientPool>()));
-        _ = services.Own<IReplicaRpcGateway>(static sp => sp.Require<ReplicaRpcGateway>());
-        _ = services.Own<IReplicaVoteGateway>(static sp => sp.Require<ReplicaRpcGateway>());
-        _ = services.Own<IReplicaBootstrapGateway>(static sp => new ReplicaBootstrapRpcGateway(sp.Require<IServerClientPool>()));
-        _ = services.Own<IReplicaTransferGateway>(static sp => new ReplicaTransferRpcGateway(sp.Require<IServerClientPool>()));
-    }
-
-    private static async Task ConfigureBuilderCoreAsync(NodeServices services, TopologyOptions cluster, CompositionArgs args, CancellationToken cancellationToken)
+    internal static async Task ConfigureBuilderCoreAsync(NodeServices services, TopologyOptions cluster, CompositionArgs args, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(cluster);
@@ -141,6 +95,13 @@ internal static class ServerHostingComposition
 
         var replicated = FeatureState.Resolve(cluster, args.FoundationOnly).NetworkReplicationEnabled;
         var persistence = args.PersistenceOptions == null ? null : PersistenceOptionsResolver.Resolve(cluster, args.PersistenceOptions, replicated);
+        if (persistence != null && args.DynamicGenesis is { Version: GenesisManifest.RangeVersion } range)
+        {
+            var root = persistence.DataDir;
+            persistence = persistence with { DataDir = RangeVolume.Preflight(root, range.ClusterId) };
+            _ = services.Own(_ => RangeVolume.Acquire(root, range.ClusterId));
+        }
+
         var persistenceEnabled = persistence != null;
         var pressure = args.MemoryPressureOptions ?? OptionsResolver.Resolve(
             await PressureBootstrap.LoadAsync(cancellationToken, args.SettingsFilePath).ConfigureAwait(false),
@@ -172,9 +133,196 @@ internal static class ServerHostingComposition
             pressure.MemoryAccountingEnabled && !persistenceEnabled && !replicated ? pressure.CriticalBytes : null,
             persistenceEnabled || replicated);
         AddSquirixClusterStack(services, cluster, args);
-        RegisterPersistenceAndReplication(services, cluster, persistence, mtlsOptions, args);
+        RegisterPersistenceAndReplication(services, cluster, persistence, args);
 
         RegisterCacheEndpoints(services, cluster, args, persistenceEnabled, pressure.MemoryAccountingEnabled && (persistenceEnabled || replicated));
+    }
+
+    internal static async Task OpenAuthorizedStorageAsync(IServiceProvider services, ReplicaGroupRegistry? registry, CatalogHostState? catalog, CancellationToken cancellationToken)
+    {
+        _ = services.Require<PayloadStore>();
+        await PersistenceServiceRegistration.OpenPersistenceAsync(services, cancellationToken).ConfigureAwait(false);
+        if (registry == null)
+            return;
+
+        await registry.OpenAsync(cancellationToken, catalog?.SkipsInitialMetadataLog == true).ConfigureAwait(false);
+        if (catalog != null)
+            await catalog.AttachAsync(registry, services.Require<ReplicaGroupAppliers>(), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Locks the data directory, checks the activated-topology stamp, then opens persistence and the replica group logs in the order that preserves container disposal order.</summary>
+    /// <param name="services">The built service provider.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when every storage component is open.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the configured topology differs from the durable identity.</exception>
+    /// <remarks>
+    /// The data directory lock is taken first, so a directory held by another node is refused before anything reads or writes it; the only things changed before the stamp check are the
+    /// directory, its lock file, and the modes of the node's own entries in it.
+    /// The topology stamp is checked before persistence opens, so a directory the node refuses is never repaired or otherwise modified.
+    /// The lock is resolved first so the container disposes it last, after the registry, the journal host and the ledger.
+    /// The registry is resolved next so the container disposes it after the journal host and the ledger.
+    /// Nothing here is undone on failure: the registry closes the logs it opened partially, and the container disposes every component it created, including the registry, when the
+    /// application is disposed.
+    /// </remarks>
+    internal static async Task OpenStorageAsync(IServiceProvider services, CancellationToken cancellationToken)
+    {
+        var persistence = services.Find<PersistenceOptions>();
+        if (persistence == null)
+        {
+            // Scratch reclamation must finish before a client can start its first RPC deadline.
+            _ = services.Require<PayloadStore>();
+            return;
+        }
+
+        // Resolved first so the container disposes the lock last, and so no other process touches the directory from here on.
+        if (services.Find<RangeVolume>() is { } volume)
+        {
+            await volume.InitializeAsync(cancellationToken).ConfigureAwait(false);
+            RestrictDirectory(services, volume.DataDirectory, false);
+        }
+        else
+        {
+            _ = services.Require<DataDirectoryLock>();
+        }
+
+        var registry = services.Find<ReplicaGroupRegistry>();
+        var catalog = services.Find<CatalogHostState>();
+        if (catalog == null)
+        {
+            if (registry != null)
+                throw new InvalidOperationException("Replica storage requires a catalog identity.");
+
+            await ValidateStandaloneStorageAsync(persistence, cancellationToken).ConfigureAwait(false);
+            await EnsureNotActivatedAsync(persistence.DataDir, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await catalog.AuthorizeAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await OpenAuthorizedStorageAsync(services, registry, catalog, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task ValidateStandaloneStorageAsync(PersistenceOptions persistence, CancellationToken cancellationToken)
+    {
+        var genesis = await new CatalogGenesisStore(persistence.DataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
+        var catalog = await new CatalogCheckpointStore(persistence.DataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
+        if (genesis != null || catalog != null ||
+            await new CatalogCheckpointStore(persistence.DataDir, CatalogCheckpointStore.LearnerName).ReadAsync(cancellationToken).ConfigureAwait(false) != null ||
+            File.Exists(Path.Join(persistence.DataDir, CatalogJoinStore.RequestName)) || File.Exists(Path.Join(persistence.DataDir, CatalogJoinStore.ReceiptName)))
+            throw new InvalidOperationException("Data directory contains a dynamic cluster catalog. Start with its dynamic cluster configuration.");
+    }
+
+    /// <summary>Takes the data directory lock, restricts the entries it already holds to the owner, and warns when the operating system does not enforce the lock.</summary>
+    /// <param name="sp">The service provider.</param>
+    /// <param name="dataDir">The data directory path.</param>
+    /// <returns>The held lock.</returns>
+    private static DataDirectoryLock AcquireDataDirectoryLock(IServiceProvider sp, string dataDir)
+    {
+        var directoryLock = RangeVolume.AcquireLegacyLock(dataDir);
+        try
+        {
+            RestrictDirectory(sp, directoryLock.Directory, !directoryLock.IsEnforced);
+
+            return directoryLock;
+        }
+        catch
+        {
+            directoryLock.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Registers cluster locator, internode transport, and replication planning services.
+    /// Composition root for Cluster child namespaces (parent Cluster must not reference them).
+    /// </summary>
+    /// <remarks>
+    /// The repair service stays registered on every node, including RF=1 and foundation-only hosts: the idle
+    /// service parks on its queue read without burning a thread.
+    /// When background expiry is enabled, local-clock hosts remove due entries and activated hosts commit expiry tombstones.
+    /// </remarks>
+    /// <param name="services">Node component registrations.</param>
+    /// <param name="cluster">Cluster topology configuration.</param>
+    /// <param name="args">Hosting composition overrides for this node.</param>
+    private static void AddSquirixClusterStack(NodeServices services, TopologyOptions cluster, CompositionArgs args)
+    {
+        var feature = FeatureState.Resolve(cluster, args.FoundationOnly);
+        var catalog = args.DynamicGenesis != null;
+        _ = services.AddSquirixClusterLocator(cluster, EntryLimits.ValueBytes(feature.NetworkReplicationEnabled), catalog);
+        _ = services.AddSquirixClusterTransport(cluster, null, (args.BackpressureOptions ?? new AdmissionOptions()).MaxInFlight);
+        _ = services.AddSquirixClusterReplication(cluster, args.FoundationOnly, catalog);
+        if (args.DynamicGenesis is { } manifest)
+            CatalogHosting.RegisterRoutes(services, manifest);
+        else
+            _ = services.Use(new ReadinessCheck("ring_agreement", static sp => new RingAgreementHealthCheck(sp.Require<RingAgreement>())));
+
+        RegisterLocalCacheMaintenance(services, args, feature);
+
+        if (!args.FoundationOnly && cluster.ReplicaCount <= 1)
+            return;
+        _ = services.Own(static sp => new SquirixReplicationServiceAdapter(
+            sp.Require<TopologyOptions>(),
+            sp.Require<MtlsOptions>(),
+            sp.Find<VerifiedPeerCertificates>(),
+            sp.Find<ReplicaGroupRegistry>(),
+            sp.Find<IReplicaMembership>(),
+            sp.Find<ReplicaTransferReceiver>(),
+            sp.Find<ICriticalMemoryPressureReader>())
+        {
+            VoluntaryTransfer = sp.Find<CatalogHostState>() is { } catalog
+                ? (group, source, target, term, intent) => RangeLeadershipDriver.Authorize(catalog.Current, group, source, target, term, intent)
+                : null,
+        });
+        _ = services.Own(static sp => new ReplicaRpcGateway(sp.Require<IServerClientPool>()));
+        _ = services.Own<IReplicaRpcGateway>(static sp => sp.Require<ReplicaRpcGateway>());
+        _ = services.Own<IReplicaVoteGateway>(static sp => sp.Require<ReplicaRpcGateway>());
+        _ = services.Own<IReplicaBootstrapGateway>(static sp => new ReplicaBootstrapRpcGateway(sp.Require<IServerClientPool>()));
+        _ = services.Own<IReplicaTransferGateway>(static sp => new ReplicaTransferRpcGateway(sp.Require<IServerClientPool>()));
+    }
+
+    /// <summary>Refuses an RF=1 start on a data directory activated for replication.</summary>
+    /// <param name="dataDir">Exclusive node data directory.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the directory carries no activated topology stamp.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the directory carries an activated topology stamp.</exception>
+    /// <exception cref="System.IO.InvalidDataException">Thrown when the stamp is corrupt or unsupported.</exception>
+    /// <remarks>
+    /// Only RF&gt;1 activation writes the stamp, so any stamp means the directory holds replica group logs that an
+    /// RF=1 node would silently ignore. Runs before storage opens.
+    /// </remarks>
+    private static async Task EnsureNotActivatedAsync(string dataDir, CancellationToken cancellationToken)
+    {
+        var stamped = await new ActivatedTopologyStampStore(dataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
+        if (stamped == null)
+            return;
+
+        throw new InvalidOperationException(
+            $"Data directory was activated for replica count {stamped.ReplicaCount.ToString(CultureInfo.InvariantCulture)} " +
+            $"(generation {stamped.Generation.ToString(CultureInfo.InvariantCulture)}); starting it as RF=1 is not supported in this release. " +
+            "Start the node with the replica count the directory was activated with, or on an empty data directory.");
+    }
+
+    private static void RegisterCacheEndpoints(NodeServices services, TopologyOptions cluster, CompositionArgs args, bool persistenceEnabled, bool admitBeforeCommit)
+    {
+        // A cluster owner can receive RESP operations through a peer while its own RESP listener is disabled.
+        var orderedReadCacheName = args.RespUri != null || cluster.Peers.Count > 1 ? CacheCommands.CacheName : null;
+        _ = services.AddSquirixCachePipeline(persistenceEnabled, args.MetricsEnabled, admitBeforeCommit, orderedReadCacheName);
+        _ = services.AddSquirixNodeEndpointServices(persistenceEnabled);
+        var authEnabled = services.AddSquirixSecurityServices(args.SecurityOptions);
+        ExternalAccessSecurity.EnsureDataPlaneAuthenticatedForListenUri(cluster.Uri, authEnabled);
+        if (args.RespUri is { } respUri)
+            ExternalAccessSecurity.EnsureDataPlaneAuthenticatedForListenUri(respUri, authEnabled);
+        _ = services.AddSquirixFrameworkServices();
+        _ = services.Own(static sp => new LargeCacheRequests(sp.Require<FeatureState>().NetworkReplicationEnabled, sp.Require<PressureOptions>().MaxEstimatedCacheBytes));
+        _ = services.Own(sp => new NativeClientService(
+            sp,
+            cluster,
+            FeatureState.Resolve(cluster, args.FoundationOnly).NetworkReplicationEnabled,
+            args.ManagementUri,
+            args.ServerCertificate,
+            args.RespUri));
+        _ = services.RunService(static sp => sp.Require<NativeClientService>());
     }
 
     private static void RegisterLocalCacheMaintenance(NodeServices services, CompositionArgs args, FeatureState feature)
@@ -203,26 +351,28 @@ internal static class ServerHostingComposition
         }
     }
 
-    private static void RegisterCacheEndpoints(NodeServices services, TopologyOptions cluster, CompositionArgs args, bool persistenceEnabled, bool admitBeforeCommit)
+    /// <summary>Registers persistence, follower-group storage, and the replica group registry on the service collection.</summary>
+    /// <param name="services">Node component registrations.</param>
+    /// <param name="cluster">Cluster topology configuration.</param>
+    /// <param name="persistence">Resolved persistence options; <see langword="null" /> when persistence is disabled.</param>
+    /// <param name="args">Composition arguments.</param>
+    /// <exception cref="InvalidOperationException">Catalog genesis was requested without persistence.</exception>
+    private static void RegisterPersistenceAndReplication(NodeServices services, TopologyOptions cluster, PersistenceOptions? persistence, CompositionArgs args)
     {
-        // A cluster owner can receive RESP operations through a peer while its own RESP listener is disabled.
-        var orderedReadCacheName = (args.RespUri != null || cluster.Peers.Count > 1) ? CacheCommands.CacheName : null;
-        _ = services.AddSquirixCachePipeline(persistenceEnabled, args.MetricsEnabled, admitBeforeCommit, orderedReadCacheName);
-        _ = services.AddSquirixNodeEndpointServices(persistenceEnabled);
-        var authEnabled = services.AddSquirixSecurityServices(args.SecurityOptions);
-        ExternalAccessSecurity.EnsureDataPlaneAuthenticatedForListenUri(cluster.Uri, authEnabled);
-        if (args.RespUri is { } respUri)
-            ExternalAccessSecurity.EnsureDataPlaneAuthenticatedForListenUri(respUri, authEnabled);
-        _ = services.AddSquirixFrameworkServices();
-        _ = services.Own(static sp => new LargeCacheRequests(sp.Require<FeatureState>().NetworkReplicationEnabled, sp.Require<PressureOptions>().MaxEstimatedCacheBytes));
-        _ = services.Own(sp => new NativeClientService(
-            sp,
-            cluster,
-            FeatureState.Resolve(cluster, args.FoundationOnly).NetworkReplicationEnabled,
-            args.ManagementUri,
-            args.ServerCertificate,
-            args.RespUri));
-        _ = services.RunService(static sp => sp.Require<NativeClientService>());
+        if (persistence == null)
+        {
+            if (args.DynamicGenesis != null)
+                throw new InvalidOperationException("Dynamic metadata genesis requires a persistent data directory.");
+            return;
+        }
+
+        // Registered before every storage component: the container disposes in reverse order of creation, so the lock is released last.
+        if (args.DynamicGenesis?.Version != GenesisManifest.RangeVersion)
+            _ = services.Own(sp => AcquireDataDirectoryLock(sp, persistence.DataDir));
+        _ = services.AddPersistenceServices(persistence, args.WaitForRecovery, args.MetricsEnabled);
+
+        if (args.DynamicGenesis is { } genesis)
+            ReplicaGroups.Register(services, cluster, persistence, genesis, args);
     }
 
     private static void RegisterRuntimeServices(NodeServices services, CompositionArgs args, bool memoryAccountingEnabled, long? localWriteLimit, bool committedApply)
@@ -236,138 +386,6 @@ internal static class ServerHostingComposition
         if (args.Eviction != null)
             _ = services.Use(args.Eviction);
         _ = services.AddSquirixRuntimeServices(args.MetricsEnabled, memoryAccountingEnabled, localWriteLimit, committedApply);
-    }
-
-    /// <summary>Freezes the activated topology on first start and refuses later identity changes.</summary>
-    /// <param name="dataDir">Exclusive node data directory.</param>
-    /// <param name="fingerprint">Configured static topology fingerprint.</param>
-    /// <param name="generation">Configured configuration generation.</param>
-    /// <param name="replicaCount">Configured replica factor.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>A task that completes when the configured identity is authorized.</returns>
-    /// <exception cref="InvalidOperationException">
-    /// Thrown when the configured identity differs from the stamped one, or when an unstamped RF&gt;1 directory already holds RF=1 journal state.
-    /// </exception>
-    /// <remarks>
-    /// Nothing rewrites the stamp after first activation, so an RF&gt;1 restart with a changed topology fails startup
-    /// instead of splitting the replica set, and <see cref="EnsureNotActivatedAsync" /> refuses an RF=1 start on a
-    /// stamped directory. Both checks run before storage opens. Migrating an existing data directory to a different activated
-    /// topology, including RF=1 to RF&gt;1 and RF&gt;1 to RF=1, is not supported in this release.
-    /// </remarks>
-    private static async Task EnsureActivatedTopologyAsync(
-        string dataDir,
-        ReadOnlyMemory<byte> fingerprint,
-        ulong generation,
-        int replicaCount,
-        CancellationToken cancellationToken)
-    {
-        var store = new ActivatedTopologyStampStore(dataDir);
-        var current = new ActivatedTopologyStamp { Generation = generation, Fingerprint = fingerprint, ReplicaCount = replicaCount };
-        var stamped = await store.ReadAsync(cancellationToken).ConfigureAwait(false);
-        if (stamped == null)
-        {
-            // A truly empty data directory is a first activation: record the configured identity and proceed.
-            // Only RF>1 activation writes the stamp, so a directory that already carries durable cache journal
-            // state belonged to an RF=1 node. Stamping it as RF>1 would adopt data no replica group holds, and
-            // moving RF=1 data to RF>1 is not supported, so refuse startup.
-            if (replicaCount > 1 && ActivatedTopologyStampStore.HasDurableCacheJournalState(dataDir))
-            {
-                throw new InvalidOperationException(
-                    "Data directory holds durable cache journal state but no activated topology stamp, so it was last used by an RF=1 node; " +
-                    "moving existing RF=1 data to RF>1 is not supported in this release. " +
-                    "Start the RF>1 node on an empty data directory, or migrate the data at the application level.");
-            }
-
-            await store.PublishAsync(current, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        if (!stamped.Matches(current))
-        {
-            throw new InvalidOperationException(
-                $"Configured topology does not match the activated topology stamp in the data directory: {stamped.DescribeChange(current)}. " +
-                "Changing the activated topology of an existing data directory is not supported in this release; " +
-                "start the node with the configuration and package version the directory was activated with, or on an empty data directory.");
-        }
-    }
-
-    /// <summary>Refuses an RF=1 start on a data directory activated for replication.</summary>
-    /// <param name="dataDir">Exclusive node data directory.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>A task that completes when the directory carries no activated topology stamp.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the directory carries an activated topology stamp.</exception>
-    /// <exception cref="System.IO.InvalidDataException">Thrown when the stamp is corrupt or unsupported.</exception>
-    /// <remarks>
-    /// Only RF&gt;1 activation writes the stamp, so any stamp means the directory holds replica group logs that an
-    /// RF=1 node would silently ignore. Runs before storage opens.
-    /// </remarks>
-    private static async Task EnsureNotActivatedAsync(string dataDir, CancellationToken cancellationToken)
-    {
-        var stamped = await new ActivatedTopologyStampStore(dataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
-        if (stamped == null)
-            return;
-
-        throw new InvalidOperationException(
-            $"Data directory was activated for replica count {stamped.ReplicaCount.ToString(CultureInfo.InvariantCulture)} " +
-            $"(generation {stamped.Generation.ToString(CultureInfo.InvariantCulture)}); starting it as RF=1 is not supported in this release. " +
-            "Start the node with the replica count the directory was activated with, or on an empty data directory.");
-    }
-
-    /// <summary>Takes the data directory lock, restricts the entries it already holds to the owner, and warns when the operating system does not enforce the lock.</summary>
-    /// <param name="sp">The service provider.</param>
-    /// <param name="dataDir">The data directory path.</param>
-    /// <returns>The held lock.</returns>
-    private static DataDirectoryLock AcquireDataDirectoryLock(IServiceProvider sp, string dataDir)
-    {
-        var directoryLock = DataDirectoryLock.Acquire(dataDir);
-        var logger = sp.Require<IServerLoggerFactory>().CreateLogger<DataDirectoryLock>();
-
-        // Under the lock and before anything opens the files: data written by an earlier version may be readable by other users.
-        DataDirectoryPermissions.Outcome tightened;
-        try
-        {
-            tightened = DataDirectoryPermissions.TightenExisting(directoryLock.Directory);
-        }
-        catch
-        {
-            directoryLock.Dispose();
-            throw;
-        }
-
-        if (tightened.Tightened > 0)
-            StorageLog.DataDirectoryPermissionsTightened(logger, directoryLock.Directory, tightened.Tightened);
-
-        if (tightened.RootRefused)
-            StorageLog.DataDirectoryRootNotRestricted(logger, directoryLock.Directory);
-
-        if (!directoryLock.IsEnforced)
-            StorageLog.DataDirectoryLockNotEnforced(logger, directoryLock.Directory);
-
-        return directoryLock;
-    }
-
-    /// <summary>Registers persistence, follower-group storage, and the replica group registry on the service collection.</summary>
-    /// <param name="services">Node component registrations.</param>
-    /// <param name="cluster">Cluster topology configuration.</param>
-    /// <param name="persistence">Resolved persistence options; <see langword="null" /> when persistence is disabled.</param>
-    /// <param name="mtlsOptions">Cluster mTLS options resolved for this node.</param>
-    /// <param name="args">Composition arguments.</param>
-    private static void RegisterPersistenceAndReplication(
-        NodeServices services,
-        TopologyOptions cluster,
-        PersistenceOptions? persistence,
-        MtlsOptions mtlsOptions,
-        CompositionArgs args)
-    {
-        if (persistence == null)
-            return;
-
-        // Registered before every storage component: the container disposes in reverse order of creation, so the lock is released last.
-        _ = services.Own(sp => AcquireDataDirectoryLock(sp, persistence.DataDir));
-        _ = services.AddPersistenceServices(persistence, args.WaitForRecovery, args.MetricsEnabled);
-
-        if (cluster.ReplicaCount > 1 && !args.FoundationOnly)
-            ReplicaGroups.Register(services, cluster, persistence, mtlsOptions, args.ExpirationSweepInterval);
     }
 
     private static (MtlsOptions Options, MtlsCertificate Material) ResolveClusterTransportSecurity(TopologyOptions cluster, CompositionArgs args, bool persistenceEnabled)
@@ -384,10 +402,18 @@ internal static class ServerHostingComposition
         return (mtlsOptions, certificate);
     }
 
-    private static void ValidateTransportUri(Uri uri)
+    private static void RestrictDirectory(IServiceProvider sp, string directory, bool warnAboutLock)
     {
-        if (!uri.IsAbsoluteUri || uri.Scheme is not ("https" or "tcp"))
-            throw new InvalidOperationException("Squirix transport requires a TCP or HTTPS endpoint.");
+        var logger = sp.Require<IServerLoggerFactory>().CreateLogger<DataDirectoryLock>();
+        var tightened = DataDirectoryPermissions.TightenExisting(directory);
+        if (tightened.Tightened > 0)
+            StorageLog.DataDirectoryPermissionsTightened(logger, directory, tightened.Tightened);
+
+        if (tightened.RootRefused)
+            StorageLog.DataDirectoryRootNotRestricted(logger, directory);
+
+        if (warnAboutLock)
+            StorageLog.DataDirectoryLockNotEnforced(logger, directory);
     }
 
     private static void ValidateClusterTopology(TopologyOptions cluster)
@@ -402,54 +428,19 @@ internal static class ServerHostingComposition
             throw new InvalidOperationException(string.Join("; ", groupIdFailures));
     }
 
-    [Immutable]
-    private sealed record ReplicaGroupActivation(ImmutableArray<byte> FingerprintBytes);
-
-    private static class ReplicaGroups
+    private static void ValidateTransportUri(Uri uri)
     {
-        /// <summary>Registers the replica group registry and replication services for an activated node.</summary>
-        /// <param name="services">Node component registrations.</param>
-        /// <param name="cluster">Cluster topology configuration.</param>
-        /// <param name="persistence">Resolved persistence options.</param>
-        /// <param name="mtlsOptions">Cluster mTLS options resolved for this node.</param>
-        /// <param name="sweepInterval">The optional interval between leader expiry passes.</param>
-        /// <remarks>
-        /// One group per owner whose replica group includes this node (its own group among them); other groups are not opened.
-        /// The logs open in <see cref="OpenStorageAsync" />, so any replication RPC fails closed until its log is ready.
-        /// </remarks>
-        internal static void Register(NodeServices services, TopologyOptions cluster, PersistenceOptions persistence, MtlsOptions mtlsOptions, TimeSpan? sweepInterval)
+        if (!uri.IsAbsoluteUri || uri.Scheme is not ("https" or "tcp"))
+            throw new InvalidOperationException("Squirix transport requires a TCP or HTTPS endpoint.");
+    }
+
+    [Immutable]
+    internal sealed record ReplicaGroupActivation(ImmutableArray<byte> FingerprintBytes);
+
+    internal static class ReplicaGroups
+    {
+        internal static void AddDataGroupMaintenance(NodeServices services, TimeSpan? sweepInterval)
         {
-            var activation = new ReplicaGroupActivation([.. TopologyFingerprint.CreateFromTopology(cluster, mtlsOptions).Bytes]);
-            _ = services.Use(activation);
-
-            _ = services.Own(sp => CreateReplicaGroupRegistry(sp, cluster, persistence.DataDir, activation));
-
-            _ = services.Own<IReplicaMembership>(static sp => new ReplicaMembership(sp.Require<IReplicaGroupLocator>(), sp.Require<ReplicaGroupRegistry>().GroupIds));
-
-            AddReplicaGroupAppliers(services);
-
-            // The cluster locator registered the static leader table; an election-led node replaces it with the table of its election state.
-            if (LeadsByElection(cluster))
-            {
-                _ = services.ReplaceFactory<IGroupLeaderTable>(static sp => new ReplicaLeaderTable(
-                    sp.Require<ReplicaGroupRegistry>(),
-                    sp.Require<TopologyOptions>().NodeId,
-                    sp.Require<IReplicaGroupLocator>()));
-            }
-
-            // Factory registrations let the container own disposal: the registry closes follower-log durability workers
-            // and the committers drain their coordinators on host shutdown.
-            _ = services.Own(static sp => CreateReplicaGroupCommitters(sp, sp.Require<ReplicaGroupActivation>().FingerprintBytes));
-            AddReplicaGroupReadiness(services);
-            ReplicaGroupBootstrapRegistration.Add(services);
-            _ = services.RunService(static sp => new ReplicaApplyService(
-                sp.Require<ReplicaGroupRegistry>(),
-                sp.Require<ReplicaGroupAppliers>(),
-                sp.Require<ReplicaGroupCommitters>(),
-                sp.Require<IJournalCoordinator>(),
-                sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaApplyService>(),
-                sp.Require<TimeProvider>()));
-            _ = services.Use(new ReplicaLogCompactionOptions());
             _ = services.RunService(static sp => new ReplicaLogCompactionService(
                 sp.Require<ReplicaGroupCommitters>(),
                 sp.Require<IJournalCoordinator>(),
@@ -470,16 +461,11 @@ internal static class ServerHostingComposition
                     Interval = interval,
                 });
             }
-
-            // Network replication is activated here; automatic failover adds the election drivers, which run for groups of three or more.
-            if (cluster.AutomaticFailoverEnabled)
-                AddReplicaElection(services);
-            ReplicaStatusRegistration.Add(services);
         }
 
         /// <summary>Registers the election drivers of the served groups, which hand won terms to the committers.</summary>
         /// <param name="services">Node component registrations.</param>
-        private static void AddReplicaElection(NodeServices services) => _ = services.RunService(static sp =>
+        internal static void AddReplicaElection(NodeServices services) => _ = services.RunService(static sp =>
         {
             var activation = sp.Require<ReplicaGroupActivation>();
             var topology = sp.Require<TopologyOptions>();
@@ -495,6 +481,140 @@ internal static class ServerHostingComposition
             };
         });
 
+        /// <summary>Creates the committer of a group this node leads.</summary>
+        /// <param name="sp">The service provider.</param>
+        /// <param name="fingerprint">The replica identity fingerprint.</param>
+        /// <param name="groupId">The led group.</param>
+        /// <param name="election">The election state the committer leads by; <see langword="null" /> for the own group led statically.</param>
+        /// <returns>The committer.</returns>
+        internal static ReplicaGroupCommitter CreateCommitter(IServiceProvider sp, ImmutableArray<byte> fingerprint, string groupId, ReplicaGroupState? election)
+        {
+            var topology = sp.Require<TopologyOptions>();
+            var physical = sp.Require<ICacheOwner<StoredValue>>();
+            var catalog = sp.Find<CatalogHostState>();
+            return new ReplicaGroupCommitter(
+                sp.Require<ReplicaGroupRegistry>(),
+                sp.Require<IReplicaGroupLocator>(),
+                sp.Require<IReplicaRpcGateway>(),
+                sp.Require<OwnerCache>().Value,
+                (groupId, topology.NodeId),
+                new ReplicaTopologyStamp(fingerprint.AsMemory(), topology.ConfigurationGeneration),
+                sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupCommitter>())
+            {
+                ReadCatalog = catalog == null ? null : () => catalog.Current,
+                HandoffDurability = catalog == null ? null : sp.Require<IJournalCoordinator>(),
+                TrackMemberPressure = sp.Require<PressureOptions>().MemoryAccountingEnabled,
+                InspectGrant = physical.HasCapacity ? physical.InspectGrant : null,
+                SelectCapacityVictim = physical.HasCapacity ? physical.SelectCapacityVictim : null,
+                ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),
+                Recovery = sp.Require<IJournalCoordinator>(),
+                Applier = sp.Require<ReplicaGroupAppliers>().For(groupId),
+                Clock = sp.Require<TimeProvider>(),
+
+                // The commit and shutdown budgets run on the system clock, so a host clock that never advances cannot park a commit or a dispose.
+                BudgetTimeProvider = TimeProvider.System,
+                ShutdownTimeProvider = TimeProvider.System,
+                Election = election,
+                Metrics = sp.Require<ReplicationMetrics>(),
+
+                // A led group waits at most one maintenance interval for its followers and its commit gate, so a stalled group holds back no other.
+                CompactionWaitBudget = sp.Require<ReplicaLogCompactionOptions>().Interval,
+            };
+        }
+
+        internal static void Register(NodeServices services, TopologyOptions cluster, PersistenceOptions persistence, GenesisManifest genesis, CompositionArgs args)
+        {
+            var joined = args.DynamicJoinReceipt;
+            var activation = new ReplicaGroupActivation([.. Convert.FromHexString(CatalogGenesisStore.ComputeDigest(genesis))]);
+            _ = services.Use(activation);
+            _ = services.Own(sp => CreateReplicaGroupRegistry(sp, cluster, persistence.DataDir, activation, (genesis, joined != null)));
+            _ = services.Own<IReplicaMembership>(static sp => sp.Require<CatalogReplicaLocator>());
+            RegisterLeaders(services);
+            CatalogHosting.RegisterBootstrap(services, persistence.DataDir, genesis, cluster.NodeId, joined, args.MetadataReplacement);
+            RegisterWorkers(services);
+            AddReplicaElection(services);
+            if (genesis.Version != GenesisManifest.RangeVersion)
+                return;
+            _ = services.Own(static sp => new RangeTelemetry(sp.Require<TimeProvider>()));
+            _ = services.Own<IRangeDemandMeter>(static sp => sp.Require<RangeTelemetry>());
+            _ = services.Own(static sp => new RangeObservationExchange(
+                sp.Require<CatalogHostState>(),
+                sp.Require<ReplicaGroupRegistry>(),
+                sp.Require<RangeTelemetry>(),
+                sp.Require<IServerClientPool>(),
+                sp.Require<TimeProvider>()));
+            _ = services.Own<IRangeObservationPeer>(static sp => sp.Require<RangeObservationExchange>());
+            _ = services.Own(static sp => new RangeAdaptivePlanner(sp.Require<TimeProvider>()));
+            _ = services.RunService(static sp => new RangePlacementWorker(
+                sp.Require<TimeProvider>(),
+                sp.Require<CatalogHostState>(),
+                sp.Require<ReplicaGroupRegistry>(),
+                sp.Require<RangeObservationExchange>(),
+                sp.Require<RangeAdaptivePlanner>(),
+                sp.Require<ReplicaGroupCommitters>()));
+            _ = services.Own(static sp =>
+            {
+                var payloads = sp.Require<PayloadStore>();
+                return new RangeResourceSampler(
+                    sp.Require<TimeProvider>(),
+                    sp.Find<ReplicaGroupRegistry>(),
+                    sp.Find<IReplicaStatusSource>(),
+                    sp.Find<IReplicaRpcGateway>(),
+                    () => payloads.BackingStore?.AllocatedBackingBytes ?? 0,
+                    sp.Require<CatalogHostState>());
+            });
+            _ = services.Own(static sp => new RangeStorageSampler(new AcorinStorageReader(sp.Require<NodeCache<SlotValue>>()), sp.Require<TimeProvider>()));
+            _ = services.RunService(static sp => new RangeTelemetryWorker(
+                sp.Require<TopologyOptions>().NodeId,
+                sp.Require<TimeProvider>(),
+                () => sp.Require<CatalogHostState>().Current,
+                sp.Require<RangeTelemetry>(),
+                sp.Require<RangeResourceSampler>().CaptureAsync,
+                sp.Require<RangeStorageSampler>().CaptureAsync));
+        }
+
+        internal static void RegisterLeaders(NodeServices services)
+        {
+            _ = services.ReplaceFactory<IGroupLeaderTable>(static sp => new ReplicaLeaderTable(
+                sp.Require<ReplicaGroupRegistry>(),
+                sp.Require<TopologyOptions>().NodeId,
+                sp.Require<IReplicaGroupLocator>()));
+            _ = services.Own(static sp => CreateReplicaGroupCommitters(sp, sp.Require<ReplicaGroupActivation>().FingerprintBytes));
+        }
+
+        internal static void RegisterWorkers(NodeServices services)
+        {
+            AddReplicaGroupAppliers(services);
+            AddReplicaGroupReadiness(services);
+            _ = services.RunService(static sp => new ReplicaApplyService(
+                sp.Require<ReplicaGroupRegistry>(),
+                sp.Require<ReplicaGroupAppliers>(),
+                sp.Require<ReplicaGroupCommitters>(),
+                sp.Require<IJournalCoordinator>(),
+                sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaApplyService>(),
+                sp.Require<TimeProvider>()));
+            _ = services.Use(new ReplicaLogCompactionOptions());
+            ReplicaStatusRegistration.Add(services);
+        }
+
+        /// <summary>Returns the settings of the replica group logs: the idempotency window of the replication policy and the host clock.</summary>
+        /// <param name="sp">The service provider.</param>
+        /// <param name="nodeId">The local authenticated node identifier.</param>
+        /// <returns>The follower log settings.</returns>
+        /// <remarks>The policy values are hashed into the topology fingerprint, so every member of a group keeps outcomes for the same window.</remarks>
+        internal static FollowerLogOptions ReplicaGroupLogOptions(IServiceProvider sp, string nodeId) => new()
+        {
+            LocalNodeId = nodeId,
+            IdempotencyCapacity = PolicyOptions.RfIdempotencyMaxInFlightRecords,
+            IdempotencyRetention = TimeSpan.FromTicks(PolicyOptions.RfIdempotencyRetentionTicks),
+            IdempotencyMinRetention = TimeSpan.FromTicks(PolicyOptions.RfIdempotencyMinRetentionTicks),
+            IdempotencyMaxOutcomeBytes = PolicyOptions.RfIdempotencyMaxOutcomeBytes,
+            TimeProvider = sp.Require<TimeProvider>(),
+
+            // The shutdown budget runs on the system clock, so a host clock that never advances cannot park a dispose.
+            ShutdownTimeProvider = TimeProvider.System,
+        };
+
         /// <summary>Registers the appliers of every served group, which the committers of the led groups and the apply loops of the others drive.</summary>
         /// <param name="services">Node component registrations.</param>
         private static void AddReplicaGroupAppliers(NodeServices services) => _ = services.Own(static sp => new ReplicaGroupAppliers(
@@ -503,7 +623,22 @@ internal static class ServerHostingComposition
             sp.Require<TopologyOptions>().NodeId,
             sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupAppliers>(),
             sp.Require<ReplicationMetrics>(),
-            sp.Require<INodeLocator>()));
+            sp.Require<INodeLocator>(),
+            (sp.Find<CatalogHostState>() is { } catalog ? () => catalog.Current : null,
+                sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster is not null
+                    ? new RangeTransferPayload(
+                        sp.Require<NodeCache<SlotValue>>().RangeKeys(),
+                        sp.Require<ICacheRawReader<StoredValue>>(),
+                        sp.Require<OwnerCache>().Value as IReplicaCacheMutations<StoredValue> ?? ThrowHelper.Throw<IReplicaCacheMutations<StoredValue>>(new InvalidCastException()),
+                        sp.Require<RangeHandoffEvents>())
+                    : null,
+                sp.Find<CatalogHandoffLoad>() is { } load
+                    ? new RangeHostWork(refresh => load.ObserveHost(sp.Require<ReplicaGroupCommitters>(), refresh), sp.Require<TimeProvider>())
+                    : null))
+        {
+            Durability = sp.Require<IJournalCoordinator>(),
+            Telemetry = sp.Find<RangeTelemetry>(),
+        });
 
         /// <summary>Registers the verification of the followers of the led groups, with its retry schedule.</summary>
         /// <param name="services">Node component registrations.</param>
@@ -522,58 +657,15 @@ internal static class ServerHostingComposition
             });
         }
 
-        /// <summary>Creates the committer of a group this node leads.</summary>
+        /// <summary>Creates the committers of the groups this node leads: only groups with elected authority.</summary>
         /// <param name="sp">The service provider.</param>
-        /// <param name="fingerprint">The static topology fingerprint.</param>
-        /// <param name="groupId">The led group.</param>
-        /// <param name="election">The election state the committer leads by; <see langword="null" /> for the own group led statically.</param>
-        /// <returns>The committer.</returns>
-        private static ReplicaGroupCommitter CreateCommitter(IServiceProvider sp, ImmutableArray<byte> fingerprint, string groupId, ReplicaGroupState? election)
-        {
-            var topology = sp.Require<TopologyOptions>();
-            var physical = sp.Require<ICacheOwner<StoredValue>>();
-            return new ReplicaGroupCommitter(
-                sp.Require<ReplicaGroupRegistry>(),
-                sp.Require<IReplicaGroupLocator>(),
-                sp.Require<IReplicaRpcGateway>(),
-                sp.Require<OwnerCache>().Value,
-                (groupId, topology.NodeId),
-                new ReplicaTopologyStamp(fingerprint.AsMemory(), topology.ConfigurationGeneration),
-                sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupCommitter>())
-            {
-                TrackMemberPressure = sp.Require<PressureOptions>().MemoryAccountingEnabled,
-                SelectCapacityVictim = physical.HasCapacity ? physical.SelectCapacityVictim : null,
-                ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),
-                Recovery = sp.Require<IJournalCoordinator>(),
-                Applier = sp.Require<ReplicaGroupAppliers>().For(groupId),
-                Clock = sp.Require<TimeProvider>(),
-
-                // The commit and shutdown budgets run on the system clock, so a host clock that never advances cannot park a commit or a dispose.
-                BudgetTimeProvider = TimeProvider.System,
-                ShutdownTimeProvider = TimeProvider.System,
-                Election = election,
-                Metrics = sp.Require<ReplicationMetrics>(),
-
-                // A led group waits at most one maintenance interval for its followers and its commit gate, so a stalled group holds back no other.
-                CompactionWaitBudget = sp.Require<ReplicaLogCompactionOptions>().Interval,
-            };
-        }
-
-        /// <summary>Creates the committers of the groups this node leads: the group it owns statically, or the groups the election hands it.</summary>
-        /// <param name="sp">The service provider.</param>
-        /// <param name="fingerprint">The static topology fingerprint.</param>
+        /// <param name="fingerprint">The replica identity fingerprint.</param>
         /// <returns>The committers, which own the disposal of each committer.</returns>
         private static ReplicaGroupCommitters CreateReplicaGroupCommitters(IServiceProvider sp, ImmutableArray<byte> fingerprint)
         {
             var topology = sp.Require<TopologyOptions>();
             var owners = sp.Require<INodeLocator>();
             var clock = sp.Require<TimeProvider>();
-            if (!LeadsByElection(topology))
-            {
-                var led = new ReplicaGroupCommitter[1];
-                led[0] = CreateCommitter(sp, fingerprint, topology.NodeId, null);
-                return new ReplicaGroupCommitters(led, topology.NodeId, owners, clock);
-            }
 
             var registry = sp.Require<ReplicaGroupRegistry>();
             return new ReplicaGroupCommitters(
@@ -593,48 +685,34 @@ internal static class ServerHostingComposition
         /// <param name="cluster">Cluster topology configuration.</param>
         /// <param name="dataDir">Exclusive node data directory.</param>
         /// <param name="activation">The activated topology fingerprint.</param>
+        /// <param name="mode">The metadata configuration and whether this host joined as a nonvoter.</param>
         /// <returns>The registry; its logs open in <see cref="OpenStorageAsync" />.</returns>
-        private static ReplicaGroupRegistry CreateReplicaGroupRegistry(IServiceProvider sp, TopologyOptions cluster, string dataDir, ReplicaGroupActivation activation)
+        private static ReplicaGroupRegistry CreateReplicaGroupRegistry(
+            IServiceProvider sp,
+            TopologyOptions cluster,
+            string dataDir,
+            ReplicaGroupActivation activation,
+            (GenesisManifest Genesis, bool Joined) mode)
         {
-            var peerIds = new string[cluster.Peers.Count];
-            for (var i = 0; i < peerIds.Length; i++)
-                peerIds[i] = cluster.Peers[i].NodeId;
-
+            var genesis = mode.Genesis;
+            var groups = !mode.Joined && genesis.IsVoter(cluster.NodeId) ? new[] { CatalogLogCommand.GroupId } : [];
             return new ReplicaGroupRegistry(
                 dataDir,
-                ReplicaGroupMembership.GroupsServedBy(sp.Require<IReplicaGroupLocator>(), peerIds, cluster.NodeId),
-                cluster.ReplicaCount,
+                groups,
+                GenesisManifest.MetadataVoters,
                 activation.FingerprintBytes.AsMemory(),
                 cluster.ConfigurationGeneration,
                 sp.Require<IServerLoggerFactory>(),
-                ReplicaGroupLogOptions(sp))
+                ReplicaGroupLogOptions(sp, cluster.NodeId))
             {
                 Election = sp.Find<ElectionTimerOptions>() ?? new ElectionTimerOptions(),
                 ElectionClock = sp.Require<TimeProvider>(),
-                QuorumReads = cluster.QuorumReadsEnabled && LeadsByElection(cluster),
+                QuorumReads = true,
+                EntryPolicy = new ReplicaEntryPolicy(genesis.ClusterId, genesis.Version == GenesisManifest.RangeVersion, genesis.DataReplicaCount),
+                ExplicitMetadataGenesis = true,
+                MetadataGenesisVoters = sp.Require<CatalogReplicaLocator>().GetInitialMetadataVoters(),
             };
         }
-
-        /// <summary>Tells whether the groups of this node are led by election: automatic failover on and at least three replicas per group.</summary>
-        /// <param name="cluster">Cluster topology configuration.</param>
-        /// <returns><see langword="true" /> when an election driver leads every group; otherwise the owner leads its group statically.</returns>
-        private static bool LeadsByElection(TopologyOptions cluster) => cluster is { AutomaticFailoverEnabled: true, ReplicaCount: >= 3 };
-
-        /// <summary>Returns the settings of the replica group logs: the idempotency window of the replication policy and the host clock.</summary>
-        /// <param name="sp">The service provider.</param>
-        /// <returns>The follower log settings.</returns>
-        /// <remarks>The policy values are hashed into the topology fingerprint, so every member of a group keeps outcomes for the same window.</remarks>
-        private static FollowerLogOptions ReplicaGroupLogOptions(IServiceProvider sp) => new()
-        {
-            IdempotencyCapacity = PolicyOptions.RfIdempotencyMaxInFlightRecords,
-            IdempotencyRetention = TimeSpan.FromTicks(PolicyOptions.RfIdempotencyRetentionTicks),
-            IdempotencyMinRetention = TimeSpan.FromTicks(PolicyOptions.RfIdempotencyMinRetentionTicks),
-            IdempotencyMaxOutcomeBytes = PolicyOptions.RfIdempotencyMaxOutcomeBytes,
-            TimeProvider = sp.Require<TimeProvider>(),
-
-            // The shutdown budget runs on the system clock, so a host clock that never advances cannot park a dispose.
-            ShutdownTimeProvider = TimeProvider.System,
-        };
     }
 
     private static class PersistenceOptionsResolver

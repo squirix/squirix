@@ -21,24 +21,6 @@ public sealed class GroupMetadataFileShapeTests : ServerUnitTestBase
 {
     private const string GroupId = "meta-shape";
 
-    /// <summary>An empty file and a file shorter than the earlier magic are corrupt, and are not modified.</summary>
-    /// <param name="length">The file length in bytes.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(0)]
-    [Arguments(3)]
-    public async Task ShortFileIsCorrupt(int length, CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-meta-shape-short");
-        var path = await WriteFileAsync(dir, new byte[length], cancellationToken);
-
-        using var store = NewStore(dir);
-        var loaded = store.Open();
-
-        _ = await Assert.That(loaded.Status).IsEqualTo(GroupMetadataReadStatus.Corrupt);
-        _ = await Assert.That((await GroupMetadataFile.ReadBytesAsync(path, cancellationToken)).Length).IsEqualTo(length);
-    }
-
     /// <summary>A file that starts with the earlier magic is from an earlier build whatever its length.</summary>
     /// <param name="length">The file length in bytes.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -65,6 +47,24 @@ public sealed class GroupMetadataFileShapeTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync(bytes, after);
     }
 
+    /// <summary>An empty file and a file shorter than the earlier magic are corrupt, and are not modified.</summary>
+    /// <param name="length">The file length in bytes.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(0)]
+    [Arguments(3)]
+    public async Task ShortFileIsCorrupt(int length, CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-meta-shape-short");
+        var path = await WriteFileAsync(dir, new byte[length], cancellationToken);
+
+        using var store = NewStore(dir);
+        var loaded = store.Open();
+
+        _ = await Assert.That(loaded.Status).IsEqualTo(GroupMetadataReadStatus.Corrupt);
+        _ = await Assert.That((await GroupMetadataFile.ReadBytesAsync(path, cancellationToken)).Length).IsEqualTo(length);
+    }
+
     /// <summary>A temp file left beside a missing metadata file, as after a crash during the first creation, does not break creation.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -83,8 +83,12 @@ public sealed class GroupMetadataFileShapeTests : ServerUnitTestBase
         _ = await Assert.That((await GroupMetadataFile.ReadBytesAsync(path, cancellationToken)).Length).IsEqualTo(GroupMetadataSlots.FileSize);
     }
 
-    private static GroupMetadataStore NewStore(string dir) =>
-        new(GroupStoragePaths.GetMetadataPath(dir, GroupId), GroupStoragePaths.GetMetadataTempPath(dir, GroupId), GroupId, new CountingFollowerLogFaultHooks(), NullLogger.Instance);
+    private static GroupMetadataStore NewStore(string dir) => new(
+        GroupStoragePaths.GetMetadataPath(dir, GroupId),
+        GroupStoragePaths.GetMetadataTempPath(dir, GroupId),
+        GroupId,
+        new CountingFollowerLogFaultHooks(),
+        NullLogger.Instance);
 
     private static async Task<string> WriteFileAsync(string dir, byte[] bytes, CancellationToken cancellationToken)
     {

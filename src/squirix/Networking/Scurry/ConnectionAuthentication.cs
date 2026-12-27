@@ -51,8 +51,7 @@ internal static class ConnectionAuthentication
         _ => throw new IOException("The server is busy authenticating connections."),
     };
 
-    private static byte ReadStatus(ReadOnlySpan<byte> header) =>
-        ConnectionAuthenticationProtocol.TryReadAcknowledgement(header, out var status)
-            ? status
-            : throw new IOException("The server returned an invalid connection authentication acknowledgement.");
+    private static byte ReadStatus(ReadOnlySpan<byte> header) => ConnectionAuthenticationProtocol.TryReadAcknowledgement(header, out var status)
+        ? status
+        : throw new IOException("The server returned an invalid connection authentication acknowledgement.");
 }

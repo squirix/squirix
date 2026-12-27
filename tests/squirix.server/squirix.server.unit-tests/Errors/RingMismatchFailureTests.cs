@@ -15,30 +15,6 @@ public sealed class RingMismatchFailureTests : ServerUnitTestBase
 {
     private const string ErrorCodeKey = "squirix-error-code";
 
-    /// <summary>The mismatch failure is Unavailable with the ring-mismatch trailer and stable detail.</summary>
-    [Test]
-    public async Task MismatchCarriesStatusTrailerAndDetail()
-    {
-        var failure = RingMismatchFailure.Mismatch();
-
-        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.Unavailable);
-        _ = await Assert.That(failure.FindTrailer(ErrorCodeKey)).IsEqualTo("ring-mismatch");
-        _ = await Assert.That(failure.Message).IsEqualTo(
-            "Cluster ring mismatch: the forwarding node and the key owner disagree on the peer list, ring settings or server version; nothing was executed.");
-    }
-
-    /// <summary>The fenced failure is Unavailable with the ring-fenced trailer and stable detail.</summary>
-    [Test]
-    public async Task FencedCarriesStatusTrailerAndDetail()
-    {
-        var failure = RingMismatchFailure.Fenced();
-
-        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.Unavailable);
-        _ = await Assert.That(failure.FindTrailer(ErrorCodeKey)).IsEqualTo("ring-fenced");
-        _ = await Assert.That(failure.Message).IsEqualTo(
-            "Cache operations are refused: the key owner or this node detected a cluster ring mismatch with a peer; make the peer lists agree and restart the affected nodes.");
-    }
-
     /// <summary>Only the mismatch failure is classified as a mismatch.</summary>
     [Test]
     public async Task ClassifiesMismatch()
@@ -67,5 +43,29 @@ public sealed class RingMismatchFailureTests : ServerUnitTestBase
         _ = await Assert.That(RingMismatchFailure.IsRefusal(plain)).IsFalse();
         _ = await Assert.That(RingMismatchFailure.IsRefusal(wrongStatus)).IsFalse();
         _ = await Assert.That(RingMismatchFailure.IsMismatch(plain)).IsFalse();
+    }
+
+    /// <summary>The fenced failure is Unavailable with the ring-fenced trailer and stable detail.</summary>
+    [Test]
+    public async Task FencedCarriesStatusTrailerAndDetail()
+    {
+        var failure = RingMismatchFailure.Fenced();
+
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(failure.FindTrailer(ErrorCodeKey)).IsEqualTo("ring-fenced");
+        _ = await Assert.That(failure.Message).IsEqualTo(
+            "Cache operations are refused: the key owner or this node detected a cluster ring mismatch with a peer; make the peer lists agree and restart the affected nodes.");
+    }
+
+    /// <summary>The mismatch failure is Unavailable with the ring-mismatch trailer and stable detail.</summary>
+    [Test]
+    public async Task MismatchCarriesStatusTrailerAndDetail()
+    {
+        var failure = RingMismatchFailure.Mismatch();
+
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(failure.FindTrailer(ErrorCodeKey)).IsEqualTo("ring-mismatch");
+        _ = await Assert.That(failure.Message).IsEqualTo(
+            "Cluster ring mismatch: the forwarding node and the key owner disagree on the peer list, ring settings or server version; nothing was executed.");
     }
 }

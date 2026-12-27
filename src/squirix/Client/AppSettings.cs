@@ -28,14 +28,24 @@ internal static class AppSettings
 
     internal static SquirixClientOptions Read(JsonElement root)
     {
-        if (!TryGetProperty(root, "Squirix", out var squirix)
-            || !TryGetProperty(squirix, "Client", out var client)
-            || !TryGetProperty(client, "Endpoints", out var endpoints)
-            || endpoints.ValueKind != JsonValueKind.Array
-            || endpoints.GetArrayLength() == 0)
+        if (!TryGetProperty(root, "Squirix", out var squirix) || !TryGetProperty(squirix, "Client", out var client) || !TryGetProperty(client, "Endpoints", out var endpoints) ||
+            endpoints.ValueKind != JsonValueKind.Array || endpoints.GetArrayLength() == 0)
             throw new InvalidOperationException($"{FileName} must define Squirix:Client:Endpoints as a non-empty array.");
 
         var options = new SquirixClientOptions();
+        var routingSpecified = false;
+        foreach (var property in client.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, nameof(SquirixClientOptions.ClusterRoutingEnabled), StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (routingSpecified || property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new InvalidOperationException($"Squirix:Client:ClusterRoutingEnabled in {FileName} must be a single boolean.");
+
+            options.ClusterRoutingEnabled = property.Value.GetBoolean();
+            routingSpecified = true;
+        }
+
         foreach (var value in endpoints.EnumerateArray())
         {
             if (value.ValueKind != JsonValueKind.String || !Uri.TryCreate(value.GetString(), UriKind.Absolute, out var endpoint))

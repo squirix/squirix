@@ -6,16 +6,16 @@ namespace Squirix.Server.Errors;
 
 /// <summary>Builds and recognizes the failure of a forward from this node whose connection to the target node could not be established.</summary>
 /// <remarks>
-/// <para>
-/// On the wire it is <see cref="FrameStatus.Unavailable" /> with <see cref="ServerOpContract.OwnerUnreachableDetail" />. On this node it also
-/// carries the connection failure as its cause, which no status received from a peer carries, so a failure a peer relays with the same detail
-/// is never taken for one. The forwarder raises it only when no attempt of the forward connected to the target; the request can then be routed elsewhere safely.
-/// </para>
-/// <para>
-/// Only a failure the transport reports as a connect failure counts. A target whose host does not answer at all, or a connect slower than the
-/// per-attempt timeout of the forward (a refused loopback connect takes about two seconds on Windows), ends as a timeout, which is ambiguous and
-/// never reported as unreachable.
-/// </para>
+///     <para>
+///     On the wire it is <see cref="FrameStatus.Unavailable" /> with <see cref="ServerOpContract.OwnerUnreachableDetail" />. On this node it also
+///     carries the connection failure as its cause, which no status received from a peer carries, so a failure a peer relays with the same detail
+///     is never taken for one. The forwarder raises it only when no attempt of the forward connected to the target; the request can then be routed elsewhere safely.
+///     </para>
+///     <para>
+///     Only a failure the transport reports as a connect failure counts. A target whose host does not answer at all, or a connect slower than the
+///     per-attempt timeout of the forward (a refused loopback connect takes about two seconds on Windows), ends as a timeout, which is ambiguous and
+///     never reported as unreachable.
+///     </para>
 /// </remarks>
 internal static class OwnerUnreachableFailure
 {
@@ -47,8 +47,7 @@ internal static class OwnerUnreachableFailure
     internal static bool IsLocal(ServerCallException exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
-        return exception.StatusCode == FrameStatus.Unavailable &&
-               string.Equals(exception.Message, ServerOpContract.OwnerUnreachableDetail, StringComparison.Ordinal) &&
+        return exception.StatusCode == FrameStatus.Unavailable && string.Equals(exception.Message, ServerOpContract.OwnerUnreachableDetail, StringComparison.Ordinal) &&
                IsConnectFailure(exception.InnerException);
     }
 }

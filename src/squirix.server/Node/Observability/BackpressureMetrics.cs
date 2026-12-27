@@ -15,10 +15,11 @@ internal sealed class BackpressureMetrics
     private readonly Histogram<double>? _queueWaitHist;
     private readonly Counter<long>? _rateLimitRejectTotalCtr;
     private readonly Counter<long>? _rejectTotalCtr;
-    private readonly Counter<long>? _slowdownTotalCtr;
 
     /// <summary>Holds the admission gate the gauges read, so every field of this type stays readonly.</summary>
     private readonly ObserverSlot _slot = new();
+
+    private readonly Counter<long>? _slowdownTotalCtr;
 
     internal BackpressureMetrics(Meter meter)
     {
@@ -128,9 +129,7 @@ internal sealed class BackpressureMetrics
         ArgumentNullException.ThrowIfNull(observeTrackedClients);
 
         var observer = new Observer(_slot, observeInFlight, observeQueueDepth, observeTrackedClients);
-        return _slot.TryRegister(observer)
-            ? observer
-            : throw new InvalidOperationException("Backpressure metrics already observe an admission gate.");
+        return _slot.TryRegister(observer) ? observer : throw new InvalidOperationException("Backpressure metrics already observe an admission gate.");
     }
 
     private static TagList CreateTags(string transport, string operation, (string Key, string Value)? extra = null)
@@ -178,8 +177,8 @@ internal sealed class BackpressureMetrics
 
         internal Observer? Current => Volatile.Read(ref _current);
 
-        internal bool TryRegister(Observer observer) => Interlocked.CompareExchange(ref _current, observer, null) == null;
-
         internal void Clear(Observer observer) => _ = Interlocked.CompareExchange(ref _current, null, observer);
+
+        internal bool TryRegister(Observer observer) => Interlocked.CompareExchange(ref _current, observer, null) == null;
     }
 }

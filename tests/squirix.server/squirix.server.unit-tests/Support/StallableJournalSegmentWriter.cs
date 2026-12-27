@@ -36,11 +36,11 @@ internal sealed class StallableJournalSegmentWriter : IJournalSegmentWriter
     /// <summary>Gets the stall switch applied after <see cref="IJournalSegmentWriter.Write" /> reached the file, as a write that lands and then hangs.</summary>
     internal Stall AfterWrite { get; } = new();
 
-    /// <summary>Gets the stall switch applied to <see cref="IJournalSegmentWriter.FlushToDisk" />.</summary>
-    internal Stall Flush { get; } = new();
-
     /// <summary>Gets how many times this writer was disposed.</summary>
     internal int DisposeCount => Volatile.Read(ref _disposeCount);
+
+    /// <summary>Gets the stall switch applied to <see cref="IJournalSegmentWriter.FlushToDisk" />.</summary>
+    internal Stall Flush { get; } = new();
 
     /// <summary>Gets the stall switch applied to <see cref="IJournalSegmentWriter.Write" />.</summary>
     internal Stall Write { get; } = new();
@@ -122,6 +122,20 @@ internal sealed class StallableJournalSegmentWriter : IJournalSegmentWriter
             Volatile.Write(ref _armed, 1);
         }
 
+        internal void BlockIfArmed()
+        {
+            if (Volatile.Read(ref _armed) == 0)
+                return;
+
+            if (Interlocked.Decrement(ref _passes) >= 0)
+                return;
+
+            _ = _entered.TrySetResult();
+            _released.Wait(CancellationToken.None);
+            if (Interlocked.Exchange(ref _failure, null) is { } failure)
+                throw failure;
+        }
+
         /// <summary>Unblocks the stalled call and disarms the stall; later calls pass through.</summary>
         internal void Release()
         {
@@ -139,20 +153,6 @@ internal sealed class StallableJournalSegmentWriter : IJournalSegmentWriter
             ArgumentNullException.ThrowIfNull(failure);
             _ = Interlocked.CompareExchange(ref _failure, failure, null);
             Release();
-        }
-
-        internal void BlockIfArmed()
-        {
-            if (Volatile.Read(ref _armed) == 0)
-                return;
-
-            if (Interlocked.Decrement(ref _passes) >= 0)
-                return;
-
-            _ = _entered.TrySetResult();
-            _released.Wait(CancellationToken.None);
-            if (Interlocked.Exchange(ref _failure, null) is { } failure)
-                throw failure;
         }
     }
 }

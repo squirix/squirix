@@ -45,7 +45,11 @@ public sealed class CommitUnknownTransportTests : NodeIntegrationTestBase
 
             _ = await localAppended.Task.WaitAsync(cancellationToken);
             await cancellation.CancelAsync();
-            var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(operation, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+                operation,
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
 
             _ = await Assert.That(error.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
             var transport = ServerOpContract.CommitOutcomeUnknown();
@@ -59,12 +63,6 @@ public sealed class CommitUnknownTransportTests : NodeIntegrationTestBase
         }
     }
 
-    private static PreparedReplicaMutation CreateMutation()
-    {
-        var identity = new ReplicaOperationIdentity("transport-group", "client", "123456789abcdef0123456789abcdef0", new byte[] { 1 });
-        return new PreparedReplicaMutation(identity, 1, 1, new ReplicaMutationPayload(new byte[] { 2 }, new byte[] { 3 }, 1));
-    }
-
     private static IReplicaCommitPipeline CreateBlockingFollowerPipeline(
         TaskCompletionSource<bool> localAppended,
         TaskCompletionSource<ReplicaDurableAcknowledgement> acknowledgement)
@@ -72,7 +70,7 @@ public sealed class CommitUnknownTransportTests : NodeIntegrationTestBase
         var expectations = IReplicaCommitPipeline.Mock(MockBehavior.Strict);
         _ = expectations.AdvanceCommitIndexAsync(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
         _ = expectations.AppendFollowerAsync(Arg.Any<int>(), Arg.Any<PreparedReplicaMutation>(), Arg.Any<CancellationToken>())
-            .ReturnsAsync((_, _, _) => new ValueTask<ReplicaDurableAcknowledgement>(acknowledgement.Task));
+                        .ReturnsAsync((_, _, _) => new ValueTask<ReplicaDurableAcknowledgement>(acknowledgement.Task));
         _ = expectations.AppendLocalAsync(Arg.Any<IReadOnlyList<PreparedReplicaMutation>>(), Arg.Any<CancellationToken>()).ReturnsAsync((_, _) =>
         {
             localAppended.SetResult(true);
@@ -81,5 +79,11 @@ public sealed class CommitUnknownTransportTests : NodeIntegrationTestBase
         _ = expectations.ApplyMemoryAsync(Arg.Any<PreparedReplicaMutation>(), Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
         _ = expectations.RecordLaggingReplica(Arg.Any<int>(), Arg.Any<ulong>());
         return expectations.Object;
+    }
+
+    private static PreparedReplicaMutation CreateMutation()
+    {
+        var identity = new ReplicaOperationIdentity("transport-group", "client", "123456789abcdef0123456789abcdef0", new byte[] { 1 });
+        return new PreparedReplicaMutation(identity, 1, 1, new ReplicaMutationPayload(new byte[] { 2 }, new byte[] { 3 }, 1));
     }
 }

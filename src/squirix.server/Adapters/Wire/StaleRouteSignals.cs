@@ -26,8 +26,7 @@ internal static class StaleRouteSignals
 
         var code = exception.FindTrailer(StaleOwnerMarkers.ErrorCodeMetadataKey);
         var stale = string.Equals(code, StaleOwnerMarkers.StaleOwnerErrorCodeValue, StringComparison.Ordinal) ||
-                    string.Equals(code, StaleOwnerMarkers.StaleTermErrorCodeValue, StringComparison.Ordinal) ||
-                    StaleTermClassifier.Classify(exception) == StaleTermVerdict.Stale;
+                    string.Equals(code, StaleOwnerMarkers.StaleTermErrorCodeValue, StringComparison.Ordinal) || StaleTermClassifier.Classify(exception) == StaleTermVerdict.Stale;
         if (!stale)
             return false;
 

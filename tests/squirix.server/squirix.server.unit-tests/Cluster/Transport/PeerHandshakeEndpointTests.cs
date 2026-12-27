@@ -17,9 +17,9 @@ namespace Squirix.Server.UnitTests.Cluster.Transport;
 public sealed class PeerHandshakeEndpointTests : ServerUnitTestBase
 {
     private const int InboundEventId = 5009;
+    private static readonly string[] ConfiguredPeers = ["node-b"];
     private static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan RelogInterval = TimeSpan.FromMinutes(30);
-    private static readonly string[] ConfiguredPeers = ["node-b"];
 
     /// <summary>Verifies the inbound refusal names the remote endpoint of the connection, and says it is unknown when none is given.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -37,22 +37,6 @@ public sealed class PeerHandshakeEndpointTests : ServerUnitTestBase
 
         _ = await Assert.That(log.Count(InboundEventId, "from 203.0.113.7:51234:")).IsEqualTo(1);
         _ = await Assert.That(log.Count(InboundEventId, "from unknown:")).IsEqualTo(1);
-    }
-
-    /// <summary>Verifies the remote endpoint is not part of the refusal identity, so a retry from another port is not logged again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RetryFromAnotherPortIsLoggedOnce(CancellationToken cancellationToken)
-    {
-        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
-        using var certificate = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, "node-x");
-        var log = new EventRecordingLogger();
-        var verifier = Create(bundle, log, new FakeTimeProvider(TimeProvider.System.GetUtcNow()));
-
-        _ = await Assert.That(verifier.VerifyConfiguredPeer(certificate, ConfiguredPeers, new IPEndPoint(IPAddress.Parse("203.0.113.7"), 51234))).IsFalse();
-        _ = await Assert.That(verifier.VerifyConfiguredPeer(certificate, ConfiguredPeers, new IPEndPoint(IPAddress.Parse("203.0.113.7"), 51235))).IsFalse();
-
-        _ = await Assert.That(log.Count(InboundEventId)).IsEqualTo(1);
     }
 
     /// <summary>Verifies control characters and excess length of the remote endpoint text are neutralized before logging.</summary>
@@ -99,8 +83,28 @@ public sealed class PeerHandshakeEndpointTests : ServerUnitTestBase
         _ = await Assert.That(verifier.VerifyConfiguredPeer(delayed, ConfiguredPeers)).IsTrue();
     }
 
-    private static PeerHandshakeVerifier Create(MtlsTestCertificateBundle bundle, EventRecordingLogger log, TimeProvider clock) =>
-        new(new PeerChainCache(bundle.Ca, PeerChainCache.DefaultCapacity, MaxAge), clock, log, PeerHandshakeVerifier.DefaultCapacity, RelogInterval);
+    /// <summary>Verifies the remote endpoint is not part of the refusal identity, so a retry from another port is not logged again.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RetryFromAnotherPortIsLoggedOnce(CancellationToken cancellationToken)
+    {
+        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
+        using var certificate = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, "node-x");
+        var log = new EventRecordingLogger();
+        var verifier = Create(bundle, log, new FakeTimeProvider(TimeProvider.System.GetUtcNow()));
+
+        _ = await Assert.That(verifier.VerifyConfiguredPeer(certificate, ConfiguredPeers, new IPEndPoint(IPAddress.Parse("203.0.113.7"), 51234))).IsFalse();
+        _ = await Assert.That(verifier.VerifyConfiguredPeer(certificate, ConfiguredPeers, new IPEndPoint(IPAddress.Parse("203.0.113.7"), 51235))).IsFalse();
+
+        _ = await Assert.That(log.Count(InboundEventId)).IsEqualTo(1);
+    }
+
+    private static PeerHandshakeVerifier Create(MtlsTestCertificateBundle bundle, EventRecordingLogger log, TimeProvider clock) => new(
+        new PeerChainCache(bundle.Ca, PeerChainCache.DefaultCapacity, MaxAge),
+        clock,
+        log,
+        PeerHandshakeVerifier.DefaultCapacity,
+        RelogInterval);
 
     /// <summary>An endpoint whose text is chosen by the test.</summary>
     [Immutable]

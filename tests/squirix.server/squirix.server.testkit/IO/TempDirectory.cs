@@ -19,6 +19,12 @@ public sealed class TempDirectory : IDisposable
         (Root, Path) = CreateTempDirectory(innerDirectory, hint);
     }
 
+    private TempDirectory()
+    {
+        Root = Directory.CreateTempSubdirectory("sqi-").FullName;
+        Path = Root;
+    }
+
     /// <summary>Gets the absolute path to the created directory.</summary>
     private string Path { get; }
 
@@ -32,6 +38,10 @@ public sealed class TempDirectory : IDisposable
         ArgumentNullException.ThrowIfNull(dir);
         return dir.Path;
     }
+
+    /// <summary>Creates a short path for socket names and nested worker roots that have limited path space.</summary>
+    /// <returns>A directory outside the process tree that the caller must dispose after all workers exit.</returns>
+    public static TempDirectory CreateShortPath() => new();
 
     /// <inheritdoc />
     public override string ToString() => Path;

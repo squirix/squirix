@@ -50,18 +50,6 @@ public sealed class WireBoundsTests : ServerUnitTestBase
         _ = await Assert.That(WireBounds.Fits(5, 6, 10)).IsFalse();
     }
 
-    /// <summary>Ticks between zero and <see cref="DateTime.MaxValue" /> convert to UTC; others are refused.</summary>
-    [Test]
-    public async Task UtcTicksBounds()
-    {
-        _ = await Assert.That(WireBounds.TryUtcFromTicks(0, out var min)).IsTrue();
-        _ = await Assert.That(min.Kind).IsEqualTo(DateTimeKind.Utc);
-        _ = await Assert.That(WireBounds.TryUtcFromTicks(DateTime.MaxValue.Ticks, out var max)).IsTrue();
-        _ = await Assert.That(max.Ticks).IsEqualTo(DateTime.MaxValue.Ticks);
-        _ = await Assert.That(WireBounds.IsUtcTicks(-1)).IsFalse();
-        _ = await Assert.That(WireBounds.TryUtcFromTicks(DateTime.MaxValue.Ticks + 1, out _)).IsFalse();
-    }
-
     /// <summary>Unix milliseconds inside the <see cref="DateTimeOffset" /> range convert; one past either end is refused.</summary>
     [Test]
     public async Task UnixMillisecondsBounds()
@@ -72,5 +60,17 @@ public sealed class WireBoundsTests : ServerUnitTestBase
         _ = await Assert.That(WireBounds.IsUnixMilliseconds(MaxUnixMilliseconds)).IsTrue();
         _ = await Assert.That(WireBounds.IsUnixMilliseconds(MinUnixMilliseconds - 1)).IsFalse();
         _ = await Assert.That(WireBounds.TryUtcFromUnixMilliseconds(MaxUnixMilliseconds + 1, out _)).IsFalse();
+    }
+
+    /// <summary>Ticks between zero and <see cref="DateTime.MaxValue" /> convert to UTC; others are refused.</summary>
+    [Test]
+    public async Task UtcTicksBounds()
+    {
+        _ = await Assert.That(WireBounds.TryUtcFromTicks(0, out var min)).IsTrue();
+        _ = await Assert.That(min.Kind).IsEqualTo(DateTimeKind.Utc);
+        _ = await Assert.That(WireBounds.TryUtcFromTicks(DateTime.MaxValue.Ticks, out var max)).IsTrue();
+        _ = await Assert.That(max.Ticks).IsEqualTo(DateTime.MaxValue.Ticks);
+        _ = await Assert.That(WireBounds.IsUtcTicks(-1)).IsFalse();
+        _ = await Assert.That(WireBounds.TryUtcFromTicks(DateTime.MaxValue.Ticks + 1, out _)).IsFalse();
     }
 }

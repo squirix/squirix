@@ -14,25 +14,6 @@ namespace Squirix.E2ETests;
 [Immutable]
 public sealed class BinaryValueTests
 {
-    /// <summary>The SDK sends and reads a typed value that needs extended frames.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task TypedSdkUsesExtendedFrames(CancellationToken cancellationToken)
-    {
-        await using var cluster = await HostedCluster.StartSingleNodeAsync(
-            nameof(TypedSdkUsesExtendedFrames),
-            timeProvider: TimeProvider.System,
-            cancellationToken: cancellationToken);
-        var cache = await cluster.GetCacheAsync<string>("extended-frames", cancellationToken: cancellationToken);
-        var value = new string('x', 9 * 1024 * 1024) + "end";
-
-        await cache.SetAsync("large", value, cancellationToken: cancellationToken);
-        var result = await cache.GetValueAsync("large", cancellationToken);
-
-        _ = await Assert.That(result.Found).IsTrue();
-        _ = await Assert.That(string.Equals(value, result.Value, StringComparison.Ordinal)).IsTrue();
-    }
-
     /// <summary>Binary reads survive restart, return owned arrays and observe removal on the server.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -58,16 +39,36 @@ public sealed class BinaryValueTests
         {
             var first = await client.GetValueAsync(key, cancellationToken);
             _ = await Assert.That(first.Found).IsTrue();
-            _ = await Assert.That(first.Value).IsNotNull();
-            _ = await Assert.That(first.Value!.AsSpan().SequenceEqual(expected)).IsTrue();
+            var firstBytes = await Assert.That<byte[]>(first.Value).IsNotNull();
+            _ = await Assert.That(firstBytes.AsSpan().SequenceEqual(expected)).IsTrue();
             if (expected.Length > 0)
-                first.Value[0] ^= 255;
+                firstBytes[0] ^= 255;
 
             var second = await client.GetValueAsync(key, cancellationToken);
             _ = await Assert.That(second.Found).IsTrue();
-            _ = await Assert.That(second.Value!.AsSpan().SequenceEqual(expected)).IsTrue();
+            var secondBytes = await Assert.That<byte[]>(second.Value).IsNotNull();
+            _ = await Assert.That(secondBytes.AsSpan().SequenceEqual(expected)).IsTrue();
             _ = await client.RemoveAsync(key, cancellationToken);
             _ = await Assert.That((await client.GetValueAsync(key, cancellationToken)).Found).IsFalse();
         }
+    }
+
+    /// <summary>The SDK sends and reads a typed value that needs extended frames.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task TypedSdkUsesExtendedFrames(CancellationToken cancellationToken)
+    {
+        await using var cluster = await HostedCluster.StartSingleNodeAsync(
+            nameof(TypedSdkUsesExtendedFrames),
+            timeProvider: TimeProvider.System,
+            cancellationToken: cancellationToken);
+        var cache = await cluster.GetCacheAsync<string>("extended-frames", cancellationToken: cancellationToken);
+        var value = new string('x', 9 * 1024 * 1024) + "end";
+
+        await cache.SetAsync("large", value, cancellationToken: cancellationToken);
+        var result = await cache.GetValueAsync("large", cancellationToken);
+
+        _ = await Assert.That(result.Found).IsTrue();
+        _ = await Assert.That(string.Equals(value, result.Value, StringComparison.Ordinal)).IsTrue();
     }
 }

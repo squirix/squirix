@@ -8,19 +8,23 @@ using Squirix.Server.Utils;
 
 namespace Squirix.Server.Storage.Snapshot.Binary;
 
-/// <summary>Encodes and decodes binary snapshot files; on-disk layout is documented in <see href="https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/snapshot-format.md">the snapshot format guide</see>. The file length is bounded only by the file system; a single record body is bounded by <see cref="MaxRecordBodyLength" />.</summary>
+/// <summary>
+/// Encodes and decodes binary snapshot files; on-disk layout is documented in
+/// <see href="https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/snapshot-format.md">the snapshot format guide</see>. The file length is bounded
+/// only by the file system; a single record body is bounded by <see cref="MaxRecordBodyLength" />.
+/// </summary>
 internal static class SnapshotCodec
 {
     internal const int FileFooterSize = 4;
 
     internal const int FileHeaderSize = 5;
 
+    /// <summary>Maximum accepted snapshot record body length; prevents a corrupt record header from allocating multiple GB for the scratch buffer.</summary>
+    internal const int MaxRecordBodyLength = 1024 * 1024 * 1024;
+
     internal const int RecordFooterSize = 4;
 
     internal const int RecordHeaderSize = 5;
-
-    /// <summary>Maximum accepted snapshot record body length; prevents a corrupt record header from allocating multiple GB for the scratch buffer.</summary>
-    internal const int MaxRecordBodyLength = 1024 * 1024 * 1024;
 
     internal const byte Version = 3;
 
@@ -165,18 +169,18 @@ internal static class SnapshotCodec
         destination[Magic.Length] = Version;
     }
 
-    private static byte RecordKindWireValue(RecordKind kind) => kind switch
-    {
-        RecordKind.Entry => 1,
-        RecordKind.Idempotency => 2,
-        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
-    };
-
     private static RecordKind ParseRecordKind(byte wireValue) => wireValue switch
     {
         1 => RecordKind.Entry,
         2 => RecordKind.Idempotency,
         _ => throw new InvalidDataException($"Unsupported binary snapshot record kind: {wireValue}."),
+    };
+
+    private static byte RecordKindWireValue(RecordKind kind) => kind switch
+    {
+        RecordKind.Entry => 1,
+        RecordKind.Idempotency => 2,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
     private static bool TryReadUtf8Prefixed(ReadOnlySpan<byte> source, out string text, out int bytesRead)

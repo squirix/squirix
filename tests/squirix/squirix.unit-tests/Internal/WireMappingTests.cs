@@ -76,7 +76,11 @@ public sealed class WireMappingTests
         var wire = WireMapping.CreateWireEntry(JsonElement.Parse(text), serializer);
 
         _ = await Assert.That(wire.Value!.KindCase).IsEqualTo(Enum.Parse<CacheValue.KindOneofCase>(kind));
-        _ = await Assert.That(!string.Equals(kind, nameof(CacheValue.KindOneofCase.JsonUtf8), StringComparison.Ordinal) || string.Equals(Encoding.UTF8.GetString(wire.Value.JsonUtf8.Span), text, StringComparison.Ordinal)).IsTrue();
+        _ = await Assert.That(
+            !string.Equals(kind, nameof(CacheValue.KindOneofCase.JsonUtf8), StringComparison.Ordinal) || string.Equals(
+                Encoding.UTF8.GetString(wire.Value.JsonUtf8.Span),
+                text,
+                StringComparison.Ordinal)).IsTrue();
     }
 
     /// <summary>An element parsed with comments and trailing commas is written as its own raw text and reads back as an element.</summary>

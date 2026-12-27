@@ -31,13 +31,13 @@ internal readonly record struct ReplicaLogCompactionPolicy(long MaxLogBytes, int
             persistence.ReplicaLogRetentionMaxMb * BytesPerMegabyte);
     }
 
-    /// <summary>Determines whether the retained log reaches either threshold.</summary>
-    /// <param name="retention">The retained log.</param>
-    /// <returns><see langword="true" /> when the log file reaches the byte or the entry threshold.</returns>
-    internal bool IsReachedBy(in FollowerLogRetention retention) => retention.CompactionBytes >= MaxLogBytes || retention.RetainedEntries >= MaxLogEntries;
-
     /// <summary>Determines whether the retained log reaches the size past which followers that are not ready or stayed behind no longer hold it.</summary>
     /// <param name="retention">The retained log.</param>
     /// <returns><see langword="true" /> when the log file reaches <see cref="MaxRetainedBytes" />.</returns>
     internal bool IsPastRetentionLimit(in FollowerLogRetention retention) => retention.LogBytes >= MaxRetainedBytes;
+
+    /// <summary>Determines whether the retained log reaches either threshold.</summary>
+    /// <param name="retention">The retained log.</param>
+    /// <returns><see langword="true" /> when the log file reaches the byte or the entry threshold.</returns>
+    internal bool IsReachedBy(in FollowerLogRetention retention) => retention.CompactionBytes >= MaxLogBytes || retention.RetainedEntries >= MaxLogEntries;
 }

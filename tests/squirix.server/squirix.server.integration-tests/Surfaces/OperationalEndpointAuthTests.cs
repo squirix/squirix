@@ -38,7 +38,13 @@ public sealed class OperationalEndpointAuthTests : ServerSurfaceTestBase
 
         await using var cluster = await StartClusterAsync(
             new ClusterNode(nodeId, uri),
-            _ => new BlackBoxStartOptions { ManagementUri = new Uri("https://0.0.0.0:0"), MetricsEnabled = true, PrometheusMetricsEnabled = true, Security = TestNodeSecurityOptions.FromJwtCredentials(credentials) },
+            _ => new BlackBoxStartOptions
+            {
+                ManagementUri = new Uri("https://0.0.0.0:0"),
+                MetricsEnabled = true,
+                PrometheusMetricsEnabled = true,
+                Security = TestNodeSecurityOptions.FromJwtCredentials(credentials),
+            },
             cancellationToken);
 
         var remoteUrl = NodeInvariantIndexStrings.FormatHttpsAbsolute(localIp!, cluster[nodeId].ManagementUri.Port, path);

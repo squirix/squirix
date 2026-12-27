@@ -10,7 +10,7 @@ inputs:
     required: false
     default: net10.0
   suite:
-    description: Suite or group id defined in tools/ci/select-test-suite.cs (for example server-integration, or the light group).
+    description: Suite or group id defined in tools/ci/select-test-suite.cs (for example server-integration or desktop).
     required: true
   collect-coverage:
     description: When true, the test hosts also write Cobertura coverage, one report per suite.
@@ -85,75 +85,131 @@ runs:
         projects: ${{ steps.projects.outputs.list }}
         setup-sdk: "false"
 
-    # A suite id selects one test host run, or for a group several runs back to back. Every run keeps its own name for the
+    # Each lane runs its suites sequentially. Every run keeps its own name for the
     # log, the TRX file and the coverage directory, so a single suite produces the same files whether it runs alone or in a group.
     - name: Run test suite
       shell: bash
       env:
         RUNS: ${{ steps.select.outputs.runs }}
+        SUITE: ${{ inputs.suite }}
       run: |
         set -o pipefail
-        failed=()
-        # The runs are read from descriptor 3 so a test host cannot consume the remaining lines through its standard input.
-        while IFS=$'\t' read -r -u 3 name project filter; do
-          if [ -z "$name" ]; then continue; fi
-          echo "Suite '$name': project '$project', filter '${filter:-<none>}'."
-          filter_args=()
-          if [ -n "$filter" ]; then
-            filter_args=(--treenode-filter "$filter")
-          fi
-
-          # The test assembly is named after its project and takes the Microsoft.Testing.Platform options. It starts through
-          # the dotnet host on PATH, because the native launcher next to it belongs to the system that built it.
-          host="$(dirname "$project")/bin/Release/${{ inputs.framework }}/$(basename "$project" .csproj).dll"
-          results="${{ github.workspace }}/TestResults"
-          coverage_args=()
-          if [ "${{ inputs.collect-coverage }}" = "true" ]; then
-            # The coverage extension is part of the host. Each suite writes into a directory of its own.
-            results="${{ github.workspace }}/coverage/$name"
-            mkdir -p "$results"
-            coverage_args=(--coverage --coverage-output-format cobertura --coverage-output coverage.cobertura.xml)
-            if [ "$name" = "smoke" ]; then
-              # Collect client coverage from the E2E test output and server coverage from the server host output.
-              coverage_args+=(--coverage-settings tools/ci/smoke-coverage.xml)
+        run_suites() (
+          lane=$1
+          failed=()
+          # The runs are read from descriptor 3 so a test host cannot consume the remaining lines through its standard input.
+          while IFS=$'\t' read -r -u 3 name project filter; do
+            if [ -z "$name" ]; then continue; fi
+            case "$name" in
+              server-unit|server-integration) group=server ;;
+              # Keep process clusters off the desktop runner during in-process RF5 bootstrap.
+              dynamic-process) group=process ;;
+              *) group=client ;;
+            esac
+            if [[ "$lane" != all && "$group" != "$lane" ]]; then continue; fi
+            echo "Suite '$name': project '$project', filter '${filter:-<none>}'."
+            # Each Windows cluster shares the runner's flush queue. A process scenario also
+            # starts a separate runtime per voter. Limit concurrent clusters, not their servers.
+            limit=${2:-0}
+            case "$RUNNER_OS/$name" in
+              Windows/dynamic-process) limit=$((cpus >= 4 ? cpus / 4 : 1)) ;;
+              Windows/dynamic-hosting) limit=$((cpus >= 2 ? cpus / 2 : 1)) ;;
+            esac
+            parallel_args=()
+            if (( limit > 0 )); then
+              echo "Suite '$name': up to $limit concurrent tests ($cpus logical CPUs)."
+              parallel_args=(--maximum-parallel-tests "$limit")
             fi
+            filter_args=()
+            if [ -n "$filter" ]; then
+              filter_args=(--treenode-filter "$filter")
+            fi
+
+            # The test assembly is named after its project and takes the Microsoft.Testing.Platform options. It starts through
+            # the dotnet host on PATH, because the native launcher next to it belongs to the system that built it.
+            host="$(dirname "$project")/bin/Release/${{ inputs.framework }}/$(basename "$project" .csproj).dll"
+            results="${{ github.workspace }}/TestResults"
+            coverage_args=()
+            if [[ "$lane" != all ]]; then
+              results="$results/$name"
+              mkdir -p "$results"
+            fi
+            if [ "${{ inputs.collect-coverage }}" = "true" ]; then
+              # The coverage extension is part of the host. Each suite writes into a directory of its own.
+              results="${{ github.workspace }}/coverage/$name"
+              mkdir -p "$results"
+              coverage_args=(--coverage --coverage-output-format cobertura --coverage-output coverage.cobertura.xml)
+              if [ "$name" = "smoke" ]; then
+                # Collect client coverage from the E2E test output and server coverage from the server host output.
+                coverage_args+=(--coverage-settings tools/ci/smoke-coverage.xml)
+              fi
+            fi
+
+            # Server unit tests must observe failures of every task they start, including work released during teardown.
+            exception_args=()
+            if [ "$name" = "server-unit" ]; then
+              exception_args=(--fail-on-unobserved-task-exceptions)
+            fi
+
+            # Short cluster tests can finish for minutes without triggering a long-running test notice.
+            # Print their names and durations without repeating successful hosts' captured server logs.
+            progress_args=()
+            if [[ "$name" == server-integration || "$name" == dynamic-hosting ]]; then
+              progress_args=(--show-test-results all --show-stdout Failed --show-stderr Failed --show-slowest-tests 5)
+            fi
+
+            # A test host that finishes no test for 10 minutes leaves a heap dump in the results directory before it is stopped.
+            status=0
+            dotnet "$host" \
+              "${parallel_args[@]}" "${filter_args[@]}" \
+              "${exception_args[@]}" "${progress_args[@]}" \
+              --detailed-stacktrace \
+              --report-trx --report-trx-filename "$name.trx" \
+              --results-directory "$results" \
+              "${coverage_args[@]}" \
+              --hangdump --hangdump-timeout 10m --hangdump-type Heap \
+              --timeout 1h 2>&1 | tee "test-output-$name.log" || status=$?
+
+            # A group keeps going after a failed suite so one job reports every failing suite, then fails as a whole.
+            if [ "$status" -ne 0 ]; then
+              echo "Suite '$name' failed with exit code $status." >&2
+              failed+=("$name")
+            fi
+          done 3<<< "$RUNS"
+
+          if [ ${#failed[@]} -ne 0 ]; then
+            echo "Failed suites: ${failed[*]}" >&2
+            exit 1
           fi
+        )
 
-          # Server unit tests must observe failures of every task they start, including work released during teardown.
-          exception_args=()
-          if [ "$name" = "server-unit" ]; then
-            exception_args=(--fail-on-unobserved-task-exceptions)
-          fi
-
-          # Report completed integration tests without printing successful hosts' captured logs.
-          progress_args=()
-          if [ "$name" = "server-integration" ]; then
-            progress_args=(--show-test-results all --show-stdout Failed --show-stderr Failed --show-slowest-tests 5)
-          fi
-
-          # A test host that finishes no test for 10 minutes leaves a heap dump in the results directory before it is stopped.
-          status=0
-          dotnet "$host" \
-            "${filter_args[@]}" \
-            "${exception_args[@]}" "${progress_args[@]}" \
-            --detailed-stacktrace \
-            --report-trx --report-trx-filename "$name.trx" \
-            --results-directory "$results" \
-            "${coverage_args[@]}" \
-            --hangdump --hangdump-timeout 10m --hangdump-type Heap \
-            --timeout 1h 2>&1 | tee "test-output-$name.log" || status=$?
-
-          # A group keeps going after a failed suite so one job reports every failing suite, then fails as a whole.
-          if [ "$status" -ne 0 ]; then
-            echo "Suite '$name' failed with exit code $status." >&2
-            failed+=("$name")
-          fi
-        done 3<<< "$RUNS"
-
-        if [ ${#failed[@]} -ne 0 ]; then
-          echo "Failed suites: ${failed[*]}" >&2
-          exit 1
+        # Limit test scheduling only. Keep the actual CPU count visible to the runtime and child servers.
+        cpus=1
+        case "$RUNNER_OS" in
+          macOS) cpus=$(sysctl -n hw.logicalcpu) ;;
+          Windows) cpus=$NUMBER_OF_PROCESSORS ;;
+        esac
+        if [[ "$SUITE" != desktop ]] || (( cpus < 2 )); then
+          run_suites all
+          exit $?
         fi
+
+        # Give the longer server suites the extra worker on odd-sized runners.
+        client=$((cpus / 2))
+        server=$((cpus - client))
+        echo "Desktop test concurrency: client/E2E=$client, server=$server ($cpus logical CPUs)"
+        run_suites client "$client" &
+        client_pid=$!
+        run_suites server "$server" &
+        server_pid=$!
+        result=0
+        wait "$client_pid" || result=1
+        wait "$server_pid" || result=1
+        # Preserve failures from either lane and still run the complete process suite.
+        run_suites process "$client" &
+        process_pid=$!
+        wait "$process_pid" || result=1
+        exit "$result"
 
     - name: Check test selection
       shell: bash

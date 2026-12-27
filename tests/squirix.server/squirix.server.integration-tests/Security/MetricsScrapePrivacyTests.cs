@@ -35,7 +35,11 @@ public sealed class MetricsScrapePrivacyTests : NodeIntegrationTestBase
             cancellationToken);
 
         var cache = cluster[NodeId].GetCache<StoredValue>(secretCacheName);
-        await cache.SetEntryAsync(IntegrationMutationOpIds.Default, new CacheKey(secretCacheName, "k"), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v"), Version = 1 }, cancellationToken);
+        await cache.SetEntryAsync(
+            IntegrationMutationOpIds.Default,
+            new CacheKey(secretCacheName, "k"),
+            new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v"), Version = 1 },
+            cancellationToken);
 
         using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(cluster[NodeId].ManagementUri, "/metrics"));
         req.Version = HttpVersion.Version11;

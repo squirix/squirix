@@ -5,23 +5,27 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin.Index;
 using Squirix.Server.Acorin.Primitives;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Acorin.Cache;
 
 internal sealed partial class Group<T>
 {
-    internal async IAsyncEnumerable<(SlotKey Key, SlotEntry<T> Entry)> EnumerateSlotAsync(int slot, [EnumeratorCancellation] CancellationToken cancellationToken)
+    internal int CopyRangeKeys(ulong start, UInt128 end, SlotKey? after, Span<SlotKey> page)
     {
-        var produced = 0;
-        foreach (var key in CopyInventory(slot))
+        lock (_lock)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!Reader.TryRead(key, false, out var read) || IsExpired(read.ExpiresUtc))
-                continue;
+            var inventory = _store.Inventory ?? Guard.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Range traversal requires a complete catalog key index."));
+            return inventory.CopyRangeKeys(_store.Count, start, end, after, page);
+        }
+    }
 
-            yield return (key, read.ToSlotEntry());
-            if (++produced % 256 == 0)
-                await Task.Yield();
+    internal int CopyScanKeysAfter(string cacheName, string afterKey, Span<string> page)
+    {
+        lock (_lock)
+        {
+            var inventory = _store.Inventory ?? Guard.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Ordered traversal requires the dynamic catalog key index."));
+            return inventory.CopyScanKeysAfter(cacheName, afterKey, page);
         }
     }
 
@@ -40,13 +44,18 @@ internal sealed partial class Group<T>
         }
     }
 
-    internal int CopyScanKeysAfter(string cacheName, string afterKey, Span<string> page)
+    internal async IAsyncEnumerable<(SlotKey Key, SlotEntry<T> Entry)> EnumerateSlotAsync(int slot, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        lock (_lock)
+        var produced = 0;
+        foreach (var key in CopyInventory(slot))
         {
-            var inventory = _store.Inventory ??
-                            Guard.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Ordered traversal requires the dynamic catalog key index."));
-            return inventory.CopyScanKeysAfter(cacheName, afterKey, page);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!Reader.TryRead(key, false, out var read) || IsExpired(read.ExpiresUtc))
+                continue;
+
+            yield return (key, read.ToSlotEntry());
+            if (++produced % 256 == 0)
+                await Task.Yield();
         }
     }
 
@@ -81,7 +90,7 @@ internal sealed partial class Group<T>
         var selectedKeys = new List<SlotKey>();
         foreach (var key in keys)
         {
-            if (SlotHash.GetSlot(key.Key) == slot)
+            if (PreviewSlotHash.GetSlot(key.Key) == slot)
                 selectedKeys.Add(key);
         }
 

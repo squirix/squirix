@@ -12,7 +12,7 @@ namespace Squirix.Server.UnitTests.SourceScanning;
 /// </remarks>
 internal static class CsharpSourceMasker
 {
-    /// <summary>Returns <paramref name="source"/> with comments and literal text replaced by spaces.</summary>
+    /// <summary>Returns <paramref name="source" /> with comments and literal text replaced by spaces.</summary>
     /// <param name="source">The C# source text.</param>
     /// <returns>The masked text, with the same length and line breaks as the source.</returns>
     internal static string Mask(string source)
@@ -48,8 +48,7 @@ internal static class CsharpSourceMasker
 
     private static bool IsDoubled(ReadOnlySpan<char> text, int index) => index + 1 < text.Length && text[index + 1] == text[index];
 
-    private static bool IsGap(char current) =>
-        current is ' ' or '\t' or '\r' or '\v' or '\f' || char.IsWhiteSpace(current);
+    private static bool IsGap(char current) => current is ' ' or '\t' or '\r' or '\v' or '\f' || char.IsWhiteSpace(current);
 
     private static bool IsHoleEnd(ReadOnlySpan<char> text, int position, ref int depth)
     {
@@ -67,11 +66,8 @@ internal static class CsharpSourceMasker
 
             default:
                 // A top-level ':' starts the format clause; '::' is the alias qualifier.
-                return current == '}'
-                    || (current == ':'
-                        && depth == 0
-                        && (position + 1 >= text.Length || text[position + 1] != ':')
-                        && (position == 0 || text[position - 1] != ':'));
+                return current == '}' ||
+                       (current == ':' && depth == 0 && (position + 1 >= text.Length || text[position + 1] != ':') && (position == 0 || text[position - 1] != ':'));
         }
     }
 
@@ -283,9 +279,7 @@ internal static class CsharpSourceMasker
         }
 
         var quotes = CountRun(text, quote, '"');
-        position = !verbatim && quotes >= 3
-            ? ScanRawString(text, position, quote + quotes, quotes, dollars)
-            : ScanQuotedString(text, position, quote + 1, verbatim, dollars > 0);
+        position = !verbatim && quotes >= 3 ? ScanRawString(text, position, quote + quotes, quotes, dollars) : ScanQuotedString(text, position, quote + 1, verbatim, dollars > 0);
         return true;
     }
 }

@@ -29,45 +29,6 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
 {
     private static readonly IJournalOperationTraceScope SharedScope = CreateNullScope();
 
-    /// <summary>Non-key operations keep a null context and bypass the tracer when disabled.</summary>
-    /// <param name="tracingEnabled">Whether the tracer is enabled.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task NonKeyOperationsKeepNullContext(bool tracingEnabled, CancellationToken cancellationToken)
-    {
-        var calls = new List<(JournalOperationKind Kind, JournalOperationTraceContext? Context)>();
-        var tracerExpectations = IJournalOperationTracer.Mock(MockBehavior.Strict);
-        _ = tracerExpectations.IsEnabled.Returns(tracingEnabled);
-        if (tracingEnabled)
-        {
-            _ = tracerExpectations.Begin(Arg.Any<JournalOperationKind>(), Arg.Any<JournalOperationTraceContext?>())
-                                  .Returns((kind, context) =>
-                                   {
-                                       calls.Add((kind, context));
-                                       return SharedScope;
-                                   });
-        }
-
-        var innerExpectations = IJournalCoordinator.Mock(MockBehavior.Strict);
-        _ = innerExpectations.WaitForStartupAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
-        _ = innerExpectations.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
-        await using var journal = new TracingJournalCoordinatorDecorator(innerExpectations.Object, tracerExpectations.Object);
-
-        await journal.WaitForStartupAsync(cancellationToken);
-        await journal.AwaitDurabilityCommitAsync(cancellationToken);
-
-        _ = await Assert.That(calls.Count).IsEqualTo(tracingEnabled ? 2 : 0);
-        if (tracingEnabled)
-        {
-            _ = await Assert.That(calls[0].Kind).IsEqualTo(JournalOperationKind.WaitForStartup);
-            _ = await Assert.That(calls[1].Kind).IsEqualTo(JournalOperationKind.AwaitDurabilityCommit);
-            _ = await Assert.That(calls[0].Context).IsNull();
-            _ = await Assert.That(calls[1].Context).IsNull();
-        }
-    }
-
     /// <summary>Append put through the decorator begins a journal put trace scope.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -155,89 +116,14 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
         await using var journal = new TracingJournalCoordinatorDecorator(innerExpectations.Object, tracerExpectations.Object);
 
         await journal.AppendPutAsync(default, CacheKey.Default("k"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
-        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(journal.AppendRemoveAsync(default, CacheKey.Default("k"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            journal.AppendRemoveAsync(default, CacheKey.Default("k"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(calls).IsEqualTo(1);
         _ = await Assert.That(thrown).IsSameReferenceAs(failure);
-    }
-
-    /// <summary>Disposing the decorator leaves the journal it does not own open for its owner.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DisposeLeavesInnerJournalOpen(CancellationToken cancellationToken)
-    {
-        var options = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 16 };
-        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var state = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
-        await using var core = JournalCoordinatorFactory.Create(options, state, manifestStore, new AsyncManualResetEvent(true), NullLoggerFactory.Instance, TimeProvider.System, out _);
-        var journal = new TracingJournalCoordinatorDecorator(core, IJournalOperationTracer.Mock(MockBehavior.Strict).Object);
-
-        await journal.DisposeAsync();
-        await core.AppendPutUnderGateAsync(CacheKey.Default("owner-key"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
-        await core.AwaitDurabilityCommitAsync(cancellationToken);
-
-        _ = await Assert.That(core.AppendedOps).IsEqualTo(1L);
-    }
-
-    /// <summary>Disposing the decorator detaches it: appends to the journal no longer reach the decorator's subscribers.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DisposeStopsForwardingAppends(CancellationToken cancellationToken)
-    {
-        var options = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 16 };
-        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var state = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
-        await using var core = JournalCoordinatorFactory.Create(options, state, manifestStore, new AsyncManualResetEvent(true), NullLoggerFactory.Instance, TimeProvider.System, out _);
-        var journal = new TracingJournalCoordinatorDecorator(core, IJournalOperationTracer.Mock(MockBehavior.Strict).Object);
-        var forwarded = 0;
-        journal.OnAppended += (_, _) => Interlocked.Increment(ref forwarded);
-
-        // The journal raises to append to its handlers in subscription order: once this later handler ran, the decorator's would have too.
-        var appended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        core.OnAppended += (_, _) => appended.TrySetResult();
-
-        await journal.DisposeAsync();
-        await core.AppendPutUnderGateAsync(CacheKey.Default("detached-key"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
-        await appended.Task.WaitAsync(cancellationToken);
-
-        _ = await Assert.That(Volatile.Read(ref forwarded)).IsEqualTo(0);
-    }
-
-    /// <summary>Ensures traced journal puts reflect strict fsync and group-commit settings from persistence options.</summary>
-    /// <param name="groupCommitEnabled">Whether the journal uses grouped durability.</param>
-    /// <param name="groupCommitMaxWaitMilliseconds">Maximum batching delay for a grouped journal.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(true, 5)]
-    [Arguments(true, 0)]
-    [Arguments(false, 0)]
-    public async Task PutAsyncContextReflectsDurability(bool groupCommitEnabled, int groupCommitMaxWaitMilliseconds, CancellationToken cancellationToken)
-    {
-        var options = new PersistenceOptions
-        {
-            DataDir = Dir,
-            JournalGroupCommitMaxWait = groupCommitEnabled ? TimeSpan.FromMilliseconds(groupCommitMaxWaitMilliseconds) : null,
-            JournalMaxSegmentMb = 16,
-        };
-        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var core = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
-        var beginCalls = new List<(JournalOperationKind Kind, JournalOperationTraceContext Context)>();
-        await using var journal = new TracingJournalCoordinatorDecorator(core, CreateRecordingTracer(beginCalls));
-
-        var payload = JournalEntryPayloadKit.EncodePut("v");
-        await journal.AppendPutUnderGateAsync(CacheKey.Default("trace-key"), payload, cancellationToken);
-        if (groupCommitEnabled)
-            await journal.AwaitDurabilityCommitAsync(cancellationToken);
-
-        var (_, context) = await Assert.That(beginCalls).HasSingleItem(static call => call.Kind is JournalOperationKind.Put);
-        _ = await Assert.That(context.GroupCommitEnabled).IsEqualTo(groupCommitEnabled);
     }
 
     /// <summary>A durability wait that finishes asynchronously leaves the caller's current activity as it was, not the closed wait span.</summary>
@@ -256,6 +142,62 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
         await wait;
 
         _ = await Assert.That(Activity.Current).IsSameReferenceAs(outer);
+    }
+
+    /// <summary>Disposing the decorator leaves the journal it does not own open for its owner.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DisposeLeavesInnerJournalOpen(CancellationToken cancellationToken)
+    {
+        var options = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 16 };
+        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        var state = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
+        await using var core = JournalCoordinatorFactory.Create(
+            options,
+            state,
+            manifestStore,
+            new AsyncManualResetEvent(true),
+            NullLoggerFactory.Instance,
+            TimeProvider.System,
+            out _);
+        var journal = new TracingJournalCoordinatorDecorator(core, IJournalOperationTracer.Mock(MockBehavior.Strict).Object);
+
+        await journal.DisposeAsync();
+        await core.AppendPutUnderGateAsync(CacheKey.Default("owner-key"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
+        await core.AwaitDurabilityCommitAsync(cancellationToken);
+
+        _ = await Assert.That(core.AppendedOps).IsEqualTo(1L);
+    }
+
+    /// <summary>Disposing the decorator detaches it: appends to the journal no longer reach the decorator's subscribers.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DisposeStopsForwardingAppends(CancellationToken cancellationToken)
+    {
+        var options = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 16 };
+        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        var state = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
+        await using var core = JournalCoordinatorFactory.Create(
+            options,
+            state,
+            manifestStore,
+            new AsyncManualResetEvent(true),
+            NullLoggerFactory.Instance,
+            TimeProvider.System,
+            out _);
+        var journal = new TracingJournalCoordinatorDecorator(core, IJournalOperationTracer.Mock(MockBehavior.Strict).Object);
+        var forwarded = 0;
+        journal.OnAppended += (_, _) => Interlocked.Increment(ref forwarded);
+
+        // The journal raises to append to its handlers in subscription order: once this later handler ran, the decorator's would have too.
+        var appended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        core.OnAppended += (_, _) => appended.TrySetResult();
+
+        await journal.DisposeAsync();
+        await core.AppendPutUnderGateAsync(CacheKey.Default("detached-key"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
+        await appended.Task.WaitAsync(cancellationToken);
+
+        _ = await Assert.That(Volatile.Read(ref forwarded)).IsEqualTo(0);
     }
 
     /// <summary>Journal spans carry no tag with the raw cache key: keys often embed user or tenant identifiers.</summary>
@@ -305,6 +247,88 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
                 _ = await Assert.That(tag.Value?.Contains(key.Key, StringComparison.Ordinal) == true).IsFalse();
     }
 
+    /// <summary>Non-key operations keep a null context and bypass the tracer when disabled.</summary>
+    /// <param name="tracingEnabled">Whether the tracer is enabled.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task NonKeyOperationsKeepNullContext(bool tracingEnabled, CancellationToken cancellationToken)
+    {
+        var calls = new List<(JournalOperationKind Kind, JournalOperationTraceContext? Context)>();
+        var tracerExpectations = IJournalOperationTracer.Mock(MockBehavior.Strict);
+        _ = tracerExpectations.IsEnabled.Returns(tracingEnabled);
+        if (tracingEnabled)
+        {
+            _ = tracerExpectations.Begin(Arg.Any<JournalOperationKind>(), Arg.Any<JournalOperationTraceContext?>()).Returns((kind, context) =>
+            {
+                calls.Add((kind, context));
+                return SharedScope;
+            });
+        }
+
+        var innerExpectations = IJournalCoordinator.Mock(MockBehavior.Strict);
+        _ = innerExpectations.WaitForStartupAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
+        _ = innerExpectations.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
+        await using var journal = new TracingJournalCoordinatorDecorator(innerExpectations.Object, tracerExpectations.Object);
+
+        await journal.WaitForStartupAsync(cancellationToken);
+        await journal.AwaitDurabilityCommitAsync(cancellationToken);
+
+        _ = await Assert.That(calls.Count).IsEqualTo(tracingEnabled ? 2 : 0);
+        if (tracingEnabled)
+        {
+            _ = await Assert.That(calls[0].Kind).IsEqualTo(JournalOperationKind.WaitForStartup);
+            _ = await Assert.That(calls[1].Kind).IsEqualTo(JournalOperationKind.AwaitDurabilityCommit);
+            _ = await Assert.That(calls[0].Context).IsNull();
+            _ = await Assert.That(calls[1].Context).IsNull();
+        }
+    }
+
+    /// <summary>Ensures traced journal puts reflect strict fsync and group-commit settings from persistence options.</summary>
+    /// <param name="groupCommitEnabled">Whether the journal uses grouped durability.</param>
+    /// <param name="groupCommitMaxWaitMilliseconds">Maximum batching delay for a grouped journal.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(true, 5)]
+    [Arguments(true, 0)]
+    [Arguments(false, 0)]
+    public async Task PutAsyncContextReflectsDurability(bool groupCommitEnabled, int groupCommitMaxWaitMilliseconds, CancellationToken cancellationToken)
+    {
+        var options = new PersistenceOptions
+        {
+            DataDir = Dir,
+            JournalGroupCommitMaxWait = groupCommitEnabled ? TimeSpan.FromMilliseconds(groupCommitMaxWaitMilliseconds) : null,
+            JournalMaxSegmentMb = 16,
+        };
+        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        await using var core = JournalCoordinatorFactory.Create(
+            options,
+            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
+            manifestStore,
+            new AsyncManualResetEvent(true),
+            NullLoggerFactory.Instance,
+            TimeProvider.System,
+            out _);
+        var beginCalls = new List<(JournalOperationKind Kind, JournalOperationTraceContext Context)>();
+        await using var journal = new TracingJournalCoordinatorDecorator(core, CreateRecordingTracer(beginCalls));
+
+        var payload = JournalEntryPayloadKit.EncodePut("v");
+        await journal.AppendPutUnderGateAsync(CacheKey.Default("trace-key"), payload, cancellationToken);
+        if (groupCommitEnabled)
+            await journal.AwaitDurabilityCommitAsync(cancellationToken);
+
+        var (_, context) = await Assert.That(beginCalls).HasSingleItem(static call => call.Kind is JournalOperationKind.Put);
+        _ = await Assert.That(context.GroupCommitEnabled).IsEqualTo(groupCommitEnabled);
+    }
+
+    private static IJournalOperationTraceScope CreateNullScope()
+    {
+        var expectations = IJournalOperationTraceScope.Mock(MockBehavior.Strict);
+        _ = expectations.Dispose();
+        return expectations.Object;
+    }
+
     /// <summary>Mocks a tracer that records <see cref="IJournalOperationTracer.Begin" /> calls that carry a trace context.</summary>
     /// <param name="beginCalls">Receives each traced operation kind with its context.</param>
     /// <returns>The mocked tracer.</returns>
@@ -312,21 +336,13 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
     {
         var expectations = IJournalOperationTracer.Mock(MockBehavior.Strict);
         _ = expectations.IsEnabled.Returns(true);
-        _ = expectations.Begin(Arg.Any<JournalOperationKind>(), Arg.Any<JournalOperationTraceContext?>())
-                        .Returns((kind, context) =>
-                         {
-                             if (context == null)
-                                 return null;
-                             beginCalls.Add((kind, context));
-                             return SharedScope;
-                         });
-        return expectations.Object;
-    }
-
-    private static IJournalOperationTraceScope CreateNullScope()
-    {
-        var expectations = IJournalOperationTraceScope.Mock(MockBehavior.Strict);
-        _ = expectations.Dispose();
+        _ = expectations.Begin(Arg.Any<JournalOperationKind>(), Arg.Any<JournalOperationTraceContext?>()).Returns((kind, context) =>
+        {
+            if (context == null)
+                return null;
+            beginCalls.Add((kind, context));
+            return SharedScope;
+        });
         return expectations.Object;
     }
 }

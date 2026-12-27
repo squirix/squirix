@@ -7,16 +7,25 @@ namespace Squirix.Server.Threading;
 /// <summary>Native declarations for the Windows waitable timer primitive.</summary>
 internal static partial class NativeMethods
 {
-    /// <summary>Creates a manual-reset waitable timer, so a fired timer stays signalled until it is armed again.</summary>
-    internal const uint CreateWaitableTimerManualReset = 0x1;
-
     /// <summary>Requests the high-resolution waitable timer (Windows 10 version 1803 and later).</summary>
     internal const uint CreateWaitableTimerHighResolution = 0x2;
+
+    /// <summary>Creates a manual-reset waitable timer, so a fired timer stays signalled until it is armed again.</summary>
+    internal const uint CreateWaitableTimerManualReset = 0x1;
 
     /// <summary>Requests full access to the waitable timer object.</summary>
     internal const uint TimerAllAccess = 0x1F0003;
 
     private const string Kernel32LibraryName = "kernel32.dll";
+
+    /// <summary>Cancels an armed waitable timer through <c language="csharp">CancelWaitableTimer</c>.</summary>
+    /// <param name="timer">The timer handle.</param>
+    /// <returns><see langword="true" /> when the call succeeded.</returns>
+    [SupportedOSPlatform("windows")]
+    [LibraryImport(Kernel32LibraryName, EntryPoint = "CancelWaitableTimer", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool CancelWaitableTimer(SafeWaitHandle timer);
 
     /// <summary>Creates or opens a waitable timer through <c language="csharp">CreateWaitableTimerExW</c>.</summary>
     /// <param name="timerAttributes">Zero for default security attributes.</param>
@@ -48,13 +57,4 @@ internal static partial class NativeMethods
         nint completionRoutine,
         nint completionRoutineArgument,
         [MarshalAs(UnmanagedType.Bool)] bool resume);
-
-    /// <summary>Cancels an armed waitable timer through <c language="csharp">CancelWaitableTimer</c>.</summary>
-    /// <param name="timer">The timer handle.</param>
-    /// <returns><see langword="true" /> when the call succeeded.</returns>
-    [SupportedOSPlatform("windows")]
-    [LibraryImport(Kernel32LibraryName, EntryPoint = "CancelWaitableTimer", SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static partial bool CancelWaitableTimer(SafeWaitHandle timer);
 }

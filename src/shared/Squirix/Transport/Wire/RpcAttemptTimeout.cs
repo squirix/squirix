@@ -12,9 +12,6 @@ internal static class RpcAttemptTimeout
     /// <summary>The number of transport-level attempts the SDK makes for one RPC.</summary>
     internal const int MaxAttempts = 3;
 
-    /// <summary>Gets the per-attempt timeout.</summary>
-    internal static TimeSpan PerAttempt { get; } = TimeSpan.FromSeconds(3);
-
     /// <summary>Gets the absolute deadline of one SDK operation across endpoint failover, stale-term reroute and transport retries.</summary>
     /// <remarks>
     /// It is <see cref="PerAttempt" /> multiplied by <see cref="MaxAttempts" /> plus two, so one fully hung endpoint consumes at most the
@@ -22,4 +19,7 @@ internal static class RpcAttemptTimeout
     /// server within this time of the first attempt, which sizes the window the server keeps operation outcomes for.
     /// </remarks>
     internal static TimeSpan OperationDeadline => PerAttempt * (MaxAttempts + 2);
+
+    /// <summary>Gets the per-attempt timeout.</summary>
+    internal static TimeSpan PerAttempt { get; } = TimeSpan.FromSeconds(3);
 }

@@ -52,6 +52,15 @@ internal static class ConformanceTestKit
         Refuse = 2,
     }
 
+    /// <summary>Tells the coordinator which followers held the recovered tail when the leader started; they are the copies of a commit inside the tail.</summary>
+    /// <param name="coordinator">The coordinator built over the pipeline.</param>
+    /// <param name="pipeline">The pipeline, whose <see cref="Pipeline.RecoveredHolders" /> name the followers.</param>
+    internal static void AdmitTailHolders(ReplicaCommitCoordinator coordinator, Pipeline pipeline)
+    {
+        for (var i = 0; i < pipeline.RecoveredHolders.Length; i++)
+            coordinator.AdmitReplica(pipeline.RecoveredHolders[i], pipeline.RecoveredLogIndex);
+    }
+
     /// <summary>Asserts that the protocol model reaches the trace; the oracle is checked before any outcome of the scenario.</summary>
     /// <param name="pipeline">The pipeline whose trace is checked.</param>
     /// <param name="allowEmpty">Whether a scenario that leaves no leader observation, because it correctly wins nothing, is accepted.</param>
@@ -65,7 +74,10 @@ internal static class ConformanceTestKit
             reportsCopies |= trace[index].Acks != NotObserved;
 
         if (reportsCopies)
-            _ = await Assert.That(pipeline.LocalIndexes.Count).IsEqualTo(1).Because("The copies are counted per pipeline, so a trace that reports them needs exactly one local entry. Recovered tail entries are not local appends: a commit inside the tail takes its copies from the declared holders, and a later commit counts only the valid answers for the one local entry.");
+        {
+            _ = await Assert.That(pipeline.LocalIndexes.Count).IsEqualTo(1).Because(
+                "The copies are counted per pipeline, so a trace that reports them needs exactly one local entry. Recovered tail entries are not local appends: a commit inside the tail takes its copies from the declared holders, and a later commit counts only the valid answers for the one local entry.");
+        }
 
         if (allowEmpty && trace.Count == 0)
             return;
@@ -104,7 +116,13 @@ internal static class ConformanceTestKit
         var options = recoveredTail == null
             ? new ReplicaCommitCoordinatorOptions(replicaCount, 0, 0, maxInFlight, pipeline.LeaderSlot)
             : new ReplicaCommitCoordinatorOptions(replicaCount, recoveredTail.LastIndex, recoveredTail.FirstIndex - 1, maxInFlight, pipeline.LeaderSlot);
-        return new ReplicaCommitCoordinator(options, pipeline, expectations.Object, new GroupIdempotencyState(maxInFlight + 2, TimeSpan.MaxValue, TimeProvider.System), null, recoveredTail)
+        return new ReplicaCommitCoordinator(
+            options,
+            pipeline,
+            expectations.Object,
+            new GroupIdempotencyState(maxInFlight + 2, TimeSpan.MaxValue, TimeProvider.System),
+            null,
+            recoveredTail)
         {
             ObserveTimeProvider = TimeProvider.System,
             BudgetTimeProvider = budgetClock,
@@ -133,15 +151,6 @@ internal static class ConformanceTestKit
         return new ReplicaRecoveredTail(entries, currentTerm, rebuilder.Object);
     }
 
-    /// <summary>Tells the coordinator which followers held the recovered tail when the leader started; they are the copies of a commit inside the tail.</summary>
-    /// <param name="coordinator">The coordinator built over the pipeline.</param>
-    /// <param name="pipeline">The pipeline, whose <see cref="Pipeline.RecoveredHolders" /> name the followers.</param>
-    internal static void AdmitTailHolders(ReplicaCommitCoordinator coordinator, Pipeline pipeline)
-    {
-        for (var i = 0; i < pipeline.RecoveredHolders.Length; i++)
-            coordinator.AdmitReplica(pipeline.RecoveredHolders[i], pipeline.RecoveredLogIndex);
-    }
-
     /// <summary>One production observation of the leader; a field set to <see cref="NotObserved" /> is not checked.</summary>
     /// <param name="Term">The leader term.</param>
     /// <param name="LogIndex">The last local log index.</param>
@@ -165,158 +174,14 @@ internal static class ConformanceTestKit
         int ReadIndex = NotObserved,
         int ReadAcks = NotObserved);
 
-    /// <summary>Answers the vote requests of a scenario by peer and counts the grants a candidate may count.</summary>
-    internal sealed class VoteRecorder
-    {
-        private readonly IReadOnlyDictionary<string, VoteReply> _replies;
-        private int _grants;
-
-        internal VoteRecorder(IReadOnlyDictionary<string, VoteReply> replies)
-        {
-            _replies = replies;
-        }
-
-        /// <summary>Counts the votes of the candidate: its own durable vote and the grants whose reply term is the candidate term.</summary>
-        internal int CountVotes() => 1 + Volatile.Read(ref _grants);
-
-        internal Task<FollowerLogVoteResult> RequestVoteAsync(string nodeId, ulong candidateTerm)
-        {
-            var reply = _replies[nodeId];
-            var result = reply switch
-            {
-                VoteReply.Grant => new FollowerLogVoteResult(true, string.Empty, candidateTerm),
-                VoteReply.GrantStaleTerm => new FollowerLogVoteResult(true, string.Empty, candidateTerm - 1),
-                VoteReply.Refuse => new FollowerLogVoteResult(false, "vote-refused", candidateTerm),
-                _ => throw new ArgumentOutOfRangeException(nameof(nodeId), reply, "Unsupported vote reply."),
-            };
-            if (result.Granted && result.CurrentTerm == candidateTerm)
-                _ = Interlocked.Increment(ref _grants);
-
-            return Task.FromResult(result);
-        }
-    }
-
-    /// <summary>
-    /// The real read-index round of one leader term, with followers that answer as the scenario says; every valid answer it delivers after the
-    /// round started is counted, so the confirmations are the scenario's facts and not the round's own bookkeeping.
-    /// </summary>
-    internal sealed class ReadProbe : IReplicaRpcGateway
-    {
-        private readonly TaskCompletionSource<FollowerLogAppendResult>?[] _busy;
-        private readonly IReplicaRpcGateway _gateway;
-        private readonly int _leaderSlot;
-        private readonly string[] _members;
-        private readonly List<Task> _pending = [];
-        private readonly FollowerReply[] _replies;
-        private readonly ReplicaReadIndexRound _round;
-        private readonly Lock _sync = new();
-        private readonly ulong _term;
-        private int _confirmed;
-
-        /// <summary>Initializes a new instance of the <see cref="ReadProbe" /> class and sends the earlier request of every busy follower.</summary>
-        /// <param name="term">The leader term.</param>
-        /// <param name="leaderSlot">The leader slot.</param>
-        /// <param name="replies">What each slot answers; the entry of the leader slot is ignored.</param>
-        internal ReadProbe(ulong term, int leaderSlot, FollowerReply[] replies)
-        {
-            _term = term;
-            _leaderSlot = leaderSlot;
-            _replies = replies;
-            _busy = new TaskCompletionSource<FollowerLogAppendResult>?[replies.Length];
-            _members = new string[replies.Length];
-            for (var slot = 0; slot < _members.Length; slot++)
-                _members[slot] = string.Create(CultureInfo.InvariantCulture, $"node-{slot}");
-
-            _round = new ReplicaReadIndexRound(term, replies.Length, leaderSlot);
-            _gateway = _round.Observing(this, _members);
-            for (var slot = 0; slot < replies.Length; slot++)
-            {
-                if (slot == leaderSlot || replies[slot] != FollowerReply.Busy)
-                    continue;
-
-                _busy[slot] = new TaskCompletionSource<FollowerLogAppendResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-                Send(slot);
-            }
-        }
-
-        public Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
-        {
-            var slot = Array.IndexOf(_members, nodeId);
-            switch (_replies[slot])
-            {
-                case FollowerReply.Answer:
-                    _ = Interlocked.Increment(ref _confirmed);
-                    return Task.FromResult(Reply(_term));
-                case FollowerReply.StaleTerm:
-                    return Task.FromResult(Reply(_term - 1));
-                case FollowerReply.Busy:
-                    return _busy[slot]!.Task;
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(nodeId), _replies[slot], "Unsupported follower reply.");
-            }
-        }
-
-        /// <summary>Counts the confirmations the round had: the leader and every valid answer delivered after the round started.</summary>
-        internal int CountConfirmations() => 1 + Volatile.Read(ref _confirmed);
-
-        /// <summary>Starts a read: the round takes the commit index of the pipeline as the read index and sends its heartbeat inline.</summary>
-        /// <param name="pipeline">The pipeline of the leader.</param>
-        /// <param name="cancellationToken">Cancellation token.</param>
-        /// <returns>The read, which completes with the read index once a majority confirmed the leader term.</returns>
-        internal Task<ulong> StartConfirmAsync(Pipeline pipeline, CancellationToken cancellationToken) =>
-            _round.ConfirmAsync(this, _ => pipeline.CommitIndex, static probe => probe.SendHeartbeat(), cancellationToken).AsTask();
-
-        /// <summary>Delivers the replies to the requests sent before the round started, then closes the round.</summary>
-        /// <returns>An asynchronous operation.</returns>
-        /// <remarks>
-        /// A round that confirmed by now had its result set before the close, so the close cannot undo it; a round that did not is failed, so
-        /// its read is refused. Nothing then waits for a reply that never comes.
-        /// </remarks>
-        internal async Task SettleAsync()
-        {
-            await ReleaseBusyAsync().ConfigureAwait(false);
-            _round.Close();
-        }
-
-        private static FollowerLogAppendResult Reply(ulong term) => new(true, string.Empty, term, 1UL);
-
-        private Task ReleaseBusyAsync()
-        {
-            foreach (var parked in _busy)
-                _ = parked?.TrySetResult(Reply(_term));
-
-            Task[] requests;
-            lock (_sync)
-                requests = [.. _pending];
-
-            return Task.WhenAll(requests);
-        }
-
-        private void Send(int slot)
-        {
-            var request = _gateway.AppendEntriesAsync(_members[slot], default, default, CancellationToken.None);
-            lock (_sync)
-                _pending.Add(request);
-        }
-
-        private void SendHeartbeat()
-        {
-            for (var slot = 0; slot < _replies.Length; slot++)
-            {
-                if (slot != _leaderSlot && _replies[slot] != FollowerReply.Busy)
-                    Send(slot);
-            }
-        }
-    }
-
     internal sealed class Pipeline : IReplicaCommitPipeline
     {
         private readonly Gate? _applyGate;
         private readonly Gate? _firstLocalAppendGate;
-        private readonly TaskCompletionSource<bool> _laggingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<ReplicaDurableAcknowledgement> _lagging = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private readonly int _laggingReplica;
+        private readonly TaskCompletionSource<bool> _laggingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly int _staleTermReplica;
         private readonly Lock _sync = new();
         private readonly List<TracePoint> _trace = [];
@@ -337,9 +202,6 @@ internal static class ConformanceTestKit
             _applyGate = parkApply ? new Gate() : null;
         }
 
-        /// <summary>Gets the task that completes once the first apply is parked; the commit index is durable by then.</summary>
-        internal Task ApplyParked => RequiredGate(_applyGate).Parked;
-
         internal ulong AppliedIndex
         {
             get
@@ -348,6 +210,9 @@ internal static class ConformanceTestKit
                     return _appliedIndex;
             }
         }
+
+        /// <summary>Gets the task that completes once the first apply is parked; the commit index is durable by then.</summary>
+        internal Task ApplyParked => RequiredGate(_applyGate).Parked;
 
         internal ulong CommitIndex
         {
@@ -500,6 +365,12 @@ internal static class ConformanceTestKit
             return Acknowledge(mutation, mutation.Term);
         }
 
+        private ValueTask<ReplicaDurableAcknowledgement> ParkLaggingAsync()
+        {
+            _ = _laggingStarted.TrySetResult(true);
+            return new ValueTask<ReplicaDurableAcknowledgement>(_lagging.Task);
+        }
+
         /// <summary>Builds the observation of the leader at the current positions.</summary>
         /// <param name="logIndex">The last local log index.</param>
         /// <param name="acks">The copies of the entry, set on the commit step only.</param>
@@ -519,12 +390,6 @@ internal static class ConformanceTestKit
             readIndex,
             readAcks);
 
-        private ValueTask<ReplicaDurableAcknowledgement> ParkLaggingAsync()
-        {
-            _ = _laggingStarted.TrySetResult(true);
-            return new ValueTask<ReplicaDurableAcknowledgement>(_lagging.Task);
-        }
-
         /// <summary>Parks a caller until a test releases it, and tells the test the caller is parked.</summary>
         private sealed class Gate
         {
@@ -540,6 +405,156 @@ internal static class ConformanceTestKit
             }
 
             internal void Release() => _ = _release.TrySetResult(true);
+        }
+    }
+
+    /// <summary>
+    /// The real read-index round of one leader term, with followers that answer as the scenario says; every valid answer it delivers after the
+    /// round started is counted, so the confirmations are the scenario's facts and not the round's own bookkeeping.
+    /// </summary>
+    internal sealed class ReadProbe : IReplicaRpcGateway
+    {
+        private readonly TaskCompletionSource<FollowerLogAppendResult>?[] _busy;
+        private readonly IReplicaRpcGateway _gateway;
+        private readonly ReplicaRpcHeader _header;
+        private readonly int _leaderSlot;
+        private readonly string[] _members;
+        private readonly List<Task> _pending = [];
+        private readonly FollowerReply[] _replies;
+        private readonly ReplicaReadIndexRound _round;
+        private readonly Lock _sync = new();
+        private readonly ulong _term;
+        private int _confirmed;
+
+        /// <summary>Initializes a new instance of the <see cref="ReadProbe" /> class and sends the earlier request of every busy follower.</summary>
+        /// <param name="term">The leader term.</param>
+        /// <param name="leaderSlot">The leader slot.</param>
+        /// <param name="replies">What each slot answers; the entry of the leader slot is ignored.</param>
+        internal ReadProbe(ulong term, int leaderSlot, FollowerReply[] replies)
+        {
+            _term = term;
+            _leaderSlot = leaderSlot;
+            _replies = replies;
+            _busy = new TaskCompletionSource<FollowerLogAppendResult>?[replies.Length];
+            _members = new string[replies.Length];
+            for (var slot = 0; slot < _members.Length; slot++)
+                _members[slot] = string.Create(CultureInfo.InvariantCulture, $"node-{slot}");
+
+            _round = new ReplicaReadIndexRound(term, replies.Length, leaderSlot);
+            _header = new ReplicaRpcHeader("probe", default, 1, term, _members[leaderSlot], _members[leaderSlot]);
+            _gateway = _round.Observing(this, _members, in _header);
+            for (var slot = 0; slot < replies.Length; slot++)
+            {
+                if (slot == leaderSlot || replies[slot] != FollowerReply.Busy)
+                    continue;
+
+                _busy[slot] = new TaskCompletionSource<FollowerLogAppendResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Send(slot);
+            }
+        }
+
+        public Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
+        {
+            var slot = Array.IndexOf(_members, nodeId);
+            switch (_replies[slot])
+            {
+                case FollowerReply.Answer:
+                    _ = Interlocked.Increment(ref _confirmed);
+                    return Task.FromResult(Reply(_term));
+                case FollowerReply.StaleTerm:
+                    return Task.FromResult(Reply(_term - 1));
+                case FollowerReply.Busy:
+                    return _busy[slot]!.Task;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(nodeId), _replies[slot], "Unsupported follower reply.");
+            }
+        }
+
+        /// <summary>Counts the confirmations the round had: the leader and every valid answer delivered after the round started.</summary>
+        internal int CountConfirmations() => 1 + Volatile.Read(ref _confirmed);
+
+        /// <summary>Delivers the replies to the requests sent before the round started, then closes the round.</summary>
+        /// <returns>An asynchronous operation.</returns>
+        /// <remarks>
+        /// A round that confirmed by now had its result set before the close, so the close cannot undo it; a round that did not is failed, so
+        /// its read is refused. Nothing then waits for a reply that never comes.
+        /// </remarks>
+        internal async Task SettleAsync()
+        {
+            await ReleaseBusyAsync().ConfigureAwait(false);
+            _round.Close();
+        }
+
+        /// <summary>Starts a read: the round takes the commit index of the pipeline as the read index and sends its heartbeat inline.</summary>
+        /// <param name="pipeline">The pipeline of the leader.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>The read, which completes with the read index once a majority confirmed the leader term.</returns>
+        internal Task<ulong> StartConfirmAsync(Pipeline pipeline, CancellationToken cancellationToken) => _round.ConfirmAsync(
+            this,
+            _ => pipeline.CommitIndex,
+            static probe => probe.SendHeartbeat(),
+            cancellationToken).AsTask();
+
+        private static FollowerLogAppendResult Reply(ulong term) => new(true, string.Empty, term, 1UL);
+
+        private Task ReleaseBusyAsync()
+        {
+            foreach (var parked in _busy)
+                _ = parked?.TrySetResult(Reply(_term));
+
+            Task[] requests;
+            lock (_sync)
+                requests = [.. _pending];
+
+            return Task.WhenAll(requests);
+        }
+
+        private void Send(int slot)
+        {
+            var batch = new FollowerBatch([], _header.LeaderNodeId, _term, 1, _term, 1);
+            var request = _gateway.AppendEntriesAsync(_members[slot], _header, batch, CancellationToken.None);
+            lock (_sync)
+                _pending.Add(request);
+        }
+
+        private void SendHeartbeat()
+        {
+            for (var slot = 0; slot < _replies.Length; slot++)
+            {
+                if (slot != _leaderSlot && _replies[slot] != FollowerReply.Busy)
+                    Send(slot);
+            }
+        }
+    }
+
+    /// <summary>Answers the vote requests of a scenario by peer and counts the grants a candidate may count.</summary>
+    internal sealed class VoteRecorder
+    {
+        private readonly IReadOnlyDictionary<string, VoteReply> _replies;
+        private int _grants;
+
+        internal VoteRecorder(IReadOnlyDictionary<string, VoteReply> replies)
+        {
+            _replies = replies;
+        }
+
+        /// <summary>Counts the votes of the candidate: its own durable vote and the grants whose reply term is the candidate term.</summary>
+        internal int CountVotes() => 1 + Volatile.Read(ref _grants);
+
+        internal Task<FollowerLogVoteResult> RequestVoteAsync(string nodeId, ulong candidateTerm)
+        {
+            var reply = _replies[nodeId];
+            var result = reply switch
+            {
+                VoteReply.Grant => new FollowerLogVoteResult(true, string.Empty, candidateTerm),
+                VoteReply.GrantStaleTerm => new FollowerLogVoteResult(true, string.Empty, candidateTerm - 1),
+                VoteReply.Refuse => new FollowerLogVoteResult(false, "vote-refused", candidateTerm),
+                _ => throw new ArgumentOutOfRangeException(nameof(nodeId), reply, "Unsupported vote reply."),
+            };
+            if (result.Granted && result.CurrentTerm == candidateTerm)
+                _ = Interlocked.Increment(ref _grants);
+
+            return Task.FromResult(result);
         }
     }
 }

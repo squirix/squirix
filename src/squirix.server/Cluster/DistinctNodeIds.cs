@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace Squirix.Server.Cluster;
 
-/// <summary>Shared peer-id filtering used by physical and vnode ring construction.</summary>
+/// <summary>Shared peer-id filtering used by slot partition construction.</summary>
 internal static class DistinctNodeIds
 {
     /// <summary>Returns distinct non-whitespace node IDs in first-seen order.</summary>

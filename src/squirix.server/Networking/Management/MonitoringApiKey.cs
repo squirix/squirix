@@ -49,7 +49,8 @@ internal sealed class MonitoringApiKey
         {
             // File exceptions may include the configured secret path; do not retain them.
 #pragma warning disable MA0054
-            throw new InvalidOperationException("SQUIRIX_MONITORING_API_KEY_FILE must reference a readable file containing exactly 64 hexadecimal characters with an optional terminal newline.");
+            throw new InvalidOperationException(
+                "SQUIRIX_MONITORING_API_KEY_FILE must reference a readable file containing exactly 64 hexadecimal characters with an optional terminal newline.");
 #pragma warning restore MA0054
         }
     }

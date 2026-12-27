@@ -27,29 +27,41 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
 
     private const int StopFailedOnDisposeEventId = 3019;
 
-    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
-
     private static readonly byte[] Payload = JournalEntryPayloadKit.EncodePut("v");
 
-    /// <summary>A journal thread that already exited on a failure is not sent a marker, and the failure is reported by the stop.</summary>
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>Disposal over a failed final flush does not throw, and logs the failure as its cause.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task StopAfterThreadFailureSkipsMarker(CancellationToken cancellationToken)
+    public async Task DisposeLogsFailedFinalFlush(CancellationToken cancellationToken)
+    {
+        var log = new EventRecordingLogger();
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(10), log, cancellationToken);
+        var failure = new IOException("final fsync failed");
+        journal.Writer.Flush.Arm();
+        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), Payload, cancellationToken);
+
+        var dispose = journal.Journal.DisposeAsync().AsTask();
+        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        journal.Writer.Flush.ReleaseWithFailure(failure);
+        await dispose.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(log.Find(StopFailedOnDisposeEventId)?.Cause).IsSameReferenceAs(failure);
+    }
+
+    /// <summary>A disposal that stops a journal which lost accepted frames does not throw, and logs the loss.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DisposeLogsLostFrames(CancellationToken cancellationToken)
     {
         var log = new EventRecordingLogger();
         await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(5), log, cancellationToken);
-        var failure = new IOException("write failed");
-        journal.Writer.Write.Arm();
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), Payload, cancellationToken);
-        await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        journal.Writer.Write.ReleaseWithFailure(failure);
-        _ = await Assert.That(await journal.Journal.DurabilityPipeline.TryJoinJournalThreadAsync(StallTimeout)).IsTrue();
+        TrackFrameNeverEnqueued(journal);
 
-        var reported = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.Journal.StopAsync().AsTask(), StallTimeout, TimeProvider.System, cancellationToken);
+        await journal.Journal.DisposeAsync().AsTask().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
 
-        _ = await Assert.That(reported).IsSameReferenceAs(failure);
-        _ = await Assert.That(log.Count(MarkerTimedOutEventId)).IsEqualTo(0);
-        _ = await Assert.That(journal.Writer.DisposeCount).IsEqualTo(1);
+        _ = await Assert.That(log.Find(StopFailedOnDisposeEventId)?.Cause).IsTypeOf<IOException>();
     }
 
     /// <summary>A final flush that fails is reported by the stop, and logged as a data failure.</summary>
@@ -71,42 +83,6 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
         _ = await Assert.That(reported).IsSameReferenceAs(failure);
         _ = await Assert.That(log.Find(FailureSurfacedEventId)?.Level).IsEqualTo(ServerLogLevel.Error);
         _ = await Assert.That(journal.Writer.DisposeCount).IsEqualTo(1);
-    }
-
-    /// <summary>Disposal over a failed final flush does not throw, and logs the failure as its cause.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DisposeLogsFailedFinalFlush(CancellationToken cancellationToken)
-    {
-        var log = new EventRecordingLogger();
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(10), log, cancellationToken);
-        var failure = new IOException("final fsync failed");
-        journal.Writer.Flush.Arm();
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), Payload, cancellationToken);
-
-        var dispose = journal.Journal.DisposeAsync().AsTask();
-        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        journal.Writer.Flush.ReleaseWithFailure(failure);
-        await dispose.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(log.Find(StopFailedOnDisposeEventId)?.Cause).IsSameReferenceAs(failure);
-    }
-
-    /// <summary>A refusal thrown by the producer gate during the stop is the shutdown itself, so the stop still succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ProducerGateRefusalIsNotRethrown(CancellationToken cancellationToken)
-    {
-        var log = new EventRecordingLogger();
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(10), log, cancellationToken);
-        var gate = new JournalProducerGate();
-        gate.InitiateShutdown();
-        var refusal = NodeExceptionAssert.For<JournalShutdownRefusedException>().Throws(gate, static g => g.ThrowIfShutdownInitiated());
-
-        _ = await StopWithLatchedFailureAsync(journal, refusal, cancellationToken);
-
-        _ = await Assert.That(log.Find(ShutdownInducedEventId)?.Level).IsEqualTo(ServerLogLevel.Debug);
-        _ = await Assert.That(log.Count(FailureSurfacedEventId)).IsEqualTo(0);
     }
 
     /// <summary>A latched ObjectDisposedException from any other source is a data failure: the stop rethrows it and logs it.</summary>
@@ -141,27 +117,42 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
         _ = await Assert.That(journal.Writer.DisposeCount).IsEqualTo(1);
     }
 
-    /// <summary>A disposal that stops a journal which lost accepted frames does not throw, and logs the loss.</summary>
+    /// <summary>A refusal thrown by the producer gate during the stop is the shutdown itself, so the stop still succeeds.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task DisposeLogsLostFrames(CancellationToken cancellationToken)
+    public async Task ProducerGateRefusalIsNotRethrown(CancellationToken cancellationToken)
+    {
+        var log = new EventRecordingLogger();
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(10), log, cancellationToken);
+        var gate = new JournalProducerGate();
+        gate.InitiateShutdown();
+        var refusal = NodeExceptionAssert.For<JournalShutdownRefusedException>().Throws(gate, static g => g.ThrowIfShutdownInitiated());
+
+        _ = await StopWithLatchedFailureAsync(journal, refusal, cancellationToken);
+
+        _ = await Assert.That(log.Find(ShutdownInducedEventId)?.Level).IsEqualTo(ServerLogLevel.Debug);
+        _ = await Assert.That(log.Count(FailureSurfacedEventId)).IsEqualTo(0);
+    }
+
+    /// <summary>A journal thread that already exited on a failure is not sent a marker, and the failure is reported by the stop.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StopAfterThreadFailureSkipsMarker(CancellationToken cancellationToken)
     {
         var log = new EventRecordingLogger();
         await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(5), log, cancellationToken);
-        TrackFrameNeverEnqueued(journal);
+        var failure = new IOException("write failed");
+        journal.Writer.Write.Arm();
+        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), Payload, cancellationToken);
+        await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        journal.Writer.Write.ReleaseWithFailure(failure);
+        _ = await Assert.That(await journal.Journal.DurabilityPipeline.TryJoinJournalThreadAsync(StallTimeout)).IsTrue();
 
-        await journal.Journal.DisposeAsync().AsTask().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        var reported = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.Journal.StopAsync().AsTask(), StallTimeout, TimeProvider.System, cancellationToken);
 
-        _ = await Assert.That(log.Find(StopFailedOnDisposeEventId)?.Cause).IsTypeOf<IOException>();
-    }
-
-    /// <summary>Tracks an accepted append the journal thread will never see, as a frame lost between admission and the ring.</summary>
-    /// <param name="journal">Journal to plant the frame in.</param>
-    private static void TrackFrameNeverEnqueued(StallableJournal journal)
-    {
-        var frame = ArrayPool<byte>.Shared.Rent(16);
-        _ = Interlocked.Increment(ref journal.Journal.QueuedAppendsCounter.Value);
-        journal.Journal.PendingAppends.Track(JournalWorkItem.Append(frame, 16), frame, 16, null);
+        _ = await Assert.That(reported).IsSameReferenceAs(failure);
+        _ = await Assert.That(log.Count(MarkerTimedOutEventId)).IsEqualTo(0);
+        _ = await Assert.That(journal.Writer.DisposeCount).IsEqualTo(1);
     }
 
     /// <summary>Latches <paramref name="failure" /> while a stop is held in its teardown, then lets the stop finish.</summary>
@@ -186,6 +177,15 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
         {
             return ex;
         }
+    }
+
+    /// <summary>Tracks an accepted append the journal thread will never see, as a frame lost between admission and the ring.</summary>
+    /// <param name="journal">Journal to plant the frame in.</param>
+    private static void TrackFrameNeverEnqueued(StallableJournal journal)
+    {
+        var frame = ArrayPool<byte>.Shared.Rent(16);
+        _ = Interlocked.Increment(ref journal.Journal.QueuedAppendsCounter.Value);
+        journal.Journal.PendingAppends.Track(JournalWorkItem.Append(frame, 16), frame, 16, null);
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken cancellationToken)

@@ -27,69 +27,6 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
 
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
-    /// <summary>A run of entries goes to the owned log as one request that carries all of them in order and names the predecessor of the first.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RunIsOneLogRequestWithEveryEntry(CancellationToken cancellationToken)
-    {
-        var requests = new List<FollowerLogAppendRequest>();
-        var pipeline = CreateLoggedPipeline(requests);
-
-        await pipeline.AppendLocalAsync([Mutation(1), Mutation(2), Mutation(3)], cancellationToken);
-
-        _ = await Assert.That(requests.Count).IsEqualTo(1);
-        var request = requests[0];
-        _ = await Assert.That(request.Entries.Length).IsEqualTo(3);
-        for (var i = 0; i < request.Entries.Length; i++)
-            _ = await Assert.That(request.Entries.Span[i].LogIndex).IsEqualTo(ulong.CreateChecked(i + 1));
-
-        _ = await Assert.That((request.PrevLogIndex, request.PrevLogTerm)).IsEqualTo((0UL, 0UL));
-        _ = await Assert.That(pipeline.NextLogIndex).IsEqualTo(4UL);
-    }
-
-    /// <summary>A run that is not dense never reaches the log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task NonDenseRunIsRefusedBeforeTheLog(CancellationToken cancellationToken)
-    {
-        var requests = new List<FollowerLogAppendRequest>();
-        var pipeline = CreateLoggedPipeline(requests);
-
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
-            AppendRunAsync(pipeline, [Mutation(1), Mutation(3)], cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
-
-        _ = await Assert.That(requests.Count).IsEqualTo(0);
-    }
-
-    /// <summary>Every entry of a run is queued on every sender with its own predecessor: each follower answers each entry, and its requests chain without a gap.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RunEntriesKeepTheirPredecessor(CancellationToken cancellationToken)
-    {
-        await using var followers = await OpenFollowersAsync(Dir, cancellationToken);
-        var routing = new FollowerLogRoutingGateway(followers);
-        await using var registry = await OpenRegistryAsync(Path.Join(Dir, "owner"), cancellationToken);
-        var pipeline = await CreatePipelineAsync(registry, routing, cancellationToken);
-        try
-        {
-            var entries = new[] { Mutation(1), Mutation(2), Mutation(3) };
-
-            await pipeline.AppendLocalAsync(entries, cancellationToken);
-
-            _ = await Assert.That(await AcknowledgedIndexesAsync(pipeline, 1, entries, cancellationToken)).IsEqualTo("123");
-            _ = await Assert.That(await AcknowledgedIndexesAsync(pipeline, 2, entries, cancellationToken)).IsEqualTo("123");
-            _ = await Assert.That(ChainedThrough(routing, "n2")).IsEqualTo(3UL);
-            _ = await Assert.That(ChainedThrough(routing, "n3")).IsEqualTo(3UL);
-        }
-        finally
-        {
-            _ = await pipeline.CloseAsync();
-        }
-    }
-
     /// <summary>The fan-out serves every entry of the last run, and refuses one of an earlier run.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -130,6 +67,23 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
         {
             _ = await pipeline.CloseAsync();
         }
+    }
+
+    /// <summary>A run that is not dense never reaches the log.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task NonDenseRunIsRefusedBeforeTheLog(CancellationToken cancellationToken)
+    {
+        var requests = new List<FollowerLogAppendRequest>();
+        var pipeline = CreateLoggedPipeline(requests);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            AppendRunAsync(pipeline, [Mutation(1), Mutation(3)], cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(requests.Count).IsEqualTo(0);
     }
 
     /// <summary>A sender that refuses an entry of a run fails the rest of the run at once, while the other sender gets every entry and the pipeline moves past the run.</summary>
@@ -246,36 +200,50 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
         }
     }
 
-    private static Task AppendRunAsync(ReplicaGroupCommitPipeline pipeline, PreparedReplicaMutation[] run, CancellationToken cancellationToken) =>
-        pipeline.AppendLocalAsync(run, cancellationToken).AsTask();
-
-    private static Task<ReplicaDurableAcknowledgement> FanOutAsync(
-        ReplicaGroupCommitPipeline pipeline,
-        int replicaIndex,
-        PreparedReplicaMutation mutation,
-        CancellationToken cancellationToken) => pipeline.AppendFollowerAsync(replicaIndex, mutation, cancellationToken).AsTask();
-
-    private static ReplicaGroupCommitPipeline CreateSenderPipeline(
-        IReplicaRpcGateway gateway,
-        int[] maxPendingEntries,
-        Func<FollowerLogAppendRequest, FollowerLogAppendResult> answer)
+    /// <summary>Every entry of a run is queued on every sender with its own predecessor: each follower answers each entry, and its requests chain without a gap.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RunEntriesKeepTheirPredecessor(CancellationToken cancellationToken)
     {
-        var header = new ReplicaRpcHeader(GroupId, new byte[] { 9, 8, 7 }, 1, 1, GroupId, GroupId);
-        var senders = new ReplicaFollowerSender[maxPendingEntries.Length];
-        for (var i = 0; i < senders.Length; i++)
+        await using var followers = await OpenFollowersAsync(Dir, cancellationToken);
+        var routing = new FollowerLogRoutingGateway(followers);
+        await using var registry = await OpenRegistryAsync(Path.Join(Dir, "owner"), cancellationToken);
+        var pipeline = await CreatePipelineAsync(registry, routing, cancellationToken);
+        try
         {
-            var limits = new ReplicaFollowerSenderLimits { MaxPendingEntries = maxPendingEntries[i] };
-            senders[i] = new ReplicaFollowerSender(gateway, $"n{i + 2}", in header, 0, 0, HangGuard) { TimeProvider = TimeProvider.System, Limits = limits };
-        }
+            var entries = new[] { Mutation(1), Mutation(2), Mutation(3) };
 
-        var log = IFollowerLog.Mock(MockBehavior.Strict);
-        _ = log.AppendLeaderAsync(Arg.Any<FollowerLogAppendRequest>(), Arg.Any<Action>(), Arg.Any<CancellationToken>())
-               .ReturnsAsync((request, _, _) => Task.FromResult(answer(request)));
-        _ = log.Readiness.Returns(FollowerLogReadiness.Ready);
-        var status = default(FollowerLogStatus);
-        var lagging = new ReplicaLaggingFollowers(GroupId, new ReplicaEligibility(3), new ReplicaRepairQueue(3), NullLogger.Instance);
-        var applier = new ReplicaGroupApplier(new StubCache(), NullLogger.Instance);
-        return new ReplicaGroupCommitPipeline(applier, log.Object, senders, (GroupId, 0), lagging, in status, 1) { AllowEarlyReplication = true };
+            await pipeline.AppendLocalAsync(entries, cancellationToken);
+
+            _ = await Assert.That(await AcknowledgedIndexesAsync(pipeline, 1, entries, cancellationToken)).IsEqualTo("123");
+            _ = await Assert.That(await AcknowledgedIndexesAsync(pipeline, 2, entries, cancellationToken)).IsEqualTo("123");
+            _ = await Assert.That(ChainedThrough(routing, "n2")).IsEqualTo(3UL);
+            _ = await Assert.That(ChainedThrough(routing, "n3")).IsEqualTo(3UL);
+        }
+        finally
+        {
+            _ = await pipeline.CloseAsync();
+        }
+    }
+
+    /// <summary>A run of entries goes to the owned log as one request that carries all of them in order and names the predecessor of the first.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RunIsOneLogRequestWithEveryEntry(CancellationToken cancellationToken)
+    {
+        var requests = new List<FollowerLogAppendRequest>();
+        var pipeline = CreateLoggedPipeline(requests);
+
+        await pipeline.AppendLocalAsync([Mutation(1), Mutation(2), Mutation(3)], cancellationToken);
+
+        _ = await Assert.That(requests.Count).IsEqualTo(1);
+        var request = requests[0];
+        _ = await Assert.That(request.Entries.Length).IsEqualTo(3);
+        for (var i = 0; i < request.Entries.Length; i++)
+            _ = await Assert.That(request.Entries.Span[i].LogIndex).IsEqualTo(ulong.CreateChecked(i + 1));
+
+        _ = await Assert.That((request.PrevLogIndex, request.PrevLogTerm)).IsEqualTo((0UL, 0UL));
+        _ = await Assert.That(pipeline.NextLogIndex).IsEqualTo(4UL);
     }
 
     private static async Task<string> AcknowledgedIndexesAsync(
@@ -293,6 +261,9 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
 
         return indexes;
     }
+
+    private static Task AppendRunAsync(ReplicaGroupCommitPipeline pipeline, PreparedReplicaMutation[] run, CancellationToken cancellationToken) =>
+        pipeline.AppendLocalAsync(run, cancellationToken).AsTask();
 
     /// <summary>Walks the requests a follower received and returns the last index when each one names the last index of the one before as its predecessor.</summary>
     /// <param name="routing">The gateway that recorded the requests.</param>
@@ -327,4 +298,33 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
         var applier = new ReplicaGroupApplier(new StubCache(), NullLogger.Instance);
         return new ReplicaGroupCommitPipeline(applier, log.Object, [], (GroupId, 0), lagging, in status, 1) { AllowEarlyReplication = true };
     }
+
+    private static ReplicaGroupCommitPipeline CreateSenderPipeline(
+        IReplicaRpcGateway gateway,
+        int[] maxPendingEntries,
+        Func<FollowerLogAppendRequest, FollowerLogAppendResult> answer)
+    {
+        var header = new ReplicaRpcHeader(GroupId, new byte[] { 9, 8, 7 }, 1, 1, GroupId, GroupId);
+        var senders = new ReplicaFollowerSender[maxPendingEntries.Length];
+        for (var i = 0; i < senders.Length; i++)
+        {
+            var limits = new ReplicaFollowerSenderLimits { MaxPendingEntries = maxPendingEntries[i] };
+            senders[i] = new ReplicaFollowerSender(gateway, $"n{i + 2}", in header, 0, 0, HangGuard) { TimeProvider = TimeProvider.System, Limits = limits };
+        }
+
+        var log = IFollowerLog.Mock(MockBehavior.Strict);
+        _ = log.AppendLeaderAsync(Arg.Any<FollowerLogAppendRequest>(), Arg.Any<Action>(), Arg.Any<CancellationToken>())
+               .ReturnsAsync((request, _, _) => Task.FromResult(answer(request)));
+        _ = log.Readiness.Returns(FollowerLogReadiness.Ready);
+        var status = default(FollowerLogStatus);
+        var lagging = new ReplicaLaggingFollowers(GroupId, new ReplicaEligibility(3), new ReplicaRepairQueue(3), NullLogger.Instance);
+        var applier = new ReplicaGroupApplier(new StubCache(), NullLogger.Instance);
+        return new ReplicaGroupCommitPipeline(applier, log.Object, senders, (GroupId, 0), lagging, in status, 1) { AllowEarlyReplication = true };
+    }
+
+    private static Task<ReplicaDurableAcknowledgement> FanOutAsync(
+        ReplicaGroupCommitPipeline pipeline,
+        int replicaIndex,
+        PreparedReplicaMutation mutation,
+        CancellationToken cancellationToken) => pipeline.AppendFollowerAsync(replicaIndex, mutation, cancellationToken).AsTask();
 }

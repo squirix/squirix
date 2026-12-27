@@ -156,12 +156,20 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
         using var sampling = new CancellationTokenSource();
         var peak = PeakUsedBytesAsync(journal, sampling.Token);
 
-        await (Http: HttpClient, Uri: new Uri(lag.Cluster[lag.Survivor].ManagementUri, "/metrics")).WaitUntilValueAsync(
-            static async (state, token) => (await state.Http.GetStringAsync(state.Uri, token)).Contains("reason=\"journal-full\"", StringComparison.Ordinal),
-            Bound,
-            cancellationToken);
-        await sampling.CancelAsync();
-        var highest = await peak;
+        long highest;
+        try
+        {
+            await (Http: HttpClient, Uri: new Uri(lag.Cluster[lag.Survivor].ManagementUri, "/metrics")).WaitUntilValueAsync(
+                static async (state, token) => (await state.Http.GetStringAsync(state.Uri, token)).Contains("reason=\"journal-full\"", StringComparison.Ordinal),
+                Bound,
+                cancellationToken);
+        }
+        finally
+        {
+            await sampling.CancelAsync();
+            highest = await peak;
+        }
+
         var metrics = await HttpClient.GetStringAsync(new Uri(lag.Cluster[lag.Survivor].ManagementUri, "/metrics"), cancellationToken);
         var copy = (await Log(lag.Cluster[lag.Lagging]).GetStatusAsync(cancellationToken)).MemberState;
 
@@ -187,7 +195,10 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
         await lag.Cluster[lag.Lagging].AbruptShutdownAsync();
 
         var beforeEnter = new Hold(HoldPoint.Enter);
-        var restarted = await lag.Cluster.RestartNodeAsync(lag.Lagging, Options(scope, false, null, beforeEnter.Configure, true, accountMemoryOnNode: lag.Lagging), cancellationToken);
+        var restarted = await lag.Cluster.RestartNodeAsync(
+            lag.Lagging,
+            Options(scope, false, null, beforeEnter.Configure, true, accountMemoryOnNode: lag.Lagging),
+            cancellationToken);
         await beforeEnter.Reached.WaitAsync(Bound, TimeProvider.System, cancellationToken);
         var copy = (await Log(restarted).GetStatusAsync(cancellationToken)).MemberState;
         beforeEnter.Release();
@@ -214,13 +225,20 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
         var before = (await ledger.ReadCurrentOrDefaultAsync(cancellationToken)).LastSnapshot?.Index ?? 0;
         using var sampling = new CancellationTokenSource();
         var peak = PeakUsedBytesAsync(journal, sampling.Token);
-        var (leader, _) = await lag.Ledger.LeaderAsync([lag.Survivor, lag.Lagging], lag.Term, "the survivor leads the group", cancellationToken);
-        var last = lag.Keys.Length - 1;
-        await LedgerWrites.CommitAsync(lag.Ledger, lag.Cluster[leader], CacheName, lag.Keys[last], cancellationToken, ValueOf(last), lag.ValueAt(last));
+        long highest;
+        try
+        {
+            var (leader, _) = await lag.Ledger.LeaderAsync([lag.Survivor, lag.Lagging], lag.Term, "the survivor leads the group", cancellationToken);
+            var last = lag.Keys.Length - 1;
+            await LedgerWrites.CommitAsync(lag.Ledger, lag.Cluster[leader], CacheName, lag.Keys[last], cancellationToken, ValueOf(last), lag.ValueAt(last));
+            await AssertRepairedAsync(lag, cancellationToken);
+        }
+        finally
+        {
+            await sampling.CancelAsync();
+            highest = await peak;
+        }
 
-        await AssertRepairedAsync(lag, cancellationToken);
-        await sampling.CancelAsync();
-        var highest = await peak;
         var snapshots = ((await ledger.ReadCurrentOrDefaultAsync(cancellationToken)).LastSnapshot?.Index ?? 0) - before;
         var restarted = await lag.Cluster.RestartNodeAsync(lag.Lagging, Options(scope, false, null, null, true, accountMemoryOnNode: lag.Lagging), cancellationToken);
         var copy = (await Log(restarted).GetStatusAsync(cancellationToken)).MemberState;
@@ -254,8 +272,32 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     /// <returns>An asynchronous operation.</returns>
     private static async Task CommitKeysAsync(Lag lag, (int From, int To) range, CancellationToken cancellationToken)
     {
+        // Only pipeline independent keys while the tight-journal follower is offline.
+        // Drain every write before checking compaction or starting the repair.
+        const int width = 8;
+        if (range.To - range.From == TightLaterKeys)
+        {
+            var pending = new Task[width];
+            for (var start = range.From; start < range.To; start += width)
+            {
+                var count = Math.Min(width, range.To - start);
+                for (var offset = 0; offset < count; offset++)
+                    pending[offset] = CommitAsync(start + offset);
+
+                await Task.WhenAll(pending.AsSpan(0, count));
+            }
+
+            return;
+        }
+
         for (var i = range.From; i < range.To; i++)
-            await LedgerWrites.CommitAsync(lag.Ledger, lag.Cluster[lag.Former], CacheName, lag.Keys[i], cancellationToken, ValueOf(i), lag.ValueAt(i));
+            await CommitAsync(i);
+        return;
+
+        Task CommitAsync(int index)
+        {
+            return LedgerWrites.CommitAsync(lag.Ledger, lag.Cluster[lag.Former], CacheName, lag.Keys[index], cancellationToken, ValueOf(index), lag.ValueAt(index));
+        }
     }
 
     /// <summary>Replaces the snapshot writer of the node with one that always fails, so the journal is never freed.</summary>
@@ -290,8 +332,9 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
         return keys.Count == count ? [.. keys] : throw new InvalidOperationException($"Only {keys.Count} of {count} keys of group {GroupId} were found.");
     }
 
-    private static IFollowerLog Log(ITestNodeHost host) =>
-        host.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(GroupId, out var log) ? log : throw new InvalidOperationException($"The node does not serve group log {GroupId}.");
+    private static IFollowerLog Log(ITestNodeHost host) => host.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(GroupId, out var log)
+        ? log
+        : throw new InvalidOperationException($"The node does not serve group log {GroupId}.");
 
     /// <summary>Sums the estimated size of the entries a node holds, as its memory accounting does.</summary>
     /// <param name="host">The node.</param>
@@ -321,7 +364,12 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
         string? accountMemoryOnNode = null)
     {
         var persistence = tightJournal
-            ? new PersistenceOptions { JournalMaxSegmentMb = JournalSegmentLimits.MinimumSegmentMb(EntryLimits.MaxReplicatedValueBytes), JournalMaxTotalBytesMb = TightJournalMb, ReplicaLogCompactionEntries = Threshold }
+            ? new PersistenceOptions
+            {
+                JournalMaxSegmentMb = JournalSegmentLimits.MinimumSegmentMb(EntryLimits.MaxReplicatedValueBytes),
+                JournalMaxTotalBytesMb = TightJournalMb,
+                ReplicaLogCompactionEntries = Threshold,
+            }
             : new PersistenceOptions { JournalMaxSegmentMb = 64, ReplicaLogCompactionEntries = Threshold };
         return new IntegrationStartOptions
         {
@@ -418,19 +466,39 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     private async Task AssertRepairedAsync(Lag lag, CancellationToken cancellationToken)
     {
         var repaired = lag.Cluster[lag.Lagging];
-        await (Host: repaired, Key: lag.Keys[^1]).WaitUntilValueAsync(
-            static (state, token) => ValueTask.FromResult(state.Host.GetRequiredService<ICacheOwner<StoredValue>>().GetValue(new CacheKey(CacheName, state.Key), token).Found),
-            Bound,
-            cancellationToken);
         var cache = repaired.GetRequiredService<ICacheOwner<StoredValue>>();
+        var endpoint = new Uri(lag.Cluster[lag.Survivor].ManagementUri, "/metrics");
+        var series = $"{TransferCounter}{{group=\"{GroupId}\",node=\"{lag.Survivor}\",outcome=\"transferred\"";
+        string? metrics = null;
+        try
+        {
+            // Applying the last key on the follower does not order the leader's receipt of the final reply.
+            await new CacheKey(CacheName, lag.Keys[^1]).WaitUntilValueAsync(
+                async (key, token) =>
+                {
+                    if (!cache.GetValue(key, token).Found)
+                        return false;
+
+                    metrics = await HttpClient.GetStringAsync(endpoint, token);
+                    return metrics.Contains(series, StringComparison.Ordinal);
+                },
+                Bound,
+                cancellationToken);
+        }
+        catch (TimeoutException error)
+        {
+            var state = await Log(repaired).GetStatusAsync(cancellationToken);
+            throw new TimeoutException(
+                $"Repair of {lag.Lagging} timed out. State: {state.MemberState}. Expected {series}. Last scrape: {metrics ?? "last key not observed"}",
+                error);
+        }
+
         var status = await Log(repaired).GetStatusAsync(cancellationToken);
-        var metrics = await HttpClient.GetStringAsync(new Uri(lag.Cluster[lag.Survivor].ManagementUri, "/metrics"), cancellationToken);
         var (bytes, entries) = await MeasureAsync(repaired, cancellationToken);
         var accounting = repaired.GetRequiredService<IMemoryUsageAccounting>();
 
         _ = await Assert.That(status.MemberState).IsEqualTo(GroupMemberState.Complete);
-        _ = await Assert.That(metrics).Contains(TransferCounter, StringComparison.Ordinal);
-        _ = await Assert.That(metrics).Contains("outcome=\"transferred\"", StringComparison.Ordinal);
+        _ = await Assert.That(metrics).Contains(series, StringComparison.Ordinal);
         _ = await Assert.That(entries).IsEqualTo(lag.Keys.Length);
         _ = await Assert.That((accounting.ReadEstimatedBytes(), accounting.ReadEntryCount())).IsEqualTo((bytes, entries));
         for (var i = 0; i < lag.Keys.Length; i++)
@@ -452,7 +520,13 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     /// <param name="valueBytes">The padding of every value; zero writes short values.</param>
     /// <param name="stallBudget">The stall budget of the transfers of every node; the default when not set.</param>
     /// <returns>The cluster in that state.</returns>
-    private async Task<Lag> LagAsync(string scope, PartitionFabric? fabric, CancellationToken cancellationToken, int laterKeys = LaterKeys, int valueBytes = 0, TimeSpan? stallBudget = null)
+    private async Task<Lag> LagAsync(
+        string scope,
+        PartitionFabric? fabric,
+        CancellationToken cancellationToken,
+        int laterKeys = LaterKeys,
+        int valueBytes = 0,
+        TimeSpan? stallBudget = null)
     {
         var cluster = await StartClusterAsync(Nodes[0], Nodes[1], Nodes[2], Options(scope, true, fabric, null, false, stallBudget), cancellationToken, scope);
         try
@@ -502,8 +576,7 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
             int index,
             IReadOnlyList<(CacheKey Key, NodeCacheEntry<T> Entry)> items,
             IReadOnlyList<PersistedIdempotencyRecord> idempotencyRecords,
-            CancellationToken cancellationToken) =>
-            throw new IOException("The test fails every snapshot.");
+            CancellationToken cancellationToken) => throw new IOException("The test fails every snapshot.");
     }
 
     /// <summary>Holds the first call of a transfer at one point on the follower until the test releases it.</summary>
@@ -546,7 +619,11 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
 
         private async ValueTask WaitAsync(HoldPoint point, IServiceProvider provider, CancellationToken cancellationToken)
         {
-            var matches = point == _point || (point == HoldPoint.Write && _point == HoldPoint.WriteAfterSnapshot && await SnapshotPublicationWait.HasPublishedAsync(provider.GetRequiredService<Ledger>(), provider.GetRequiredService<Coordinator>(), _previousSnapshotIndex, cancellationToken));
+            var matches = point == _point || (point == HoldPoint.Write && _point == HoldPoint.WriteAfterSnapshot && await SnapshotPublicationWait.HasPublishedAsync(
+                provider.GetRequiredService<Ledger>(),
+                provider.GetRequiredService<Coordinator>(),
+                _previousSnapshotIndex,
+                cancellationToken));
             if (!matches || Interlocked.Exchange(ref _taken, 1) == 1)
                 return;
 
@@ -554,8 +631,9 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
             await _release.Task.WaitAsync(cancellationToken);
         }
 
-        private HeldSink Wrap(object inner, IServiceProvider provider) =>
-            inner is IReplicaStateSink sink ? new HeldSink(sink, this, provider) : throw new InvalidOperationException("The registered state sink is not a state sink.");
+        private HeldSink Wrap(object inner, IServiceProvider provider) => inner is IReplicaStateSink sink
+            ? new HeldSink(sink, this, provider)
+            : throw new InvalidOperationException("The registered state sink is not a state sink.");
 
         private sealed class HeldSink : IReplicaStateSink
         {
@@ -586,7 +664,10 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
 
             public ValueTask<ReplicaStateTotals> SealAsync(string groupId, CancellationToken cancellationToken) => _inner.SealAsync(groupId, cancellationToken);
 
-            public ValueTask<ReplicaWipeStep> WipeStepAsync(string groupId, int maxExamined, CancellationToken cancellationToken) => _inner.WipeStepAsync(groupId, maxExamined, cancellationToken);
+            public bool ValidatesData(in GroupSnapshot snapshot) => _inner.ValidatesData(in snapshot);
+
+            public ValueTask<ReplicaWipeStep> WipeStepAsync(string groupId, int maxExamined, CancellationToken cancellationToken) =>
+                _inner.WipeStepAsync(groupId, maxExamined, cancellationToken);
 
             public async ValueTask<int> WriteAsync(string groupId, ReadOnlyMemory<ReplicaStateEntry> entries, CancellationToken cancellationToken)
             {

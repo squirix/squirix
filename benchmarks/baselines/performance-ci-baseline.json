@@ -1,6 +1,6 @@
 {
-  "baselineTag": "develop@211b96efbe65",
-  "baselineCommit": "211b96efbe65b72bb416e8c266fc8ac85c6d7a3a",
+  "baselineTag": "dynamic-cluster@5f9c90557d28",
+  "baselineCommit": "5f9c90557d28440bbed71261147caf63c7ed6135",
   "timeTolerance": 0.2,
   "allocationTolerance": 0.05,
   "maxRelativeStandardError": 0.05,
@@ -22,7 +22,8 @@
       ],
       "filters": [
         "*NodeCacheValueReadBenchmarks.*",
-        "*ReplicatedCacheValueReadBenchmarks.*",
+        "*ReplicatedCacheValueReadBenchmarks.LocalEntryReadAsync",
+        "*ReplicatedCacheValueReadBenchmarks.LocalValueReadAsync",
         "*CacheWriteSizingBenchmarks.*",
         "*CacheMetricsListenerBenchmarks.*",
         "*JournalFrameEncodeBenchmarks.*",
@@ -45,10 +46,6 @@
         },
         {
           "name": "ReplicatedCacheValueReadBenchmarks.LocalValueReadAsync",
-          "checkTime": true
-        },
-        {
-          "name": "ReplicatedCacheValueReadBenchmarks.ReplicatedValueReadAsync",
           "checkTime": true
         },
         {

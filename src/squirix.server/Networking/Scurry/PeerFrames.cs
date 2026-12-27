@@ -65,7 +65,7 @@ internal static class PeerFrames
             (metadata & BinaryTraceParentFlag) != 0,
             ReadId(header[20..]));
         var invalid = (request.Body > EntryLimits.MaxReceiveMessageSizeBytes && request.Body != Frames.ExtendedSize) || !HasValidMetadata(in request, metadata) ||
-            request.Budget is < -1 or 0 || request.Budget > (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
+                      request.Budget is < -1 or 0 || request.Budget > (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
         return invalid ? throw new InvalidDataException("Invalid peer frame dimensions or deadline.") : request;
     }
 
@@ -114,13 +114,20 @@ internal static class PeerFrames
     private static int ReadPackedWord(ReadOnlySpan<byte> header)
     {
         var word = BinaryPrimitives.ReadUInt64BigEndian(header);
-        return word >> 32 == Magic
-            ? int.CreateTruncating(word)
-            : throw new InvalidDataException("Unsupported Squirix peer protocol version.");
+        return word >> 32 == Magic ? int.CreateTruncating(word) : throw new InvalidDataException("Unsupported Squirix peer protocol version.");
     }
 
     [StructLayout(LayoutKind.Auto)]
-    internal readonly record struct Request(int Body, long Budget, PeerOperation Operation, int Fingerprint, int Parent, int State, bool FingerprintIsDigest = false, bool TraceParentIsBinary = false, long Id = 1)
+    internal readonly record struct Request(
+        int Body,
+        long Budget,
+        PeerOperation Operation,
+        int Fingerprint,
+        int Parent,
+        int State,
+        bool FingerprintIsDigest = false,
+        bool TraceParentIsBinary = false,
+        long Id = 1)
     {
         internal int Metadata => Fingerprint + Parent + State;
     }

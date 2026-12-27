@@ -46,7 +46,11 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     public async Task AddReplaysWriteTimeDeadline(CancellationToken cancellationToken)
     {
         var written = await WriteAsync(
-            static async (cache, ct) => _ = await cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", expiration: Ttl), ct),
+            static async (cache, ct) => _ = await cache.TryAddEntryAsync(
+                UnitMutationOpIds.Default,
+                new CacheKey(CacheName, Key),
+                new NodeCacheEntry<string>("v", expiration: Ttl),
+                ct),
             TimeSpan.Zero,
             cancellationToken);
 
@@ -72,7 +76,10 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
                 TimeProvider.System,
                 out _);
             await journal.AppendPutUnderGateAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(new NodeCacheEntry<object?>("earlier")), cancellationToken);
-            await journal.AppendPutUnderGateAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(new NodeCacheEntry<object?>("later", expiresUtc: deadline)), cancellationToken);
+            await journal.AppendPutUnderGateAsync(
+                new CacheKey(CacheName, Key),
+                JournalEntryPayloadKit.Encode(new NodeCacheEntry<object?>("later", expiresUtc: deadline)),
+                cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
         }
 
@@ -199,16 +206,15 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
             cancellationToken);
 
         // Memory is read after the clock passed the old TTL: the entry must still be there, without expiry.
-        _ = await Assert.That(written.Memory).IsNotNull();
-        _ = await Assert.That(written.Memory!.Value).IsEqualTo("v2");
-        _ = await Assert.That(written.Memory.ExpiresUtc).IsNull();
+        var writtenEntry = await Assert.That(written.Memory).IsNotNull();
+        _ = await Assert.That(writtenEntry.Value).IsEqualTo("v2");
+        _ = await Assert.That(writtenEntry.ExpiresUtc).IsNull();
 
         var restartClock = new FakeTimeProvider(new DateTimeOffset(written.WriteStart.Add(PastTtl), TimeSpan.Zero));
         var recovered = await Kit.RecoverAsync(restartClock, cancellationToken);
 
-        var entry = recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.Value).IsEqualTo("v2");
+        var entry = await Assert.That(recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.Value).IsEqualTo("v2");
         _ = await Assert.That(entry.ExpiresUtc).IsNull();
     }
 
@@ -300,9 +306,8 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
         var restartClock = new FakeTimeProvider(new DateTimeOffset(written.WriteStart.Add(Downtime), TimeSpan.Zero));
         var recovered = await Kit.RecoverAsync(restartClock, cancellationToken);
 
-        var entry = recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.ExpiresUtc).IsEqualTo(deadline);
+        var entry = await Assert.That(recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.ExpiresUtc).IsEqualTo(deadline);
     }
 
     private Task<(DateTime WriteStart, NodeCacheEntry<string>? Memory)> WriteAsync(

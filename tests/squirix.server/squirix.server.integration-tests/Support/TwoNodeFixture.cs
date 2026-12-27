@@ -49,5 +49,8 @@ public sealed class TwoNodeFixture : NodeIntegrationTestBase, IAsyncInitializer,
     }
 
     /// <inheritdoc />
-    public async Task InitializeAsync() => _cluster = await StartClusterAsync("node-a", "node-b", new IntegrationStartOptions { TimeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow) });
+    public async Task InitializeAsync() => _cluster = await StartClusterAsync(
+        "node-a",
+        "node-b",
+        new IntegrationStartOptions { TimeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow) });
 }

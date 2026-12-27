@@ -8,6 +8,7 @@ using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Disk;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Logging;
+using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -18,85 +19,6 @@ namespace Squirix.Server.UnitTests.Acorin;
 /// <summary>Verifies that a direct Acorin read keeps ownership of the returned record.</summary>
 public sealed class OwnedRecordTests
 {
-    /// <summary>A later write or removal cannot overwrite the bytes already returned to the reader.</summary>
-    [Test]
-    public async Task RecordSurvivesReplacementAndRemoval()
-    {
-        var directory = Directory.CreateTempSubdirectory();
-        try
-        {
-            using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
-            store.Set("key"u8, "before"u8);
-            var previous = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
-            var reread = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
-            _ = await Assert.That(ReferenceEquals(previous.Array, reread.Array)).IsTrue();
-            store.Set("key"u8, "latest"u8);
-            var replacement = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
-            store.Remove("key"u8);
-
-            _ = await Assert.That(previous.AsSpan().SequenceEqual("before"u8)).IsTrue();
-            _ = await Assert.That(replacement.AsSpan().SequenceEqual("latest"u8)).IsTrue();
-            _ = await Assert.That(MemoryStore.OwnedRecords.Read(store, "key"u8, 0).Array).IsNull();
-        }
-        finally
-        {
-            directory.Delete(true);
-        }
-    }
-
-    /// <summary>Header probes do not publish the value or force allocation on the next equal-size write.</summary>
-    /// <param name="length">Payload length in bytes.</param>
-    [Test]
-    [Arguments(4096)]
-    [Arguments(65536)]
-    public async Task PrefixAllowsBufferReuse(int length)
-    {
-        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
-        var engine = storage.BackingStore!;
-
-        // Warm the complete prefix and overwrite cycle before counting managed allocations.
-        _ = MeasureOverwrites(engine, length);
-        var (allocated, consistent) = MeasureOverwrites(engine, length);
-        var record = MemoryStore.OwnedRecords.Read(engine, "key"u8, 0);
-        _ = await Assert.That(allocated).IsEqualTo(0L);
-        _ = await Assert.That(consistent).IsTrue();
-        _ = await Assert.That(record.AsSpan()[0]).IsEqualTo(byte.CreateChecked(64));
-        _ = await Assert.That(record.AsSpan()[^1]).IsEqualTo(byte.CreateChecked(64));
-    }
-
-    /// <summary>Alternating reads and writes reuse both buffers until a snapshot escapes.</summary>
-    [Test]
-    public async Task BufferedReadKeepsPrivateRecord()
-    {
-        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
-        var engine = storage.BackingStore!;
-        var buffer = new ReadBuffer();
-        var value = new byte[4096];
-        engine.Set("key"u8, value);
-        _ = MemoryStore.OwnedRecords.Read(engine, "key"u8, 0, destination: buffer);
-        var start = GC.GetAllocatedBytesForCurrentThread();
-        var consistent = true;
-        for (byte i = 1; i <= 64; i++)
-        {
-            value[^1] = i;
-            engine.Set("key"u8, value);
-            var copy = MemoryStore.OwnedRecords.Read(engine, "key"u8, 0, destination: buffer);
-            if (!copy.AsSpan().SequenceEqual(value))
-                consistent = false;
-        }
-
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - start;
-        var snapshot = MemoryStore.OwnedRecords.Read(engine, "key"u8, 0, destination: buffer);
-        var owned = MemoryStore.OwnedRecords.Read(engine, "key"u8, 0);
-        engine.Set("key"u8, "short"u8);
-        var shorter = MemoryStore.OwnedRecords.Read(engine, "key"u8, 0, destination: buffer);
-        _ = await Assert.That(consistent).IsTrue();
-        _ = await Assert.That(allocated).IsEqualTo(0L);
-        _ = await Assert.That(shorter.AsSpan().SequenceEqual("short"u8)).IsTrue();
-        _ = await Assert.That(ReferenceEquals(snapshot.Array, owned.Array)).IsTrue();
-        _ = await Assert.That(snapshot.AsSpan().SequenceEqual(value)).IsTrue();
-    }
-
     /// <summary>Readers keep complete binary snapshots while writers replace the same key.</summary>
     /// <param name="withTtl">Whether to keep a deadline on the key.</param>
     /// <param name="cancellationToken">Test cancellation.</param>
@@ -150,24 +72,102 @@ public sealed class OwnedRecordTests
         _ = await Assert.That(last!.Value.Memory.Span.SequenceEqual(second)).IsTrue();
     }
 
-    /// <summary>An existing empty record is distinguishable from a missing key.</summary>
+    /// <summary>Alternating reads and writes reuse both buffers until a snapshot escapes.</summary>
     [Test]
-    public async Task RecordDistinguishesEmptyFromMissing()
+    public async Task BufferedReadKeepsPrivateRecord()
     {
-        var directory = Directory.CreateTempSubdirectory();
-        try
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
+        var engine = storage.BackingStore!;
+        var buffer = new ReadBuffer();
+        var value = new byte[4096];
+        engine.Set("key"u8, value);
+        _ = MemoryStore.OwnedRecords.Read(engine, "key"u8, 0, destination: buffer);
+        var start = GC.GetAllocatedBytesForCurrentThread();
+        var consistent = true;
+        for (byte i = 1; i <= 64; i++)
         {
-            using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
-            store.Set("key"u8, []);
-            var empty = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
-            _ = await Assert.That(empty.Array).IsNotNull();
-            _ = await Assert.That(empty.Count).IsEqualTo(0);
-            _ = await Assert.That(MemoryStore.OwnedRecords.Read(store, "missing"u8, 0).Array).IsNull();
+            value[^1] = i;
+            engine.Set("key"u8, value);
+            var copy = MemoryStore.OwnedRecords.Read(engine, "key"u8, 0, destination: buffer);
+            if (!copy.AsSpan().SequenceEqual(value))
+                consistent = false;
         }
-        finally
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        var snapshot = MemoryStore.OwnedRecords.Read(engine, "key"u8, 0, destination: buffer);
+        var owned = MemoryStore.OwnedRecords.Read(engine, "key"u8, 0);
+        engine.Set("key"u8, "short"u8);
+        var shorter = MemoryStore.OwnedRecords.Read(engine, "key"u8, 0, destination: buffer);
+        _ = await Assert.That(consistent).IsTrue();
+        _ = await Assert.That(allocated).IsEqualTo(0L);
+        _ = await Assert.That(shorter.AsSpan().SequenceEqual("short"u8)).IsTrue();
+        _ = await Assert.That(ReferenceEquals(snapshot.Array, owned.Array)).IsTrue();
+        _ = await Assert.That(snapshot.AsSpan().SequenceEqual(value)).IsTrue();
+    }
+
+    /// <summary>Reads a prefix of an inline or external cold value without allocating the value.</summary>
+    /// <param name="length">Size of the stored value.</param>
+    [Test]
+    [Arguments(32)]
+    [Arguments(131072)]
+    public async Task ColdPrefixDoesNotAllocateValue(int length)
+    {
+        using var folder = new TempDirectory("acorin");
+        var path = Path.Join(folder, "records");
+        var bytes = new byte[length];
+        "record-header"u8.CopyTo(bytes);
+        using (var initial = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 1))
         {
-            directory.Delete(true);
+            initial.Set("key"u8, bytes);
+            _ = initial.CreateRecoveryPoint();
         }
+
+        using var engine = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
+        var prefix = new byte["record-header"u8.Length];
+        _ = await Assert.That(MemoryStore.OwnedRecords.TryReadPrefix(engine, "key"u8, prefix)).IsTrue();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var found = MemoryStore.OwnedRecords.TryReadPrefix(engine, "key"u8, prefix);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        _ = await Assert.That(found).IsTrue();
+        _ = await Assert.That(prefix.AsSpan().SequenceEqual("record-header"u8)).IsTrue();
+        _ = await Assert.That(allocated).IsEqualTo(0L);
+        _ = await Assert.That(MemoryStore.OwnedRecords.TryReadPrefix(engine, "missing"u8, prefix)).IsFalse();
+        _ = await Assert.That(MemoryStore.OwnedRecords.TryReadPrefix(engine, "key"u8, new byte[length + 1])).IsFalse();
+    }
+
+    /// <summary>Header probes do not publish the value or force allocation on the next equal-size write.</summary>
+    /// <param name="length">Payload length in bytes.</param>
+    [Test]
+    [Arguments(4096)]
+    [Arguments(65536)]
+    public async Task PrefixAllowsBufferReuse(int length)
+    {
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
+        var engine = storage.BackingStore!;
+
+        // Warm the complete prefix and overwrite cycle before counting managed allocations.
+        _ = MeasureOverwrites(engine, length);
+        var (allocated, consistent) = MeasureOverwrites(engine, length);
+        var record = MemoryStore.OwnedRecords.Read(engine, "key"u8, 0);
+        _ = await Assert.That(allocated).IsEqualTo(0L);
+        _ = await Assert.That(consistent).IsTrue();
+        _ = await Assert.That(record.AsSpan()[0]).IsEqualTo(byte.CreateChecked(64));
+        _ = await Assert.That(record.AsSpan()[^1]).IsEqualTo(byte.CreateChecked(64));
+    }
+
+    /// <summary>A header lookup includes resident slots displaced from the home bucket.</summary>
+    [Test]
+    public async Task PrefixFindsOverflowResident()
+    {
+        using var folder = new TempDirectory("acorin");
+        using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(folder, "records"), 64, 128L << 20, 2);
+        var backingBefore = store.BackingBytes;
+        var (count, found, matches) = ReadOverflowPrefix(store);
+        _ = await Assert.That(count).IsEqualTo(33);
+        _ = await Assert.That(store.BackingBytes).IsEqualTo(backingBefore);
+        _ = await Assert.That(found).IsTrue();
+        _ = await Assert.That(matches).IsTrue();
     }
 
     /// <summary>Equal tags still require the full key, and the published record observes its own deadline.</summary>
@@ -182,63 +182,36 @@ public sealed class OwnedRecordTests
         _ = await Assert.That(replacement.AsSpan().SequenceEqual("new"u8)).IsTrue();
     }
 
-    /// <summary>Reads a prefix of an inline or external cold value without allocating the value.</summary>
-    /// <param name="length">Size of the stored value.</param>
+    /// <summary>An existing empty record is distinguishable from a missing key.</summary>
     [Test]
-    [Arguments(32)]
-    [Arguments(131072)]
-    public async Task ColdPrefixDoesNotAllocateValue(int length)
+    public async Task RecordDistinguishesEmptyFromMissing()
     {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            var path = Path.Join(folder.FullName, "records");
-            var bytes = new byte[length];
-            "record-header"u8.CopyTo(bytes);
-            using (var initial = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 1))
-            {
-                initial.Set("key"u8, bytes);
-                _ = initial.CreateRecoveryPoint();
-            }
-
-            using var engine = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
-            var prefix = new byte["record-header"u8.Length];
-            _ = await Assert.That(MemoryStore.OwnedRecords.TryReadPrefix(engine, "key"u8, prefix)).IsTrue();
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            var found = MemoryStore.OwnedRecords.TryReadPrefix(engine, "key"u8, prefix);
-            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-
-            _ = await Assert.That(found).IsTrue();
-            _ = await Assert.That(prefix.AsSpan().SequenceEqual("record-header"u8)).IsTrue();
-            _ = await Assert.That(allocated).IsEqualTo(0L);
-            _ = await Assert.That(MemoryStore.OwnedRecords.TryReadPrefix(engine, "missing"u8, prefix)).IsFalse();
-            _ = await Assert.That(MemoryStore.OwnedRecords.TryReadPrefix(engine, "key"u8, new byte[length + 1])).IsFalse();
-        }
-        finally
-        {
-            folder.Delete(true);
-        }
+        using var directory = new TempDirectory("acorin");
+        using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "records"), 64, 128L << 20, 1);
+        store.Set("key"u8, []);
+        var empty = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
+        _ = await Assert.That(empty.Array).IsNotNull();
+        _ = await Assert.That(empty.Count).IsEqualTo(0);
+        _ = await Assert.That(MemoryStore.OwnedRecords.Read(store, "missing"u8, 0).Array).IsNull();
     }
 
-    /// <summary>A header lookup includes resident slots displaced from the home bucket.</summary>
+    /// <summary>A later write or removal cannot overwrite the bytes already returned to the reader.</summary>
     [Test]
-    public async Task PrefixFindsOverflowResident()
+    public async Task RecordSurvivesReplacementAndRemoval()
     {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(folder.FullName, "records"), 64, 128L << 20, 2);
-            var backingBefore = store.BackingBytes;
-            var (count, found, matches) = ReadOverflowPrefix(store);
-            _ = await Assert.That(count).IsEqualTo(33);
-            _ = await Assert.That(store.BackingBytes).IsEqualTo(backingBefore);
-            _ = await Assert.That(found).IsTrue();
-            _ = await Assert.That(matches).IsTrue();
-        }
-        finally
-        {
-            folder.Delete(true);
-        }
+        using var directory = new TempDirectory("acorin");
+        using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "records"), 64, 128L << 20, 1);
+        store.Set("key"u8, "before"u8);
+        var previous = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
+        var reread = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
+        _ = await Assert.That(ReferenceEquals(previous.Array, reread.Array)).IsTrue();
+        store.Set("key"u8, "latest"u8);
+        var replacement = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
+        store.Remove("key"u8);
+
+        _ = await Assert.That(previous.AsSpan().SequenceEqual("before"u8)).IsTrue();
+        _ = await Assert.That(replacement.AsSpan().SequenceEqual("latest"u8)).IsTrue();
+        _ = await Assert.That(MemoryStore.OwnedRecords.Read(store, "key"u8, 0).Array).IsNull();
     }
 
     /// <summary>A resident header probe reads the newly published bytes after a replacement.</summary>
@@ -259,6 +232,27 @@ public sealed class OwnedRecordTests
         var (spilled, verified) = WriteSegmentedRecords();
         _ = await Assert.That(spilled).IsTrue();
         _ = await Assert.That(verified).IsEqualTo(48);
+    }
+
+    private static void FindTagCollision(Span<byte> firstKey, Span<byte> secondKey)
+    {
+        Span<int> seen = stackalloc int[256];
+        seen.Fill(-1);
+        for (var i = 0; i <= seen.Length; i++)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(secondKey, i);
+            var hash = KeyHasher.Compute(secondKey, 317);
+            var tag = int.CreateTruncating(1 + (((hash >> 56) * 255) >> 8));
+            if (seen[tag] >= 0)
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(firstKey, seen[tag]);
+                return;
+            }
+
+            seen[tag] = i;
+        }
+
+        throw new InvalidOperationException("No tag collision found.");
     }
 
     private static (long Allocated, bool Consistent) MeasureOverwrites(MemoryStore engine, int length)
@@ -285,62 +279,23 @@ public sealed class OwnedRecordTests
         return (allocated, consistent);
     }
 
-    private static (bool Spilled, int Verified) WriteSegmentedRecords()
+    private static (ArraySegment<byte> Original, ArraySegment<byte> Other, ArraySegment<byte> Expired, ArraySegment<byte> Live, ArraySegment<byte> Replacement) ReadAcrossExpiry()
     {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            const int count = 48;
-            var payload = new byte[4096];
-            payload.AsSpan().Fill(91);
-            Span<byte> key = stackalloc byte[sizeof(int)];
-            using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(folder.FullName, "records"), 64, 128L << 20, 1);
-            var initialBytes = store.BackingBytes;
-            for (var value = 0; value < count; value++)
-            {
-                BinaryPrimitives.WriteInt32LittleEndian(key, value);
-                MemoryStore.OwnedRecords.Set(store, key, key, payload);
-            }
+        using var directory = new TempDirectory("acorin");
+        using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "records"), 64, 128L << 20, 1);
+        Span<byte> first = stackalloc byte[sizeof(int)];
+        Span<byte> second = stackalloc byte[sizeof(int)];
+        FindTagCollision(first, second);
+        store.Set(first, "first"u8, 10);
+        store.Set(second, "second"u8);
 
-            var spilled = store.BackingBytes > initialBytes;
-            var verified = 0;
-            for (var value = 0; value < count; value++)
-            {
-                BinaryPrimitives.WriteInt32LittleEndian(key, value);
-                var read = MemoryStore.OwnedRecords.Read(store, key, 0).AsSpan();
-                if (read.Length == payload.Length + key.Length && read[..key.Length].SequenceEqual(key) && read[key.Length..].SequenceEqual(payload))
-                    verified++;
-            }
-
-            return (spilled, verified);
-        }
-        finally
-        {
-            folder.Delete(true);
-        }
-    }
-
-    private static (bool First, bool Second, bool Oversized, bool Removed) ReadResidentPrefixes()
-    {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(folder.FullName, "records"), 64, 128L << 20, 16);
-            Span<byte> prefix = stackalloc byte[3];
-            store.Set("key"u8, "first"u8);
-            var first = MemoryStore.OwnedRecords.TryReadPrefix(store, "key"u8, prefix) && prefix.SequenceEqual("fir"u8);
-            store.Set("key"u8, "second"u8);
-            var second = MemoryStore.OwnedRecords.TryReadPrefix(store, "key"u8, prefix) && prefix.SequenceEqual("sec"u8);
-            Span<byte> partial = stackalloc byte[7];
-            var oversized = MemoryStore.OwnedRecords.TryReadPrefix(store, "key"u8, partial);
-            store.Remove("key"u8);
-            var removed = MemoryStore.OwnedRecords.TryReadPrefix(store, "key"u8, prefix);
-            return (first, second, oversized, removed);
-        }
-        finally
-        {
-            folder.Delete(true);
-        }
+        var original = MemoryStore.OwnedRecords.Read(store, first, 9);
+        var other = MemoryStore.OwnedRecords.Read(store, second, 9);
+        var expired = MemoryStore.OwnedRecords.Read(store, first, 10);
+        var live = MemoryStore.OwnedRecords.Read(store, second, 10);
+        store.Set(first, "new"u8);
+        var replacement = MemoryStore.OwnedRecords.Read(store, first, 10);
+        return (original, other, expired, live, replacement);
     }
 
     private static (int Count, bool Found, bool Matches) ReadOverflowPrefix(MemoryStore store)
@@ -364,50 +319,47 @@ public sealed class OwnedRecordTests
         return (count, found, matches);
     }
 
-    private static (ArraySegment<byte> Original, ArraySegment<byte> Other, ArraySegment<byte> Expired, ArraySegment<byte> Live, ArraySegment<byte> Replacement) ReadAcrossExpiry()
+    private static (bool First, bool Second, bool Oversized, bool Removed) ReadResidentPrefixes()
     {
-        var directory = Directory.CreateTempSubdirectory();
-        try
-        {
-            using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
-            Span<byte> first = stackalloc byte[sizeof(int)];
-            Span<byte> second = stackalloc byte[sizeof(int)];
-            FindTagCollision(first, second);
-            store.Set(first, "first"u8, 10);
-            store.Set(second, "second"u8);
-
-            var original = MemoryStore.OwnedRecords.Read(store, first, 9);
-            var other = MemoryStore.OwnedRecords.Read(store, second, 9);
-            var expired = MemoryStore.OwnedRecords.Read(store, first, 10);
-            var live = MemoryStore.OwnedRecords.Read(store, second, 10);
-            store.Set(first, "new"u8);
-            var replacement = MemoryStore.OwnedRecords.Read(store, first, 10);
-            return (original, other, expired, live, replacement);
-        }
-        finally
-        {
-            directory.Delete(true);
-        }
+        using var folder = new TempDirectory("acorin");
+        using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(folder, "records"), 64, 128L << 20, 16);
+        Span<byte> prefix = stackalloc byte[3];
+        store.Set("key"u8, "first"u8);
+        var first = MemoryStore.OwnedRecords.TryReadPrefix(store, "key"u8, prefix) && prefix.SequenceEqual("fir"u8);
+        store.Set("key"u8, "second"u8);
+        var second = MemoryStore.OwnedRecords.TryReadPrefix(store, "key"u8, prefix) && prefix.SequenceEqual("sec"u8);
+        Span<byte> partial = stackalloc byte[7];
+        var oversized = MemoryStore.OwnedRecords.TryReadPrefix(store, "key"u8, partial);
+        store.Remove("key"u8);
+        var removed = MemoryStore.OwnedRecords.TryReadPrefix(store, "key"u8, prefix);
+        return (first, second, oversized, removed);
     }
 
-    private static void FindTagCollision(Span<byte> firstKey, Span<byte> secondKey)
+    private static (bool Spilled, int Verified) WriteSegmentedRecords()
     {
-        Span<int> seen = stackalloc int[256];
-        seen.Fill(-1);
-        for (var i = 0; i <= seen.Length; i++)
+        using var folder = new TempDirectory("acorin");
+        const int count = 48;
+        var payload = new byte[4096];
+        payload.AsSpan().Fill(91);
+        Span<byte> key = stackalloc byte[sizeof(int)];
+        using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(folder, "records"), 64, 128L << 20, 1);
+        var initialBytes = store.BackingBytes;
+        for (var value = 0; value < count; value++)
         {
-            BinaryPrimitives.WriteInt32LittleEndian(secondKey, i);
-            var hash = KeyHasher.Compute(secondKey, 317);
-            var tag = int.CreateTruncating(1 + (((hash >> 56) * 255) >> 8));
-            if (seen[tag] >= 0)
-            {
-                BinaryPrimitives.WriteInt32LittleEndian(firstKey, seen[tag]);
-                return;
-            }
-
-            seen[tag] = i;
+            BinaryPrimitives.WriteInt32LittleEndian(key, value);
+            MemoryStore.OwnedRecords.Set(store, key, key, payload);
         }
 
-        throw new InvalidOperationException("No tag collision found.");
+        var spilled = store.BackingBytes > initialBytes;
+        var verified = 0;
+        for (var value = 0; value < count; value++)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(key, value);
+            var read = MemoryStore.OwnedRecords.Read(store, key, 0).AsSpan();
+            if (read.Length == payload.Length + key.Length && read[..key.Length].SequenceEqual(key) && read[key.Length..].SequenceEqual(payload))
+                verified++;
+        }
+
+        return (spilled, verified);
     }
 }

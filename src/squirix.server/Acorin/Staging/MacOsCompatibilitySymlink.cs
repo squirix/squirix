@@ -4,7 +4,8 @@ using System.IO;
 namespace Squirix.Server.Acorin.Staging;
 
 /// <summary>
-/// Allows Darwin root-level compatibility symlinks (<c language="csharp">/var</c>, <c language="csharp">/tmp</c>, <c language="csharp">/etc</c> → <c language="csharp">/private/...</c>)
+/// Allows Darwin root-level compatibility symlinks (<c language="csharp">/var</c>, <c language="csharp">/tmp</c>, <c language="csharp">/etc</c> →
+/// <c language="csharp">/private/...</c>)
 /// while every other symlink in a DataDir path chain remains forbidden.
 /// </summary>
 internal static class MacOsCompatibilitySymlink

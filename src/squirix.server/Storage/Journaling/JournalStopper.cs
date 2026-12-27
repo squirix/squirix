@@ -154,7 +154,8 @@ internal sealed class JournalStopper
             return _stopped;
     }
 
-    private ValueTask<bool> JoinJournalThreadAsync(TimeSpan wait) => _owner.JournalThread.IsAlive ? _owner.DurabilityPipeline.TryJoinJournalThreadAsync(wait) : new ValueTask<bool>(true);
+    private ValueTask<bool> JoinJournalThreadAsync(TimeSpan wait) =>
+        _owner.JournalThread.IsAlive ? _owner.DurabilityPipeline.TryJoinJournalThreadAsync(wait) : new ValueTask<bool>(true);
 
     /// <summary>Surfaces the failure the journal thread latched, or the loss of accepted frames, unless the shutdown itself caused it.</summary>
     /// <exception cref="Exception">The latched failure, when it is a data failure.</exception>

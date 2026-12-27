@@ -37,8 +37,8 @@ public sealed class TransferPreVoteScopeTests
     public async Task UnscopedBypassHasCounterexample()
     {
         var result = Explore(true);
-        _ = await Assert.That(result.Violation).IsNotNull();
-        _ = await Assert.That(result.Violation).Contains("retire");
+        var violation = await Assert.That(result.Violation).IsNotNull();
+        _ = await Assert.That(violation).Contains("retire");
         _ = await Assert.That(result.Violation).Contains("accept hint");
         _ = await Assert.That(result.Violation).Contains("send transfer pre-vote");
         _ = await Assert.That(result.Violation).Contains("waive contact");
@@ -77,8 +77,7 @@ public sealed class TransferPreVoteScopeTests
     private static bool GrantsBypass(State state, bool ignoreScope) =>
         state is { Recent: true, Pending: Request.Transfer } && (ignoreScope || state is { SourceTerm: true, ConfigurationMatches: true });
 
-    private static bool LegalBypass(State state) =>
-        state is { Retired: true, Accepted: true, SourceTerm: true, ConfigurationMatches: true };
+    private static bool LegalBypass(State state) => state is { Retired: true, Accepted: true, SourceTerm: true, ConfigurationMatches: true };
 
     private static IEnumerable<(State State, string Event)> Steps(State state)
     {
@@ -105,7 +104,7 @@ public sealed class TransferPreVoteScopeTests
         }
     }
 
-    private readonly record struct State(bool Retired, bool Accepted, bool TargetReady, bool SourceTerm, bool ConfigurationMatches, bool Recent, Request Pending);
-
     private readonly record struct Exploration(int Bypasses, int Refusals, string? Violation);
+
+    private readonly record struct State(bool Retired, bool Accepted, bool TargetReady, bool SourceTerm, bool ConfigurationMatches, bool Recent, Request Pending);
 }

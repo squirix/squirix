@@ -90,7 +90,6 @@ public sealed class OptionsValidatorTests : ServerUnitTestBase
             ClusterId = "c1",
             NodeId = "n1",
             Uri = new Uri("https://localhost:6001"),
-            VirtualNodes = 128,
         };
 
         var result = v.Check(cfg);
@@ -112,7 +111,6 @@ public sealed class OptionsValidatorTests : ServerUnitTestBase
             ClusterId = "c1",
             NodeId = "n1",
             Uri = new Uri("https://localhost:6001"),
-            VirtualNodes = 128,
         };
 
         var result = v.Check(cfg);
@@ -130,7 +128,6 @@ public sealed class OptionsValidatorTests : ServerUnitTestBase
             ClusterId = "c1",
             NodeId = " ",
             Uri = new Uri("https://localhost:6001"),
-            VirtualNodes = 128,
         };
 
         var result = v.Check(cfg);
@@ -148,7 +145,6 @@ public sealed class OptionsValidatorTests : ServerUnitTestBase
             ClusterId = "c1",
             NodeId = "n1",
             Uri = new Uri("https://localhost:6001"),
-            VirtualNodes = 128,
         };
 
         var result = v.Check(cfg);
@@ -238,7 +234,7 @@ public sealed class OptionsValidatorTests : ServerUnitTestBase
         };
         _ = await Assert.That(v.Check(abovePeers)).IsNotEmpty();
 
-        // Raw peer entries can exceed the physical ring; RF must use DistinctNodeIds count.
+        // Raw peer entries can exceed the distinct member count; RF must use DistinctNodeIds count.
         ServerPeer[] peersWithDuplicate =
         [
             new() { NodeId = "n1", Uri = new Uri("https://localhost:6001") },
@@ -267,7 +263,6 @@ public sealed class OptionsValidatorTests : ServerUnitTestBase
             ClusterId = "c1",
             NodeId = "n1",
             Uri = new Uri("https://localhost:6001"),
-            VirtualNodes = 128,
         };
 
         var result = v.Check(cfg);

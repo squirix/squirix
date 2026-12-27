@@ -25,19 +25,19 @@ internal sealed class ExploreResult
 
     internal bool FixedPointReached { get; }
 
+    /// <summary>Gets the state in which that step was taken.</summary>
+    internal ClusterState? PolicyViolatingState => Violations.PolicyState;
+
+    /// <summary>Gets the first step the protocol does not allow, or <see langword="null" /> when every step was allowed.</summary>
+    internal PolicyViolation? PolicyViolation => Violations.Policy;
+
     internal int StatesVisited { get; }
 
     internal int TransitionsApplied { get; }
-
-    internal ViolationReport Violations { get; }
 
     internal ClusterState? ViolatingState => Violations.SafetyState;
 
     internal SafetyViolation? Violation => Violations.Safety;
 
-    /// <summary>Gets the first step the protocol does not allow, or <see langword="null" /> when every step was allowed.</summary>
-    internal PolicyViolation? PolicyViolation => Violations.Policy;
-
-    /// <summary>Gets the state in which that step was taken.</summary>
-    internal ClusterState? PolicyViolatingState => Violations.PolicyState;
+    internal ViolationReport Violations { get; }
 }

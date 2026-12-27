@@ -86,64 +86,17 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
             var operation = coordinator.CommitAsync(mutation, TimeSpan.FromSeconds(5), cancellation.Token);
             _ = await pipeline.LocalAppended.Task.WaitAsync(cancellationToken);
             await cancellation.CancelAsync();
-            var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(operation, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+                operation,
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             _ = await Assert.That(error.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
             _ = await Assert.That(pipeline.MemoryApplyCount).IsEqualTo(0);
 
             pipeline.ReleaseFollowers();
             await coordinator.DisposeAsync();
             _ = await Assert.That(pipeline.MemoryApplyCount).IsEqualTo(1);
-        }
-        finally
-        {
-            pipeline.ReleaseFollowers();
-        }
-    }
-
-    /// <summary>A demotion after the durable decision cannot shrink the range applied before a successful reply.</summary>
-    /// <param name="batch">Whether to commit two entries in one run.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task DemotionPreservesDecidedRange(bool batch, CancellationToken cancellationToken)
-    {
-        var eligibility = new ReplicaEligibility(3);
-        var ready = Progress(1UL, 0UL, 0UL, 1UL);
-        _ = await Assert.That(eligibility.TryMarkReady(0, in ready)).IsTrue();
-        _ = await Assert.That(eligibility.TryMarkReady(1, in ready)).IsTrue();
-        var hooks = IReplicaCommitFaultHooks.Mock(MockBehavior.Strict);
-        _ = hooks.OnStageAsync(Arg.Any<ReplicaCommitStage>(), Arg.Any<PreparedReplicaMutation>(), Arg.Any<CancellationToken>()).ReturnsAsync((stage, _, _) =>
-        {
-            if (stage == ReplicaCommitStage.MajorityReached)
-                _ = eligibility.TryDemote(1, ulong.MaxValue);
-
-            return ValueTask.CompletedTask;
-        });
-
-        var pipeline = new RecordingPipeline(1);
-        var state = new GroupIdempotencyState(10, TimeSpan.MaxValue, TimeProvider.System);
-        var options = new ReplicaCommitCoordinatorOptions(3, 0, 0, 4);
-        await using var coordinator = new ReplicaCommitCoordinator(options, pipeline, hooks.Object, state, eligibility)
-        {
-            ObserveTimeProvider = TimeProvider.System,
-            BudgetTimeProvider = TimeProvider.System,
-        };
-        try
-        {
-            var first = CreateMutation();
-            var last = batch ? CreateMutation(2, TailOperationB) : first;
-            if (batch)
-                await coordinator.CommitBatchAsync([first, last], TimeSpan.FromSeconds(5), cancellationToken);
-            else
-                _ = await coordinator.CommitAsync(first, TimeSpan.FromSeconds(5), cancellationToken);
-
-            _ = await Assert.That(eligibility.HasWriteMajority()).IsFalse();
-            _ = await Assert.That(coordinator.CommitIndex).IsEqualTo(last.LogIndex);
-            _ = await Assert.That(coordinator.HasPendingApply).IsFalse();
-            ulong[] expected = batch ? [1UL, 2UL] : [1UL];
-            await SequenceAssert.EqualAsync(expected, pipeline.AppliedIndexes);
-            _ = await Assert.That(state.Lookup(last.OperationScope, last.OperationId, last.OperationFingerprint.Span, out _)).IsEqualTo(GroupIdempotencyLookup.Found);
         }
         finally
         {
@@ -204,6 +157,57 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
         }
     }
 
+    /// <summary>A demotion after the durable decision cannot shrink the range applied before a successful reply.</summary>
+    /// <param name="batch">Whether to commit two entries in one run.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DemotionPreservesDecidedRange(bool batch, CancellationToken cancellationToken)
+    {
+        var eligibility = new ReplicaEligibility(3);
+        var ready = Progress(1UL, 0UL, 0UL, 1UL);
+        _ = await Assert.That(eligibility.TryMarkReady(0, in ready)).IsTrue();
+        _ = await Assert.That(eligibility.TryMarkReady(1, in ready)).IsTrue();
+        var hooks = IReplicaCommitFaultHooks.Mock(MockBehavior.Strict);
+        _ = hooks.OnStageAsync(Arg.Any<ReplicaCommitStage>(), Arg.Any<PreparedReplicaMutation>(), Arg.Any<CancellationToken>()).ReturnsAsync((stage, _, _) =>
+        {
+            if (stage == ReplicaCommitStage.MajorityReached)
+                _ = eligibility.TryDemote(1, ulong.MaxValue);
+
+            return ValueTask.CompletedTask;
+        });
+
+        var pipeline = new RecordingPipeline(1);
+        var state = new GroupIdempotencyState(10, TimeSpan.MaxValue, TimeProvider.System);
+        var options = new ReplicaCommitCoordinatorOptions(3, 0, 0, 4);
+        await using var coordinator = new ReplicaCommitCoordinator(options, pipeline, hooks.Object, state, eligibility)
+        {
+            ObserveTimeProvider = TimeProvider.System,
+            BudgetTimeProvider = TimeProvider.System,
+        };
+        try
+        {
+            var first = CreateMutation();
+            var last = batch ? CreateMutation(2, TailOperationB) : first;
+            if (batch)
+                await coordinator.CommitBatchAsync([first, last], TimeSpan.FromSeconds(5), cancellationToken);
+            else
+                _ = await coordinator.CommitAsync(first, TimeSpan.FromSeconds(5), cancellationToken);
+
+            _ = await Assert.That(eligibility.HasWriteMajority()).IsFalse();
+            _ = await Assert.That(coordinator.CommitIndex).IsEqualTo(last.LogIndex);
+            _ = await Assert.That(coordinator.HasPendingApply).IsFalse();
+            ulong[] expected = batch ? [1UL, 2UL] : [1UL];
+            await SequenceAssert.EqualAsync(expected, pipeline.AppliedIndexes);
+            _ = await Assert.That(state.Lookup(last.OperationScope, last.OperationId, last.OperationFingerprint.Span, out _)).IsEqualTo(GroupIdempotencyLookup.Found);
+        }
+        finally
+        {
+            pipeline.ReleaseFollowers();
+        }
+    }
+
     /// <summary>Disposal observes stalled followers within the bound instead of hanging.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -224,7 +228,11 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
 
             // Budget expiry faults the parked resolution after abandonment, running the attached observer.
             // Disposal left the gates with the running commit, so it unwinds with its own budget expiry, not ObjectDisposedException.
-            var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(commit, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+                commit,
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             _ = await Assert.That(error.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
             _ = await Assert.That(error.InnerException).IsAssignableTo<OperationCanceledException>();
         }
@@ -254,7 +262,11 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
             _ = await Assert.That(disposal.IsCompleted).IsFalse();
 
             var rejected = coordinator.CommitAsync(CreateMutation(2, "fedcba9876543210fedcba9876543210"), TimeSpan.FromSeconds(5), cancellationToken);
-            _ = await NodeAsyncAssert.ThrowsAsync<ReplicaShutdownRefusedException, ReadOnlyMemory<byte>>(rejected, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<ReplicaShutdownRefusedException, ReadOnlyMemory<byte>>(
+                rejected,
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
 
             pipeline.ReleaseLocalAppend();
             _ = await current;
@@ -309,7 +321,11 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
         try
         {
             var first = coordinator.CommitAsync(CreateMutation(1, "00000000000000000000000000000001"), TimeSpan.FromSeconds(2), cancellationToken);
-            var firstError = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(first, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            var firstError = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+                first,
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             _ = await Assert.That(firstError.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
 
             var outcome = await coordinator.CommitAsync(CreateMutation(2, "00000000000000000000000000000002"), TimeSpan.FromSeconds(2), cancellationToken);
@@ -421,7 +437,11 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
             // relying on the racy 100ms-budget-versus-background-observe ordering.
             pipeline.ReleaseFollowers();
             var first = coordinator.CommitAsync(CreateMutation(1, "00000000000000000000000000000001"), TimeSpan.FromSeconds(2), cancellationToken);
-            var firstError = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(first, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            var firstError = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+                first,
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             _ = await Assert.That(firstError.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
 
             var outcome = await coordinator.CommitAsync(CreateMutation(2, "00000000000000000000000000000002"), TimeSpan.FromSeconds(2), cancellationToken);
@@ -462,6 +482,44 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
             // The bound already attached fault observers; faulting the laggard runs them for cleanup.
             pipeline.FailFollowers(new TimeoutException("Lagging follower fault."));
             await disposal.WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            pipeline.ReleaseFollowers();
+            await coordinator.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A recovered tail of an older term is not committed by counting replicas, even on a majority; a current-term entry above it
+    /// commits it transitively, in log order.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RecoveredOlderTermTailWaits(CancellationToken cancellationToken)
+    {
+        var pipeline = new RecordingPipeline(1);
+        var tail = new ReplicaRecoveredTail([TailEntry(2, 1, TailOperationA)], 2, TailRebuilder.Instance);
+        var provider = TimeProvider.System;
+        var state = new GroupIdempotencyState(10, TimeSpan.MaxValue, provider);
+        var options = new ReplicaCommitCoordinatorOptions(3, 2, 1, 4);
+        var hooks = new RecordingHooks(pipeline.Trace);
+        var coordinator = new ReplicaCommitCoordinator(options, pipeline, hooks, state, null, tail) { ObserveTimeProvider = provider, BudgetTimeProvider = provider };
+        try
+        {
+            coordinator.AdmitReplica(1, 2);
+            _ = await Assert.That(await coordinator.ApplyCommittedAsync()).IsFalse();
+            _ = await Assert.That(pipeline.Trace).IsEmpty();
+
+            var current = new PreparedReplicaMutation(
+                new ReplicaOperationIdentity("group-a", "client", TailOperationB, new byte[] { 1, 2, 3 }),
+                2,
+                3,
+                new ReplicaMutationPayload(new byte[] { 4, 5, 6 }, new byte[] { 7 }, 42));
+            _ = await coordinator.CommitAsync(current, TimeSpan.FromSeconds(5), cancellationToken);
+
+            _ = await Assert.That(pipeline.Trace).Contains("commit:3");
+            await SequenceAssert.EqualAsync([2UL, 3UL], pipeline.AppliedIndexes);
         }
         finally
         {
@@ -539,7 +597,11 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
         var retry = CreateMutation(3, TailOperationA);
         try
         {
-            var unknown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(coordinator.CommitAsync(retry, TimeSpan.FromSeconds(5), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            var unknown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+                coordinator.CommitAsync(retry, TimeSpan.FromSeconds(5), cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             _ = await Assert.That(unknown.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
             _ = await Assert.That(idempotency.Lookup(retry.OperationScope, retry.OperationId, retry.OperationFingerprint.Span, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
 
@@ -549,44 +611,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
 
             await SequenceAssert.EqualAsync<byte>([7], replayed.ToArray());
             await SequenceAssert.EqualAsync(["commit:2", "apply:2"], pipeline.Trace, StringComparer.Ordinal);
-        }
-        finally
-        {
-            pipeline.ReleaseFollowers();
-            await coordinator.DisposeAsync();
-        }
-    }
-
-    /// <summary>
-    /// A recovered tail of an older term is not committed by counting replicas, even on a majority; a current-term entry above it
-    /// commits it transitively, in log order.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RecoveredOlderTermTailWaits(CancellationToken cancellationToken)
-    {
-        var pipeline = new RecordingPipeline(1);
-        var tail = new ReplicaRecoveredTail([TailEntry(2, 1, TailOperationA)], 2, TailRebuilder.Instance);
-        var provider = TimeProvider.System;
-        var state = new GroupIdempotencyState(10, TimeSpan.MaxValue, provider);
-        var options = new ReplicaCommitCoordinatorOptions(3, 2, 1, 4);
-        var hooks = new RecordingHooks(pipeline.Trace);
-        var coordinator = new ReplicaCommitCoordinator(options, pipeline, hooks, state, null, tail) { ObserveTimeProvider = provider, BudgetTimeProvider = provider };
-        try
-        {
-            coordinator.AdmitReplica(1, 2);
-            _ = await Assert.That(await coordinator.ApplyCommittedAsync()).IsFalse();
-            _ = await Assert.That(pipeline.Trace).IsEmpty();
-
-            var current = new PreparedReplicaMutation(
-                new ReplicaOperationIdentity("group-a", "client", TailOperationB, new byte[] { 1, 2, 3 }),
-                2,
-                3,
-                new ReplicaMutationPayload(new byte[] { 4, 5, 6 }, new byte[] { 7 }, 42));
-            _ = await coordinator.CommitAsync(current, TimeSpan.FromSeconds(5), cancellationToken);
-
-            _ = await Assert.That(pipeline.Trace).Contains("commit:3");
-            await SequenceAssert.EqualAsync([2UL, 3UL], pipeline.AppliedIndexes);
         }
         finally
         {
@@ -606,7 +630,11 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
         {
             var operation = coordinator.CommitAsync(CreateMutation(), TimeSpan.FromSeconds(2), cancellationToken);
 
-            var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(operation, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+                operation,
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             _ = await Assert.That(error.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
             _ = await Assert.That(pipeline.MemoryApplyCount).IsEqualTo(0);
         }
@@ -668,14 +696,21 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     private static IReplicaCommitFaultHooks CreateThrowOnFirstMajorityHooks()
     {
         var expectations = IReplicaCommitFaultHooks.Mock(MockBehavior.Strict);
-        _ = expectations.OnStageAsync(Arg.Any<ReplicaCommitStage>(), Arg.Any<PreparedReplicaMutation>(), Arg.Any<CancellationToken>())
-                        .ReturnsAsync(static (stage, mutation, _) =>
-                         {
-                             var exception = new InvalidOperationException("Injected post-majority failure.");
-                             return stage == ReplicaCommitStage.MajorityReached && mutation.LogIndex == 1 ? ValueTask.FromException(exception) : ValueTask.CompletedTask;
-                         });
+        _ = expectations.OnStageAsync(Arg.Any<ReplicaCommitStage>(), Arg.Any<PreparedReplicaMutation>(), Arg.Any<CancellationToken>()).ReturnsAsync(static (stage, mutation, _) =>
+        {
+            var exception = new InvalidOperationException("Injected post-majority failure.");
+            return stage == ReplicaCommitStage.MajorityReached && mutation.LogIndex == 1 ? ValueTask.FromException(exception) : ValueTask.CompletedTask;
+        });
         return expectations.Object;
     }
+
+    private static ReplicaProgress Progress(ulong nextIndex, ulong matchIndex, ulong commitIndex, ulong lastTerm) => new(
+        nextIndex,
+        matchIndex,
+        commitIndex,
+        lastTerm,
+        new byte[] { 8 },
+        1UL);
 
     private static FollowerLogEntry TailEntry(ulong logIndex, ulong term, string operationId)
     {
@@ -697,14 +732,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
             0);
         return new FollowerLogEntry(logIndex, term, ReplicaLogCodec.Encode(in record));
     }
-
-    private static ReplicaProgress Progress(ulong nextIndex, ulong matchIndex, ulong commitIndex, ulong lastTerm) => new(
-        nextIndex,
-        matchIndex,
-        commitIndex,
-        lastTerm,
-        new byte[] { 8 },
-        1UL);
 
     [Mutable]
     private sealed class DeferredFollowersPipeline : IReplicaCommitPipeline

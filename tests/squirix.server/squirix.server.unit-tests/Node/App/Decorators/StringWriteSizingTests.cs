@@ -24,6 +24,57 @@ namespace Squirix.Server.UnitTests.Node.App.Decorators;
 [Immutable]
 public sealed class StringWriteSizingTests : ServerUnitTestBase
 {
+    /// <summary>A growing write refused by admission leaves the resident of a full cache available.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RefusedInsertKeepsEvictionCandidate(CancellationToken cancellationToken)
+    {
+        using var meter = new Meter("bounded-admission");
+        var options = new EvictionOptions { Capacity = 1 };
+        var physical = TestCache.CreateStoredValue(TimeProvider.System, capacity: 1);
+        var cache = Create(physical, meter, 300, options);
+        var value = new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"));
+        await cache.SetEntryAsync("first", new CacheKey("cache", "a"), value, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(
+            cache.SetEntryAsync("second", new CacheKey("cache", "b"), value, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(physical.GetValue(new CacheKey("cache", "a"), cancellationToken).Found).IsTrue();
+        _ = await Assert.That(physical.GetValue(new CacheKey("cache", "b"), cancellationToken).Found).IsFalse();
+    }
+
+    /// <summary>Admission accepts a write one byte below the memory limit and rejects it at the limit.</summary>
+    /// <param name="kind">Safe id of the string shape.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(1)]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task StringAdmissionChecksExactLimit(int kind, CancellationToken cancellationToken)
+    {
+        using var meter = new Meter("string-admission-boundary");
+        var value = StoredValue.FromText(ValueFor(kind));
+        var entry = new NodeCacheEntry<StoredValue>(value);
+        var expectedBytes = 144L + value.Bytes.LongLength;
+        var fitting = TestCache.CreateStoredValue(TimeProvider.System);
+        var refused = TestCache.CreateStoredValue(TimeProvider.System);
+        var fits = Create(fitting, meter, expectedBytes + 1);
+        var tight = Create(refused, meter, expectedBytes);
+
+        await fits.SetEntryAsync("op", new CacheKey("cache", "key"), entry, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(
+            tight.SetEntryAsync("op", new CacheKey("cache", "key"), entry, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(BytesOf(fitting)).IsEqualTo(expectedBytes);
+        _ = await Assert.That(BytesOf(refused)).IsEqualTo(0L);
+        _ = await Assert.That(refused.GetValue(new CacheKey("cache", "key"), cancellationToken)).IsEqualTo(new NodeCacheValueResult<StoredValue>(false, default));
+    }
+
     /// <summary>Normal writes keep the encoded bytes, tags and earliest deadline and account for the UTF-8 payload.</summary>
     /// <param name="kind">Safe case id for empty, ASCII, Unicode or malformed UTF-16 input.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -52,49 +103,6 @@ public sealed class StringWriteSizingTests : ServerUnitTestBase
         _ = await Assert.That(BytesOf(physical)).IsEqualTo(215L + value.Bytes.LongLength);
     }
 
-    /// <summary>Admission accepts a write one byte below the memory limit and rejects it at the limit.</summary>
-    /// <param name="kind">Safe id of the string shape.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(1)]
-    [Arguments(2)]
-    [Arguments(3)]
-    public async Task StringAdmissionChecksExactLimit(int kind, CancellationToken cancellationToken)
-    {
-        using var meter = new Meter("string-admission-boundary");
-        var value = StoredValue.FromText(ValueFor(kind));
-        var entry = new NodeCacheEntry<StoredValue>(value);
-        var expectedBytes = 144L + value.Bytes.LongLength;
-        var fitting = TestCache.CreateStoredValue(TimeProvider.System);
-        var refused = TestCache.CreateStoredValue(TimeProvider.System);
-        var fits = Create(fitting, meter, expectedBytes + 1);
-        var tight = Create(refused, meter, expectedBytes);
-
-        await fits.SetEntryAsync("op", new CacheKey("cache", "key"), entry, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(tight.SetEntryAsync("op", new CacheKey("cache", "key"), entry, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(BytesOf(fitting)).IsEqualTo(expectedBytes);
-        _ = await Assert.That(BytesOf(refused)).IsEqualTo(0L);
-        _ = await Assert.That(refused.GetValue(new CacheKey("cache", "key"), cancellationToken)).IsEqualTo(new NodeCacheValueResult<StoredValue>(false, default));
-    }
-
-    /// <summary>A growing write refused by admission leaves the resident of a full cache available.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RefusedInsertKeepsEvictionCandidate(CancellationToken cancellationToken)
-    {
-        using var meter = new Meter("bounded-admission");
-        var options = new EvictionOptions { Capacity = 1 };
-        var physical = TestCache.CreateStoredValue(TimeProvider.System, capacity: 1);
-        var cache = Create(physical, meter, 300, options);
-        var value = new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"));
-        await cache.SetEntryAsync("first", new CacheKey("cache", "a"), value, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(cache.SetEntryAsync("second", new CacheKey("cache", "b"), value, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(physical.GetValue(new CacheKey("cache", "a"), cancellationToken).Found).IsTrue();
-        _ = await Assert.That(physical.GetValue(new CacheKey("cache", "b"), cancellationToken).Found).IsFalse();
-    }
-
     /// <summary>Payload checks fall back to exact sizing and include both deadline fields and tag bytes at the limit.</summary>
     /// <param name="unicode">Whether to use three-byte UTF-8 characters.</param>
     [Test]
@@ -113,6 +121,8 @@ public sealed class StringWriteSizingTests : ServerUnitTestBase
         _ = await Assert.That(PreparedJournalEntryBase.MeasureEncodedLength(fitting)).IsEqualTo(EntryLimitKit.LargeFixtureBytes);
         _ = await Assert.That(PreparedJournalEntryBase.MeasureEncodedLength(oversized)).IsEqualTo(EntryLimitKit.LargeFixtureBytes + 1);
     }
+
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 
     private static MemoryAdmissionCacheDecorator<StoredValue> Create(ICacheOwner<StoredValue> physical, Meter meter, long limit, EvictionOptions? options = null)
     {
@@ -134,6 +144,4 @@ public sealed class StringWriteSizingTests : ServerUnitTestBase
         2 => new string('\u754c', 4096),
         _ => new string(['\ud800', 'x', '\udc00']),
     };
-
-    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 }

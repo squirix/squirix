@@ -8,7 +8,7 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.SourceScanning;
 
-/// <summary>Covers <see cref="StorageBanScanner"/>, the textual scanner behind the storage banned-symbols architecture check.</summary>
+/// <summary>Covers <see cref="StorageBanScanner" />, the textual scanner behind the storage banned-symbols architecture check.</summary>
 [Immutable]
 public sealed class StorageBanScannerTests : ServerUnitTestBase
 {
@@ -36,60 +36,17 @@ public sealed class StorageBanScannerTests : ServerUnitTestBase
         _ = await Assert.That(violations.Count).IsEqualTo(4);
     }
 
-    /// <summary>Ensures the scanner reports every banned symbol shape.</summary>
-    [Test]
-    public async Task ScannerDetectsBannedSymbols()
-    {
-        const string source =
-            "var a = element.GetRawText();\n" +
-            "var b = JsonSerializer.SerializeToUtf8Bytes(value, options);\n" +
-            "using var c = JsonDocument.Parse(memory);\n" +
-            "var d = Encoding.UTF8.GetBytes(text);\n" +
-            "ArrayPool<byte>.Shared.Return(buffer);\n" +
-            "pool.Return(buffer, true);\n";
-
-        var violations = new List<string>();
-        StorageBanScanner.FindViolations("fixture.cs", source, violations);
-
-        _ = await Assert.That(violations.Count).IsEqualTo(6);
-    }
-
     /// <summary>Ensures the scanner accepts sanctioned shapes and ignores comments.</summary>
     [Test]
     public async Task ScannerAcceptsAllowedShapes()
     {
-        const string source =
-            "_ = Encoding.UTF8.GetBytes(text, destination[2..]);\n" +
-            "offset += Encoding.UTF8.GetBytes(key, destination[offset..]);\n" +
-            "ArrayPool<byte>.Shared.ReturnCleared(buffer);\n" +
-            "// ArrayPool<byte>.Shared.Return(buffer);\n" +
-            "/// <see cref=\"JsonElement.GetRawText()\" />\n";
+        const string source = "_ = Encoding.UTF8.GetBytes(text, destination[2..]);\n" + "offset += Encoding.UTF8.GetBytes(key, destination[offset..]);\n" +
+                              "ArrayPool<byte>.Shared.ReturnCleared(buffer);\n" + "// ArrayPool<byte>.Shared.Return(buffer);\n" + "/// <see cref=\"JsonElement.GetRawText()\" />\n";
 
         var violations = new List<string>();
         StorageBanScanner.FindViolations("fixture.cs", source, violations);
 
         _ = await Assert.That(violations).IsEmpty();
-    }
-
-    /// <summary>Ensures banned calls split across lines are reported on the line where the match starts.</summary>
-    /// <param name="source">The fixture source.</param>
-    /// <param name="line">The expected 1-based line.</param>
-    [Test]
-    [Arguments("var x = 1;\nvar d = Encoding.UTF8\n    .GetBytes(text);", 2)]
-    [Arguments("var x = 1;\r\nvar d = Encoding\r\n    .UTF8\r\n    .GetBytes(\r\n        text);", 2)]
-    [Arguments("var d = Encoding.UTF8.GetBytes(\n    Format(a, b));", 1)]
-    [Arguments("var x = 1;\n_pool\n    .Return(buffer);", 2)]
-    [Arguments("var x = 1;\nthis.bufferPool\n    .Return(buffer, true);", 2)]
-    [Arguments("var x = 1;\nArrayPool<byte>.Shared\n    .Return(buffer);", 2)]
-    [Arguments("var a = element\n    .GetRawText();", 2)]
-    [Arguments("using var c = JsonDocument\n    .Parse(m);", 1)]
-    public async Task ScannerDetectsMultilineCalls(string source, int line)
-    {
-        var violations = new List<string>();
-        StorageBanScanner.FindViolations("fixture.cs", source, violations);
-
-        _ = await Assert.That(violations.Count).IsEqualTo(1);
-        _ = await Assert.That(violations[0]).StartsWith($"fixture.cs({line}): ");
     }
 
     /// <summary>Ensures banned names inside comments and literals, span overloads and clearing returns are not reported.</summary>
@@ -124,6 +81,19 @@ public sealed class StorageBanScannerTests : ServerUnitTestBase
         _ = await Assert.That(violations).IsEmpty();
     }
 
+    /// <summary>Ensures the scanner reports every banned symbol shape.</summary>
+    [Test]
+    public async Task ScannerDetectsBannedSymbols()
+    {
+        const string source = "var a = element.GetRawText();\n" + "var b = JsonSerializer.SerializeToUtf8Bytes(value, options);\n" + "using var c = JsonDocument.Parse(memory);\n" +
+                              "var d = Encoding.UTF8.GetBytes(text);\n" + "ArrayPool<byte>.Shared.Return(buffer);\n" + "pool.Return(buffer, true);\n";
+
+        var violations = new List<string>();
+        StorageBanScanner.FindViolations("fixture.cs", source, violations);
+
+        _ = await Assert.That(violations.Count).IsEqualTo(6);
+    }
+
     /// <summary>Ensures a banned call after a literal or comment holding quote or comment characters is reported.</summary>
     /// <param name="source">The fixture source.</param>
     [Test]
@@ -143,5 +113,26 @@ public sealed class StorageBanScannerTests : ServerUnitTestBase
         StorageBanScanner.FindViolations("fixture.cs", source, violations);
 
         _ = await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    /// <summary>Ensures banned calls split across lines are reported on the line where the match starts.</summary>
+    /// <param name="source">The fixture source.</param>
+    /// <param name="line">The expected 1-based line.</param>
+    [Test]
+    [Arguments("var x = 1;\nvar d = Encoding.UTF8\n    .GetBytes(text);", 2)]
+    [Arguments("var x = 1;\r\nvar d = Encoding\r\n    .UTF8\r\n    .GetBytes(\r\n        text);", 2)]
+    [Arguments("var d = Encoding.UTF8.GetBytes(\n    Format(a, b));", 1)]
+    [Arguments("var x = 1;\n_pool\n    .Return(buffer);", 2)]
+    [Arguments("var x = 1;\nthis.bufferPool\n    .Return(buffer, true);", 2)]
+    [Arguments("var x = 1;\nArrayPool<byte>.Shared\n    .Return(buffer);", 2)]
+    [Arguments("var a = element\n    .GetRawText();", 2)]
+    [Arguments("using var c = JsonDocument\n    .Parse(m);", 1)]
+    public async Task ScannerDetectsMultilineCalls(string source, int line)
+    {
+        var violations = new List<string>();
+        StorageBanScanner.FindViolations("fixture.cs", source, violations);
+
+        _ = await Assert.That(violations.Count).IsEqualTo(1);
+        _ = await Assert.That(violations[0]).StartsWith($"fixture.cs({line}): ");
     }
 }

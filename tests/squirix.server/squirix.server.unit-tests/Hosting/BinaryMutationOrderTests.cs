@@ -33,7 +33,7 @@ public sealed class BinaryMutationOrderTests
     [Arguments(true)]
     public async Task BufferedWritesKeepOrder(bool buffered, CancellationToken cancellationToken)
     {
-        await using var connection = new ConnectionPrefaceTests.ProbeConnection(buffered ? new PipeOptions(ReadPage.Pool) : null);
+        await using var connection = new ConnectionPrefaceTransport.ProbeConnection(buffered ? new PipeOptions(ReadPage.Pool) : null);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         stop.CancelAfter(TimeSpan.FromSeconds(5));
         var unblock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

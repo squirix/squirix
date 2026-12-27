@@ -8,8 +8,9 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <summary>Records an operator-authorized metadata learner and the barriers for its voter replacement.</summary>
 internal static class CatalogMetadataLearners
 {
-    internal static CatalogLearnerAssignment? Pending(ImmutableArray<CatalogLearnerAssignment> learners) =>
-        !learners.IsDefaultOrEmpty && learners[^1].Promotion == null ? learners[^1] : null;
+    internal static CatalogCheckpoint Assign(CatalogCheckpoint state, CatalogLearnerPlan plan, GenesisManifest manifest, ulong index) => CanAssign(state, plan, manifest)
+        ? state with { MetadataLearners = state.MetadataLearners.Add(new CatalogLearnerAssignment(plan, index)) }
+        : state;
 
     internal static bool CanAssign(CatalogCheckpoint state, CatalogLearnerPlan plan, GenesisManifest manifest)
     {
@@ -17,15 +18,14 @@ internal static class CatalogMetadataLearners
         var active = state.MetadataVoting;
         var candidateIsVoter = active?.CanVote(plan.CandidateNodeId) ?? manifest.IsVoter(plan.CandidateNodeId);
         var victimIsVoter = active?.CanVote(plan.ReplacedNodeId) ?? manifest.IsVoter(plan.ReplacedNodeId);
-        if (previous.IsDefault || Pending(previous) != null || plan.OperationId == Guid.Empty || plan.GroupId != state.ClusterId ||
-            string.IsNullOrEmpty(plan.CandidateNodeId) || state.Membership?.Contains(plan.CandidateNodeId) != true || !victimIsVoter || candidateIsVoter)
+        if (previous.IsDefault || Pending(previous) != null || plan.OperationId == Guid.Empty || plan.GroupId != state.ClusterId || string.IsNullOrEmpty(plan.CandidateNodeId) ||
+            state.Membership?.Contains(plan.CandidateNodeId) != true || !victimIsVoter || candidateIsVoter)
             return false;
 
         foreach (var assignment in previous)
         {
             // A retired metadata log cannot be reattached to the same admitted identity.
-            if (assignment.Plan.OperationId == plan.OperationId ||
-                string.Equals(assignment.Plan.ReplacedNodeId, plan.CandidateNodeId, StringComparison.Ordinal) ||
+            if (assignment.Plan.OperationId == plan.OperationId || string.Equals(assignment.Plan.ReplacedNodeId, plan.CandidateNodeId, StringComparison.Ordinal) ||
                 string.Equals(assignment.Plan.ReplacedNodeId, plan.ReplacedNodeId, StringComparison.Ordinal))
                 return false;
         }
@@ -33,8 +33,18 @@ internal static class CatalogMetadataLearners
         return true;
     }
 
-    internal static CatalogCheckpoint Assign(CatalogCheckpoint state, CatalogLearnerPlan plan, GenesisManifest manifest, ulong index) =>
-        CanAssign(state, plan, manifest) ? state with { MetadataLearners = state.MetadataLearners.Add(new CatalogLearnerAssignment(plan, index)) } : state;
+    internal static CatalogCheckpoint Complete(CatalogCheckpoint state, CatalogLearnerAssignment learner, ulong index, ulong term)
+    {
+        var promotion = new CatalogLearnerPromotion(state.ClusterId, learner.Plan.OperationId, index, term);
+        if (!promotion.Matches(learner) || index <= learner.ProofRevision)
+            throw new InvalidDataException("A finalized metadata replacement lacks a committed learner barrier.");
+
+        var learners = state.MetadataLearners;
+        return state with { MetadataLearners = learners.SetItem(learners.Length - 1, learner with { Promotion = promotion, PromotionRevision = index }) };
+    }
+
+    internal static CatalogLearnerAssignment? Pending(ImmutableArray<CatalogLearnerAssignment> learners) =>
+        !learners.IsDefaultOrEmpty && learners[^1].Promotion == null ? learners[^1] : null;
 
     internal static CatalogCheckpoint RecordProof(CatalogCheckpoint state, CatalogLearnerProof proof, ulong index)
     {
@@ -46,16 +56,6 @@ internal static class CatalogMetadataLearners
         }
 
         return state;
-    }
-
-    internal static CatalogCheckpoint Complete(CatalogCheckpoint state, CatalogLearnerAssignment learner, ulong index, ulong term)
-    {
-        var promotion = new CatalogLearnerPromotion(state.ClusterId, learner.Plan.OperationId, index, term);
-        if (!promotion.Matches(learner) || index <= learner.ProofRevision)
-            throw new InvalidDataException("A finalized metadata replacement lacks a committed learner barrier.");
-
-        var learners = state.MetadataLearners;
-        return state with { MetadataLearners = learners.SetItem(learners.Length - 1, learner with { Promotion = promotion, PromotionRevision = index }) };
     }
 
     internal static void Validate(CatalogCheckpoint checkpoint)
@@ -73,13 +73,11 @@ internal static class CatalogMetadataLearners
         for (var i = 0; i < history.Length; i++)
         {
             var item = history[i];
-            if (item?.Plan is not { } plan || members == null || plan.GroupId != checkpoint.ClusterId || plan.OperationId == Guid.Empty ||
-                !seen.Add(plan.OperationId) || string.IsNullOrEmpty(plan.CandidateNodeId) || string.IsNullOrEmpty(plan.ReplacedNodeId) ||
-                !members.Contains(plan.CandidateNodeId) || !members.Contains(plan.ReplacedNodeId) ||
-                retired.Contains(plan.CandidateNodeId) || retired.Contains(plan.ReplacedNodeId) ||
-                string.Equals(plan.CandidateNodeId, plan.ReplacedNodeId, StringComparison.Ordinal) ||
-                item.Revision <= previous || item.Revision > checkpoint.Revision || !ValidProgress(item, checkpoint.Revision) ||
-                (i < history.Length - 1 && item.Promotion == null))
+            if (item?.Plan is not { } plan || members == null || plan.GroupId != checkpoint.ClusterId || plan.OperationId == Guid.Empty || !seen.Add(plan.OperationId) ||
+                string.IsNullOrEmpty(plan.CandidateNodeId) || string.IsNullOrEmpty(plan.ReplacedNodeId) || !members.Contains(plan.CandidateNodeId) ||
+                !members.Contains(plan.ReplacedNodeId) || retired.Contains(plan.CandidateNodeId) || retired.Contains(plan.ReplacedNodeId) ||
+                string.Equals(plan.CandidateNodeId, plan.ReplacedNodeId, StringComparison.Ordinal) || item.Revision <= previous || item.Revision > checkpoint.Revision ||
+                !ValidProgress(item, checkpoint.Revision) || (i < history.Length - 1 && item.Promotion == null))
                 throw new InvalidDataException("Catalog checkpoint metadata replacement history is invalid.");
 
             if (item.Promotion != null)
