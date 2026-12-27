@@ -1,0 +1,23 @@
+namespace Squirix.Server;
+
+/// <summary>Outcome of a cluster management query.</summary>
+public enum ClusterReadStatus
+{
+    /// <summary>The requested view is available.</summary>
+    Success = 0,
+
+    /// <summary>The server is running without a range catalog.</summary>
+    DynamicClusterDisabled = 1,
+
+    /// <summary>The expected cluster identifier differs from the running cluster.</summary>
+    ClusterIdMismatch = 2,
+
+    /// <summary>No published map is available for confirmation.</summary>
+    CatalogNotReady = 3,
+
+    /// <summary>The reporting node cannot confirm leadership of the catalog.</summary>
+    NotCatalogLeader = 4,
+
+    /// <summary>The required quorum barrier did not complete.</summary>
+    QuorumUnavailable = 5,
+}

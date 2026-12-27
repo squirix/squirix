@@ -45,6 +45,12 @@ internal sealed class CatalogGenesisStore
         return Convert.ToHexString(digest);
     }
 
+    internal static byte[] EncodeIdentity(CatalogGenesisFile genesis)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.CatalogGenesisFile);
+        return bytes.Length > MaximumBytes ? throw new InvalidDataException("Cluster identity file length is invalid.") : bytes;
+    }
+
     internal static void EnsureFreshDirectory(string directory)
     {
         var hasLegacyState = LegacyVolume.HasStamp(directory) || File.Exists(PathEx.Combine(directory, Ledger.CurrentFileName)) ||
@@ -116,7 +122,7 @@ internal sealed class CatalogGenesisStore
             _ = RangeGroupAdmission.Initial(manifest);
         var voter = manifest.RequireMember(localNodeId);
         var genesis = new CatalogGenesisFile(voter.NodeId, voter.Incarnation, manifest, ComputeDigest(manifest));
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.CatalogGenesisFile);
+        var bytes = EncodeIdentity(genesis);
         await PublishIdentityFileAsync(_tempPath, _path, bytes, cancellationToken).ConfigureAwait(false);
         return genesis;
     }

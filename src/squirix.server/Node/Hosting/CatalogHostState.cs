@@ -60,6 +60,8 @@ internal sealed class CatalogHostState
 
     internal CatalogJoinStatus LocalAdmission => _localAdmission;
 
+    internal Guid LocalIncarnation => _joined?.Admission.Node.Incarnation ?? Manifest.RequireMember(LocalNodeId).Incarnation;
+
     internal string LocalNodeId { get; }
 
     internal GenesisManifest Manifest { get; }

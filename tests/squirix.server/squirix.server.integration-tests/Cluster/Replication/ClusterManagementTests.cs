@@ -1,0 +1,117 @@
+using System;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Composition;
+using Squirix.Server.IntegrationTests.Support;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Mtls;
+using Squirix.Server.TestKit.Networking;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
+
+namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+
+/// <summary>Reads the public management view against real catalog and data elections.</summary>
+public sealed class ClusterManagementTests : NodeIntegrationTestBase
+{
+    /// <summary>One unavailable voter remains assigned. Only the active catalog leader can confirm the map.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Timeout(90_000)]
+    public async Task ReadsCommittedMapAndLocalReplicas(CancellationToken token)
+    {
+        ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];
+        ClusterIdentity? identity = null;
+        var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
+        using var owned = identity!;
+        var manifest = RangeHostingManifest.Create(Id(501), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
+        using var root = new TempDirectory("management-view");
+        var path = Path.Join(root, "genesis.json");
+        try
+        {
+            await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+            var first = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token);
+            await using var firstHandle = new SquirixServer.ApplicationHandle(first);
+            await using var a = new SquirixServer(firstHandle);
+            var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token);
+            await using var secondHandle = new SquirixServer.ApplicationHandle(second);
+            await using var b = new SquirixServer(secondHandle);
+            var left = a.Cluster;
+            var right = b.Cluster;
+            var catalog = first.Services.Require<CatalogHostState>();
+            await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(40), TimeProvider.System, token);
+            await second.Services.Require<CatalogHostState>().WaitUntilAsync(
+                static state => state.Current?.Ranges is { Revision: > 0 },
+                TimeSpan.FromSeconds(40),
+                TimeProvider.System,
+                token);
+            var mismatch = await left.GetTopologyAsync(new ClusterTopologyQuery { ExpectedClusterId = Id(502) }, token);
+            _ = await Assert.That(mismatch.Status).IsEqualTo(ClusterReadStatus.ClusterIdMismatch);
+            _ = await Assert.That(mismatch.Topology).IsNull();
+            var local = await left.GetTopologyAsync(cancellationToken: token);
+            _ = await Assert.That(local.Topology!.IsCatalogConfirmed).IsFalse();
+            _ = await Assert.That(local.Topology.ReportingNodeId).IsEqualTo("n1");
+            _ = await Assert.That(local.Topology.ReportingNodeIncarnation).IsEqualTo(manifest.Voters[0].Incarnation);
+            var query = new ClusterTopologyQuery { ExpectedClusterId = manifest.ClusterId, RequireCatalogQuorum = true };
+            var one = await left.GetTopologyAsync(query, token);
+            var two = await right.GetTopologyAsync(query, token);
+            var (leader, follower) = one.Status == ClusterReadStatus.Success ? (one, two) : (two, one);
+            _ = await Assert.That(follower.Status).IsEqualTo(ClusterReadStatus.NotCatalogLeader);
+            _ = await Assert.That(follower.Topology).IsNull();
+            _ = await Assert.That(leader.Status).IsEqualTo(ClusterReadStatus.Success);
+            await VerifyViewAsync(leader.Topology!, catalog.Current!);
+            var (survivor, stopped) = one.Status == ClusterReadStatus.Success ? (a, b) : (b, a);
+            await stopped.DisposeAsync();
+            await VerifyIsolationAsync(survivor.Cluster, query, token);
+        }
+        finally
+        {
+            CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters);
+        }
+    }
+
+    private static async Task VerifyIsolationAsync(ClusterManagement cluster, ClusterTopologyQuery query, CancellationToken token)
+    {
+        var confirmed = await cluster.GetTopologyAsync(query, token);
+        _ = await Assert.That(confirmed.Status is ClusterReadStatus.QuorumUnavailable or ClusterReadStatus.NotCatalogLeader).IsTrue();
+        _ = await Assert.That(confirmed.Topology).IsNull();
+        var local = await cluster.GetTopologyAsync(cancellationToken: token);
+        _ = await Assert.That(local.Status).IsEqualTo(ClusterReadStatus.Success);
+        _ = await Assert.That(local.Topology!.IsCatalogConfirmed).IsFalse();
+        _ = await Assert.That(local.Topology.Members.Length).IsEqualTo(3);
+        _ = await Assert.That(local.Topology.Ranges.Length).IsEqualTo(3);
+    }
+
+    private static async Task VerifyViewAsync(ClusterTopology view, CatalogCheckpoint checkpoint)
+    {
+        _ = await Assert.That(view.IsCatalogConfirmed).IsTrue();
+        _ = await Assert.That(view.ClusterId).IsEqualTo(checkpoint.ClusterId);
+        _ = await Assert.That(view.Members.Length).IsEqualTo(3);
+        _ = await Assert.That(view.Members[2].NodeId).IsEqualTo("n3");
+        _ = await Assert.That(view.MetadataGroup!.LocalReplica!.ConfirmedLeaderId).IsEqualTo(view.ReportingNodeId);
+        _ = await Assert.That(view.DataGroups.Length).IsEqualTo(3);
+        _ = await Assert.That(view.Ranges.Length).IsEqualTo(3);
+        _ = await Assert.That(view.Ranges[^1].EndExclusive).IsEqualTo((UInt128)1 << 64);
+        foreach (var group in view.DataGroups)
+        {
+            _ = await Assert.That(group.VoterIds.Length).IsEqualTo(3);
+            _ = await Assert.That(group.LocalReplica!.CommitIndex).IsGreaterThan(0UL);
+            _ = await Assert.That(group.LocalReplica.LastAppliedIndex).IsLessThanOrEqualTo(group.LocalReplica.CommitIndex);
+        }
+
+        for (var i = 0; i < view.Ranges.Length; i++)
+        {
+            var route = checkpoint.Ranges!.Routes[i];
+            _ = await Assert.That(view.Ranges[i].RangeId).IsEqualTo(route.Id);
+            _ = await Assert.That(view.Ranges[i].OwnerGroupId).IsEqualTo(route.Owner);
+            _ = await Assert.That(view.Ranges[i].OwnershipEpoch).IsEqualTo(route.Epoch);
+        }
+    }
+}

@@ -624,6 +624,22 @@ internal sealed class ReplicaGroupState
             }
         }
 
+        internal (GroupLeaderView Route, bool Quorum) Observe(ReplicaVotingRecord record)
+        {
+            lock (_owner._sync)
+            {
+                // Only leaders install the contact table. Followers use the committed log configuration for hints.
+                if (_owner._role == ReplicaGroupRole.Leader && _owner._voting.Record?.SameConfiguration(record) != true)
+                    return default;
+
+                // Election grace protects a new leader from stepping down. Only actual contacts count as observation evidence.
+                var route = _owner.ReadRoute();
+                var quorum = _owner._role == ReplicaGroupRole.Leader && route.HasAuthority && record.Voting.HasQuorum(
+                    RecentContacts(record.Voting.SlotCount, _owner._voting.SelfSlot, _owner.Options.ElectionTimeout));
+                return (route, quorum);
+            }
+        }
+
         internal bool MustYield(ulong term)
         {
             lock (_owner._sync)

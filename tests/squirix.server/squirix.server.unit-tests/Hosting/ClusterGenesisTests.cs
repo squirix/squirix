@@ -1,0 +1,110 @@
+using System;
+using System.Collections.Immutable;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Hosting;
+
+/// <summary>Verifies public bootstrap configuration against the production range catalog.</summary>
+public sealed class ClusterGenesisTests
+{
+    /// <summary>Founding hosts agree on bytes and placement regardless of input order.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task CanonicalManifestLoadsThroughStartup(CancellationToken token)
+    {
+        var a = Member("a", 1);
+        var b = Member("b", 2);
+        var c = Member("c", 3);
+        var bytes = ClusterGenesis.CreateManifest(Options([c, a, b]));
+        var reordered = ClusterGenesis.CreateManifest(Options([b, c, a]));
+        _ = await Assert.That(bytes.AsSpan().SequenceEqual(reordered)).IsTrue();
+        using var settings = new TempDirectory("public-genesis");
+        var path = Path.Join(settings, "genesis.json");
+        await File.WriteAllBytesAsync(path, bytes, token);
+        var options = new SquirixServerOptions { GenesisManifestPath = path, ReplicaCount = 3, NodeId = "a" };
+        var (manifest, _) = await CatalogHosting.ReadStartupIdentityAsync(options, null, token);
+        _ = await Assert.That(manifest!.RequireMember("a").Incarnation).IsEqualTo(a.Incarnation);
+        _ = await Assert.That(manifest.NamespaceCapacity).IsEqualTo(1000);
+        _ = await Assert.That(manifest.PlacementBudget!.Hosts[0].Foreground!.ControlP99Ticks).IsEqualTo(50L);
+        _ = await Assert.That(RangeGroupAdmission.Initial(manifest).Length).IsEqualTo(8);
+    }
+
+    /// <summary>A fourth data replica has no vote in the metadata group.</summary>
+    [Test]
+    public async Task DataMemberHasNoMetadataVote()
+    {
+        var options = Options([Member("a", 1), Member("b", 2), Member("c", 3), Member("d", 4, false)], 1, 4);
+        var manifest = JsonSerializer.Deserialize(ClusterGenesis.CreateManifest(options), CatalogGenesisJsonContext.Default.GenesisManifest)!;
+        _ = await Assert.That(manifest.Voters.Length).IsEqualTo(3);
+        _ = await Assert.That(manifest.DataMembers[0].NodeId).IsEqualTo("d");
+        _ = await Assert.That(RangeGroupAdmission.Initial(manifest)[0].Voters.Length).IsEqualTo(4);
+    }
+
+    /// <summary>Invalid founding assignments must fail before emitting any bytes.</summary>
+    [Test]
+    public void RejectsInvalidFounders()
+    {
+        var a = Member("a", 1);
+        var b = Member("b", 2);
+        var c = Member("c", 3);
+        Reject(Options([a, b, Member("c", 1)]));
+        Reject(Options([a, b, Member("c", 3, false)]));
+        Reject(Options([a, b, Member("c", 3, domain: "a")]));
+        Reject(Options([a, b, Member("c", 3, domain: new string('x', 65536))]));
+        Reject(Options([a, b, c], replicas: 4));
+        Reject(Options([a, b, c], 0));
+        Reject(Options([a, b, c], 257));
+        Reject(Options([a, b, c], 256));
+    }
+
+    private static void Reject(ClusterGenesisOptions options) =>
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(options, static value => _ = ClusterGenesis.CreateManifest(value));
+
+    private static ClusterGenesisOptions Options(ImmutableArray<GenesisMember> nodes, int groups = 8, int replicas = 3) => new()
+    {
+        ClusterId = new Guid(1234, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        ReplicaCount = replicas,
+        InitialGroupCount = groups,
+        MaxDataGroups = 256,
+        MinimumFailureDomains = 3,
+        MinimumSurvivingReplicas = replicas - 1,
+        NamespaceCapacity = 1000,
+        Members = nodes,
+    };
+
+    private static GenesisMember Member(string id, int volume, bool voter = true, string? domain = null) => new()
+    {
+        NodeId = id,
+        Incarnation = new Guid(volume, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        HostId = id,
+        FailureDomain = domain ?? id,
+        IsMetadataVoter = voter,
+        PeerAddress = new Uri($"https://{id}.example:5100"),
+        NativeAddress = new Uri($"https://{id}.example:6000"),
+        RespAddress = new Uri($"rediss://{id}.example:7200"),
+        Capacity = Resources(1000),
+        ReplicaDemand = Resources(1),
+        MaxPreferredLeaders = 32,
+        MaxReplicas = 64,
+        ForegroundBudget = new ForegroundBudget { BaselineP99LatencyTicks = 50, BaselineRequestsPerSecond = 100, DiskWriteBytesPerSecond = 1000 },
+    };
+
+    private static GenesisResources Resources(long units) => new()
+    {
+        CpuTicksPerSecond = units,
+        DiskBytes = units,
+        MemoryBytes = units,
+        NetworkBytesPerSecond = units,
+        FlushDurationTicks = units,
+    };
+}

@@ -1,0 +1,32 @@
+using System;
+using System.Collections.Immutable;
+
+namespace Squirix.Server;
+
+/// <summary>Immutable inputs for one new dynamic cluster. Reuse the same manifest across the founding hosts.</summary>
+public sealed class ClusterGenesisOptions
+{
+    /// <summary>Gets the persistent cluster identifier.</summary>
+    public required Guid ClusterId { get; init; }
+
+    /// <summary>Gets the maximum number of data groups, including future declarations.</summary>
+    public required int MaxDataGroups { get; init; }
+
+    /// <summary>Gets the number of founding groups, subject to capacity admission.</summary>
+    public required int InitialGroupCount { get; init; }
+
+    /// <summary>Gets the minimum number of distinct failure domains per group.</summary>
+    public required int MinimumFailureDomains { get; init; }
+
+    /// <summary>Gets the minimum number of replicas that must survive loss of any one failure domain.</summary>
+    public required int MinimumSurvivingReplicas { get; init; }
+
+    /// <summary>Gets the optional entry limit per namespace.</summary>
+    public int? NamespaceCapacity { get; init; }
+
+    /// <summary>Gets the founding data members, including exactly three metadata voters.</summary>
+    public required ImmutableArray<GenesisMember> Members { get; init; }
+
+    /// <summary>Gets the configured data replication factor, equal to the number of founding members.</summary>
+    public required int ReplicaCount { get; init; }
+}

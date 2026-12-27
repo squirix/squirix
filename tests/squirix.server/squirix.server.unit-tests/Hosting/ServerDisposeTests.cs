@@ -19,6 +19,32 @@ public sealed class ServerDisposeTests
 {
     private const int HostStopFailedEventId = 3017;
 
+    /// <summary>A standalone host has no dynamic catalog and its management handle follows the server lifetime.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ManagementFollowsServerLifetime(CancellationToken token)
+    {
+        var handle = await StartHandleAsync(new ShutdownProbe(), null);
+        var cluster = new ClusterManagement(handle);
+        await using (handle)
+        {
+            var result = await cluster.GetTopologyAsync(cancellationToken: token);
+            _ = await Assert.That(result.Status).IsEqualTo(ClusterReadStatus.DynamicClusterDisabled);
+            _ = await Assert.That(result.Topology).IsNull();
+            _ = await NodeAsyncAssert.ThrowsAsync<OperationCanceledException>(
+                cluster.GetTopologyAsync(cancellationToken: new CancellationToken(true)),
+                TimeSpan.FromSeconds(5),
+                TimeProvider.System,
+                token);
+        }
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
+            cluster.GetTopologyAsync(cancellationToken: token),
+            TimeSpan.FromSeconds(5),
+            TimeProvider.System,
+            token);
+    }
+
     /// <summary>A container disposal failure reaches the first and every later caller.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

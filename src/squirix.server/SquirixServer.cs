@@ -21,14 +21,18 @@ public sealed class SquirixServer : IAsyncDisposable
 {
     private readonly ApplicationHandle _handle;
 
-    private SquirixServer(ApplicationHandle handle)
+    internal SquirixServer(ApplicationHandle handle)
     {
         ArgumentNullException.ThrowIfNull(handle);
         _handle = handle;
+        Cluster = new ClusterManagement(handle);
     }
 
     /// <summary>Gets the signal raised when the host receives a shutdown request.</summary>
     public CancellationToken ApplicationStopping => _handle.ApplicationStopping;
+
+    /// <summary>Gets the cluster management facade owned by this running server.</summary>
+    public ClusterManagement Cluster { get; }
 
     /// <summary>Gets the bound HTTP or HTTPS address of the management listener.</summary>
     public Uri ManagementUri => _handle.ManagementUri;
@@ -280,15 +284,18 @@ public sealed class SquirixServer : IAsyncDisposable
             }
         }
 
-        internal RangePlacementWorker Placement()
+        internal RangePlacementWorker Placement() => ThrowHelper.Required(FindPlacement(), "Placement controls require a range cluster.");
+
+        internal RangePlacementWorker? FindPlacement()
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeStarted) != 0, this);
             foreach (var service in _app.Services.All<INodeService>())
             {
                 if (service is RangePlacementWorker placement)
                     return placement;
             }
 
-            throw new InvalidOperationException("Placement controls require a range cluster.");
+            return null;
         }
 
         private static void LogCleanupFailure(IServerLogger logger, Exception cleanupException) => _ = Isolated.Run(

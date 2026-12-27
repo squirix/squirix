@@ -7,6 +7,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Services;
 
@@ -258,6 +259,29 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         return new SquirixPlacementPolicy(state, observation);
     }
 
+    internal async Task<ClusterTopologyResult> ReadTopologyAsync(ClusterTopologyQuery? query, CancellationToken token)
+    {
+        if (query?.ExpectedClusterId is { } expected && expected != _catalog.Manifest.ClusterId)
+            return new ClusterTopologyResult(ClusterReadStatus.ClusterIdMismatch);
+
+        var current = _catalog.Current;
+        var confirmed = query?.RequireCatalogQuorum == true;
+        if (confirmed)
+        {
+            if (current?.Ranges is not { Revision: > 0 })
+                return new ClusterTopologyResult(ClusterReadStatus.CatalogNotReady);
+
+            var read = await ConfirmCatalogAsync(token).ConfigureAwait(false);
+            if (read == null)
+                return new ClusterTopologyResult(ClusterReadStatus.NotCatalogLeader);
+
+            current = read.Value.State;
+        }
+
+        var topology = await ClusterTopologyReader.ReadAsync(_catalog, current, confirmed, _registry, _clock, token).ConfigureAwait(false);
+        return new ClusterTopologyResult(topology);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(RangeSamplingPolicy.Duration, _clock);
@@ -269,6 +293,12 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
 
     private async Task<(CatalogCheckpoint State, ReplicaGroupCommitter Leader)> ReadCatalogAsync(CancellationToken token)
     {
+        return await ConfirmCatalogAsync(token).ConfigureAwait(false) ??
+               ThrowHelper.Throw<(CatalogCheckpoint, ReplicaGroupCommitter)>(new InvalidOperationException("Placement controls require the current catalog leader."));
+    }
+
+    private async Task<(CatalogCheckpoint State, ReplicaGroupCommitter Leader)?> ConfirmCatalogAsync(CancellationToken token)
+    {
         if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } tenure } leader)
         {
             await leader.ConfirmReadAsync(token).ConfigureAwait(false);
@@ -276,7 +306,7 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
                 return (current, leader);
         }
 
-        throw new InvalidOperationException("Placement controls require the current catalog leader.");
+        return null;
     }
 
     private ulong Term()
