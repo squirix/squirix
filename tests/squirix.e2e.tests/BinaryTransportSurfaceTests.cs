@@ -76,10 +76,18 @@ public sealed class BinaryTransportSurfaceTests
         _ = await Assert.That(error.StatusCode).IsEqualTo(CacheTransportStatusCode.FailedPrecondition);
 
         options.Endpoints.Add(cluster.GetUri("nodeA"));
-        await using var client = await SquirixClient.ConnectAsync(options, tlsOptions, cancellationToken);
-        var cache = await client.GetCacheAsync<string>("listener-fallback", cancellationToken);
-        await cache.SetAsync("key", "value", cancellationToken: cancellationToken);
-        _ = await Assert.That((await cache.GetValueAsync("key", cancellationToken)).Value).IsEqualTo("value");
+        await VerifyConnectionAsync();
+        options.Endpoints.RemoveAt(0);
+        options.Endpoints.Add(management);
+        await VerifyConnectionAsync();
+
+        async Task VerifyConnectionAsync()
+        {
+            await using var client = await SquirixClient.ConnectAsync(options, tlsOptions, cancellationToken);
+            var cache = await client.GetCacheAsync<string>("listener-fallback", cancellationToken);
+            await cache.SetAsync("key", "value", cancellationToken: cancellationToken);
+            _ = await Assert.That((await cache.GetValueAsync("key", cancellationToken)).Value).IsEqualTo("value");
+        }
     }
 
     /// <summary>Preserves the caller's W3C trace across the entry node and a forwarded call.</summary>

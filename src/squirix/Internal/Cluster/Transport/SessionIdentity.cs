@@ -17,7 +17,12 @@ internal sealed class SessionIdentity
         lock (_gate)
         {
             if (_id is { } current && current != id)
-                throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, "Endpoints belong to different clusters or server modes."));
+            {
+                throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, "Endpoints belong to different clusters or server modes."))
+                {
+                    IdentityMismatch = true,
+                };
+            }
 
             if (authenticated)
                 _id ??= id;

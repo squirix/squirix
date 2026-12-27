@@ -473,10 +473,10 @@ internal static class DynamicProcessScenario
             await cache.SetAsync(key, "confirmed", cancellationToken: token);
             await DynamicRouteMetrics.VerifyDirectReadAsync(processes, null, (cache, key, "confirmed"), token);
             var follower = processes[0] == initial ? processes[1] : processes[0];
-            await using (var legacy = await SquirixClient.ConnectAsync(new SquirixClientOptions { Endpoints = { follower.Uri } }, tls, token))
+            await using (var viaFollower = await SquirixClient.ConnectAsync(new SquirixClientOptions { Endpoints = { follower.Uri } }, tls, token))
             {
-                var legacyCache = await legacy.GetCacheAsync<string>("dynamic-process", token);
-                await DynamicRouteMetrics.VerifyLegacyForwardAsync(follower, (legacyCache, key, "confirmed"), token);
+                var routedCache = await viaFollower.GetCacheAsync<string>("dynamic-process", token);
+                await DynamicRouteMetrics.VerifyDirectReadAsync(processes, null, (routedCache, key, "confirmed"), token);
             }
 
             timing.Begin("stop seed leader");

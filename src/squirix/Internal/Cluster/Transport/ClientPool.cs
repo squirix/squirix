@@ -84,7 +84,7 @@ internal sealed class ClientPool : IClientPool
                 continue;
             }
 
-            if (failure is SquirixTransportException transport && (transport.StatusCode == CacheTransportStatusCode.FailedPrecondition ||
+            if (failure is SquirixTransportException transport && (transport.IdentityMismatch ||
                 (primaryNodeId == null && transport.StatusCode == CacheTransportStatusCode.Unauthenticated)))
                 throw failure;
 

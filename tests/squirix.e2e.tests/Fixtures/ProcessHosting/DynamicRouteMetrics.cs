@@ -112,14 +112,18 @@ internal static class DynamicRouteMetrics
         return new RespTraffic(requests, redirects, forwards, askReplies, askingRequests);
     }
 
-    internal static Task VerifyDirectReadAsync(
+    internal static async Task VerifyDirectReadAsync(
         ServerProcess[] processes,
         ServerProcess? offline,
         (ICache<string> Cache, string Key, string Value) expected,
-        CancellationToken token) => VerifyReadAsync(processes, offline, expected, (1L, 0L), token);
-
-    internal static Task VerifyLegacyForwardAsync(ServerProcess entry, (ICache<string> Cache, string Key, string Value) expected, CancellationToken token) =>
-        VerifyReadAsync([entry], null, expected, (0L, 1L), token);
+        CancellationToken token)
+    {
+        var (directBefore, forwardsBefore) = await SumAsync(processes, offline, token);
+        var read = await expected.Cache.GetValueAsync(expected.Key, token);
+        _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, expected.Value));
+        var (directAfter, forwardsAfter) = await SumAsync(processes, offline, token);
+        _ = await Assert.That((directAfter - directBefore, forwardsAfter - forwardsBefore)).IsEqualTo((1L, 0L));
+    }
 
     internal static async Task WaitForAuthorityLossAsync((ServerProcess First, ServerProcess Second) survivors, string group, CancellationToken token)
     {
@@ -179,20 +183,6 @@ internal static class DynamicRouteMetrics
 
     private static Task<string> ReadMetricsAsync(ServerProcess process, CancellationToken token) =>
         process.HttpClient.GetStringAsync(new Uri(process.ManagementUri, "/metrics"), token);
-
-    private static async Task VerifyReadAsync(
-        ServerProcess[] processes,
-        ServerProcess? offline,
-        (ICache<string> Cache, string Key, string Value) expected,
-        (long Direct, long Forwards) difference,
-        CancellationToken token)
-    {
-        var (directBefore, forwardsBefore) = await SumAsync(processes, offline, token);
-        var read = await expected.Cache.GetValueAsync(expected.Key, token);
-        _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, expected.Value));
-        var (directAfter, forwardsAfter) = await SumAsync(processes, offline, token);
-        _ = await Assert.That((directAfter - directBefore, forwardsAfter - forwardsBefore)).IsEqualTo(difference);
-    }
 
     [StructLayout(LayoutKind.Auto)]
     internal readonly record struct NativeTraffic(long Direct, long Forwards, long Succeeded, long Refused)
