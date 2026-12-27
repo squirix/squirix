@@ -68,7 +68,7 @@ public sealed class SquirixServerOptions
 
     /// <summary>Gets or sets an optional metadata voter replacement for the elected coordinator to authorize.</summary>
     /// <remarks>Apply the same request on eligible coordinators. A committed request resumes without this option.</remarks>
-    public MetadataVoterReplacementOptions? MetadataReplacement { get; set; }
+    public MetadataReplacementOptions? MetadataReplacement { get; set; }
 
     /// <summary>Gets or sets a value indicating whether this host collects Squirix metrics. Defaults to disabled.</summary>
     [JsonIgnore]

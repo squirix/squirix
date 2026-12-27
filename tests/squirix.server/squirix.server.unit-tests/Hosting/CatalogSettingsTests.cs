@@ -62,7 +62,7 @@ public sealed class CatalogSettingsTests
     {
         var options = Bootstrap();
         var operation = Guid.NewGuid();
-        var intent = new MetadataVoterReplacementOptions { OperationId = operation, CandidateNodeId = "d", ReplacedNodeId = "c" };
+        var intent = new MetadataReplacementOptions { OperationId = operation, CandidateNodeId = "d", ReplacedNodeId = "c" };
         options.MetadataReplacement = intent;
         options.Validate();
 

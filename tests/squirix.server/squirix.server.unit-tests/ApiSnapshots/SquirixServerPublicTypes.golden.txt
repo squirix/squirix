@@ -61,7 +61,7 @@ M:Squirix.Server.Errors.SquirixException::.ctor(System.String,System.Exception)
 M:Squirix.Server.ForegroundBudget::.ctor()
 M:Squirix.Server.GenesisMember::.ctor()
 M:Squirix.Server.GenesisResources::.ctor()
-M:Squirix.Server.MetadataVoterReplacementOptions::.ctor()
+M:Squirix.Server.MetadataReplacementOptions::.ctor()
 M:Squirix.Server.ReplicaDoctor::BuildReportAsync(Squirix.Server.SquirixServerOptions,System.String,System.Threading.CancellationToken)
 M:Squirix.Server.ReplicaDoctorReport::.ctor(System.Boolean,System.Collections.Generic.IReadOnlyList<System.String>)
 M:Squirix.Server.RespOptions::.ctor()
@@ -200,12 +200,12 @@ P:Squirix.Server.GenesisResources::MemoryBytes:System.Int64.get
 P:Squirix.Server.GenesisResources::MemoryBytes:System.Int64.set
 P:Squirix.Server.GenesisResources::NetworkBytesPerSecond:System.Int64.get
 P:Squirix.Server.GenesisResources::NetworkBytesPerSecond:System.Int64.set
-P:Squirix.Server.MetadataVoterReplacementOptions::CandidateNodeId:System.String.get
-P:Squirix.Server.MetadataVoterReplacementOptions::CandidateNodeId:System.String.set
-P:Squirix.Server.MetadataVoterReplacementOptions::OperationId:System.Guid.get
-P:Squirix.Server.MetadataVoterReplacementOptions::OperationId:System.Guid.set
-P:Squirix.Server.MetadataVoterReplacementOptions::ReplacedNodeId:System.String.get
-P:Squirix.Server.MetadataVoterReplacementOptions::ReplacedNodeId:System.String.set
+P:Squirix.Server.MetadataReplacementOptions::CandidateNodeId:System.String.get
+P:Squirix.Server.MetadataReplacementOptions::CandidateNodeId:System.String.set
+P:Squirix.Server.MetadataReplacementOptions::OperationId:System.Guid.get
+P:Squirix.Server.MetadataReplacementOptions::OperationId:System.Guid.set
+P:Squirix.Server.MetadataReplacementOptions::ReplacedNodeId:System.String.get
+P:Squirix.Server.MetadataReplacementOptions::ReplacedNodeId:System.String.set
 P:Squirix.Server.PlacementHost::AdmissionId:System.Guid.get
 P:Squirix.Server.PlacementHost::Capacity:Squirix.Server.PlacementResources.get
 P:Squirix.Server.PlacementHost::CatalogRevision:System.UInt64.get
@@ -346,8 +346,8 @@ P:Squirix.Server.SquirixServerOptions::Journal:Squirix.Server.SquirixServerJourn
 P:Squirix.Server.SquirixServerOptions::Journal:Squirix.Server.SquirixServerJournalOptions.set
 P:Squirix.Server.SquirixServerOptions::MemoryAccountingEnabled:System.Nullable<System.Boolean>.get
 P:Squirix.Server.SquirixServerOptions::MemoryAccountingEnabled:System.Nullable<System.Boolean>.set
-P:Squirix.Server.SquirixServerOptions::MetadataReplacement:Squirix.Server.MetadataVoterReplacementOptions.get
-P:Squirix.Server.SquirixServerOptions::MetadataReplacement:Squirix.Server.MetadataVoterReplacementOptions.set
+P:Squirix.Server.SquirixServerOptions::MetadataReplacement:Squirix.Server.MetadataReplacementOptions.get
+P:Squirix.Server.SquirixServerOptions::MetadataReplacement:Squirix.Server.MetadataReplacementOptions.set
 P:Squirix.Server.SquirixServerOptions::MetricsEnabled:System.Boolean.get
 P:Squirix.Server.SquirixServerOptions::MetricsEnabled:System.Boolean.set
 P:Squirix.Server.SquirixServerOptions::NodeId:System.String.get
@@ -397,7 +397,7 @@ T:Squirix.Server.Errors.SquirixException
 T:Squirix.Server.ForegroundBudget
 T:Squirix.Server.GenesisMember
 T:Squirix.Server.GenesisResources
-T:Squirix.Server.MetadataVoterReplacementOptions
+T:Squirix.Server.MetadataReplacementOptions
 T:Squirix.Server.PlacementHost
 T:Squirix.Server.PlacementPolicy
 T:Squirix.Server.PlacementResources

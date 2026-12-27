@@ -144,7 +144,7 @@ internal static class CatalogTestHost
         string directory,
         CancellationToken cancellationToken,
         (ClusterJoinOptions? Settings, Guid Cluster)? joining = null,
-        (Uri? Resp, MetadataVoterReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services) configuration = default) =>
+        (Uri? Resp, MetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services) configuration = default) =>
         VoterHost.StartDataVoterAsync(
             identity,
             (members.Node, members.Peers, 3),
@@ -339,7 +339,7 @@ internal static class CatalogTestHost
             (string? Path, string Directory) paths,
             CancellationToken cancellationToken,
             (ClusterJoinOptions? Settings, Guid Cluster)? joining = null,
-            (Uri? Resp, MetadataVoterReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
+            (Uri? Resp, MetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
                 configuration = default,
             MtlsOptions? childTls = null)
         {
@@ -409,7 +409,7 @@ internal static class CatalogTestHost
             string directory,
             CancellationToken cancellationToken,
             (ClusterJoinOptions? Settings, Guid Cluster)? joining = null,
-            (Uri? Resp, MetadataVoterReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
+            (Uri? Resp, MetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
                 configuration = default) => StartBoundVoterAsync(
             identity,
             (members.Node, members.Peers, members.Replicas, null),
