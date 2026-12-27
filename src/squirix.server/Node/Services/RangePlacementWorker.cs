@@ -259,29 +259,40 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         return new PlacementPolicy(state, observation);
     }
 
-    internal async Task<(ClusterReadStatus Status, ClusterTopology? Topology, CatalogCheckpoint? Checkpoint)> ReadViewAsync(
+    internal async Task<ClusterReadView> ReadViewAsync(
+        ClusterCollection collection,
         Guid? expectedClusterId,
         bool confirmed,
+        ClusterPageQuery? page,
         CancellationToken token)
     {
         if (expectedClusterId is { } expected && expected != _catalog.Manifest.ClusterId)
-            return (ClusterReadStatus.ClusterIdMismatch, null, null);
+            return new ClusterReadView(ClusterReadStatus.ClusterIdMismatch);
+
+        if (page != null && !ClusterTopologyReader.IsValidPage(page, collection, _catalog.Manifest.ClusterId))
+            return new ClusterReadView(ClusterReadStatus.InvalidPage);
 
         var current = _catalog.Current;
         if (confirmed)
         {
             if (current?.Ranges is not { Revision: > 0 })
-                return (ClusterReadStatus.CatalogNotReady, null, null);
+                return new ClusterReadView(ClusterReadStatus.CatalogNotReady);
 
             var read = await ConfirmCatalogAsync(token).ConfigureAwait(false);
             if (read == null)
-                return (ClusterReadStatus.NotCatalogLeader, null, null);
+                return new ClusterReadView(ClusterReadStatus.NotCatalogLeader);
 
             current = read.Value.State;
         }
 
+        if (page != null)
+            return await ClusterTopologyReader.ReadPageAsync(_catalog, current, collection, page, _registry, _clock, token).ConfigureAwait(false);
+
+        if (ClusterTopologyReader.ExceedsLimit(current, collection))
+            return new ClusterReadView(ClusterReadStatus.ProjectionTooLarge, current);
+
         var topology = await ClusterTopologyReader.ReadAsync(_catalog, current, confirmed, _registry, _clock, token).ConfigureAwait(false);
-        return (ClusterReadStatus.Success, topology, current);
+        return new ClusterReadView(ClusterReadStatus.Success, current) { Topology = topology };
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

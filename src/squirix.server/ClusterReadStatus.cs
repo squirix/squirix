@@ -20,4 +20,13 @@ public enum ClusterReadStatus
 
     /// <summary>The required quorum barrier did not complete.</summary>
     QuorumUnavailable = 5,
+
+    /// <summary>The page size, filter or continuation is invalid for this read.</summary>
+    InvalidPage = 6,
+
+    /// <summary>The pinned revision is unavailable. Discard earlier pages and restart.</summary>
+    RevisionChanged = 7,
+
+    /// <summary>The full projection exceeds the record limit. Request pages at the returned revision.</summary>
+    ProjectionTooLarge = 8,
 }

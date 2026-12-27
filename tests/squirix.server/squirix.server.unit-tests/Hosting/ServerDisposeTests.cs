@@ -28,6 +28,10 @@ public sealed class ServerDisposeTests
         var cluster = new ClusterManagement(handle);
         await using (handle)
         {
+            _ = await Assert.That(cluster.Capabilities.SupportsPaging).IsFalse();
+            var page = await cluster.GetNodesAsync(new ClusterPageQuery(), token);
+            _ = await Assert.That(page.Status).IsEqualTo(ClusterReadStatus.DynamicClusterDisabled);
+            _ = await Assert.That(page.IsSuccess).IsFalse();
             var result = await cluster.GetTopologyAsync(cancellationToken: token);
             _ = await Assert.That(result.Status).IsEqualTo(ClusterReadStatus.DynamicClusterDisabled);
             _ = await Assert.That(result.Topology).IsNull();

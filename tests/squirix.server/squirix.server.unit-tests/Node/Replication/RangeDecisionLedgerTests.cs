@@ -28,6 +28,33 @@ public sealed class RangeDecisionLedgerTests
 
     private static readonly RangeChange Transfer = new(Id(12), Id(13), 1, 1, [Parent], [Parent with { Id = Id(7), Owner = Target, Epoch = 2 }]);
 
+    /// <summary>Full reads respect the combined record limit while pages project only the requested intervals.</summary>
+    [Test]
+    public async Task OversizedViewRequiresPages()
+    {
+        var state = Create();
+        var routes = new RangeRoute[ClusterCapabilities.ProjectionLimit - 6];
+        var start = 0UL;
+        for (var i = 0; i < routes.Length; i++)
+        {
+            routes[i] = new RangeRoute(Id(i + 100), start, start + 1, Source, 1);
+            start++;
+        }
+
+        routes[^1] = routes[^1] with { End = RangeBoundaryCodec.EndOfSpace };
+
+        var full = state with { Ranges = state.Ranges! with { Routes = [.. routes] } };
+        routes[^1] = routes[^1] with { End = Right.Start };
+        var larger = full with { Ranges = full.Ranges with { Routes = [.. routes, Right] } };
+        _ = await Assert.That(ClusterTopologyReader.ExceedsLimit(full, ClusterCollection.Topology)).IsFalse();
+        _ = await Assert.That(ClusterTopologyReader.ExceedsLimit(larger, ClusterCollection.Topology)).IsTrue();
+        var page = ClusterTopologyReader.ReadIntervals(larger, new ClusterPageQuery { Limit = 500 }, default);
+        _ = await Assert.That(page.Ranges!.Count).IsEqualTo(500);
+        _ = await Assert.That(page.Continuation).IsNotNull();
+        var invalid = new ClusterPageQuery { Limit = 501 };
+        _ = await Assert.That(ClusterTopologyReader.IsValidPage(invalid, ClusterCollection.Ranges, state.ClusterId)).IsFalse();
+    }
+
     /// <summary>Abort remains exclusive until the participant acknowledges cleanup.</summary>
     [Test]
     public async Task AbortBlocksLateCommitAndAttemptReuse()
@@ -95,6 +122,7 @@ public sealed class RangeDecisionLedgerTests
         _ = await Assert.That(committed.Ranges!.Routes.Length).IsEqualTo(2);
         var merged = Apply(committed, new RangeCatalogCommand(RangeCatalogAction.Publish, 19, merge, Decision: 19, Applied: new HandoffLogPosition(105, 4)));
         await VerifySnapshotAsync(merged, RangeTransitionStage.Published);
+        await VerifyRangePageAsync(split, merged);
         _ = await Assert.That(merged.Ranges!.Routes.Length).IsEqualTo(1);
         _ = await Assert.That(merged.Ranges.Routes[0]).IsEqualTo(successor);
         var cleaned = Apply(merged, new RangeCatalogCommand(RangeCatalogAction.Release, 20, merge, Decision: 19, Cleanup: new HandoffLogPosition(106, 4)));
@@ -232,6 +260,9 @@ public sealed class RangeDecisionLedgerTests
         Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, next with { Through = cursor }));
         _ = await Assert.That(Snapshot(active).ActiveRangeChanges[0].IsPartial).IsTrue();
         _ = await Assert.That(Snapshot(released).ActiveRangeChanges.IsEmpty).IsTrue();
+        var page = new ClusterRangesResult(ClusterTopologyReader.ReadIntervals(released, new ClusterPageQuery(), default), false);
+        _ = await Assert.That(page.HasRangeOverlays).IsTrue();
+        _ = await Assert.That(page.RangeMapRevision).IsEqualTo(released.Ranges!.Revision);
         _ = await Assert.That(Snapshot(released).PartialTransfers[0].TargetGroupId).IsEqualTo(Target);
         _ = await Assert.That(Snapshot(released).Topology.Ranges[0].OwnerGroupId).IsEqualTo(Source);
         var final = Apply(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, next));
@@ -362,6 +393,22 @@ public sealed class RangeDecisionLedgerTests
             Ranges = ClusterTopologyReader.ReadRanges(state.Ranges!.Routes, default),
         };
         return new ClusterSnapshot(topology, state, default);
+    }
+
+    private static async Task VerifyRangePageAsync(CatalogCheckpoint split, CatalogCheckpoint merged)
+    {
+        var first = ClusterTopologyReader.ReadIntervals(split, new ClusterPageQuery { Limit = 1, OwnerGroupId = Source }, default);
+        var next = new ClusterPageQuery { Continuation = first.Continuation, OwnerGroupId = Source };
+        _ = await Assert.That(first.Ranges![0].RangeId).IsEqualTo(Left.Id);
+        _ = await Assert.That(ClusterTopologyReader.IsValidPage(next, ClusterCollection.Ranges, split.ClusterId)).IsTrue();
+        _ = await Assert.That(ClusterTopologyReader.IsValidPage(next, ClusterCollection.Ranges, Id(500))).IsFalse();
+        var changed = new ClusterPageQuery { Continuation = first.Continuation, OwnerGroupId = Target };
+        _ = await Assert.That(ClusterTopologyReader.IsValidPage(changed, ClusterCollection.Ranges, split.ClusterId)).IsFalse();
+        _ = await Assert.That(ClusterTopologyReader.MatchesRevision(merged, next)).IsFalse();
+        _ = await Assert.That(ClusterTopologyReader.MatchesRevision(split, next)).IsTrue();
+        var last = ClusterTopologyReader.ReadIntervals(split, next, default);
+        _ = await Assert.That(last.Ranges![0].RangeId).IsEqualTo(Right.Id);
+        _ = await Assert.That(last.Continuation).IsNull();
     }
 
     private static async Task VerifySnapshotAsync(CatalogCheckpoint state, RangeTransitionStage? stage)

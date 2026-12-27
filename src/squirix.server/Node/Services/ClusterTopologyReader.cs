@@ -12,7 +12,7 @@ using Squirix.Transport.Wire;
 namespace Squirix.Server.Node.Services;
 
 /// <summary>Projects a single checkpoint without consulting remote members or exposing mutable runtime state.</summary>
-internal static class ClusterTopologyReader
+internal static partial class ClusterTopologyReader
 {
     internal static async Task<ClusterTopology> ReadAsync(
         CatalogHostState catalog,
@@ -84,15 +84,17 @@ internal static class ClusterTopologyReader
             if (members.IsRetired(member.Node.NodeId))
                 continue;
 
-            nodes.Add(new ClusterMember
-            {
-                NodeId = member.Node.NodeId,
-                Incarnation = member.Node.Incarnation,
-                AdmissionId = member.OperationId,
-                IsDraining = string.Equals(member.Node.NodeId, removing, StringComparison.Ordinal),
-            });
+            nodes.Add(ReadMember(member, removing));
         }
     }
+
+    private static ClusterMember ReadMember(CatalogAdmission member, string? removing) => new()
+    {
+        NodeId = member.Node.NodeId,
+        Incarnation = member.Node.Incarnation,
+        AdmissionId = member.OperationId,
+        IsDraining = string.Equals(member.Node.NodeId, removing, StringComparison.Ordinal),
+    };
 
     private sealed class Samples
     {

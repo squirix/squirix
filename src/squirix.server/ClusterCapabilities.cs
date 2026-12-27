@@ -1,0 +1,34 @@
+namespace Squirix.Server;
+
+/// <summary>Available embedded reads and their projection limits on this running server.</summary>
+public sealed class ClusterCapabilities
+{
+    internal const int PageLimit = 500;
+    internal const int ProjectionLimit = 4096;
+
+    internal ClusterCapabilities(bool enabled)
+    {
+        SupportsTopology = enabled;
+        SupportsSnapshots = enabled;
+        SupportsPaging = enabled;
+        SupportsCatalogQuorum = enabled;
+    }
+
+    /// <summary>Gets a value indicating whether the server supports topology reads.</summary>
+    public bool SupportsTopology { get; }
+
+    /// <summary>Gets a value indicating whether the server supports snapshot reads.</summary>
+    public bool SupportsSnapshots { get; }
+
+    /// <summary>Gets a value indicating whether members, groups and ranges can be read in pages.</summary>
+    public bool SupportsPaging { get; }
+
+    /// <summary>Gets a value indicating whether callers can request a catalog read barrier, regardless of current quorum availability.</summary>
+    public bool SupportsCatalogQuorum { get; }
+
+    /// <summary>Gets the maximum number of items in one page.</summary>
+    public int MaxPageSize { get; } = PageLimit;
+
+    /// <summary>Gets the combined catalog record limit before a full view requires paging.</summary>
+    public int MaxProjectionSize { get; } = ProjectionLimit;
+}

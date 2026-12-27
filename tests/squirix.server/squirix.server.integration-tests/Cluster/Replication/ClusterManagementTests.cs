@@ -64,6 +64,7 @@ public sealed class ClusterManagementTests : NodeIntegrationTestBase
             await VerifyViewAsync(RequireTopology(leader), catalog.Current!);
             var (survivor, stopped) = one.IsSuccess ? (a, b) : (b, a);
             await VerifySnapshotAsync(survivor.Cluster, stopped.Cluster, catalog.Current!, token);
+            await VerifyPagesAsync(survivor.Cluster, token);
             await stopped.DisposeAsync();
             await VerifyIsolationAsync(survivor.Cluster, query, token);
         }
@@ -105,6 +106,44 @@ public sealed class ClusterManagementTests : NodeIntegrationTestBase
         _ = await Assert.That(topology.IsCatalogConfirmed).IsFalse();
         _ = await Assert.That(topology.Members.Length).IsEqualTo(3);
         _ = await Assert.That(topology.Ranges.Length).IsEqualTo(3);
+    }
+
+    private static async Task VerifyPagesAsync(ClusterManagement cluster, CancellationToken token)
+    {
+        _ = await Assert.That(cluster.Capabilities.SupportsPaging).IsTrue();
+        var first = await cluster.GetRangesAsync(new ClusterPageQuery { Limit = 1 }, token);
+        if (!first.IsSuccess)
+            throw new InvalidOperationException($"Range page failed with {first.Status}.");
+
+        _ = await Assert.That(first.Ranges.Count).IsEqualTo(1);
+        _ = await Assert.That(first.Continuation).IsNotNull();
+        var next = new ClusterPageQuery { Continuation = first.Continuation };
+        var rest = await cluster.GetRangesAsync(next, token);
+        if (!rest.IsSuccess)
+            throw new InvalidOperationException($"Range continuation failed with {rest.Status}.");
+
+        _ = await Assert.That(rest.CatalogRevision).IsEqualTo(first.CatalogRevision);
+        _ = await Assert.That(rest.Ranges.Count).IsEqualTo(2);
+        _ = await Assert.That(rest.Ranges[0].StartInclusive).IsEqualTo((ulong)first.Ranges[0].EndExclusive);
+        _ = await Assert.That(rest.Ranges[1].EndExclusive).IsEqualTo((UInt128)1 << 64);
+        _ = await Assert.That(rest.Continuation).IsNull();
+        var invalid = await cluster.GetNodesAsync(next, token);
+        _ = await Assert.That(invalid.Status).IsEqualTo(ClusterReadStatus.InvalidPage);
+        _ = await Assert.That(invalid.Members).IsNull();
+        var stale = await cluster.GetRangesAsync(new ClusterPageQuery { ExpectedCatalogRevision = 0 }, token);
+        _ = await Assert.That(stale.Status).IsEqualTo(ClusterReadStatus.RevisionChanged);
+        _ = await Assert.That(stale.Ranges).IsNull();
+        var query = new ClusterPageQuery { ExpectedCatalogRevision = first.CatalogRevision, RequireCatalogQuorum = true, Limit = 500 };
+        var nodes = await cluster.GetNodesAsync(query, token);
+        var groups = await cluster.GetGroupsAsync(query, token);
+        if (!nodes.IsSuccess || !groups.IsSuccess)
+            throw new InvalidOperationException($"Pinned read failed with {nodes.Status} and {groups.Status}.");
+
+        _ = await Assert.That(nodes.IsCatalogConfirmed).IsTrue();
+        _ = await Assert.That(nodes.Members.Count).IsEqualTo(3);
+        _ = await Assert.That(groups.Groups.Count).IsEqualTo(4);
+        _ = await Assert.That(groups.Groups[0].GroupId).IsNull();
+        _ = await Assert.That(groups.Continuation).IsNull();
     }
 
     private static async Task VerifySnapshotAsync(ClusterManagement leader, ClusterManagement follower, CatalogCheckpoint checkpoint, CancellationToken token)
