@@ -133,18 +133,15 @@ internal sealed class RangeGeometryTrace
         if (!_groups.TryGetValue(item.Group, out var group) || group.Retired || item.Configuration != group.Configuration)
             return false;
 
-        if (item.Step == GeometryStep.Recover)
-        {
-            if (!group.Down || !item.Recoverable || item.Term <= group.Term || item.Applied < group.Applied)
-                return false;
+        if (item.Step != GeometryStep.Recover)
+            return !group.Down && ApplyActive(item, group);
+        if (!group.Down || !item.Recoverable || item.Term <= group.Term || item.Applied < group.Applied)
+            return false;
 
-            group.Down = false;
-            group.Term = item.Term;
-            group.Applied = item.Applied;
-            return true;
-        }
-
-        return !group.Down && ApplyActive(item, group);
+        group.Down = false;
+        group.Term = item.Term;
+        group.Applied = item.Applied;
+        return true;
     }
 
     private bool ApplyActive(RangeGeometryEvent item, Group group)

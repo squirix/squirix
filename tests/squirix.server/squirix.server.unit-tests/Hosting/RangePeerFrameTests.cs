@@ -152,7 +152,7 @@ public sealed class RangePeerFrameTests
                 Session = request.Session,
                 Record = Freeze,
                 Length = refused ? 0 : 2,
-                Bytes = refused ? default : new byte[2],
+                Bytes = refused ? null : new byte[2],
             };
             return Task.FromResult<RangePeerFrame?>(RangePeerFrame.Parser.ParseFrom(response.ToByteArray()));
         }

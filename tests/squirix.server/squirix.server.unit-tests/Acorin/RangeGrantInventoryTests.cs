@@ -65,8 +65,8 @@ public sealed class RangeGrantInventoryTests
             (_, _) => sourceId);
         var deadline = new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var first = new SlotKey("a", "moved🍒");
-        var second = new SlotKey("b", first.Key);
-        var incoming = new SlotKey(first.Namespace, "insert");
+        var second = first with { Namespace = "b" };
+        var incoming = first with { Key = "insert" };
         var original = new SlotEntry<SlotValue>(SlotValue.FromText("value"), 3, deadline) { ReplicaOrigin = source };
         var moved = new SlotEntry<SlotValue>(original.Value, original.Version, original.ExpiresUtc)
         {

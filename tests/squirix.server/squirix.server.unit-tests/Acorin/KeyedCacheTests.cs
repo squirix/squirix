@@ -195,7 +195,7 @@ public sealed class KeyedCacheTests
         using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
         var cache = new NodeCache<SlotValue>(TimeProvider.System, null, EvictionFor(WritePolicy.Capacity), payloads: storage);
         var key = new SlotKey("primary", new string('x', length));
-        var other = new SlotKey("other", key.Key);
+        var other = key with { Namespace = "other" };
         var victim = FindVictim(storage.BackingStore!, key, Group(storage.BackingStore!, key));
         var first = new SlotEntry<SlotValue>(SlotValue.FromInteger(1));
         var second = new SlotEntry<SlotValue>(SlotValue.FromInteger(2));
@@ -365,7 +365,7 @@ public sealed class KeyedCacheTests
         var expected = Group(store, first);
         for (var i = 0; i < 4096; i++)
         {
-            var key = new SlotKey(first.Namespace, i.ToString(CultureInfo.InvariantCulture));
+            var key = first with { Key = i.ToString(CultureInfo.InvariantCulture) };
             if (Group(store, key) == expected)
                 return key;
         }
@@ -404,7 +404,7 @@ public sealed class KeyedCacheTests
         var targetGroup = Group(store, key);
         for (var i = 0; i < 256; i++)
         {
-            var candidate = new SlotKey(key.Namespace, i.ToString(CultureInfo.InvariantCulture));
+            var candidate = key with { Key = i.ToString(CultureInfo.InvariantCulture) };
             var group = Group(store, candidate);
             if (group != targetGroup && group != pausedGroup)
                 return candidate;

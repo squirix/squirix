@@ -338,7 +338,11 @@ public static class Configurator
     }
 
     private static async Task<(bool Success, SquirixServerOptions? Options, string? Error)> LoadFromFileAsync(
-        string path, MissingCluster missingCluster, bool applyRespEnvironment, CancellationToken cancellationToken, bool validateAfterOverrides = false)
+        string path,
+        MissingCluster missingCluster,
+        bool applyRespEnvironment,
+        CancellationToken cancellationToken,
+        bool validateAfterOverrides = false)
     {
         string validatedPath;
         try

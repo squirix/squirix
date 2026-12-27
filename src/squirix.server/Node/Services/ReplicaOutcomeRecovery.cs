@@ -86,7 +86,7 @@ internal static class ReplicaOutcomeRecovery
             decoded.LogIndex,
             decoded.Term)
         {
-            RoutingKey = trackRoutingKey ? decoded.KeyPayload.ToArray() : default,
+            RoutingKey = trackRoutingKey ? decoded.KeyPayload.ToArray() : null,
         };
     }
 

@@ -122,7 +122,7 @@ public sealed partial class RangeHandoffElectionTests
 
             ReadOnlyMemory<byte> Capture(ulong index)
             {
-                return index == seed.Applied.Index ? seed.Pack() : default;
+                return index == seed.Applied.Index ? seed.Pack() : null;
             }
         }
     }

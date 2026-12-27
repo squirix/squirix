@@ -134,7 +134,7 @@ public sealed partial class RangeHandoffElectionTests
             {
                 Grants = [new RangeGrantState("cache", 1, 20, 10, 10, 0, [])],
             };
-            foreach (IFollowerLog log in Logs)
+            foreach (var log in Logs)
             {
                 Fixture.BindCheckpoint(log, image);
                 _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.Compacted);

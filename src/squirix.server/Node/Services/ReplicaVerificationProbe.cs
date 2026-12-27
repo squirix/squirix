@@ -310,7 +310,7 @@ internal sealed class ReplicaVerificationProbe
 
     private sealed record MemberTable(string[] Members, int SelfSlot, ReplicaVotingRecord? Configuration)
     {
-        internal ReadOnlyMemory<byte> EffectiveVotingBytes { get; } = Configuration == null ? default : ReplicaVotingRecordCodec.Encode(Configuration);
+        internal ReadOnlyMemory<byte> EffectiveVotingBytes { get; } = Configuration == null ? null : ReplicaVotingRecordCodec.Encode(Configuration);
 
         internal bool Matches(ReplicaVotingRecord? voting, int width) => Members.Length == width && (voting == null || Configuration?.SameConfiguration(voting) == true);
     }

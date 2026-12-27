@@ -89,6 +89,8 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
             CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, ids);
         }
 
+        return;
+
         async Task StartAsync(int index)
         {
             var node = nodes[index];

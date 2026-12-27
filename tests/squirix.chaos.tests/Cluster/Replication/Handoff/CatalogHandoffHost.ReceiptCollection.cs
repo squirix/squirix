@@ -124,14 +124,12 @@ internal static partial class CatalogHandoffHost
                         if (Floor(prefix, trigger) >= minimum)
                             return true;
                         var now = authority.Committer.Clock.GetUtcNow();
-                        if (now.Ticks >= next)
-                        {
-                            next = now.AddSeconds(1).Ticks;
-                            var request = Create(trigger);
-                            request.OperationId = Guid.CreateVersion7(now).ToString("N");
-                            _ = await client.AddEntryIfAbsentAsync(request, cancellationToken: stopping);
-                        }
-
+                        if (now.Ticks < next)
+                            return false;
+                        next = now.AddSeconds(1).Ticks;
+                        var request = Create(trigger);
+                        request.OperationId = Guid.CreateVersion7(now).ToString("N");
+                        _ = await client.AddEntryIfAbsentAsync(request, cancellationToken: stopping);
                         return false;
                     },
                     TimeSpan.FromSeconds(20),

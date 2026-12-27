@@ -56,7 +56,7 @@ public sealed partial class RangeHandoffElectionTests
         _ = await Assert.That(replay.Latest(id.Attempt)).IsEqualTo(prefix);
         await target.AppendAsync(seal, token);
         replay.Append(seal.Encode(), position);
-        var late = wrong with { Position = new HandoffLogPosition(position.Index + 1, position.Term) };
+        var late = wrong with { Position = position with { Index = position.Index + 1 } };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((replay, late, late.Position), static pair => pair.replay.Append(pair.late.Encode(), pair.Position));
         _ = await Assert.That(replay.Latest(id.Attempt)).IsEqualTo(target.Read(id));
     }
@@ -83,7 +83,7 @@ public sealed partial class RangeHandoffElectionTests
         var state = await RecoverAsync();
         _ = await Assert.That(state.ForkReplay().Pins(left.Position.Index)).IsTrue();
         _ = await Assert.That(state.CanReconfigure(group.Index, 1)).IsFalse();
-        log.BindRangeCapture(Cluster, index => state.CanReconfigure(index, 1) ? state.Image.Pack() : default);
+        log.BindRangeCapture(Cluster, index => state.CanReconfigure(index, 1) ? state.Image.Pack() : null);
         _ = await Assert.That(await log.CompactThroughAsync(group.Index, token)).IsEqualTo(GroupCompactionOutcome.NotReady);
         _ = await Assert.That((await log.ReadEntriesAsync(left.Position.Index, 1, token)).Retained).IsTrue();
 

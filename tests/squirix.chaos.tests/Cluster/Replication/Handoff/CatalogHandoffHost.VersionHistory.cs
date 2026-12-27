@@ -69,6 +69,7 @@ internal static partial class CatalogHandoffHost
                 _ = await Assert.That(await UpdateAsync(a, stale, token)).IsFalse();
                 var current = await ReadAsync(b, key, winner, token);
                 _ = await Assert.That(current.Span.SequenceEqual(old.Span)).IsFalse();
+                return;
 
                 UpdateAsyncRequest Change(string value)
                 {

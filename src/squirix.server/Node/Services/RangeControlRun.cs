@@ -46,7 +46,7 @@ internal sealed class RangeControlRun
         if (prior != null && prior.Position.Index >= _first.Index)
             return null;
 
-        var stamp = new HandoffLogPosition(checked(_first.Index + ulong.CreateChecked(_count)), _first.Term);
+        var stamp = _first with { Index = checked(_first.Index + ulong.CreateChecked(_count)) };
         var record = command with { Position = stamp, Seal = SealPosition(command, stamp), Chunk = default };
         if (!authorized(record))
             return null;

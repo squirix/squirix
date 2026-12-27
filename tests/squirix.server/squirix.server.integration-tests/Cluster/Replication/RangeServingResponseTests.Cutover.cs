@@ -293,7 +293,6 @@ public sealed partial class RangeServingResponseTests
         private readonly RangeResponseTrace _trace;
         private int _leader;
 
-        private RangeServingPrefix? _prefix;
         private ulong _previousTerm;
 
         internal ResponseLog(string root, Guid group, Func<CatalogCheckpoint> catalog, RangeResponseTrace trace)
@@ -329,8 +328,8 @@ public sealed partial class RangeServingResponseTests
 
         internal RangeServingPrefix Prefix
         {
-            get => _prefix ?? ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
-            private set => _prefix = value;
+            get => field ?? ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
+            private set;
         }
 
         internal ulong Term { get; private set; } = 1;

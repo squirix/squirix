@@ -98,7 +98,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         var payload = new ReplicaMutationPayload(entry.Payload, record.OutcomePayload, Crc32C.Compute(entry.PayloadSpan));
         return new PreparedReplicaMutation(identity, entry.Term, entry.LogIndex, payload)
         {
-            RoutingKey = EntryPolicy.IsDynamic ? record.KeyPayload.ToArray() : default,
+            RoutingKey = EntryPolicy.IsDynamic ? record.KeyPayload.ToArray() : null,
         };
     }
 
@@ -528,7 +528,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         var outcome = record.OutcomePayload;
         var identity = new ReplicaOperationIdentity(_groupId, scope, record.OperationId, record.OperationFingerprint);
         var payload = new ReplicaMutationPayload(canonical, outcome, Crc32C.Compute(canonical));
-        var routingKey = EntryPolicy.IsDynamic && key != null ? Encoding.UTF8.GetBytes(key) : default;
+        var routingKey = EntryPolicy.IsDynamic && key != null ? Encoding.UTF8.GetBytes(key) : null;
         var prepared = PreparedReplicaMutation.TakeOwnership(identity, _term, index, payload, routingKey);
         return receiptBytes == 0 ? prepared : prepared with { RangeReceiptBytes = receiptBytes };
     }

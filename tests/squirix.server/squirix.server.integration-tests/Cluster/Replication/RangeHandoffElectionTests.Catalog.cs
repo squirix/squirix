@@ -136,7 +136,7 @@ public sealed partial class RangeHandoffElectionTests
                 _ = await Assert.That(RangeHandoffProgress.Next(_state, _id, null, seal with { Digest = new string('a', 64) }, null)).IsEqualTo(Step.Wait);
                 var activation = RangeHandoffProgress.ParticipantStep(_state, _id, null, seal) with
                 {
-                    Position = new HandoffLogPosition(seal.Position.Index + 1, seal.Position.Term),
+                    Position = seal.Position with { Index = seal.Position.Index + 1 },
                 };
                 _ = await Assert.That(RangeHandoffProgress.Next(_state, _id, null, activation, null)).IsEqualTo(Step.Publish);
                 _ = await Assert.That(RangeHandoffProgress.CatalogStep(_state, _id, null, activation, null).Applied).IsEqualTo(activation.Position);
