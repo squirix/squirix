@@ -535,8 +535,8 @@ jobs:
         name: Test (Windows / net10.0)
         runs-on: windows-latest
         timeout-minutes: 75
-        # Use portable Ubuntu outputs after the platform build succeeds.
-        needs: [ build-ubuntu, build-windows ]
+        # CI success checks the Windows build independently of these portable tests.
+        needs: [ build-ubuntu ]
         if: needs.build-ubuntu.outputs.built == 'true'
         env:
             DOTNET_ENVIRONMENT: Production
@@ -589,9 +589,15 @@ jobs:
         runs-on: macos-latest
         # This job also builds the solution before running the desktop suites.
         timeout-minutes: 90
-        # Request a single macOS runner for both checks, only when code needs testing.
-        needs: [ build-ubuntu ]
-        if: needs.build-ubuntu.outputs.built == 'true'
+        # Compile alongside Ubuntu and wait for its portable outputs only at test time.
+        needs: changes
+        if: |
+            needs.changes.outputs.code == 'true' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'workflow_dispatch'
+        permissions:
+            contents: read
+            actions: read
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -631,14 +637,15 @@ jobs:
                     os: macos-latest
                     framework: net10.0
                     suite: desktop
+                    wait-for-build: "true"
                     collect-coverage: "false"
 
     test-arm:
         name: Test (Ubuntu ARM64 / net10.0)
         runs-on: ubuntu-26.04-arm
         timeout-minutes: 75
-        # Waits for the build on its own runner kind as well; see test-windows.
-        needs: [ build-ubuntu, build-arm ]
+        # CI success checks the ARM64 build independently of these portable tests.
+        needs: [ build-ubuntu ]
         if: needs.build-ubuntu.outputs.built == 'true'
         env:
             DOTNET_ENVIRONMENT: Production
