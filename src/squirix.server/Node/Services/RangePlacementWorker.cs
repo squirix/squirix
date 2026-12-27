@@ -12,7 +12,7 @@ using Squirix.Server.Utils;
 namespace Squirix.Server.Node.Services;
 
 /// <summary>Collects observations and proposes one eligible plan under the same metadata tenure.</summary>
-internal sealed class RangePlacementWorker : NodeWorkerBase
+internal sealed partial class RangePlacementWorker : NodeWorkerBase
 {
     private readonly CatalogHostState _catalog;
     private readonly TimeProvider _clock;
@@ -69,9 +69,8 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         if (state.Ranges!.Metadata.Policy == desired)
             return true;
 
-        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: update);
-        var applied = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
-        return applied.Ranges?.Metadata.Policy is { } policy && policy.Revision > state.Revision && policy == desired with { Revision = policy.Revision };
+        var (_, matches) = await CommitPlacementAsync(leader, state, update, token).ConfigureAwait(false);
+        return matches;
     }
 
     internal async Task<bool> AssignReplicaAsync(PlacementHost candidate, CatalogLearnerPlan plan, CancellationToken token)
@@ -167,9 +166,8 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         if (edit.Update(state) is not { } update)
             return false;
 
-        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: update);
-        var applied = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
-        return applied.ClusterId == state.ClusterId && PlacementHost.Confirmed(applied, update);
+        var (_, matches) = await CommitPlacementAsync(leader, state, update, token).ConfigureAwait(false);
+        return matches;
     }
 
     internal async Task<bool> ExpandAsync(PlacementPolicy snapshot, Guid target, CancellationToken token)

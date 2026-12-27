@@ -1,5 +1,6 @@
 using System;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Node.Services;
 
 namespace Squirix.Server;
 
@@ -94,9 +95,8 @@ public sealed class PlacementPolicy
         {
             Execution = new RangePlacementExecution(Leader, Replica, Transfer, Split, Merge),
         };
-        return ClusterId != current.ClusterId || CatalogRevision != current.Revision || !next.ValidSettings ||
-            current.Ranges is not { Revision: > 0 } ranges || ranges.Metadata.Policy.Revision != PolicyRevision
-                ? null
-                : new RangeCatalogCommand(RangeCatalogAction.Policy, CatalogRevision, Policy: next);
+        var edit = new PlacementEdit(ClusterId, CatalogRevision, next);
+        _ = edit.Prepare(current, out var update);
+        return update;
     }
 }

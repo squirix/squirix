@@ -6,8 +6,8 @@ using Squirix.Server.Node.Services;
 
 namespace Squirix.Server;
 
-/// <summary>Reads the dynamic cluster attached to one running server.</summary>
-public sealed class ClusterManagement
+/// <summary>Manages the dynamic cluster attached to one running server.</summary>
+public sealed partial class ClusterManagement
 {
     private readonly SquirixServer.ApplicationHandle _handle;
 

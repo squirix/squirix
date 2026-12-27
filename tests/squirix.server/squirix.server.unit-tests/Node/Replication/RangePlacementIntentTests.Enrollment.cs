@@ -95,7 +95,7 @@ public sealed partial class RangePlacementIntentTests
         _ = await Assert.That(allowed.Update(admitted)).IsNull();
     }
 
-    private static class EnrollmentSetup
+    internal static class EnrollmentSetup
     {
         internal static PlacementHost Enrollment(CatalogCheckpoint state) => new(state, "delta")
         {

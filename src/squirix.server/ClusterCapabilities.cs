@@ -1,19 +1,23 @@
 namespace Squirix.Server;
 
-/// <summary>Available embedded reads and their projection limits on this running server.</summary>
+/// <summary>Available embedded operations and their projection limits on this running server.</summary>
 public sealed class ClusterCapabilities
 {
     internal const int PageLimit = 500;
     internal const int ProjectionLimit = 4096;
 
-    internal ClusterCapabilities(bool enabled)
+    internal ClusterCapabilities(bool enabled, bool readOnly = false)
     {
+        SupportsPlacementChanges = enabled && !readOnly;
         SupportsTopology = enabled;
         SupportsSnapshots = enabled;
         SupportsPaging = enabled;
         SupportsOperationHistory = enabled;
         SupportsCatalogQuorum = enabled;
     }
+
+    /// <summary>Gets a value indicating whether embedded policy edits and host enrollment are supported.</summary>
+    public bool SupportsPlacementChanges { get; }
 
     /// <summary>Gets a value indicating whether the server supports topology reads.</summary>
     public bool SupportsTopology { get; }

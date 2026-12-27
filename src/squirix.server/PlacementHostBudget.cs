@@ -8,6 +8,7 @@ public sealed class PlacementHostBudget
 {
     internal PlacementHostBudget(RangePlacementBudgetHost host)
     {
+        EnrollmentRevision = host.EnrolledAt == 0 ? null : host.EnrolledAt;
         NodeId = host.NodeId;
         Incarnation = host.Incarnation;
         HostId = host.Host;
@@ -29,6 +30,9 @@ public sealed class PlacementHostBudget
             };
         }
     }
+
+    /// <summary>Gets the enrollment index, or null for a founding host.</summary>
+    public ulong? EnrollmentRevision { get; }
 
     /// <summary>Gets the admitted member identifier.</summary>
     public string NodeId { get; }

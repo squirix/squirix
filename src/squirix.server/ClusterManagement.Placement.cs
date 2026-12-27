@@ -1,0 +1,63 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Node.Services;
+
+namespace Squirix.Server;
+
+public sealed partial class ClusterManagement
+{
+    /// <summary>Replaces the complete placement policy at the supplied catalog and policy revisions.</summary>
+    /// <param name="request">The desired change and its original preconditions.</param>
+    /// <param name="cancellationToken">Cancels the request. Reconcile with a confirmed read after possible dispatch.</param>
+    /// <returns>The outcome and the revision attributable to this request, if any.</returns>
+    public Task<ClusterCommandResult> ApplyPlacementAsync(ApplyPlacementRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return SubmitAsync(PlacementEdit.From(request), cancellationToken);
+    }
+
+    /// <summary>Pauses new plans while preserving accepted work and all other policy settings.</summary>
+    /// <param name="request">The desired change and its original preconditions.</param>
+    /// <param name="cancellationToken">Cancels the request. Reconcile with a confirmed read after possible dispatch.</param>
+    /// <returns>The outcome and the revision attributable to this request, if any.</returns>
+    public Task<ClusterCommandResult> PauseRebalancingAsync(PauseRebalancingRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var edit = new PlacementEdit(request.ClusterId, request.ExpectedCatalogRevision, PolicyRevision: request.ExpectedPolicyRevision, Paused: true);
+        return SubmitAsync(edit, cancellationToken);
+    }
+
+    /// <summary>Resumes planning without changing observation mode or execution permissions.</summary>
+    /// <param name="request">The desired change and its original preconditions.</param>
+    /// <param name="cancellationToken">Cancels the request. Reconcile with a confirmed read after possible dispatch.</param>
+    /// <returns>The outcome and the revision attributable to this request, if any.</returns>
+    public Task<ClusterCommandResult> ResumeRebalancingAsync(ResumeRebalancingRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var edit = new PlacementEdit(request.ClusterId, request.ExpectedCatalogRevision, PolicyRevision: request.ExpectedPolicyRevision, Paused: false);
+        return SubmitAsync(edit, cancellationToken);
+    }
+
+    /// <summary>Registers a budget for one admitted volume without replacing any existing enrollment.</summary>
+    /// <param name="request">The desired change and its original preconditions.</param>
+    /// <param name="cancellationToken">Cancels the request. Reconcile with a confirmed read after possible dispatch.</param>
+    /// <returns>The outcome and the revision attributable to this request, if any.</returns>
+    public Task<ClusterCommandResult> EnrollPlacementHostAsync(EnrollPlacementHostRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(request.Capacity);
+        ArgumentNullException.ThrowIfNull(request.ReservedResources);
+        ArgumentNullException.ThrowIfNull(request.ReplicaDemand);
+        ArgumentNullException.ThrowIfNull(request.ForegroundBudget);
+        return SubmitAsync(PlacementEdit.From(request), cancellationToken);
+    }
+
+    private Task<ClusterCommandResult> SubmitAsync(PlacementEdit edit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return _handle.FindPlacement() is { } worker
+            ? worker.SubmitAsync(edit, token)
+            : Task.FromResult(new ClusterCommandResult(ClusterCommandCode.DynamicClusterDisabled));
+    }
+}

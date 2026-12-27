@@ -1,5 +1,6 @@
 using System;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Node.Services;
 
 namespace Squirix.Server;
 
@@ -82,26 +83,15 @@ public sealed class PlacementHost
     /// <summary>Gets or sets the disk write rate reserved for other work in bytes per second.</summary>
     public long ReservedDiskBytesPerSecond { get; set; }
 
-    internal static bool Confirmed(CatalogCheckpoint applied, RangeCatalogCommand update) => update.Host is { } desired && applied.Ranges?.Metadata.Budget is { } budget &&
-                                                                                             Find(budget, desired.NodeId) is { } recorded &&
-                                                                                             recorded.EnrolledAt > update.ExpectedRevision &&
-                                                                                             recorded == desired with { EnrolledAt = recorded.EnrolledAt };
+    internal static bool Confirmed(CatalogCheckpoint applied, RangeCatalogCommand update) => ConfirmedRevision(applied, update) != null;
 
-    internal RangeCatalogCommand? Update(CatalogCheckpoint current)
-    {
-        if (Enrolled || current.ClusterId != ClusterId || current.Revision != CatalogRevision || CatalogRevision == ulong.MaxValue ||
-            current.Membership?.FindAdmission(NodeId) is not { } admission || admission.Node.Incarnation != Incarnation || admission.OperationId != AdmissionId ||
-            current.Ranges is not { Revision: > 0, Metadata.Budget: { } budget } || Find(budget, NodeId) != null)
-            return null;
+    internal static ulong? ConfirmedRevision(CatalogCheckpoint applied, RangeCatalogCommand update) =>
+        update.Host is { } desired && applied.Ranges?.Metadata.Budget is { } budget && Find(budget, desired.NodeId) is { } recorded &&
+        recorded.EnrolledAt > update.ExpectedRevision && recorded == desired with { EnrolledAt = recorded.EnrolledAt }
+            ? recorded.EnrolledAt
+            : null;
 
-        var host = new RangePlacementBudgetHost(NodeId, Incarnation, Host, Domain, true, ReplicaLimit, LeaderLimit, Capacity.Snapshot(), Reserved.Snapshot(), PerReplica.Snapshot())
-        {
-            Foreground = new RangeForegroundBudget(DiskBytesPerSecond, ReservedDiskBytesPerSecond, ControlP99Ticks, ControlRequestsPerSecond),
-        };
-        return budget.Enroll(current, host, CatalogRevision + 1) != null ? new RangeCatalogCommand(RangeCatalogAction.EnrollHost, CatalogRevision, Host: host) : null;
-    }
-
-    private static RangePlacementBudgetHost? Find(RangePlacementBudget budget, string nodeId)
+    internal static RangePlacementBudgetHost? Find(RangePlacementBudget budget, string nodeId)
     {
         foreach (var host in budget.Hosts)
         {
@@ -110,5 +100,19 @@ public sealed class PlacementHost
         }
 
         return null;
+    }
+
+    internal RangeCatalogCommand? Update(CatalogCheckpoint current)
+    {
+        if (Enrolled)
+            return null;
+
+        var host = new RangePlacementBudgetHost(NodeId, Incarnation, Host, Domain, true, ReplicaLimit, LeaderLimit, Capacity.Snapshot(), Reserved.Snapshot(), PerReplica.Snapshot())
+        {
+            Foreground = new RangeForegroundBudget(DiskBytesPerSecond, ReservedDiskBytesPerSecond, ControlP99Ticks, ControlRequestsPerSecond),
+        };
+        var edit = new PlacementEdit(ClusterId, CatalogRevision, AdmissionId: AdmissionId, Host: host);
+        _ = edit.Prepare(current, out var update);
+        return update;
     }
 }

@@ -14,7 +14,7 @@ namespace Squirix.Server.Node.Hosting;
 internal static class ClusterHttpResponse
 {
     private const string ContentType = "application/json; charset=utf-8";
-    private static readonly ClusterCapabilities Capabilities = new(true);
+    private static readonly ClusterCapabilities Capabilities = new(true, true);
     private static readonly ClusterJsonContext Json = ClusterJsonContext.Default;
 
 #pragma warning disable MA0045 // Utf8JsonWriter targets a bounded memory buffer without stream I/O.

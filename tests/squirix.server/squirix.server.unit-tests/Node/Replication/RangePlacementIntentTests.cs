@@ -217,7 +217,7 @@ public sealed partial class RangePlacementIntentTests
         _ = await Assert.That(PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, intent)).Ranges!.Metadata.Placement.Pending).IsEqualTo(intent);
     }
 
-    private static class PlacementSetup
+    internal static class PlacementSetup
     {
         internal static (CatalogCheckpoint State, CatalogGenesisFile Genesis) Create()
         {

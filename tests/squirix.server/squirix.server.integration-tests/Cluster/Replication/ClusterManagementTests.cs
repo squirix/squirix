@@ -71,6 +71,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
             var (survivor, stopped) = one.IsSuccess ? (a, b) : (b, a);
             await VerifySnapshotAsync(survivor.Cluster, stopped.Cluster, catalog.Current!, token);
             await VerifyPagesAsync(survivor.Cluster, token);
+            await VerifyPlacementAsync(survivor, stopped, token);
             await stopped.DisposeAsync();
             await VerifyIsolationAsync(survivor.Cluster, query, token);
         }
