@@ -112,6 +112,7 @@ runs:
             # starts a separate runtime per voter. Limit concurrent clusters, not their servers.
             limit=${2:-0}
             case "$RUNNER_OS/$name" in
+              macOS/server-integration) limit=$cpus ;;
               Windows/dynamic-process) limit=$((cpus >= 4 ? cpus / 4 : 1)) ;;
               Windows/dynamic-hosting|Windows/dynamic-chaos) limit=$((cpus >= 2 ? cpus / 2 : 1)) ;;
             esac
