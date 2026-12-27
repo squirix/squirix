@@ -353,6 +353,7 @@ P:Squirix.Server.ClusterRangesResult::IsSuccess:System.Boolean.get
 P:Squirix.Server.ClusterRangesResult::RangeMapRevision:System.Nullable<System.UInt64>.get
 P:Squirix.Server.ClusterRangesResult::Ranges:System.Collections.Generic.IReadOnlyList<Squirix.Server.ClusterRange>.get
 P:Squirix.Server.ClusterSnapshot::ActiveRangeChanges:System.Collections.Immutable.ImmutableArray<Squirix.Server.RangeTransition>.get
+P:Squirix.Server.ClusterSnapshot::EventCursor:System.String.get
 P:Squirix.Server.ClusterSnapshot::Expansion:Squirix.Server.ClusterExpansion.get
 P:Squirix.Server.ClusterSnapshot::PartialTransfers:System.Collections.Immutable.ImmutableArray<Squirix.Server.PartialTransfer>.get
 P:Squirix.Server.ClusterSnapshot::Placement:Squirix.Server.PlacementSnapshot.get

@@ -53,7 +53,7 @@ public sealed partial class RangeExpansionLedgerTests
         _ = await Assert.That(stalled?.Code).IsEqualTo(ClusterCommandCode.Blocked);
         _ = await Assert.That(stalled?.Outcome).IsEqualTo(ClusterCommandOutcome.Accepted);
         _ = await Assert.That(GroupCommands.Expansion(state, owner.Owner)?.Code).IsEqualTo(ClusterCommandCode.OperationConflict);
-        var blocked = new ClusterSnapshot(new ClusterTopology(), state, default).Expansion!;
+        var blocked = new ClusterSnapshot(new ClusterTopology(), state, string.Empty, default).Expansion!;
         var query = new ClusterPageQuery { TargetGroupId = target.GroupId };
         var operation = ClusterOperationReader.Read(state, query, default).Operations![0];
         _ = await Assert.That(operation.Status).IsEqualTo(ClusterOperationStatus.Blocked);
@@ -339,7 +339,7 @@ public sealed partial class RangeExpansionLedgerTests
             var operation = ClusterOperationReader.Read(state, query, default).Operations![0];
             _ = await Assert.That(operation.Status).IsEqualTo(ClusterOperationStatus.Completed);
             _ = await Assert.That(operation.TerminalRevision).IsEqualTo(completed.Completed);
-            var view = new ClusterSnapshot(new ClusterTopology(), state, default).Expansion!;
+            var view = new ClusterSnapshot(new ClusterTopology(), state, string.Empty, default).Expansion!;
             _ = await Assert.That(view.OperationId).IsEqualTo(completed.Plan);
             _ = await Assert.That(view.CompletedRevision).IsEqualTo(completed.Completed);
             _ = await Assert.That(view.IsBlocked).IsFalse();

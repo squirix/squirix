@@ -148,7 +148,7 @@ internal static class ClusterHttpResponse
         if (map?.Metadata.Overlays.IsEmpty == false)
             writer.WriteStringValue("partialTransfers");
         writer.WriteEndArray();
-        writer.WriteNull("eventCursor");
+        writer.WriteString("eventCursor", view.EventCursor);
     }
 
     private static void WriteCoverage(Utf8JsonWriter writer, ClusterReadView view)
@@ -201,7 +201,7 @@ internal static class ClusterHttpResponse
                 JsonSerializer.Serialize(writer, view.Topology!, Json.ClusterTopology);
                 break;
             case "snapshot":
-                JsonSerializer.Serialize(writer, new ClusterSnapshot(view.Topology!, state, token), Json.ClusterSnapshot);
+                JsonSerializer.Serialize(writer, new ClusterSnapshot(view.Topology!, state, view.EventCursor!, token), Json.ClusterSnapshot);
                 break;
             case "nodes":
                 WriteItems(writer, view.Members!, Json.ClusterMember, token);

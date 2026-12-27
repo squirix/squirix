@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 using System.Threading;
 using Squirix.Server.Cluster.Dynamic;
 
@@ -7,8 +8,9 @@ namespace Squirix.Server;
 /// <summary>Published routing, placement and progress at a single catalog revision.</summary>
 public sealed class ClusterSnapshot
 {
-    internal ClusterSnapshot(ClusterTopology topology, CatalogCheckpoint? checkpoint, CancellationToken token)
+    internal ClusterSnapshot(ClusterTopology topology, CatalogCheckpoint? checkpoint, string eventCursor, CancellationToken token)
     {
+        EventCursor = eventCursor;
         Topology = topology;
         if (checkpoint is not { Membership: { } members, Ranges.Metadata: { } metadata })
         {
@@ -38,6 +40,10 @@ public sealed class ClusterSnapshot
 
         PartialTransfers = prefixes.MoveToImmutable();
     }
+
+    /// <summary>Gets the opaque local event cursor captured before reading this snapshot. A restart requires a fresh snapshot.</summary>
+    [JsonIgnore]
+    public string EventCursor { get; }
 
     /// <summary>Gets the membership, replica observations and published base routes.</summary>
     public ClusterTopology Topology { get; }

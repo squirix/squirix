@@ -173,6 +173,7 @@ public sealed partial class ClusterManagementTests
     private async Task VerifyHttpMapAsync(Uri uri, ClusterTopology embedded, CancellationToken token)
     {
         var snapshot = await GetAsync(uri, "snapshot", "reader", HttpStatusCode.OK, token);
+        _ = await Assert.That(snapshot.GetProperty("eventCursor").GetString()).IsNotNullOrEmpty();
         var topology = snapshot.GetProperty("data").GetProperty("topology");
         _ = await Assert.That(topology.GetProperty("clusterId").GetGuid()).IsEqualTo(embedded.ClusterId);
         _ = await Assert.That(topology.GetProperty("catalogRevision").GetString()).IsEqualTo(embedded.CatalogRevision?.ToString(CultureInfo.InvariantCulture));

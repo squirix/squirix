@@ -15,6 +15,8 @@ internal sealed class ClusterReadView
 
     internal CatalogCheckpoint? Checkpoint { get; }
 
+    internal string? EventCursor { get; init; }
+
     internal ClusterTopology? Topology { get; init; }
 
     internal ClusterContinuation? Continuation { get; init; }

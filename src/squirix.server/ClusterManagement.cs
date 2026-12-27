@@ -105,7 +105,7 @@ public sealed partial class ClusterManagement
             cancellationToken).ConfigureAwait(false);
         return view.Topology == null
             ? new ClusterSnapshotResult(view.Status, view.Checkpoint?.Revision)
-            : new ClusterSnapshotResult(new ClusterSnapshot(view.Topology, view.Checkpoint, cancellationToken));
+            : new ClusterSnapshotResult(new ClusterSnapshot(view.Topology, view.Checkpoint, view.EventCursor!, cancellationToken));
     }
 
     /// <summary>Reads one catalog revision and local replica observations. Confirmation applies only to catalog facts.</summary>

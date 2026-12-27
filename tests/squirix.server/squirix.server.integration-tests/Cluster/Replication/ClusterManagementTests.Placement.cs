@@ -1,5 +1,6 @@
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Node.Services;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 
@@ -7,10 +8,12 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class ClusterManagementTests
 {
-    private static async Task VerifyPlacementAsync(SquirixServer leader, SquirixServer follower, CancellationToken token)
+    private static async Task VerifyPlacementAsync(SquirixServer leader, SquirixServer follower, ClusterEventSource events, CancellationToken token)
     {
         var cluster = leader.Cluster;
         _ = await Assert.That(cluster.Capabilities.SupportsPlacementChanges).IsTrue();
+        var snapshot = await cluster.GetSnapshotAsync(cancellationToken: token);
+        _ = await Assert.That(snapshot.IsSuccess).IsTrue();
         var original = await leader.ReadPlacementAsync(token);
         var request = Settings(original, 2345);
         var refused = await follower.Cluster.ApplyPlacementAsync(request, token);
@@ -24,6 +27,7 @@ public sealed partial class ClusterManagementTests
         _ = await Assert.That(loser.ChangeRevision).IsNull();
         var current = await leader.ReadPlacementAsync(token);
         _ = await Assert.That(winner.ChangeRevision).IsEqualTo(current.PolicyRevision);
+        await VerifyReplayAsync(events, snapshot.Snapshot!.EventCursor, current.PolicyRevision);
         _ = await Assert.That(current.Low).IsEqualTo(request.LowThresholdBasisPoints);
         var stale = await cluster.ApplyPlacementAsync(request, token);
         _ = await Assert.That(stale.Code).IsEqualTo(ClusterCommandCode.RevisionChanged);
@@ -36,6 +40,24 @@ public sealed partial class ClusterManagementTests
         var selected = await leader.ReadPlacementAsync(token);
         _ = await Assert.That(selected.Low).IsEqualTo(competing[0].IsSuccess ? 3210 : 3456);
         await VerifyPauseAsync(leader, selected, token);
+    }
+
+    private static async Task VerifyReplayAsync(ClusterEventSource events, string cursor, ulong revision)
+    {
+        events.Sample();
+        events.Sample();
+        var matching = 0;
+        var log = events.Log;
+        while (log.ReadNext(cursor, out var item) == ClusterEventLog.ReadStatus.Available)
+        {
+            if (item!.Observation.Kind == ClusterEventKind.PolicyChanged && item.Observation.CatalogRevision == revision)
+                matching++;
+
+            cursor = item.Cursor;
+        }
+
+        _ = await Assert.That(matching).IsEqualTo(1);
+        _ = await Assert.That(log.ReadNext(cursor, out _)).IsEqualTo(ClusterEventLog.ReadStatus.CaughtUp);
     }
 
     private static async Task VerifyPauseAsync(SquirixServer leader, PlacementPolicy current, CancellationToken token)

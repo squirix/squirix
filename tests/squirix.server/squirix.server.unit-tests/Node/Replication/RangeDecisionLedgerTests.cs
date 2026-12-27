@@ -111,6 +111,7 @@ public sealed class RangeDecisionLedgerTests
         _ = await Assert.That(fenced.Ranges!.Routes.Length).IsEqualTo(1);
         var split = Apply(fenced, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, Split, Decision: 15, Applied: new HandoffLogPosition(102, 4)));
         await VerifySnapshotAsync(split, RangeTransitionStage.Published);
+        await ClusterEventLogTests.VerifyPublicationAsync(fenced, split, ClusterEventKind.RangeSplit);
         _ = await Assert.That(split.Ranges!.Routes.AsSpan().SequenceEqual(Split.Successors.AsSpan())).IsTrue();
         var released = Apply(split, new RangeCatalogCommand(RangeCatalogAction.Release, 16, Split, Decision: 15, Cleanup: new HandoffLogPosition(103, 4)));
         await VerifySnapshotAsync(released, null);
@@ -127,6 +128,7 @@ public sealed class RangeDecisionLedgerTests
         _ = await Assert.That(committed.Ranges!.Routes.Length).IsEqualTo(2);
         var merged = Apply(committed, new RangeCatalogCommand(RangeCatalogAction.Publish, 19, merge, Decision: 19, Applied: new HandoffLogPosition(105, 4)));
         await VerifySnapshotAsync(merged, RangeTransitionStage.Published);
+        await ClusterEventLogTests.VerifyPublicationAsync(committed, merged, ClusterEventKind.RangeMerged);
         await VerifyRangePageAsync(split, merged);
         _ = await Assert.That(merged.Ranges!.Routes.Length).IsEqualTo(1);
         _ = await Assert.That(merged.Ranges.Routes[0]).IsEqualTo(successor);
@@ -397,7 +399,7 @@ public sealed class RangeDecisionLedgerTests
             CatalogRevision = state.Revision,
             Ranges = ClusterTopologyReader.ReadRanges(state.Ranges!.Routes, default),
         };
-        return new ClusterSnapshot(topology, state, default);
+        return new ClusterSnapshot(topology, state, string.Empty, default);
     }
 
     private static async Task VerifyRangePageAsync(CatalogCheckpoint split, CatalogCheckpoint merged)

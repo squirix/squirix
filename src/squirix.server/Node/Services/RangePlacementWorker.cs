@@ -30,6 +30,7 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         RangeAdaptivePlanner planner,
         ReplicaGroupCommitters committers)
     {
+        Events = new ClusterEventSource(catalog, registry, clock);
         _clock = clock;
         _catalog = catalog;
         _registry = registry;
@@ -37,6 +38,8 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         _planner = planner;
         _committers = committers;
     }
+
+    internal ClusterEventSource Events { get; }
 
     internal RangeAdaptivePlanner.Report? Latest => Volatile.Read(ref _latest);
 
@@ -246,6 +249,7 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         if (page != null && !ClusterTopologyReader.IsValidPage(page, collection, _catalog.Manifest.ClusterId))
             return new ClusterReadView(ClusterReadStatus.InvalidPage);
 
+        var cursor = Events.Capture(collection);
         var current = _catalog.Current;
         if (confirmed)
         {
@@ -266,14 +270,17 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
             return new ClusterReadView(ClusterReadStatus.ProjectionTooLarge, current);
 
         var topology = await ClusterTopologyReader.ReadAsync(_catalog, current, confirmed, _registry, _clock, token).ConfigureAwait(false);
-        return new ClusterReadView(ClusterReadStatus.Success, current) { Topology = topology };
+        return new ClusterReadView(ClusterReadStatus.Success, current) { Topology = topology, EventCursor = cursor };
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(RangeSamplingPolicy.Duration, _clock);
         while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+        {
+            Events.Sample();
             await ObserveAsync(stoppingToken).ConfigureAwait(false);
+        }
     }
 
     private static long? OldestSample(RangeObservation[]? samples) => samples is { Length: > 0 } ? RangePlacementFence.OldestSample(samples) : null;
