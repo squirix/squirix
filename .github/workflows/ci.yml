@@ -1280,6 +1280,7 @@ jobs:
                 if: ${{ !cancelled() && steps.gate.outputs.smoke == 'true' }}
                 shell: bash
                 env:
+                    SQUIRIX_BENCHMARK_SMOKE: "1"
                     SQUIRIX_E2E_BENCHMARK_IN_PROCESS: "1"
                 run: |
                     set -euo pipefail

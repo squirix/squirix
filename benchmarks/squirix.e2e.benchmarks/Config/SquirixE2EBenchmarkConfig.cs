@@ -5,6 +5,7 @@ using BenchmarkDotNet.Exporters.Json;
 using BenchmarkDotNet.Jobs;
 using BenchmarkDotNet.Toolchains.InProcess.Emit;
 using BenchmarkDotNet.Validators;
+using Squirix.Benchmarks;
 
 namespace Squirix.E2EBenchmarks.Config;
 
@@ -13,7 +14,7 @@ public static class SquirixE2EBenchmarkConfig
 {
     /// <summary>Creates the common end-to-end benchmark configuration.</summary>
     /// <returns>The configured BenchmarkDotNet <see cref="IConfig" /> instance.</returns>
-    public static IConfig Create() => DefaultConfig.Instance.AddJob(CreateJob()).AddDiagnoser(MemoryDiagnoser.Default).AddExporter(JsonExporter.Full)
+    public static IConfig Create() => BenchmarkSmoke.CreateConfig().AddJob(CreateJob()).AddDiagnoser(MemoryDiagnoser.Default).AddExporter(JsonExporter.Full)
                                                    .WithOptions(ConfigOptions.DisableOptimizationsValidator).WithOptions(ConfigOptions.JoinSummary)
                                                    .WithOptions(ConfigOptions.StopOnFirstError).AddValidator(JitOptimizationsValidator.DontFailOnError);
 

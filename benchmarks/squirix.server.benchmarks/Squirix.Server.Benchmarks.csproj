@@ -9,6 +9,7 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <Compile Include="..\shared\BenchmarkSmoke.cs" Link="BenchmarkSmoke.cs"/>
         <PackageReference Include="BenchmarkDotNet"/>
     </ItemGroup>
 
