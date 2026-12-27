@@ -207,7 +207,11 @@ jobs:
                 env:
                     GUARD_SUITE: ${{ matrix.suite }}
                     GUARD_MANIFEST: ${{ matrix.manifest || 'performance-ci-baseline' }}
-                run: dotnet run --file tools/ci/run-performance-guard.cs -- "benchmarks/baselines/$GUARD_MANIFEST.json" "$RUNNER_TEMP/performance-guard" "$GUARD_SUITE"
+                run: |
+                    manifest="benchmarks/baselines/$GUARD_MANIFEST.json"
+                    ref=$(jq -er '.baselineCommit' "$manifest")
+                    git cat-file -e "$ref^{commit}" 2>/dev/null || git fetch --no-tags origin "$ref"
+                    dotnet run --file tools/ci/run-performance-guard.cs -- "$manifest" "$RUNNER_TEMP/performance-guard" "$GUARD_SUITE"
 
             -   name: Upload comparison
                 if: always()
