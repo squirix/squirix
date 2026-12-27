@@ -1,12 +1,18 @@
 using System;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server;
 
-/// <summary>A published half-open interval of the 64-bit keyspace.</summary>
+/// <summary>A half-open interval of the 64-bit keyspace. Only the topology map identifies published base ownership.</summary>
 public sealed class ClusterRange
 {
-    internal ClusterRange()
+    internal ClusterRange(in RangeRoute route)
     {
+        RangeId = route.Id;
+        StartInclusive = route.Start;
+        EndExclusive = route.End;
+        OwnerGroupId = route.Owner;
+        OwnershipEpoch = route.Epoch;
     }
 
     /// <summary>Gets the range identity.</summary>
@@ -18,7 +24,7 @@ public sealed class ClusterRange
     /// <summary>Gets the exclusive upper bound, which may equal two to the power of 64.</summary>
     public UInt128 EndExclusive { get; internal init; }
 
-    /// <summary>Gets the published owner group identifier.</summary>
+    /// <summary>Gets the owner group identifier for this version of the range.</summary>
     public Guid OwnerGroupId { get; internal init; }
 
     /// <summary>Gets the ownership epoch.</summary>

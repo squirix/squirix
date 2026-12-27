@@ -41,6 +41,9 @@ public sealed partial class RangeExpansionLedgerTests
 
         _ = await Assert.That(Expansion(state).Transfer(state)).IsNull();
         _ = await Assert.That(new PlacementPolicy(state, "Unknown").ExpansionBlocked).IsTrue();
+        var blocked = new ClusterSnapshot(new ClusterTopology(), state, default).Expansion!;
+        _ = await Assert.That(blocked.IsBlocked).IsTrue();
+        _ = await Assert.That(blocked.CompletedRevision).IsNull();
         state = Pause(Pause(state, true), false);
         _ = await Assert.That(Expansion(state).Transfer(state)).IsNotNull();
     }
@@ -307,6 +310,10 @@ public sealed partial class RangeExpansionLedgerTests
         {
             var metadata = state.Ranges!.Metadata;
             var completed = Expansion(state);
+            var view = new ClusterSnapshot(new ClusterTopology(), state, default).Expansion!;
+            _ = await Assert.That(view.OperationId).IsEqualTo(completed.Plan);
+            _ = await Assert.That(view.CompletedRevision).IsEqualTo(completed.Completed);
+            _ = await Assert.That(view.IsBlocked).IsFalse();
             RejectCheckpoint(state, metadata with { Expansion = completed with { Completed = state.Revision - 1 } });
             RejectCheckpoint(state, metadata with { Expansion = completed with { Completed = 0 } });
             RejectCheckpoint(state, metadata with { Expansion = completed with { Accepted = metadata.Decisions[0].Reservation } });

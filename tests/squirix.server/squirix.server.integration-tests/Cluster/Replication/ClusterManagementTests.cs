@@ -68,6 +68,7 @@ public sealed class ClusterManagementTests : NodeIntegrationTestBase
             _ = await Assert.That(leader.Status).IsEqualTo(ClusterReadStatus.Success);
             await VerifyViewAsync(leader.Topology!, catalog.Current!);
             var (survivor, stopped) = one.Status == ClusterReadStatus.Success ? (a, b) : (b, a);
+            await VerifySnapshotAsync(survivor.Cluster, stopped.Cluster, catalog.Current!, token);
             await stopped.DisposeAsync();
             await VerifyIsolationAsync(survivor.Cluster, query, token);
         }
@@ -82,11 +83,33 @@ public sealed class ClusterManagementTests : NodeIntegrationTestBase
         var confirmed = await cluster.GetTopologyAsync(query, token);
         _ = await Assert.That(confirmed.Status is ClusterReadStatus.QuorumUnavailable or ClusterReadStatus.NotCatalogLeader).IsTrue();
         _ = await Assert.That(confirmed.Topology).IsNull();
+        var snapshot = await cluster.GetSnapshotAsync(cancellationToken: token);
+        _ = await Assert.That(snapshot.Snapshot!.Topology.IsCatalogConfirmed).IsFalse();
+        _ = await Assert.That(snapshot.Snapshot.Placement).IsNotNull();
         var local = await cluster.GetTopologyAsync(cancellationToken: token);
         _ = await Assert.That(local.Status).IsEqualTo(ClusterReadStatus.Success);
         _ = await Assert.That(local.Topology!.IsCatalogConfirmed).IsFalse();
         _ = await Assert.That(local.Topology.Members.Length).IsEqualTo(3);
         _ = await Assert.That(local.Topology.Ranges.Length).IsEqualTo(3);
+    }
+
+    private static async Task VerifySnapshotAsync(ClusterManagement leader, ClusterManagement follower, CatalogCheckpoint checkpoint, CancellationToken token)
+    {
+        var query = new ClusterSnapshotQuery { ExpectedClusterId = checkpoint.ClusterId, RequireCatalogQuorum = true };
+        var refused = await follower.GetSnapshotAsync(query, token);
+        _ = await Assert.That(refused.Status).IsEqualTo(ClusterReadStatus.NotCatalogLeader);
+        _ = await Assert.That(refused.Snapshot).IsNull();
+        var result = await leader.GetSnapshotAsync(query, token);
+        _ = await Assert.That(result.Status).IsEqualTo(ClusterReadStatus.Success);
+        var snapshot = result.Snapshot!;
+        await VerifyViewAsync(snapshot.Topology, checkpoint);
+        var metadata = checkpoint.Ranges!.Metadata;
+        _ = await Assert.That(snapshot.Placement!.PolicyRevision).IsEqualTo(metadata.Policy.Revision);
+        _ = await Assert.That(snapshot.Placement.MaxConcurrentTransfers).IsEqualTo(metadata.Policy.Concurrency);
+        _ = await Assert.That(snapshot.Placement.Budget!.Hosts.Length).IsEqualTo(3);
+        _ = await Assert.That(snapshot.Placement.Budget.MaxDataGroups).IsEqualTo(metadata.Budget!.GroupLimit);
+        _ = await Assert.That(snapshot.ActiveRangeChanges.IsEmpty).IsTrue();
+        _ = await Assert.That(snapshot.PartialTransfers.IsEmpty).IsTrue();
     }
 
     private static async Task VerifyViewAsync(ClusterTopology view, CatalogCheckpoint checkpoint)

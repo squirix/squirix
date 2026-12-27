@@ -259,27 +259,29 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         return new PlacementPolicy(state, observation);
     }
 
-    internal async Task<ClusterTopologyResult> ReadTopologyAsync(ClusterTopologyQuery? query, CancellationToken token)
+    internal async Task<(ClusterReadStatus Status, ClusterTopology? Topology, CatalogCheckpoint? Checkpoint)> ReadViewAsync(
+        Guid? expectedClusterId,
+        bool confirmed,
+        CancellationToken token)
     {
-        if (query?.ExpectedClusterId is { } expected && expected != _catalog.Manifest.ClusterId)
-            return new ClusterTopologyResult(ClusterReadStatus.ClusterIdMismatch);
+        if (expectedClusterId is { } expected && expected != _catalog.Manifest.ClusterId)
+            return (ClusterReadStatus.ClusterIdMismatch, null, null);
 
         var current = _catalog.Current;
-        var confirmed = query?.RequireCatalogQuorum == true;
         if (confirmed)
         {
             if (current?.Ranges is not { Revision: > 0 })
-                return new ClusterTopologyResult(ClusterReadStatus.CatalogNotReady);
+                return (ClusterReadStatus.CatalogNotReady, null, null);
 
             var read = await ConfirmCatalogAsync(token).ConfigureAwait(false);
             if (read == null)
-                return new ClusterTopologyResult(ClusterReadStatus.NotCatalogLeader);
+                return (ClusterReadStatus.NotCatalogLeader, null, null);
 
             current = read.Value.State;
         }
 
         var topology = await ClusterTopologyReader.ReadAsync(_catalog, current, confirmed, _registry, _clock, token).ConfigureAwait(false);
-        return new ClusterTopologyResult(topology);
+        return (ClusterReadStatus.Success, topology, current);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

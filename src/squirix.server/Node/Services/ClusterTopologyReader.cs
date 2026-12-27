@@ -7,6 +7,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Services;
 
@@ -54,9 +55,24 @@ internal static class ClusterTopologyReader
             MetadataGroup = metadata,
             Members = nodes.ToImmutable(),
             DataGroups = groups.ToImmutable(),
-            Ranges = ReadRanges(state?.Ranges, token),
+            Ranges = ReadRanges(state?.Ranges?.Routes ?? [], token),
             HasRangeOverlays = state?.Ranges?.Metadata.Overlays.IsEmpty == false,
         };
+    }
+
+    internal static ImmutableArray<ClusterRange> ReadRanges(ImmutableArray<RangeRoute> routes, CancellationToken token)
+    {
+        if (routes.IsDefaultOrEmpty)
+            return [];
+
+        var ranges = ImmutableArray.CreateBuilder<ClusterRange>(routes.Length);
+        foreach (var route in routes)
+        {
+            token.ThrowIfCancellationRequested();
+            ranges.Add(new ClusterRange(in route));
+        }
+
+        return ranges.MoveToImmutable();
     }
 
     private static void AddNodes(ImmutableArray<ClusterMember>.Builder nodes, CatalogCheckpoint state, CatalogMembership members, CancellationToken token)
@@ -76,28 +92,6 @@ internal static class ClusterTopologyReader
                 IsDraining = string.Equals(member.Node.NodeId, removing, StringComparison.Ordinal),
             });
         }
-    }
-
-    private static ImmutableArray<ClusterRange> ReadRanges(RangeCatalogState? map, CancellationToken token)
-    {
-        if (map == null)
-            return [];
-
-        var ranges = ImmutableArray.CreateBuilder<ClusterRange>(map.Routes.Length);
-        foreach (var route in map.Routes)
-        {
-            token.ThrowIfCancellationRequested();
-            ranges.Add(new ClusterRange
-            {
-                RangeId = route.Id,
-                StartInclusive = route.Start,
-                EndExclusive = route.End,
-                OwnerGroupId = route.Owner,
-                OwnershipEpoch = route.Epoch,
-            });
-        }
-
-        return ranges.MoveToImmutable();
     }
 
     private sealed class Samples
