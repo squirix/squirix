@@ -147,6 +147,7 @@ P:Squirix.Server.ClusterSnapshotQuery::ExpectedClusterId:System.Nullable<System.
 P:Squirix.Server.ClusterSnapshotQuery::ExpectedClusterId:System.Nullable<System.Guid>.set
 P:Squirix.Server.ClusterSnapshotQuery::RequireCatalogQuorum:System.Boolean.get
 P:Squirix.Server.ClusterSnapshotQuery::RequireCatalogQuorum:System.Boolean.set
+P:Squirix.Server.ClusterSnapshotResult::IsSuccess:System.Boolean.get
 P:Squirix.Server.ClusterSnapshotResult::Snapshot:Squirix.Server.ClusterSnapshot.get
 P:Squirix.Server.ClusterSnapshotResult::Status:Squirix.Server.ClusterReadStatus.get
 P:Squirix.Server.ClusterTopology::CatalogRevision:System.Nullable<System.UInt64>.get
@@ -165,6 +166,7 @@ P:Squirix.Server.ClusterTopologyQuery::ExpectedClusterId:System.Nullable<System.
 P:Squirix.Server.ClusterTopologyQuery::ExpectedClusterId:System.Nullable<System.Guid>.set
 P:Squirix.Server.ClusterTopologyQuery::RequireCatalogQuorum:System.Boolean.get
 P:Squirix.Server.ClusterTopologyQuery::RequireCatalogQuorum:System.Boolean.set
+P:Squirix.Server.ClusterTopologyResult::IsSuccess:System.Boolean.get
 P:Squirix.Server.ClusterTopologyResult::Status:Squirix.Server.ClusterReadStatus.get
 P:Squirix.Server.ClusterTopologyResult::Topology:Squirix.Server.ClusterTopology.get
 P:Squirix.Server.Core.NodeCacheEntry`1::Expiration:System.Nullable<System.TimeSpan>.get
