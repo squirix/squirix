@@ -156,7 +156,7 @@ public sealed class NodeCacheEntry<T>
     {
         JsonUtf8Value or StoredValue => value,
         JsonElement element => NormalizeElement(element),
-        DistributedCacheWrite write => write.Envelope,
+        DistributedCacheWrite write => write.Envelope.Bytes,
         _ => ServerJsonSerializer.SerializeToJsonValue<object?>(value),
     };
 

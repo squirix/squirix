@@ -13,19 +13,20 @@ internal sealed class PreparedJournalValue : IDisposable
 {
     private readonly byte[]? _buffer;
     private readonly JsonUtf8Value? _json;
-    private readonly StoredValue _stored;
     private int _disposed;
 
     private PreparedJournalValue(byte[]? buffer, in StoredValue stored, int encodedLength, JsonUtf8Value? json = null)
     {
         _buffer = buffer;
-        _stored = stored;
+        Stored = stored;
         _json = json;
         EncodedLength = encodedLength;
     }
 
     /// <summary>Gets the encoded length of the value.</summary>
     internal int EncodedLength { get; }
+
+    internal StoredValue Stored { get; }
 
     public void Dispose()
     {
@@ -67,7 +68,7 @@ internal sealed class PreparedJournalValue : IDisposable
         if (_json is { } json)
             _ = CacheEntryCodec.WriteValue(json, destination);
         else if (_buffer == null)
-            _ = CacheEntryCodec.WriteValue(_stored, destination);
+            _ = CacheEntryCodec.WriteValue(Stored, destination);
         else
             _buffer.AsSpan(0, EncodedLength).CopyTo(destination);
     }

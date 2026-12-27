@@ -454,21 +454,10 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
 
                 // Refused before the buffer is rented, the frame is tracked, or its idempotency stamp is reported: nothing reaches the ring.
                 _owner.EnsureAppendAdmission(frameLen);
-                var frameBytes = PayloadBuffer.Rent(frameLen);
-                const int bodyOffset = JournalFraming.FrameHeaderSize;
-                try
-                {
-                    _ = BinaryJournalCodec.Encode(record, frameBytes.AsSpan(bodyOffset, encode.BodyLength), in encode);
-                    JournalFraming.SealFrame(frameBytes.AsSpan(0, frameLen));
-                }
-                catch
-                {
-                    PayloadBuffer.Release(frameBytes);
-                    throw;
-                }
-
+                var appendAck = _owner.Options.IsJournalGroupCommitEnabled ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+                var item = JournalAppendEncoder.EncodeAppend(record, in encode, appendAck);
                 var startedMs = Environment.TickCount64;
-                await EnqueueAppendAsync(frameBytes, frameLen, releaseAfterEnqueue, cancellationToken).ConfigureAwait(false);
+                await EnqueueAppendAsync(item, releaseAfterEnqueue, cancellationToken).ConfigureAwait(false);
 
                 _owner.RecordAppendMetrics(frameLen, startedMs);
             }
@@ -496,13 +485,12 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
             }
         }
 
-        private async ValueTask EnqueueAppendAsync(byte[] frameBytes, int frameLength, Action? releaseAfterEnqueue, CancellationToken cancellationToken)
+        private async ValueTask EnqueueAppendAsync(JournalWorkItem item, Action? releaseAfterEnqueue, CancellationToken cancellationToken)
         {
-            var appendAck = _owner.Options.IsJournalGroupCommitEnabled ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
-            var item = JournalWorkItem.Append(frameBytes, frameLength, appendAck);
+            var appendAck = item.Ack;
             try
             {
-                await EnqueueTrackedAppendAsync(item, frameBytes, frameLength, appendAck, cancellationToken).ConfigureAwait(false);
+                await EnqueueTrackedAppendAsync(item, item.FrameBytes!, item.FrameLength, appendAck, cancellationToken).ConfigureAwait(false);
             }
             catch
             {

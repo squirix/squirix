@@ -70,7 +70,7 @@ internal static class ReplicaOperationFingerprints
             return Compute(operationId, cacheName, key, ReplicaMutationKinds.Set, entry.MapToWire());
 
         var kind = write.TtlTicks is { } ttl ? string.Create(CultureInfo.InvariantCulture, $"set-distributed-ttl:{ttl}") : "set-distributed";
-        return Compute(operationId, cacheName, key, kind, write.Envelope);
+        return Compute(operationId, cacheName, key, kind, write.Envelope.Memory.Span);
     }
 
     internal static byte[] Touch(string operationId, string cacheName, string key, TimeSpan expiration)

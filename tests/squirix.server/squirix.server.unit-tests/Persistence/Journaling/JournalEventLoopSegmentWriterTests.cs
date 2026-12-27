@@ -5,10 +5,12 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
@@ -617,6 +619,43 @@ public sealed class JournalEventLoopSegmentWriterTests : IsolatedStorageTestBase
 
         _ = await Assert.That(ack.Task.Exception?.InnerException).IsSameReferenceAs(thrown);
         _ = await Assert.That(counter.Value).IsEqualTo(0);
+    }
+
+    /// <summary>Failure in the value or checksum rolls back the complete frame before reporting failure.</summary>
+    /// <param name="failAt">The write call to fail.</param>
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task SegmentedFailureRollsBackFrame(int failAt)
+    {
+        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writes = 0;
+        var segment = new RecordingSegmentWriter
+        {
+            OnWrite = () =>
+            {
+                if (ack.Task.IsCompleted)
+                    throw new InvalidOperationException("Premature write acknowledgement.");
+                if (++writes == failAt)
+                    throw new IOException("injected segment failure");
+            },
+        };
+        using var setup = CreateSetup(segmentWriter: segment);
+        var value = StoredValue.FromBinary(new byte[JournalWriteBatchBuffer.DefaultCapacityBytes + 1]);
+        var record = new JournalRecord
+        {
+            Key = new CacheKey("cache", "key"),
+            Operation = JournalOperationKind.Put,
+            PutPayload = new JournalPutPayload(JournalEntryPayload.PrepareEncode(new NodeCacheEntry<StoredValue>(value))),
+        };
+        var encode = BinaryJournalCodec.PrepareEncode(record);
+        var item = JournalAppendEncoder.EncodeAppend(record, in encode, ack);
+        setup.Registry.Track(item, item.FrameBytes!, item.FrameLength, ack);
+        _ = Interlocked.Increment(ref setup.Counter.Value);
+        var thrown = NodeExceptionAssert.For<IOException>().Throws((setup.Writer, Item: item), static s => s.Writer.ProcessJournalWorkItem(s.Item));
+        _ = await Assert.That(ack.Task.Exception?.InnerException).IsSameReferenceAs(thrown);
+        _ = await Assert.That(setup.Counter.Value).IsEqualTo(0);
+        _ = await Assert.That(segment.Trace).IsEqualTo(failAt == 2 ? "Write,Write,Truncate:0,FlushToDisk" : "Write,Write,Write,Truncate:0,FlushToDisk");
     }
 
     /// <summary>A drain landing after staging but before the flush drops the batch instead of writing it.</summary>

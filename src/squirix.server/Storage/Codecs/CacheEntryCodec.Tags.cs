@@ -116,13 +116,6 @@ internal static partial class CacheEntryCodec
             return offset;
         }
 
-        internal static int WriteUtf32Prefixed(ReadOnlySpan<byte> bytes, Span<byte> destination)
-        {
-            BinaryPrimitives.WriteUInt32LittleEndian(destination, uint.CreateTruncating(bytes.Length));
-            bytes.CopyTo(destination[4..]);
-            return 4 + bytes.Length;
-        }
-
         internal static int WriteUtf32PrefixedString(string text, Span<byte> destination)
         {
             var byteCount = Encoding.UTF8.GetByteCount(text);

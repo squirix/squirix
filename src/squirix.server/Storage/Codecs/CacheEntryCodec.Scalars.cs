@@ -11,6 +11,12 @@ namespace Squirix.Server.Storage.Codecs;
 
 internal static partial class CacheEntryCodec
 {
+    internal static int WriteStoredPrefix(in StoredValue value, Span<byte> destination)
+    {
+        var kind = CacheEntryValueEncoding.PayloadKind(value.Kind);
+        return CacheEntryValueWriteCodec.WritePayloadPrefix(kind, value.Memory.Length, destination);
+    }
+
     /// <summary>Value encoding helpers for <see cref="CacheEntryCodec" />.</summary>
     private static class CacheEntryValueEncoding
     {
@@ -58,16 +64,21 @@ internal static partial class CacheEntryCodec
             _ => WriteDecimalOrStructuredValue(value, destination),
         };
 
+        internal static byte PayloadKind(StoredValueKind kind) => kind switch
+        {
+            StoredValueKind.Text => ValueKind.String,
+            StoredValueKind.Binary => ValueKind.Bytes,
+            StoredValueKind.Json => ValueKind.Json,
+            _ => throw new InvalidOperationException("Invalid stored payload kind."),
+        };
+
         internal static int WriteStored(in StoredValue value, Span<byte> destination) => value.Kind switch
         {
             StoredValueKind.Null => CacheEntryValueWriteCodec.WriteNull(destination),
             StoredValueKind.Boolean => CacheEntryValueWriteCodec.WriteBool(value.Boolean, destination),
             StoredValueKind.Integer => CacheEntryValueWriteCodec.WriteBits(ValueKind.Int64, value.Integer, destination),
             StoredValueKind.Double => CacheEntryValueWriteCodec.WriteBits(ValueKind.Double, value.Integer, destination),
-            StoredValueKind.Text => CacheEntryValueWriteCodec.WritePayload(ValueKind.String, value.Memory.Span, destination),
-            StoredValueKind.Binary => CacheEntryValueWriteCodec.WritePayload(ValueKind.Bytes, value.Memory.Span, destination),
-            StoredValueKind.Json => CacheEntryValueWriteCodec.WritePayload(ValueKind.Json, value.Memory.Span, destination),
-            _ => throw new InvalidOperationException("Invalid stored cache value."),
+            _ => CacheEntryValueWriteCodec.WritePayload(PayloadKind(value.Kind), value.Memory.Span, destination),
         };
 
         private static int ComputeDecimalOrStructuredLength(object value) => value switch
@@ -399,8 +410,16 @@ internal static partial class CacheEntryCodec
 
         internal static int WritePayload(byte kind, ReadOnlySpan<byte> bytes, Span<byte> destination)
         {
+            var offset = WritePayloadPrefix(kind, bytes.Length, destination);
+            bytes.CopyTo(destination[offset..]);
+            return offset + bytes.Length;
+        }
+
+        internal static int WritePayloadPrefix(byte kind, int length, Span<byte> destination)
+        {
             destination[0] = kind;
-            return 1 + TagEncoding.WriteUtf32Prefixed(bytes, destination[1..]);
+            BinaryPrimitives.WriteUInt32LittleEndian(destination[1..], uint.CreateTruncating(length));
+            return 1 + sizeof(uint);
         }
 
         internal static int WriteString(string value, Span<byte> destination)

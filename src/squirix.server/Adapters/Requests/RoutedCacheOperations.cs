@@ -309,7 +309,8 @@ internal sealed class RoutedCacheOperations<T>
                 if (!policy.IsValid() || ttl is <= 0)
                     throw new ServerCallException(FrameStatus.InvalidArgument, "The distributed cache expiration policy is invalid.");
 
-                var write = new DistributedCacheWrite(in policy, payload.Span, ttl);
+                var owned = (context as CacheRequestContext)?.TakeDistributedBody();
+                var write = new DistributedCacheWrite(in policy, payload.Span, ttl, owned);
                 if (!DistributedCacheWrite.TryGetEnvelope(write.Envelope, out T? value))
                     throw new ServerCallException(FrameStatus.Internal, "The node cannot store distributed cache values.");
 

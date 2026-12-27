@@ -15,6 +15,23 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Verifies the stored distributed expiration policy and the owner's initial upsert decision.</summary>
 public sealed class DistributedCachePolicyTests : ServerUnitTestBase
 {
+    /// <summary>Changing both reader and writer must not silently break persisted v1 envelopes.</summary>
+    [Test]
+    public async Task EnvelopeMatchesPersistedV1()
+    {
+        byte[] persisted =
+        [
+            0x53, 0x51, 0x44, 0x43, 1, 3,
+            1, 0, 0, 0, 0, 0, 0, 0,
+            2, 0, 0, 0, 0, 0, 0, 0,
+            42,
+        ];
+        var policy = new DistributedCachePolicy(1, 2);
+        await SequenceAssert.EqualAsync(persisted, policy.Encode([42]));
+        _ = await Assert.That(DistributedCachePolicy.TryRead(persisted, out var decoded)).IsTrue();
+        _ = await Assert.That(decoded).IsEqualTo(policy);
+    }
+
     /// <summary>An access at the inclusive deadline records expiry even if its sliding interval could extend it.</summary>
     [Test]
     public async Task AccessAtDeadlineDecidesExpiry()
@@ -105,6 +122,46 @@ public sealed class DistributedCachePolicyTests : ServerUnitTestBase
         _ = await Assert.That(policy.TryChooseDeadline(DateTime.MaxValue, null, out _)).IsFalse();
     }
 
+    /// <summary>A dedicated frame can become an envelope once without changing replay identity.</summary>
+    [Test]
+    public async Task OwnedTailPreservesFingerprint()
+    {
+        const int prefix = 40;
+        var body = new byte[512];
+        body.AsSpan().Fill(255);
+        var policy = new DistributedCachePolicy(null, 50_000);
+        var copy = new DistributedCacheWrite(in policy, body.AsSpan(prefix), 25_000);
+        var owned = new DistributedCacheWrite(in policy, body.AsSpan(prefix), 25_000, body);
+        _ = await Assert.That(owned.Envelope.Memory.Equals(body.AsMemory(prefix - DistributedCachePolicy.HeaderLength))).IsTrue();
+        await SequenceAssert.EqualAsync(copy.Envelope.Bytes, owned.Envelope.Bytes);
+
+        var expected = ReplicaOperationFingerprints.Set("op", "cache", "key", new NodeCacheEntry<StoredValue>(copy.Envelope, copy));
+        var prepared = owned.Materialize<StoredValue>(DateTime.UnixEpoch);
+        var actual = ReplicaOperationFingerprints.Set("op", "cache", "key", new NodeCacheEntry<StoredValue>(owned.Envelope, owned));
+        await SequenceAssert.EqualAsync(expected, actual);
+        await SequenceAssert.EqualAsync(copy.Materialize<StoredValue>(DateTime.UnixEpoch).Value.Bytes, prepared.Value.Bytes);
+    }
+
+    /// <summary>Borrowed, foreign, short and non-tail buffers must remain untouched.</summary>
+    [Test]
+    public async Task OnlyDedicatedTailCanBeReused()
+    {
+        var policy = new DistributedCachePolicy(null, null);
+        var body = new byte[512];
+        var foreign = new byte[512];
+        var borrowed = new DistributedCacheWrite(in policy, body.AsSpan(40));
+        var unrelated = new DistributedCacheWrite(in policy, foreign.AsSpan(40), ownedBody: body);
+        var middle = new DistributedCacheWrite(in policy, body.AsSpan(39, 472), ownedBody: body);
+        var shortPrefix = new DistributedCacheWrite(in policy, body.AsSpan(1), ownedBody: body);
+        await SequenceAssert.EqualAsync(new byte[512], body);
+        body.AsSpan().Fill(255);
+        foreign.AsSpan().Fill(255);
+        await SequenceAssert.EqualAsync(policy.Encode(new byte[472]), borrowed.Envelope.Bytes);
+        await SequenceAssert.EqualAsync(borrowed.Envelope.Bytes, unrelated.Envelope.Bytes);
+        await SequenceAssert.EqualAsync(borrowed.Envelope.Bytes, middle.Envelope.Bytes);
+        await SequenceAssert.EqualAsync(policy.Encode(new byte[511]), shortPrefix.Envelope.Bytes);
+    }
+
     /// <summary>The prepare step carries owned bytes and the exact chosen deadline together.</summary>
     [Test]
     public async Task SetPinsDeadlineAndOwnsPayload()
@@ -113,7 +170,7 @@ public sealed class DistributedCachePolicyTests : ServerUnitTestBase
         var policy = new DistributedCachePolicy(2, 50_000);
         byte[] source = [0, 255, 128];
         var write = new DistributedCacheWrite(in policy, source);
-        var decision = ReplicaMutationDecisions.DecideSet(new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(write.Envelope), write), now);
+        var decision = ReplicaMutationDecisions.DecideSet(new NodeCacheEntry<StoredValue>(write.Envelope, write), now);
         source[1] = 0;
         var prepared = decision.Entry!;
         var bytes = JournalEntryPayload.EncodeOwned(in prepared);

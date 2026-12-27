@@ -299,8 +299,6 @@ internal sealed class JournalEventLoopSegmentWriter
         _ = item.Ack?.TrySetException(error);
     }
 
-    private long GetEffectiveActiveSegmentBytes() => _owner.ActiveSegmentWrittenBytes + _owner.WriteBatch.StagedByteLength;
-
     private long GetEffectiveJournalTotalBytes() => _owner.JournalTotalBytes + _owner.WriteBatch.StagedByteLength;
 
     private void ProcessAppend(JournalWorkItem item)
@@ -363,7 +361,8 @@ internal sealed class JournalEventLoopSegmentWriter
         }
     }
 
-    private bool ShouldRollSegmentForAppend(int incomingFrameBytes) => _owner.Policy.ShouldRollSegment(GetEffectiveActiveSegmentBytes(), incomingFrameBytes);
+    private bool ShouldRollSegmentForAppend(int incomingFrameBytes) =>
+        _owner.Policy.ShouldRollSegment(_owner.ActiveSegmentWrittenBytes + _owner.WriteBatch.StagedByteLength, incomingFrameBytes);
 
     private void TruncateActiveSegmentAfterFailedFrame(long frameStart)
     {
@@ -375,8 +374,6 @@ internal sealed class JournalEventLoopSegmentWriter
 
     private void WriteAppendFrame(JournalWorkItem item)
     {
-        var frameBytes = ThrowHelper.Required(item.FrameBytes, "Append work item is missing frame bytes.");
-
         // Same guard as TryAcceptAppendIntoBatch: no roll can make such a frame fit, so it is a capacity rejection, not a roll request.
         _owner.Policy.EnsureFitsEmptySegmentOrThrow(item.FrameLength);
         EnsureSegmentOpen();
@@ -388,7 +385,7 @@ internal sealed class JournalEventLoopSegmentWriter
         var offset = _owner.ActiveSegmentWrittenBytes;
         try
         {
-            _owner.SegmentWriter.Write(frameBytes.AsSpan(0, item.FrameLength), offset);
+            WriteFrame(item, offset);
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or UnauthorizedAccessException)
         {
@@ -412,6 +409,23 @@ internal sealed class JournalEventLoopSegmentWriter
             TruncateActiveSegmentAfterFailedFrame(offset);
             throw;
         }
+    }
+
+    private void WriteFrame(JournalWorkItem item, long offset)
+    {
+        var buffer = ThrowHelper.Required(item.FrameBytes, "Append work item is missing frame bytes.");
+        var writer = _owner.SegmentWriter;
+        if (item.ValueTail.IsEmpty)
+        {
+            writer.Write(buffer.AsSpan(0, item.FrameLength), offset);
+            return;
+        }
+
+        var tail = item.ValueTail.Span;
+        var prefixLength = item.FrameLength - tail.Length - JournalFrameEnvelope.FooterSize;
+        writer.Write(buffer.AsSpan(0, prefixLength), offset);
+        writer.Write(tail, offset + prefixLength);
+        writer.Write(buffer.AsSpan(prefixLength, JournalFrameEnvelope.FooterSize), offset + prefixLength + tail.Length);
     }
 
     /// <summary>

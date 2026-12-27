@@ -16,38 +16,38 @@ internal sealed class DistributedCacheWrite
     /// <param name="policy">The validated request policy.</param>
     /// <param name="payload">The value to store.</param>
     /// <param name="ttlTicks">The optional relative cap, resolved at owner preparation.</param>
-    internal DistributedCacheWrite(in DistributedCachePolicy policy, ReadOnlySpan<byte> payload, long? ttlTicks = null)
+    /// <param name="ownedBody">An exclusively owned, fully parsed request buffer, if available.</param>
+    internal DistributedCacheWrite(in DistributedCachePolicy policy, ReadOnlySpan<byte> payload, long? ttlTicks = null, byte[]? ownedBody = null)
     {
         _policy = policy;
         TtlTicks = ttlTicks;
-        Envelope = policy.Encode(payload);
+        Envelope = EncodeOwned(in policy, payload, ownedBody);
     }
 
     /// <summary>Gets a marker for entry size estimates when the write will have a deadline.</summary>
     internal DateTime? DeadlineForSizing => TtlTicks != null || _policy.AbsoluteUnixMilliseconds != null || _policy.SlidingTicks != null ? DateTime.UnixEpoch : null;
 
     /// <summary>Gets the owned, immutable envelope.</summary>
-    internal byte[] Envelope { get; }
+    internal StoredValue Envelope { get; }
 
     /// <summary>Gets a value indicating whether a future access can renew the stored entry.</summary>
     internal bool HasSlidingExpiration => _policy.SlidingTicks != null;
 
     /// <summary>Gets the length of the value carried by the envelope, excluding expiration metadata.</summary>
-    internal int PayloadLength => Envelope.Length - DistributedCachePolicy.HeaderLength;
+    internal int PayloadLength => Envelope.Memory.Length - DistributedCachePolicy.HeaderLength;
 
     /// <summary>Gets the relative expiration cap requested by the client, in ticks.</summary>
     internal long? TtlTicks { get; }
 
-    internal static bool TryGetEnvelope<T>(byte[] bytes, out T? value)
+    internal static bool TryGetEnvelope<T>(StoredValue binary, out T? value)
     {
         if (typeof(T) == typeof(StoredValue))
         {
-            var binary = StoredValue.FromBinary(bytes);
             value = Unsafe.As<StoredValue, T>(ref binary);
             return true;
         }
 
-        if (bytes is T typed)
+        if (binary.Bytes is T typed)
         {
             value = typed;
             return true;
@@ -79,7 +79,7 @@ internal sealed class DistributedCacheWrite
             throw InvalidPolicy();
 
         // Only sliding renewal needs the resolved cap in the stored envelope.
-        var envelope = HasSlidingExpiration && policy != _policy ? policy.Encode(Envelope.AsSpan(DistributedCachePolicy.HeaderLength)) : Envelope;
+        var envelope = HasSlidingExpiration && policy != _policy ? StoredValue.FromBinary(policy.Encode(Envelope.Memory.Span[DistributedCachePolicy.HeaderLength..])) : Envelope;
         if (!TryGetEnvelope(envelope, out T? value))
             throw InvalidPolicy();
 
@@ -92,6 +92,19 @@ internal sealed class DistributedCacheWrite
 
         deadline = DateTime.SpecifyKind(earliest, DateTimeKind.Utc);
         return new NodeCacheEntry<T>(value, expiresUtc: deadline);
+    }
+
+    private static StoredValue EncodeOwned(in DistributedCachePolicy policy, ReadOnlySpan<byte> value, byte[]? body)
+    {
+        // Only the tail is borrowed by the parsed message. Its prefix has already been decoded.
+        // Do not retain a large request prefix for a small value.
+        var prefix = (body?.Length ?? 0) - value.Length;
+        if (body == null || prefix < DistributedCachePolicy.HeaderLength || prefix > value.Length || body.AsSpan(prefix) != value)
+            return StoredValue.FromBinary(policy.Encode(value));
+
+        var offset = prefix - DistributedCachePolicy.HeaderLength;
+        policy.WriteHeader(body.AsSpan(offset, DistributedCachePolicy.HeaderLength));
+        return StoredValue.FromPayloadSuffix(StoredValueKind.Binary, body, offset);
     }
 
     private static ServerCallException InvalidPolicy() => new(FrameStatus.InvalidArgument, "The distributed cache policy cannot be materialized.");
