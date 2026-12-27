@@ -9,7 +9,9 @@ public static class AsyncTestSupport
 {
     private const string WaitTimeoutMessage = "Timed out waiting for the expected condition.";
 
-    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(25);
+    internal static TimeSpan DefaultTimeout { get; } = TimeSpan.FromSeconds(10);
+
+    internal static TimeSpan PollInterval { get; } = TimeSpan.FromMilliseconds(25);
 
     /// <summary>Polls <paramref name="condition" /> against <paramref name="state" /> until it holds, with the default budget.</summary>
     /// <typeparam name="T">Observed state type.</typeparam>
@@ -18,7 +20,7 @@ public static class AsyncTestSupport
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when the condition holds.</returns>
     public static Task WaitUntilAsync<T>(this T state, Func<T, bool> condition, CancellationToken cancellationToken) =>
-        state.WaitUntilAsync(condition, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+        state.WaitUntilAsync(condition, DefaultTimeout, TimeProvider.System, cancellationToken);
 
     /// <summary>Polls <paramref name="condition" /> until it holds or <paramref name="timeout" /> expires, using <paramref name="timeProvider" />.</summary>
     /// <typeparam name="T">Observed state type.</typeparam>
@@ -44,7 +46,7 @@ public static class AsyncTestSupport
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when the condition holds.</returns>
     public static Task WaitUntilValueAsync<T>(this T state, Func<T, CancellationToken, ValueTask<bool>> condition, CancellationToken cancellationToken) =>
-        state.WaitUntilValueAsync(condition, TimeSpan.FromSeconds(10), cancellationToken);
+        state.WaitUntilValueAsync(condition, DefaultTimeout, cancellationToken);
 
     /// <summary>Polls the asynchronous <paramref name="condition" /> until it holds or <paramref name="timeout" /> expires, using system time.</summary>
     /// <typeparam name="T">Observed state type.</typeparam>

@@ -261,7 +261,8 @@ internal static partial class CatalogHandoffHost
             // v2 restores the frozen suffix above the last snapshot. It must not compact through the fence.
             var source = pair.Source.Committer;
             _ = await Assert.That(freeze!.Position.Index).IsGreaterThan(boundary);
-            _ = await Assert.That(source.Applier.RangePrefix!.ForkReplay().Pins(freeze.Position.Index)).IsTrue();
+            var frozenPrefix = await source.Applier.WaitForStablePrefixAsync(token, freeze.Position.Index);
+            _ = await Assert.That(frozenPrefix.ForkReplay().Pins(freeze.Position.Index)).IsTrue();
             _ = await source.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(1, 1, 1), pair.Source.App.Services.Require<IJournalCoordinator>(), token);
             _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var log)).IsTrue();
             _ = await Assert.That((await log!.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(boundary);
@@ -286,13 +287,14 @@ internal static partial class CatalogHandoffHost
             var group = id.Target.ToString("N");
             var (prior, _) = Array.Find(hosts, h => h.Address == replay.Endpoint);
             var registry = prior.Services.Require<ReplicaGroupRegistry>();
-            await (registry, group).WaitUntilAsync(static state => state.registry.TryGetLog(state.group, out _), token);
+            var appliers = prior.Services.Require<ReplicaGroupAppliers>();
+            var restoredPrefix = await appliers.WaitForRestoredPrefixAsync(registry, group, replay.Through, token);
             _ = await Assert.That(registry.TryGetLog(group, out var log)).IsTrue();
             var snapshot = (await log!.GetRetentionAsync(token)).SnapshotIndex;
             _ = await Assert.That(snapshot).IsGreaterThanOrEqualTo(replay.Through);
 
             // The snapshot belongs to this replica even if another voter now leads the group.
-            var installed = prior.Services.Require<ReplicaGroupAppliers>().For(group).RangePrefix!.ForkReplay().Latest(id.Attempt);
+            var installed = restoredPrefix.ForkReplay().Latest(id.Attempt);
             _ = await Assert.That(installed?.Step).IsEqualTo(RangeTransferStep.Publish);
             _ = await Assert.That(installed!.Decision).IsEqualTo(new HandoffLogPosition(paused.Proof.Decision, paused.Proof.DecisionTerm));
             _ = await Assert.That(installed.Seal).IsEqualTo(paused.Seal.Position);
@@ -1076,7 +1078,8 @@ internal static partial class CatalogHandoffHost
                 var source = leader.Committer;
                 var freeze = await RangeHandoffDriver.ReadLocalAsync(source, original.Owner, id, token);
                 _ = await Assert.That(freeze!.Position.Index).IsGreaterThan(boundary);
-                _ = await Assert.That(source.Applier.RangePrefix!.ForkReplay().Pins(freeze.Position.Index)).IsTrue();
+                var frozenPrefix = await source.Applier.WaitForStablePrefixAsync(token, freeze.Position.Index);
+                _ = await Assert.That(frozenPrefix.ForkReplay().Pins(freeze.Position.Index)).IsTrue();
                 _ = await source.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(1, 1, 1), leader.App.Services.Require<IJournalCoordinator>(), token);
                 _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var log)).IsTrue();
                 _ = await Assert.That((await log!.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(boundary);

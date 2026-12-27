@@ -11,6 +11,7 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -100,8 +101,9 @@ internal static partial class CatalogHandoffHost
             private static async Task<ulong> VerifyPendingAsync(Authority leader, RangeTransferIdentity intent, HandoffLogPosition ready, Receipt[] writes, CancellationToken token)
             {
                 var committer = leader.Committer;
-                var applied = committer.Applier.AppliedIndex;
-                var stage = committer.Applier.RangePrefix!.ForkReplay().Latest(intent.Attempt);
+                var prefix = await committer.Applier.WaitForStablePrefixAsync(token, ready.Index);
+                var applied = prefix.Image.Applied.Index;
+                var stage = prefix.ForkReplay().Latest(intent.Attempt);
                 _ = await Assert.That(stage?.Identity).IsEqualTo(intent);
                 _ = await Assert.That(stage!.Step).IsEqualTo(RangeTransferStep.Seal);
                 _ = await Assert.That(stage.Position).IsEqualTo(ready);

@@ -299,7 +299,8 @@ internal static partial class CatalogHandoffHost
             CancellationToken token)
         {
             await target.Committer.ConfirmReadAsync(token);
-            var image = target.Committer.Applier.ServingRangePrefix!.Image;
+            var receiptPrefix = await target.Committer.Applier.WaitForStablePrefixAsync(token, position.Index, true);
+            var image = receiptPrefix.Image;
             foreach (var expected in receipts)
             {
                 var matches = 0;
