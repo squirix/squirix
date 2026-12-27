@@ -152,7 +152,7 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
 
     private static ReplicaGroupCommitter? Authorized(ServerApplication host, string group) => host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group);
 
-    private static SquirixServerJoinOptions Join(CatalogNodeIdentity node, ServerPeer[] peers) => new()
+    private static ClusterJoinOptions Join(CatalogNodeIdentity node, ServerPeer[] peers) => new()
     {
         PeerAddress = node.PeerAddress,
         NativeAddress = node.NativeAddress,

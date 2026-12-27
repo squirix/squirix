@@ -20,7 +20,7 @@ internal sealed class CompositionArgs
 
     internal GenesisManifest? DynamicGenesis { get; set; }
 
-    internal SquirixServerJoinOptions? DynamicJoin { get; set; }
+    internal ClusterJoinOptions? DynamicJoin { get; set; }
 
     internal CatalogJoinReceipt? DynamicJoinReceipt { get; set; }
 

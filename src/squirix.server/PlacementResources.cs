@@ -3,9 +3,9 @@ using Squirix.Server.Cluster.Dynamic;
 namespace Squirix.Server;
 
 /// <summary>One host capacity, reservation or replica envelope. All rates use the same measurement window.</summary>
-public sealed class SquirixPlacementResources
+public sealed class PlacementResources
 {
-    internal SquirixPlacementResources(in RangePlacementResources resources)
+    internal PlacementResources(in RangePlacementResources resources)
     {
         MemoryBytes = resources.Memory;
         DiskBytes = resources.Disk;

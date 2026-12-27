@@ -38,7 +38,7 @@ public sealed class CatalogSettingsTests
         var options = Bootstrap();
         options.ClusterId = "00000000-0000-0000-0000-000000000001";
         var seed = new SquirixServerPeerOptions { NodeId = "seed", Uri = new Uri("https://seed.example:5010") };
-        options.Join = new SquirixServerJoinOptions
+        options.Join = new ClusterJoinOptions
         {
             PeerAddress = new Uri("https://joiner.example:5010"),
             NativeAddress = new Uri("https://joiner.example:6100"),
@@ -62,7 +62,7 @@ public sealed class CatalogSettingsTests
     {
         var options = Bootstrap();
         var operation = Guid.NewGuid();
-        var intent = new SquirixServerMetadataReplacementOptions { OperationId = operation, CandidateNodeId = "d", ReplacedNodeId = "c" };
+        var intent = new MetadataVoterReplacementOptions { OperationId = operation, CandidateNodeId = "d", ReplacedNodeId = "c" };
         options.MetadataReplacement = intent;
         options.Validate();
 

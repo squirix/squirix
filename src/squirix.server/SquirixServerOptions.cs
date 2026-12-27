@@ -56,7 +56,7 @@ public sealed class SquirixServerOptions
     public string? GenesisManifestPath { get; set; }
 
     /// <summary>Gets or sets settings for joining an existing dynamic cluster. Fresh candidates require a cluster UUID and reachable seed.</summary>
-    public SquirixServerJoinOptions? Join { get; set; }
+    public ClusterJoinOptions? Join { get; set; }
 
     /// <summary>Gets or sets the node journal options, including journal group commit.</summary>
     /// <remarks>Must not be <see langword="null" />. Requires persistence for group commit. Changes apply on the next host start.</remarks>
@@ -68,7 +68,7 @@ public sealed class SquirixServerOptions
 
     /// <summary>Gets or sets an optional metadata voter replacement for the elected coordinator to authorize.</summary>
     /// <remarks>Apply the same request on eligible coordinators. A committed request resumes without this option.</remarks>
-    public SquirixServerMetadataReplacementOptions? MetadataReplacement { get; set; }
+    public MetadataVoterReplacementOptions? MetadataReplacement { get; set; }
 
     /// <summary>Gets or sets a value indicating whether this host collects Squirix metrics. Defaults to disabled.</summary>
     [JsonIgnore]

@@ -80,7 +80,7 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
             var snapshotKey = CatalogTestHost.KeyInRange(in firstRange, "interrupted-image");
             await CatalogTestHost.WriteToLeaderAsync(originals, endpoints, snapshotKey, token);
 
-            var settings = new SquirixServerJoinOptions
+            var settings = new ClusterJoinOptions
             {
                 PeerAddress = applicant.PeerAddress,
                 NativeAddress = applicant.NativeAddress,

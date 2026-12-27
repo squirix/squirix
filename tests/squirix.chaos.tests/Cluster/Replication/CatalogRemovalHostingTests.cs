@@ -42,7 +42,7 @@ public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
         var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)], 1);
         var candidate = Voter(peers[3], 4);
         var path = Path.Join(root, "genesis.json");
-        var join = new SquirixServerJoinOptions
+        var join = new ClusterJoinOptions
         {
             PeerAddress = candidate.PeerAddress,
             NativeAddress = candidate.NativeAddress,

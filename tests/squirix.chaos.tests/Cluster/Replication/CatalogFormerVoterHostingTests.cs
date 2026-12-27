@@ -90,7 +90,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
                 $"former-voter RF{replicas} stage={name} elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} queued={ThreadPool.PendingWorkItemCount} threads={ThreadPool.ThreadCount}");
         }
 
-        async Task<ServerApplication> StartAsync(int index, SquirixServerJoinOptions? settings)
+        async Task<ServerApplication> StartAsync(int index, ClusterJoinOptions? settings)
         {
             var app = await VoterHost.StartDataVoterAsync(
                 owned,
@@ -144,7 +144,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         (ServerApplication App, Uri Address)[] hosts,
         (ClusterNode Victim, CatalogNodeIdentity Applicant) change,
         ServerPeer[] peers,
-        Func<int, SquirixServerJoinOptions?, Task<ServerApplication>> start,
+        Func<int, ClusterJoinOptions?, Task<ServerApplication>> start,
         Action<string> stage,
         CancellationToken token)
     {
@@ -177,7 +177,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         catalog = first.Services.Require<CatalogHostState>();
         stage("verify-recovery");
         await CheckDeletionAsync(hosts, group, key, false, token);
-        var settings = new SquirixServerJoinOptions
+        var settings = new ClusterJoinOptions
         {
             PeerAddress = change.Applicant.PeerAddress,
             NativeAddress = change.Applicant.NativeAddress,
@@ -224,7 +224,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(placement.IsAssigned(change.Applicant.NodeId)).IsTrue();
     }
 
-    private static async Task RestartAsync((ServerApplication App, Uri Address)[] hosts, Func<int, SquirixServerJoinOptions?, Task<ServerApplication>> start, Action<string> stage)
+    private static async Task RestartAsync((ServerApplication App, Uri Address)[] hosts, Func<int, ClusterJoinOptions?, Task<ServerApplication>> start, Action<string> stage)
     {
         stage("cold-stop");
         await StopAllAsync(hosts);
@@ -232,7 +232,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         await StartAllAsync(hosts, start);
     }
 
-    private static async Task StartAllAsync((ServerApplication App, Uri Address)[] hosts, Func<int, SquirixServerJoinOptions?, Task<ServerApplication>> start)
+    private static async Task StartAllAsync((ServerApplication App, Uri Address)[] hosts, Func<int, ClusterJoinOptions?, Task<ServerApplication>> start)
     {
         var starts = new Task<ServerApplication>[hosts.Length];
         for (var index = 0; index < hosts.Length; index++)

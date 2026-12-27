@@ -162,12 +162,12 @@ internal static partial class CatalogHandoffHost
                 var node = network.Nodes[index];
                 var voter = network.Voters[index];
                 var initial = storage.Manifest != null;
-                SquirixServerJoinOptions? settings = null;
+                ClusterJoinOptions? settings = null;
                 if (index == 3 && initial)
                 {
                     var catalog = hosts[0].App.Services.Require<CatalogHostState>();
                     await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(35), TimeProvider.System, token);
-                    settings = new SquirixServerJoinOptions
+                    settings = new ClusterJoinOptions
                     {
                         PeerAddress = voter.PeerAddress,
                         NativeAddress = voter.NativeAddress,

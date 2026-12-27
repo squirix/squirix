@@ -61,7 +61,7 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
             : null;
     }
 
-    internal async Task<bool> ApplyPolicyAsync(SquirixPlacementPolicy edit, CancellationToken token)
+    internal async Task<bool> ApplyPolicyAsync(PlacementPolicy edit, CancellationToken token)
     {
         var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
         if (edit.Update(state) is not { Policy: { } desired } update)
@@ -74,7 +74,7 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         return applied.Ranges?.Metadata.Policy is { } policy && policy.Revision > state.Revision && policy == desired with { Revision = policy.Revision };
     }
 
-    internal async Task<bool> AssignReplicaAsync(SquirixPlacementHost candidate, CatalogLearnerPlan plan, CancellationToken token)
+    internal async Task<bool> AssignReplicaAsync(PlacementHost candidate, CatalogLearnerPlan plan, CancellationToken token)
     {
         var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
         if (!candidate.Enrolled || candidate.ClusterId != state.ClusterId || state.Membership?.FindAdmission(plan.CandidateNodeId) is not { } admitted ||
@@ -161,7 +161,7 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         return state.Groups?.FindPlan(plan.GroupId)?.Matches(plan) == true && !RangeGroupLifecycle.IsDraining(state, plan.GroupId) ? plan.GroupId : null;
     }
 
-    internal async Task<bool> EnrollHostAsync(SquirixPlacementHost edit, CancellationToken token)
+    internal async Task<bool> EnrollHostAsync(PlacementHost edit, CancellationToken token)
     {
         var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
         if (edit.Update(state) is not { } update)
@@ -169,10 +169,10 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
 
         var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: update);
         var applied = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
-        return applied.ClusterId == state.ClusterId && SquirixPlacementHost.Confirmed(applied, update);
+        return applied.ClusterId == state.ClusterId && PlacementHost.Confirmed(applied, update);
     }
 
-    internal async Task<bool> ExpandAsync(SquirixPlacementPolicy snapshot, Guid target, CancellationToken token)
+    internal async Task<bool> ExpandAsync(PlacementPolicy snapshot, Guid target, CancellationToken token)
     {
         if (target == Guid.Empty)
             return false;
@@ -243,20 +243,20 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         }
     }
 
-    internal async Task<SquirixPlacementHost> ReadHostAsync(string nodeId, CancellationToken token)
+    internal async Task<PlacementHost> ReadHostAsync(string nodeId, CancellationToken token)
     {
         var (state, _) = await ReadCatalogAsync(token).ConfigureAwait(false);
-        return new SquirixPlacementHost(state, nodeId);
+        return new PlacementHost(state, nodeId);
     }
 
-    internal async Task<SquirixPlacementPolicy> ReadPolicyAsync(CancellationToken token)
+    internal async Task<PlacementPolicy> ReadPolicyAsync(CancellationToken token)
     {
         var (state, _) = await ReadCatalogAsync(token).ConfigureAwait(false);
         var observation = "Unknown";
         if (Latest is { OldestSample: { } oldest } report && report.Revision == state.Revision && report.Term == Term() && RangePlacementFence.Fresh(_clock, oldest))
             observation = report.Admission?.ToString() ?? Enum.GetName(report.Status) ?? $"{report.Status:D}";
 
-        return new SquirixPlacementPolicy(state, observation);
+        return new PlacementPolicy(state, observation);
     }
 
     internal async Task<ClusterTopologyResult> ReadTopologyAsync(ClusterTopologyQuery? query, CancellationToken token)

@@ -143,8 +143,8 @@ internal static class CatalogTestHost
         string? path,
         string directory,
         CancellationToken cancellationToken,
-        (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
-        (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services) configuration = default) =>
+        (ClusterJoinOptions? Settings, Guid Cluster)? joining = null,
+        (Uri? Resp, MetadataVoterReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services) configuration = default) =>
         VoterHost.StartDataVoterAsync(
             identity,
             (members.Node, members.Peers, 3),
@@ -338,8 +338,8 @@ internal static class CatalogTestHost
             (ClusterNode Node, ServerPeer[] Peers, int Replicas, int? RestoredPort) members,
             (string? Path, string Directory) paths,
             CancellationToken cancellationToken,
-            (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
-            (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
+            (ClusterJoinOptions? Settings, Guid Cluster)? joining = null,
+            (Uri? Resp, MetadataVoterReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
                 configuration = default,
             MtlsOptions? childTls = null)
         {
@@ -408,8 +408,8 @@ internal static class CatalogTestHost
             string? path,
             string directory,
             CancellationToken cancellationToken,
-            (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
-            (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
+            (ClusterJoinOptions? Settings, Guid Cluster)? joining = null,
+            (Uri? Resp, MetadataVoterReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
                 configuration = default) => StartBoundVoterAsync(
             identity,
             (members.Node, members.Peers, members.Replicas, null),

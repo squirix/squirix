@@ -2,7 +2,7 @@ namespace Squirix.Server.Host;
 
 internal sealed record Envelope(long Memory, long Disk, long Cpu, long Network, long Flush)
 {
-    internal void CopyTo(SquirixPlacementResources resources)
+    internal void CopyTo(PlacementResources resources)
     {
         resources.MemoryBytes = Memory;
         resources.DiskBytes = Disk;
@@ -11,6 +11,6 @@ internal sealed record Envelope(long Memory, long Disk, long Cpu, long Network, 
         resources.FlushTicks = Flush;
     }
 
-    internal bool Matches(SquirixPlacementResources resources) => Memory == resources.MemoryBytes && Disk == resources.DiskBytes && Cpu == resources.CpuTicksPerSecond &&
+    internal bool Matches(PlacementResources resources) => Memory == resources.MemoryBytes && Disk == resources.DiskBytes && Cpu == resources.CpuTicksPerSecond &&
                                                                   Network == resources.NetworkBytesPerSecond && Flush == resources.FlushTicks;
 }

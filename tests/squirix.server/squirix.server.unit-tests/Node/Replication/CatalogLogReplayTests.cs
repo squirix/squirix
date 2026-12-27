@@ -547,7 +547,7 @@ public sealed class CatalogLogReplayTests
             return command;
         }
 
-        internal static SquirixPlacementHost Enrollment(CatalogCheckpoint grown) => new(grown, "d")
+        internal static PlacementHost Enrollment(CatalogCheckpoint grown) => new(grown, "d")
         {
             Host = "d",
             Domain = "d",
@@ -632,7 +632,7 @@ public sealed class CatalogLogReplayTests
             var reopened = await new CatalogCheckpointStore(directory, rangeFormat: true).ReplayCommittedAsync(log, genesis, token);
             _ = await Assert.That(reopened!.Ranges!.Metadata.Budget!.AllowsLearner(reopened, learner)).IsTrue();
             var enrolled = await VerifyEnrolledAsync(reopened, edit);
-            _ = await Assert.That(SquirixPlacementHost.Confirmed(reopened, enroll)).IsTrue();
+            _ = await Assert.That(PlacementHost.Confirmed(reopened, enroll)).IsTrue();
             _ = await Assert.That(enrolled.Update(reopened)).IsNull();
             _ = await Assert.That(edit.Update(reopened)).IsNull();
             _ = await Assert.That(reopened.Groups!.Placements.Length).IsEqualTo(grown.Groups!.Placements.Length);
@@ -640,9 +640,9 @@ public sealed class CatalogLogReplayTests
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws((eligible, grown), static item => item.eligible!.ValidateSuccessor(item.grown with { Revision = 16 }));
         }
 
-        internal static async Task<SquirixPlacementHost> VerifyEnrolledAsync(CatalogCheckpoint reopened, SquirixPlacementHost edit)
+        internal static async Task<PlacementHost> VerifyEnrolledAsync(CatalogCheckpoint reopened, PlacementHost edit)
         {
-            var enrolled = new SquirixPlacementHost(reopened, "d");
+            var enrolled = new PlacementHost(reopened, "d");
             _ = await Assert.That(enrolled.Enrolled).IsTrue();
             _ = await Assert.That(enrolled.Incarnation).IsEqualTo(edit.Incarnation);
             _ = await Assert.That(enrolled.Capacity.NetworkBytesPerSecond).IsEqualTo(edit.Capacity.NetworkBytesPerSecond);

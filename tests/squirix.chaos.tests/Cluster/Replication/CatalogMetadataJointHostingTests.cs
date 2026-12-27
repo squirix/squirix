@@ -51,9 +51,9 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
         var candidate = Voter(peers[3], 4);
         var path = Path.Join(root, "genesis.json");
-        var operation = new SquirixServerMetadataReplacementOptions { OperationId = Guid.NewGuid(), CandidateNodeId = "n4", ReplacedNodeId = "n3" };
+        var operation = new MetadataVoterReplacementOptions { OperationId = Guid.NewGuid(), CandidateNodeId = "n4", ReplacedNodeId = "n3" };
         var faults = new ReplicaNetworkFaults();
-        var join = new SquirixServerJoinOptions
+        var join = new ClusterJoinOptions
         {
             PeerAddress = candidate.PeerAddress,
             NativeAddress = candidate.NativeAddress,

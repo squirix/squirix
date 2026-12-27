@@ -384,7 +384,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         {
             var (cluster, large, node, gate) = scenario;
             var dataDirectory = Path.Join(directory, RangeVolume.DataName);
-            var settings = new SquirixServerJoinOptions
+            var settings = new ClusterJoinOptions
             {
                 PeerAddress = node.PeerAddress,
                 NativeAddress = node.NativeAddress,
@@ -649,7 +649,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             ClusterIdentity identity,
             (ClusterNode Node, ServerPeer[] Peers) members,
             string directory,
-            SquirixServerJoinOptions settings,
+            ClusterJoinOptions settings,
             Guid cluster,
             string dataDirectory,
             CancellationToken token)

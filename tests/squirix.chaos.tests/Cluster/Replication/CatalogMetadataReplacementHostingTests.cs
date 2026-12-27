@@ -42,9 +42,9 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
         using var root = new TempDirectory("catalog-metadata-voter-replacement");
         var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
         var path = Path.Join(root, "genesis.json");
-        var replacement = new SquirixServerMetadataReplacementOptions { OperationId = Guid.NewGuid(), CandidateNodeId = "n4", ReplacedNodeId = "n3" };
+        var replacement = new MetadataVoterReplacementOptions { OperationId = Guid.NewGuid(), CandidateNodeId = "n4", ReplacedNodeId = "n3" };
         var candidateNode = Voter(peers[3], 4);
-        var joining = new SquirixServerJoinOptions
+        var joining = new ClusterJoinOptions
         {
             PeerAddress = candidateNode.PeerAddress,
             NativeAddress = candidateNode.NativeAddress,

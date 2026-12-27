@@ -45,7 +45,7 @@ internal static partial class CatalogHandoffHost
                 await control.StartAllAsync(token);
                 var catalog = hosts[0].App.Services.Require<CatalogHostState>();
                 await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(35), TimeProvider.System, token);
-                var settings = new SquirixServerJoinOptions
+                var settings = new ClusterJoinOptions
                 {
                     PeerAddress = applicant.PeerAddress,
                     NativeAddress = applicant.NativeAddress,

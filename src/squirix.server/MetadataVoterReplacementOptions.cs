@@ -3,7 +3,7 @@ using System;
 namespace Squirix.Server;
 
 /// <summary>Authorizes one explicitly requested replacement in the dynamic metadata quorum.</summary>
-public sealed class SquirixServerMetadataReplacementOptions
+public sealed class MetadataVoterReplacementOptions
 {
     /// <summary>Gets or sets the admitted node that will catch up before joining the metadata voter set.</summary>
     public string CandidateNodeId { get; set; } = string.Empty;
@@ -17,7 +17,7 @@ public sealed class SquirixServerMetadataReplacementOptions
     internal bool IsValid() => OperationId != Guid.Empty && !string.IsNullOrWhiteSpace(CandidateNodeId) && !string.IsNullOrWhiteSpace(ReplacedNodeId) &&
                                !string.Equals(CandidateNodeId, ReplacedNodeId, StringComparison.Ordinal);
 
-    internal SquirixServerMetadataReplacementOptions Snapshot() => new()
+    internal MetadataVoterReplacementOptions Snapshot() => new()
     {
         OperationId = OperationId,
         CandidateNodeId = CandidateNodeId,

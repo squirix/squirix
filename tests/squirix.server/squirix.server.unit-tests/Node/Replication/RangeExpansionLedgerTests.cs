@@ -40,7 +40,7 @@ public sealed partial class RangeExpansionLedgerTests
         }
 
         _ = await Assert.That(Expansion(state).Transfer(state)).IsNull();
-        _ = await Assert.That(new SquirixPlacementPolicy(state, "Unknown").ExpansionBlocked).IsTrue();
+        _ = await Assert.That(new PlacementPolicy(state, "Unknown").ExpansionBlocked).IsTrue();
         state = Pause(Pause(state, true), false);
         _ = await Assert.That(Expansion(state).Transfer(state)).IsNotNull();
     }

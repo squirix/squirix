@@ -78,7 +78,7 @@ public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
 
             var join = cold
                 ? null
-                : new SquirixServerJoinOptions
+                : new ClusterJoinOptions
                 {
                     PeerAddress = applicant.PeerAddress,
                     NativeAddress = applicant.NativeAddress,

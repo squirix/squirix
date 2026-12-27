@@ -60,7 +60,7 @@ internal static partial class CatalogHandoffHost
                 var victim = Array.FindIndex(nodes, node => node.Uri == moved.Source.Address);
                 var first = Array.FindIndex(nodes, node => node.Uri == survivors[0].Address);
                 var second = Array.FindIndex(nodes, node => node.Uri == survivors[1].Address);
-                var settings = new SquirixServerJoinOptions
+                var settings = new ClusterJoinOptions
                 {
                     PeerAddress = applicant.PeerAddress,
                     NativeAddress = applicant.NativeAddress,

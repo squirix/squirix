@@ -149,7 +149,7 @@ internal sealed record ExpansionRequest(
         return accepted && Replacement == null;
     }
 
-    private async Task<bool> ResumeAsync(SquirixServer server, SquirixPlacementPolicy policy, SquirixPlacementHost host, CancellationToken token)
+    private async Task<bool> ResumeAsync(SquirixServer server, PlacementPolicy policy, PlacementHost host, CancellationToken token)
     {
         if (policy.ExpansionOperation != OperationId ||
             await server.DeclareGroupAsync(ClusterId, OperationId, Candidate, Voters, token).ConfigureAwait(false) != policy.ExpansionTarget)
@@ -165,7 +165,7 @@ internal sealed record ExpansionRequest(
         };
     }
 
-    private void SetBudget(SquirixPlacementHost host)
+    private void SetBudget(PlacementHost host)
     {
         host.Host = Host;
         host.Domain = Domain;
@@ -180,7 +180,7 @@ internal sealed record ExpansionRequest(
         host.ControlRequestsPerSecond = ControlRequestsPerSecond;
     }
 
-    private void ValidateBudget(SquirixPlacementHost host)
+    private void ValidateBudget(PlacementHost host)
     {
         if (host.Enrolled && (!string.Equals(host.Host, Host, StringComparison.Ordinal) || !string.Equals(host.Domain, Domain, StringComparison.Ordinal) ||
                               host.ReplicaLimit != ReplicaLimit || host.LeaderLimit != LeaderLimit || !Capacity.Matches(host.Capacity) || !Reserved.Matches(host.Reserved) ||
@@ -190,7 +190,7 @@ internal sealed record ExpansionRequest(
             throw new InvalidDataException("The admitted disk has a different placement budget.");
     }
 
-    private void ValidatePolicy(SquirixPlacementPolicy policy)
+    private void ValidatePolicy(PlacementPolicy policy)
     {
         if (policy.ClusterId != ClusterId || policy.Paused || policy.ExpansionBlocked)
             throw new InvalidDataException("Foreign, paused or blocked expansion.");

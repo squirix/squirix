@@ -4,9 +4,9 @@ using Squirix.Server.Cluster.Dynamic;
 namespace Squirix.Server;
 
 /// <summary>A detached enrollment for one admitted node. Fill the declared limits and measured rates before submitting. Do not edit concurrently.</summary>
-public sealed class SquirixPlacementHost
+public sealed class PlacementHost
 {
-    internal SquirixPlacementHost(CatalogCheckpoint state, string nodeId)
+    internal PlacementHost(CatalogCheckpoint state, string nodeId)
     {
         if (state.Membership?.FindAdmission(nodeId) is not { } admission || admission.OperationId == Guid.Empty || state.Ranges?.Metadata.Budget is not { } budget)
             throw new InvalidOperationException("Enrollment requires a joined node and a configured placement budget.");
@@ -22,9 +22,9 @@ public sealed class SquirixPlacementHost
         Domain = current?.Domain ?? string.Empty;
         ReplicaLimit = current?.ReplicaLimit ?? 0;
         LeaderLimit = current?.LeaderLimit ?? 0;
-        Capacity = new SquirixPlacementResources(current?.Capacity ?? default);
-        Reserved = new SquirixPlacementResources(current?.Reserved ?? default);
-        PerReplica = new SquirixPlacementResources(current?.PerReplica ?? default);
+        Capacity = new PlacementResources(current?.Capacity ?? default);
+        Reserved = new PlacementResources(current?.Reserved ?? default);
+        PerReplica = new PlacementResources(current?.PerReplica ?? default);
         DiskBytesPerSecond = current?.Foreground?.DiskBytesPerSecond ?? 0;
         ReservedDiskBytesPerSecond = current?.Foreground?.ReservedDiskBytesPerSecond ?? 0;
         ControlP99Ticks = current?.Foreground?.ControlP99Ticks ?? 0;
@@ -35,7 +35,7 @@ public sealed class SquirixPlacementHost
     public Guid AdmissionId { get; }
 
     /// <summary>Gets the sustainable host envelope to inspect or fill.</summary>
-    public SquirixPlacementResources Capacity { get; }
+    public PlacementResources Capacity { get; }
 
     /// <summary>Gets the exact catalog revision for this edit.</summary>
     public ulong CatalogRevision { get; }
@@ -71,13 +71,13 @@ public sealed class SquirixPlacementHost
     public string NodeId { get; }
 
     /// <summary>Gets the per-replica demand including promotion and recovery.</summary>
-    public SquirixPlacementResources PerReplica { get; }
+    public PlacementResources PerReplica { get; }
 
     /// <summary>Gets or sets the maximum hosted data groups, from 1 to 64.</summary>
     public int ReplicaLimit { get; set; }
 
     /// <summary>Gets the resources reserved for other work.</summary>
-    public SquirixPlacementResources Reserved { get; }
+    public PlacementResources Reserved { get; }
 
     /// <summary>Gets or sets the disk write rate reserved for other work in bytes per second.</summary>
     public long ReservedDiskBytesPerSecond { get; set; }

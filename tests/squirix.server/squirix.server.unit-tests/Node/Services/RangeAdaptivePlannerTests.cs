@@ -272,7 +272,7 @@ public sealed class RangeAdaptivePlannerTests
     public async Task SnapshotBindsRevisionAndPolicy()
     {
         var state = new Trace().State;
-        var edit = new SquirixPlacementPolicy(state, "Unknown") { ObserveOnly = false, Leader = true };
+        var edit = new PlacementPolicy(state, "Unknown") { ObserveOnly = false, Leader = true };
         _ = await Assert.That(state.Ranges!.Metadata.Policy.ObserveOnly).IsTrue();
         _ = await Assert.That(edit.Update(state with { ClusterId = Guid.NewGuid() })).IsNull();
         edit.Concurrency = 0;
@@ -280,7 +280,7 @@ public sealed class RangeAdaptivePlannerTests
         edit.Concurrency = 1;
         var next = RangeDecisionLedger.Apply(state, edit.Update(state)!, 6, 3);
         _ = await Assert.That(edit.Update(next)).IsNull();
-        var effective = new SquirixPlacementPolicy(next, "Unknown");
+        var effective = new PlacementPolicy(next, "Unknown");
         _ = await Assert.That(effective.PolicyRevision).IsEqualTo(6UL);
         _ = await Assert.That(effective.CatalogRevision).IsEqualTo(6UL);
         _ = await Assert.That(effective.ObserveOnly).IsFalse();

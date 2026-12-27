@@ -4,9 +4,9 @@ using Squirix.Server.Cluster.Dynamic;
 namespace Squirix.Server;
 
 /// <summary>A detached policy edit based on a quorum-confirmed catalog revision. Do not edit concurrently.</summary>
-public sealed class SquirixPlacementPolicy
+public sealed class PlacementPolicy
 {
-    internal SquirixPlacementPolicy(CatalogCheckpoint state, string observation)
+    internal PlacementPolicy(CatalogCheckpoint state, string observation)
     {
         ClusterId = state.ClusterId;
         CatalogRevision = state.Revision;
