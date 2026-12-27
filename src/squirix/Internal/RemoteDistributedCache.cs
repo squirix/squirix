@@ -32,11 +32,10 @@ internal sealed class RemoteDistributedCache : IAsyncDisposable
         Func<CancellationToken, ValueTask<string>>? tokenProvider,
         string cacheName,
         CancellationToken cancellationToken,
-        SslClientAuthenticationOptions? tlsOptions = null,
-        bool clusterRoutingEnabled = false)
+        SslClientAuthenticationOptions? tlsOptions = null)
     {
         var name = ValidateCacheName(cacheName);
-        var session = await RemoteClientSessionFactory.ConnectAsync(endpoints, tokenProvider, null, tlsOptions, cancellationToken, clusterRoutingEnabled).ConfigureAwait(false);
+        var session = await RemoteClientSessionFactory.ConnectAsync(endpoints, tokenProvider, null, tlsOptions, cancellationToken).ConfigureAwait(false);
         return session.OpenDistributedCache(name);
     }
 

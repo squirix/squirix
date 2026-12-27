@@ -35,7 +35,7 @@ internal sealed class GeometryRegisters
         Func<GeometryRegisters, Task> scenario,
         CancellationToken token)
     {
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        var options = new SquirixClientOptions();
         options.Endpoints.Add(seed);
         await using var first = await SquirixClient.ConnectAsync(options, tls, token);
         await using var second = await SquirixClient.ConnectAsync(options, tls, token);

@@ -4,7 +4,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Attributes;
 using Squirix.Client;
+using Squirix.Internal.Cluster.Transport;
 using Squirix.TestKit;
+using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -71,18 +73,6 @@ public sealed class ConnectTests
         _ = await Assert.That(ex.Message).Contains("absolute Squirix server URI", StringComparison.Ordinal);
     }
 
-    /// <summary>Ambiguous routing mode must not silently change the deployment mode.</summary>
-    /// <param name="setting">Invalid or conflicting JSON settings.</param>
-    [Test]
-    [Arguments("\"ClusterRoutingEnabled\":\"true\"")]
-    [Arguments("\"ClusterRoutingEnabled\":null")]
-    [Arguments("\"ClusterRoutingEnabled\":false,\"clusterRoutingEnabled\":true")]
-    public void RejectsInvalidRoutingMode(string setting)
-    {
-        using var json = SettingsWith(setting);
-        _ = ExceptionAssert.For<InvalidOperationException>().Throws(json.RootElement, static root => _ = AppSettings.Read(root));
-    }
-
     /// <summary>Both settings entry points honor cancellation before reading the file or invoking overrides.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
@@ -97,18 +87,21 @@ public sealed class ConnectTests
             token);
     }
 
-    /// <summary>Settings preserve explicit routing mode regardless of endpoint count.</summary>
-    /// <param name="enabled">The requested discovery mode.</param>
+    /// <summary>Only a completed handshake binds the session. Reconnects cannot change its cluster or mode.</summary>
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task SettingsHonorClusterRouting(bool enabled)
+    public async Task ReconnectRequiresSameCluster()
     {
-        var flag = enabled ? "true" : "false";
-        using var json = SettingsWith("\"clusterRoutingEnabled\":" + flag);
-        var options = AppSettings.Read(json.RootElement);
-        _ = await Assert.That(options.ClusterRoutingEnabled).IsEqualTo(enabled);
-        _ = await Assert.That(options.Endpoints.Count).IsEqualTo(1);
+        var identity = new SessionIdentity();
+        var first = new Guid(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        var second = new Guid(2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        identity.Validate(first, false);
+        identity.Validate(second, true);
+        identity.Validate(second, false);
+        _ = await Assert.That(identity.IsCluster).IsTrue();
+        var mismatch = ExceptionAssert.For<SquirixTransportException>().Throws((identity, first), static state => state.identity.Validate(state.first, false));
+        _ = await Assert.That(mismatch.StatusCode).IsEqualTo(CacheTransportStatusCode.FailedPrecondition);
+        _ = ExceptionAssert.For<SquirixTransportException>().Throws(identity, static session => session.Validate(Guid.Empty, true));
+        identity.Validate(second, true);
     }
 
     /// <summary>Verifies client endpoint order and ignores settings for the server.</summary>
@@ -119,11 +112,8 @@ public sealed class ConnectTests
 
         var options = AppSettings.Read(json.RootElement);
 
-        _ = await Assert.That(options.ClusterRoutingEnabled).IsFalse();
         _ = await Assert.That(options.Endpoints.Count).IsEqualTo(2);
         _ = await Assert.That(options.Endpoints[0].Host).IsEqualTo("first");
         _ = await Assert.That(options.Endpoints[1].Host).IsEqualTo("second");
     }
-
-    private static JsonDocument SettingsWith(string setting) => JsonDocument.Parse("{\"Squirix\":{\"Client\":{\"Endpoints\":[\"https://seed:5001\"]," + setting + "}}}");
 }

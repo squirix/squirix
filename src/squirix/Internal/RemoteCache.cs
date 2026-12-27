@@ -354,7 +354,7 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
         internal async Task<int> RemoveManyAtomicAsync(IReadOnlyList<string> keys, CancellationToken token)
         {
             if (_cluster == null)
-                throw new NotSupportedException("Enable native cluster routing to perform atomic multi-key removals.");
+                throw new NotSupportedException("Atomic multi-key removals require a dynamic cluster.");
 
             ArgumentNullException.ThrowIfNull(keys);
             if (keys.Count is 0 or > AtomicSlotContract.MaximumKeys)
@@ -432,7 +432,7 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
         internal CacheEntryWire? WithExpiration(CacheEntryWire? entry, CacheEntryOptions? options) =>
             ResolveExpiration(options) is { } expiration && entry is { } present ? present with { Expiration = expiration } : entry;
 
-        private static NotSupportedException ScanNotSupported() => new("Enable native cluster routing to scan or clear a cache.");
+        private static NotSupportedException ScanNotSupported() => new("Scanning or clearing a cache requires a dynamic cluster.");
 
         private ValueTask<TResult> ExecuteOnNodeAsync<TState, TResult>(
             string nodeId,

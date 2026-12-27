@@ -303,7 +303,7 @@ internal static class DynamicProcessScenario
             var (dataGroup, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed.Uri, key, 1, token);
             var (companionGroup, companionEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed.Uri, absent, 1, token);
             _ = await Assert.That((companionGroup, companionEpoch)).IsEqualTo((dataGroup, epoch));
-            var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+            var options = new SquirixClientOptions();
             options.Endpoints.Add(seed.Uri);
             await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
             var cache = await client.GetCacheAsync<string>("dynamic-process", token);
@@ -359,7 +359,7 @@ internal static class DynamicProcessScenario
             var (sourceGroup, sourceEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, key, 1, token);
             var (steadyGroup, steadyEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, SteadyKey, 1, token);
             _ = await Assert.That(steadyGroup).IsNotEqualTo(sourceGroup);
-            var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+            var options = new SquirixClientOptions();
             options.Endpoints.Add(nodes[0].Uri);
             await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
             var cache = await client.GetCacheAsync<string>(cacheName, token);
@@ -420,7 +420,7 @@ internal static class DynamicProcessScenario
             var secondVictim = (survivingVoter + 2) % 3;
             var endpoint = processes[firstVictim].Uri;
             var (key, _) = await DynamicTopologyProbe.FindRouteAsync(endpoint, processes.Length, token);
-            var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+            var options = new SquirixClientOptions();
             options.Endpoints.Add(endpoint);
             await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
             var cache = await client.GetCacheAsync<string>("dynamic-process", token);
@@ -465,7 +465,7 @@ internal static class DynamicProcessScenario
             var (key, leader) = await DynamicTopologyProbe.FindRouteAsync(processes[0].Uri, processes.Length, token);
             timing.Begin("warm client routes");
             var initial = FindProcess(processes, leader);
-            var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+            var options = new SquirixClientOptions();
             options.Endpoints.Add(initial.Uri);
             var tls = DynamicProcessTls.CreateClientOptions();
             await using var client = await SquirixClient.ConnectAsync(options, tls, token);

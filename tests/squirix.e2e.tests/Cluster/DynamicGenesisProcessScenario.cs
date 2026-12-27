@@ -23,7 +23,7 @@ internal static class DynamicGenesisProcessScenario
     {
         var seed = nodes[0].Uri;
         var (group, epoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, Key, 1, token);
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        var options = new SquirixClientOptions();
         options.Endpoints.Add(seed);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-genesis", token);
@@ -90,7 +90,7 @@ internal static class DynamicGenesisProcessScenario
         foreach (var node in nodes)
             _ = await Assert.That(Array.IndexOf(voters, node.NodeId)).IsGreaterThanOrEqualTo(0);
 
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        var options = new SquirixClientOptions();
         options.Endpoints.Add(first.Uri);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("genesis-publication", token);
@@ -166,7 +166,7 @@ internal static class DynamicGenesisProcessScenario
         var checkpoint = await GenesisPublicationProbe.InspectAsync(Path.Join(directory, nodes[1].NodeId, "range-data"), token);
         _ = await Assert.That((checkpoint.Cluster, checkpoint.Membership, checkpoint.Published)).IsEqualTo((cluster, true, true));
 
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { a.Uri } };
+        var options = new SquirixClientOptions { Endpoints = { a.Uri } };
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-genesis", token);
         var warm = await Eventually.SucceedsAsync(cache, static (current, stopping) => current.GetValueAsync(Key, stopping), TimeSpan.FromSeconds(25), [], token);

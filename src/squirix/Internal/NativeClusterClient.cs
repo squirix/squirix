@@ -127,7 +127,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
 
 #pragma warning disable CA2000 // The registry owns each policy and channel in the NodeClient value and drains both on disposal.
         var policy = new CallPolicy(_fallback.Clock, RpcAttemptTimeout.PerAttempt, 1, peer: address.Authority);
-        var client = new NodeClient(EndpointFactory?.Invoke(address) ?? new BinaryCacheClient(address, _tokenProvider, _tls), policy);
+        var client = new NodeClient(EndpointFactory?.Invoke(address) ?? new BinaryCacheClient(address, _tokenProvider, _tls, identity: (_seeds as ClientPool)?.Identity), policy);
 #pragma warning restore CA2000
         _clients.Add(address, client);
         return client;
@@ -278,7 +278,9 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
             static (node, execution, _, stopping) => DiscoverAsync(execution.Client._seeds.ForNode(node), in execution.Budget, stopping),
             (Client: this, Budget: budget),
             token).ConfigureAwait(false);
-        return NativeClusterTopology.Parse(boot).RetainTermBounds(current);
+        var topology = NativeClusterTopology.Parse(boot);
+        (_seeds as ClientPool)?.Identity.Validate(topology.Cluster, false);
+        return topology.RetainTermBounds(current);
     }
 
     private async ValueTask<NativeClusterRoute> FollowAsync(

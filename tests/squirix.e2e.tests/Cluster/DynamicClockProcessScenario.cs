@@ -49,7 +49,7 @@ internal static class DynamicClockProcessScenario
         var leader = await DynamicTopologyProbe.FindLeaderAsync(inspection, Key, epoch, null, token);
         _ = await Assert.That(leader.Endpoint).IsEqualTo(joined.Uri);
 
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        var options = new SquirixClientOptions();
         options.Endpoints.Add(inspection);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-clock", token);

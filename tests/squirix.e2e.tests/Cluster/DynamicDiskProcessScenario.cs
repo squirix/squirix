@@ -25,7 +25,7 @@ internal static class DynamicDiskProcessScenario
         var (source, initialEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, key, 1, token);
         using var candidate = new DynamicProcessNode("disk-candidate");
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        var options = new SquirixClientOptions();
         options.Endpoints.Add(inspection);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-disk", token);

@@ -158,7 +158,7 @@ public sealed class DynamicRebalancePerformanceTests
     {
         var seed = nodes.Founders[0];
         var (source, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed.Uri, ProbeKey(0), 1, token);
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        var options = new SquirixClientOptions();
         options.Endpoints.Add(seed.Uri);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("rebalance-performance", token);

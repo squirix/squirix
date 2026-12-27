@@ -45,6 +45,8 @@ internal sealed class ClientPool : IClientPool
 
     internal IReadOnlyList<string> BootstrapNodeIds { get; }
 
+    internal SessionIdentity Identity { get; } = new();
+
     void IClientPool.BeginDrain() => BeginDrain();
 
     public ValueTask DisposeAsync() => new(AsyncLazyInitializer.EnsureStartedAsync(ref _disposeTask, this, static pool => pool.DisposeCoreAsync()));
@@ -82,7 +84,8 @@ internal sealed class ClientPool : IClientPool
                 continue;
             }
 
-            if (primaryNodeId == null && failure is SquirixTransportException { StatusCode: CacheTransportStatusCode.Unauthenticated })
+            if (failure is SquirixTransportException transport && (transport.StatusCode == CacheTransportStatusCode.FailedPrecondition ||
+                (primaryNodeId == null && transport.StatusCode == CacheTransportStatusCode.Unauthenticated)))
                 throw failure;
 
             lastFailure = failure;
@@ -171,7 +174,7 @@ internal sealed class ClientPool : IClientPool
             BinaryCacheClient.ValidateEndpoint(peer.Uri);
             var policy = policyFactory.Invoke(peer.NodeId);
 #pragma warning disable CA2000 // The pool owns clients published in its per-peer registry and disposes all of them.
-            _clients[peer.NodeId] = new NodeClient(new BinaryCacheClient(peer.Uri, bearerTokenProvider, tlsOptions), policy);
+            _clients[peer.NodeId] = new NodeClient(new BinaryCacheClient(peer.Uri, bearerTokenProvider, tlsOptions, identity: Identity), policy);
 #pragma warning restore CA2000
             ids[i] = peer.NodeId;
         }

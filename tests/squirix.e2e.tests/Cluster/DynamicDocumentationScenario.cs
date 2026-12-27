@@ -27,7 +27,7 @@ internal static class DynamicDocumentationScenario
 
     internal static async Task VerifyAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, CancellationToken token)
     {
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        var options = new SquirixClientOptions();
         foreach (var node in nodes)
             options.Endpoints.Add(node.Uri);
 
@@ -123,7 +123,6 @@ internal static class DynamicDocumentationScenario
             CacheName = "docs-distributed",
             ClientOptions =
             {
-                ClusterRoutingEnabled = true,
             },
         };
         options.ClientOptions.Endpoints.Add(seed.Uri);
@@ -185,21 +184,20 @@ internal static class DynamicDocumentationScenario
         var isolated = await local.GetCacheAsync<string>("docs", token);
         await isolated.SetAsync(NativeKey, "local-only", cancellationToken: token);
 
-        var wrongFirst = new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { standalone.Uri, dynamicSeed } };
-        await using (var client = await SquirixClient.ConnectAsync(wrongFirst, DynamicProcessTls.CreateClientOptions(), token))
+        foreach (var seeds in new Uri[][] { [standalone.Uri, dynamicSeed], [dynamicSeed, standalone.Uri] })
         {
-            var cache = await client.GetCacheAsync<string>("docs", token);
+            var mixed = new SquirixClientOptions { Endpoints = { seeds[0], seeds[1] } };
             var refusal = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(
-                cache.SetAsync(NativeKey, "must-not-commit", cancellationToken: token),
+                SquirixClient.ConnectAsync(mixed, DynamicProcessTls.CreateClientOptions(), token).AsTask(),
                 TimeSpan.FromSeconds(5),
                 TimeProvider.System,
                 token);
-            _ = await Assert.That(refusal.StatusCode).IsEqualTo(CacheTransportStatusCode.Unimplemented);
+            _ = await Assert.That(refusal.StatusCode).IsEqualTo(CacheTransportStatusCode.FailedPrecondition);
         }
 
         _ = await Assert.That((await isolated.GetValueAsync(NativeKey, token)).Value).IsEqualTo("local-only");
         _ = await Assert.That((await native.GetValueAsync(NativeKey, token)).Value).IsEqualTo("native-after-failover");
-        var clusterFirst = new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { dynamicSeed, standalone.Uri } };
+        var clusterFirst = new SquirixClientOptions { Endpoints = { dynamicSeed } };
         ICache<string> route;
         await using (var routed = await SquirixClient.ConnectAsync(clusterFirst, DynamicProcessTls.CreateClientOptions(), token))
         {

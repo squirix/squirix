@@ -23,7 +23,7 @@ public sealed class SquirixClient : ISquirixClient
         _remoteSession = remoteSession;
     }
 
-    /// <summary>Connects using the endpoints and optional cluster routing flag in appsettings.json.</summary>
+    /// <summary>Connects using the endpoints in appsettings.json and discovers cluster routing automatically.</summary>
     /// <param name="cancellationToken">Cancellation token for loading settings and client warm-up.</param>
     /// <returns>A remote <see cref="ISquirixClient" /> session.</returns>
     public static ValueTask<ISquirixClient> ConnectAsync(CancellationToken cancellationToken = default) => ConnectFromSettingsAsync(cancellationToken: cancellationToken);
@@ -62,8 +62,8 @@ public sealed class SquirixClient : ISquirixClient
 
     /// <summary>Connects using appsettings.json with optional programmatic configuration.</summary>
     /// <remarks>
-    /// Set the Squirix:Client:ClusterRoutingEnabled setting to true only for HTTPS seeds in one trusted dynamic cluster.
-    /// The setting defaults to false. Discovered members may receive the configured credentials.
+    /// Use HTTPS endpoints from one trusted cluster for automatic leader discovery.
+    /// Discovered members may receive the configured credentials.
     /// </remarks>
     /// <param name="configure">Applies overrides and sets runtime options such as the bearer token provider.</param>
     /// <param name="cancellationToken">Cancellation token for loading settings and client warm-up.</param>
@@ -106,8 +106,7 @@ public sealed class SquirixClient : ISquirixClient
             options.BearerTokenProvider,
             options.Serializer,
             tlsOptions,
-            cancellationToken,
-            options.ClusterRoutingEnabled).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
         return new SquirixClient(session);
     }
 

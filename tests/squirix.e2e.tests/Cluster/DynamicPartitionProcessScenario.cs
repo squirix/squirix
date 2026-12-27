@@ -41,7 +41,7 @@ internal static class DynamicPartitionProcessScenario
         await VerifyVotersAsync(nodes, candidate, (group, moved, voters), (source, epoch));
         var former = await DynamicTopologyProbe.FindLeaderAsync(nodes[0].Uri, Key, moved, null, token);
         _ = await Assert.That(former.Endpoint).IsEqualTo(joined.Uri);
-        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        var options = new SquirixClientOptions();
         options.Endpoints.Add(nodes[0].Uri);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>(Cache, token);

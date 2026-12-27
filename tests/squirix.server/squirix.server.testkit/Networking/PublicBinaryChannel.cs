@@ -194,8 +194,10 @@ public sealed class PublicBinaryChannel : IDisposable
         preface[4] = _token == null ? Frames.ExtendedMode : bearer;
         await stream.WriteAsync(preface, cancellationToken).ConfigureAwait(false);
         await stream.ReadExactlyAsync(preface.AsMemory(0, 1), cancellationToken).ConfigureAwait(false);
-        if (preface[0] is not (Frames.Accepted or Frames.AcceptedWithMutationReplay))
+        if ((preface[0] & ~Frames.ClusterMode) is not (Frames.Accepted or Frames.AcceptedWithMutationReplay))
             throw new ServerCallException(FrameStatus.Unauthenticated, "Binary connection credentials are required or unsupported.");
+        if ((preface[0] & Frames.ClusterMode) != 0)
+            await stream.ReadExactlyAsync(new byte[Frames.ClusterIdBytes], cancellationToken).ConfigureAwait(false);
         if (_token == null)
             return;
 
