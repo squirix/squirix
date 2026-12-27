@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using Squirix.Server.Networking.Management;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
@@ -44,6 +45,64 @@ public sealed class ClusterHttpTests
         _ = await Assert.That(new ClusterPageTokens().Decode(encoded)).IsNull();
         var changed = (encoded[0] == 'A' ? "B" : "A") + encoded[1..];
         _ = await Assert.That(tokens.Decode(changed)).IsNull();
+    }
+
+    /// <summary>Administration needs explicit credentials on an HTTPS listener.</summary>
+    [Test]
+    public async Task RequiresHttpsForCommands()
+    {
+        var source = new SquirixServerOptions { AuthorizeClusterCommand = static (_, _, _, _) => ValueTask.FromResult(ClusterCommandGrant.Forbidden) };
+        var target = new SquirixServerOptions();
+        Configurator.CopyOptions(source, target);
+        _ = await Assert.That(ReferenceEquals(source.AuthorizeClusterCommand, target.AuthorizeClusterCommand)).IsTrue();
+        var registrations = new TestServiceCollection();
+        _ = registrations.AddSingleton(target.AuthorizeClusterCommand!);
+        await using var services = registrations.BuildServiceProvider();
+        var rejected = false;
+        try
+        {
+            _ = ClusterHttpCommands.Create(services, new Uri("http://localhost:5000"));
+        }
+        catch (InvalidOperationException error)
+        {
+            rejected = error.Message.Contains("HTTPS", StringComparison.Ordinal);
+        }
+
+        _ = await Assert.That(rejected).IsTrue();
+    }
+
+    /// <summary>Accepts one bounded JSON frame, including a body split across reads.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task RequiresSingleFrame(System.Threading.CancellationToken token)
+    {
+        const string start = "POST /cluster/v1/groups HTTP/1.1\r\nContent-Type: application/json";
+        const string headers = start + "\r\nContent-Length: 2";
+        var command = new NativeClusterCommand("POST", "/cluster/v1/groups", null, headers, new byte[] { "{"u8[0] });
+        _ = await Assert.That(command.Validate(out var length)).IsEqualTo(0);
+        var bytes = new byte[length];
+        await using var stream = new MemoryStream(["}"u8[0]]);
+        await command.ReadBodyAsync(stream, bytes, token);
+        _ = await Assert.That(bytes.AsSpan().SequenceEqual("{}"u8)).IsTrue();
+        foreach (var invalid in new[]
+        {
+            start,
+            start + "\r\nContent-Length: -1",
+            start + "\r\nContent-Length: 0",
+            headers + "\r\nContent-Length: 2",
+            headers + "\r\nTransfer-Encoding: chunked",
+            headers + "\r\nContent-Type: application/json",
+            headers + "\r\nExpect: 100-continue",
+        })
+        {
+            var malformed = command with { Headers = invalid };
+            _ = await Assert.That(malformed.Validate(out _)).IsEqualTo(400);
+        }
+
+        var encoded = command with { Headers = headers + "\r\nContent-Encoding: gzip" };
+        _ = await Assert.That(encoded.Validate(out _)).IsEqualTo(415);
+        var excess = command with { Prefix = new byte[3] };
+        _ = await Assert.That(excess.Validate(out _)).IsEqualTo(400);
     }
 
     /// <summary>Checks the opt-in survives a programmatic copy and cannot enable plaintext reads.</summary>

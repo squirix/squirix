@@ -16,14 +16,16 @@ internal sealed class ClusterHttpReads
     private static readonly LogEvent ReadOutcome = new(3049, nameof(ReadAsync), "Cluster read {Resource} returned {Status}");
     private readonly IServerLogger<ClusterHttpReads> _logger;
     private readonly ClusterReadAuthorizer _authorize;
+    private readonly ClusterCapabilities _capabilities;
     private readonly CatalogHostState _catalog;
     private readonly ClusterPageTokens _tokens = new();
     private readonly RangePlacementWorker _worker;
     private int _active;
 
-    private ClusterHttpReads(ClusterReadAuthorizer authorize, CatalogHostState catalog, RangePlacementWorker worker, IServerLogger<ClusterHttpReads> logger)
+    private ClusterHttpReads(ClusterReadAuthorizer authorize, CatalogHostState catalog, RangePlacementWorker worker, IServerLogger<ClusterHttpReads> logger, bool readOnly)
     {
         _logger = logger;
+        _capabilities = new ClusterCapabilities(true, readOnly);
         _authorize = authorize;
         _catalog = catalog;
         _worker = worker;
@@ -42,7 +44,7 @@ internal sealed class ClusterHttpReads
             if (service is RangePlacementWorker worker)
             {
                 var logger = services.Require<IServerLoggerFactory>().CreateLogger<ClusterHttpReads>();
-                return new ClusterHttpReads(authorize, services.Require<CatalogHostState>(), worker, logger).ReadAsync;
+                return new ClusterHttpReads(authorize, services.Require<CatalogHostState>(), worker, logger, services.Find<ClusterCommandAuthorizer>() == null).ReadAsync;
             }
         }
 
@@ -118,7 +120,7 @@ internal sealed class ClusterHttpReads
         try
         {
             var view = await _worker.ReadViewAsync(request.Collection, query.ExpectedClusterId, query.RequireCatalogQuorum, page, token).ConfigureAwait(false);
-            return ClusterHttpResponse.Create(_catalog, request, view, access, _tokens, token);
+            return ClusterHttpResponse.Create(_catalog, request, view, access, _tokens, _capabilities, token);
         }
         catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded or FrameStatus.Aborted)
         {

@@ -104,6 +104,7 @@ public static class Configurator
         target.Resp = source.Resp;
         target.ClusterId = source.ClusterId;
         target.RebalanceConcurrency = source.RebalanceConcurrency;
+        target.AuthorizeClusterCommand = source.AuthorizeClusterCommand;
         target.AuthorizeClusterRead = source.AuthorizeClusterRead;
         target.GenesisManifestPath = source.GenesisManifestPath;
         target.Join = source.Join?.Snapshot();

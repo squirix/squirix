@@ -23,6 +23,15 @@ F:Squirix.Server.ClusterCommandCode::QuorumUnavailable
 F:Squirix.Server.ClusterCommandCode::RevisionChanged
 F:Squirix.Server.ClusterCommandCode::Unchanged
 F:Squirix.Server.ClusterCommandCode::Unknown
+F:Squirix.Server.ClusterCommandKind::ApplyPlacement
+F:Squirix.Server.ClusterCommandKind::DeclareGroup
+F:Squirix.Server.ClusterCommandKind::EnrollPlacementHost
+F:Squirix.Server.ClusterCommandKind::Expand
+F:Squirix.Server.ClusterCommandKind::MoveReplica
+F:Squirix.Server.ClusterCommandKind::None
+F:Squirix.Server.ClusterCommandKind::PauseRebalancing
+F:Squirix.Server.ClusterCommandKind::RemoveNode
+F:Squirix.Server.ClusterCommandKind::ResumeRebalancing
 F:Squirix.Server.ClusterCommandOutcome::Accepted
 F:Squirix.Server.ClusterCommandOutcome::Completed
 F:Squirix.Server.ClusterCommandOutcome::Rejected
@@ -78,6 +87,11 @@ F:Squirix.Server.RangeTransitionStage::AwaitingDecision
 F:Squirix.Server.RangeTransitionStage::Committed
 F:Squirix.Server.RangeTransitionStage::Published
 M:Squirix.Server.ApplyPlacementRequest::.ctor()
+M:Squirix.Server.ClusterCommandAuthorizer::.ctor(System.Object,System.IntPtr)
+M:Squirix.Server.ClusterCommandAuthorizer::BeginInvoke(System.Guid,Squirix.Server.ClusterCommandKind,System.String,System.Threading.CancellationToken,System.AsyncCallback,System.Object)
+M:Squirix.Server.ClusterCommandAuthorizer::EndInvoke(System.IAsyncResult)
+M:Squirix.Server.ClusterCommandAuthorizer::Invoke(System.Guid,Squirix.Server.ClusterCommandKind,System.String,System.Threading.CancellationToken)
+M:Squirix.Server.ClusterCommandGrant::Administer(System.Guid)
 M:Squirix.Server.ClusterGenesis::CreateManifest(Squirix.Server.ClusterGenesisOptions)
 M:Squirix.Server.ClusterGenesisOptions::.ctor()
 M:Squirix.Server.ClusterJoinOptions::.ctor()
@@ -214,6 +228,8 @@ P:Squirix.Server.ClusterCapabilities::SupportsPaging:System.Boolean.get
 P:Squirix.Server.ClusterCapabilities::SupportsPlacementChanges:System.Boolean.get
 P:Squirix.Server.ClusterCapabilities::SupportsSnapshots:System.Boolean.get
 P:Squirix.Server.ClusterCapabilities::SupportsTopology:System.Boolean.get
+P:Squirix.Server.ClusterCommandGrant::Forbidden:Squirix.Server.ClusterCommandGrant.get
+P:Squirix.Server.ClusterCommandGrant::Unauthenticated:Squirix.Server.ClusterCommandGrant.get
 P:Squirix.Server.ClusterCommandResult::CatalogRevision:System.Nullable<System.UInt64>.get
 P:Squirix.Server.ClusterCommandResult::ChangeRevision:System.Nullable<System.UInt64>.get
 P:Squirix.Server.ClusterCommandResult::ClusterId:System.Nullable<System.Guid>.get
@@ -699,6 +715,8 @@ P:Squirix.Server.SquirixServerJournalOptions::GroupCommitMaxBatch:System.Int32.g
 P:Squirix.Server.SquirixServerJournalOptions::GroupCommitMaxBatch:System.Int32.set
 P:Squirix.Server.SquirixServerJournalOptions::GroupCommitMaxWait:System.TimeSpan.get
 P:Squirix.Server.SquirixServerJournalOptions::GroupCommitMaxWait:System.TimeSpan.set
+P:Squirix.Server.SquirixServerOptions::AuthorizeClusterCommand:Squirix.Server.ClusterCommandAuthorizer.get
+P:Squirix.Server.SquirixServerOptions::AuthorizeClusterCommand:Squirix.Server.ClusterCommandAuthorizer.set
 P:Squirix.Server.SquirixServerOptions::AuthorizeClusterRead:Squirix.Server.ClusterReadAuthorizer.get
 P:Squirix.Server.SquirixServerOptions::AuthorizeClusterRead:Squirix.Server.ClusterReadAuthorizer.set
 P:Squirix.Server.SquirixServerOptions::AutomaticFailoverEnabled:System.Boolean.get
@@ -753,7 +771,10 @@ P:Squirix.Server.SquirixServerPeerOptions::Uri:System.Uri.get
 P:Squirix.Server.SquirixServerPeerOptions::Uri:System.Uri.set
 T:Squirix.Server.ApplyPlacementRequest
 T:Squirix.Server.ClusterCapabilities
+T:Squirix.Server.ClusterCommandAuthorizer
 T:Squirix.Server.ClusterCommandCode
+T:Squirix.Server.ClusterCommandGrant
+T:Squirix.Server.ClusterCommandKind
 T:Squirix.Server.ClusterCommandOutcome
 T:Squirix.Server.ClusterCommandResult
 T:Squirix.Server.ClusterContinuation

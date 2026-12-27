@@ -294,7 +294,8 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
             new CategoryLogger<NativeManagementEndpoint>(_services.Require<IServerLoggerFactory>().CreateLogger(NativeManagementEndpoint.LogCategory)),
             monitoringKey,
             pairing,
-            ClusterHttpReads.Create(_services, managementUri));
+            ClusterHttpReads.Create(_services, managementUri),
+            ClusterHttpCommands.Create(_services, managementUri));
 
     private ValueTask<bool> AuthenticateManagementAsync(string bearer, CancellationToken cancellationToken)
     {

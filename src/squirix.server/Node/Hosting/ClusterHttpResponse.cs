@@ -14,7 +14,6 @@ namespace Squirix.Server.Node.Hosting;
 internal static class ClusterHttpResponse
 {
     private const string ContentType = "application/json; charset=utf-8";
-    private static readonly ClusterCapabilities Capabilities = new(true, true);
     private static readonly ClusterJsonContext Json = ClusterJsonContext.Default;
 
 #pragma warning disable MA0045 // Utf8JsonWriter targets a bounded memory buffer without stream I/O.
@@ -24,6 +23,7 @@ internal static class ClusterHttpResponse
         ClusterReadView view,
         ClusterReadAccess access,
         ClusterPageTokens tokens,
+        ClusterCapabilities capabilities,
         CancellationToken token)
     {
         if (view.Status != ClusterReadStatus.Success)
@@ -43,14 +43,14 @@ internal static class ClusterHttpResponse
         {
             var buffer = new ClusterResponseBuffer();
             using var writer = new Utf8JsonWriter(buffer);
-            WriteEnvelope(writer, catalog, view, request.Query.RequireCatalogQuorum);
+            WriteEnvelope(writer, catalog, view, request.Query.RequireCatalogQuorum, capabilities);
             if (view.Continuation != null)
                 writer.WriteString("continuation", tokens.Encode(view.Continuation));
             if (access == ClusterReadAccess.ReadWithAddresses && string.Equals(request.Resource, "node", StringComparison.Ordinal) && admission != null)
                 WriteAddresses(writer, admission.Node);
 
             writer.WritePropertyName("data");
-            if (!WriteData(writer, request, view, admission, token))
+            if (!WriteData(writer, request, view, admission, capabilities, token))
                 return Error("404 Not Found", "resourceUnknown");
 
             writer.WriteEndObject();
@@ -63,7 +63,7 @@ internal static class ClusterHttpResponse
         }
     }
 
-    internal static Response Error(string status, string code, ulong? revision = null)
+    internal static Response Error(string status, string code, ulong? revision = null, Guid? correlation = null)
     {
         var buffer = new ClusterResponseBuffer();
         using var writer = new Utf8JsonWriter(buffer);
@@ -73,7 +73,7 @@ internal static class ClusterHttpResponse
         writer.WriteStartObject("error");
         writer.WriteString("code", code);
         writer.WriteString("reason", status[4..]);
-        writer.WriteString("correlationId", Guid.NewGuid());
+        writer.WriteString("correlationId", correlation ?? Guid.NewGuid());
         writer.WriteString("retry", code switch
         {
             "revisionChanged" or "notCatalogLeader" => "refresh",
@@ -121,7 +121,7 @@ internal static class ClusterHttpResponse
         writer.WriteEndObject();
     }
 
-    private static void WriteEnvelope(Utf8JsonWriter writer, CatalogHostState catalog, ClusterReadView view, bool confirmed)
+    private static void WriteEnvelope(Utf8JsonWriter writer, CatalogHostState catalog, ClusterReadView view, bool confirmed, ClusterCapabilities capabilities)
     {
         var state = view.Checkpoint;
         var map = state?.Ranges;
@@ -139,7 +139,7 @@ internal static class ClusterHttpResponse
         writer.WriteString("rangeRevision", map is { Revision: > 0 } ? map.Revision.ToString(CultureInfo.InvariantCulture) : null);
         writer.WriteBoolean("hasRangeOverlays", map?.Metadata.Overlays.IsEmpty == false);
         writer.WritePropertyName("capabilities");
-        JsonSerializer.Serialize(writer, Capabilities, Json.ClusterCapabilities);
+        JsonSerializer.Serialize(writer, capabilities, Json.ClusterCapabilities);
         writer.WriteStartObject("coverage");
         writer.WriteString("catalog", consistency);
         WriteCoverage(writer, view);
@@ -186,7 +186,7 @@ internal static class ClusterHttpResponse
         }
     }
 
-    private static bool WriteData(Utf8JsonWriter writer, ClusterHttpQuery request, ClusterReadView view, CatalogAdmission? admission, CancellationToken token)
+    private static bool WriteData(Utf8JsonWriter writer, ClusterHttpQuery request, ClusterReadView view, CatalogAdmission? admission, ClusterCapabilities capabilities, CancellationToken token)
     {
         var state = view.Checkpoint;
         switch (request.Resource)
@@ -216,7 +216,7 @@ internal static class ClusterHttpResponse
                 JsonSerializer.Serialize(writer, ClusterTopologyReader.ReadMember(admission!, state?.Ranges?.Metadata.Removal?.Request.NodeId), Json.ClusterMember);
                 break;
             case "capabilities":
-                JsonSerializer.Serialize(writer, Capabilities, Json.ClusterCapabilities);
+                JsonSerializer.Serialize(writer, capabilities, Json.ClusterCapabilities);
                 break;
             case "placement":
             case "placement/host":
