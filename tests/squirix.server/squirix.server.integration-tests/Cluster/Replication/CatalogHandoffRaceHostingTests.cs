@@ -45,16 +45,6 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
         return ParallelSlots.VerifyAsync(replicas, false, false, schedule, token);
     }
 
-    /// <summary>Delivers a competing decision to a new catalog leader after the old host stops with a sealed target.</summary>
-    /// <param name="abortFirst">Whether the first decision on the successor aborts the attempt.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
-    [Arguments(false)]
-    [Arguments(true)]
-    [Timeout(120_000)]
-    public Task CompetingDecisionsSurviveCatalogExit(bool abortFirst, CancellationToken token) => RaceScenarios.CatalogExitAsync(abortFirst, token);
-
     /// <summary>Restores one decision after a prepared commit and a competing abort cross a metadata election.</summary>
     /// <param name="abortFirst">Whether the newly elected authority accepts abort before the delayed commit is delivered.</param>
     /// <param name="token">The test cancellation token.</param>
@@ -63,19 +53,6 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     [Arguments(false)]
     [Timeout(155_000)]
     public Task CompetingDecisionsSurviveElection(bool abortFirst, CancellationToken token) => RaceScenarios.ElectionAsync(abortFirst, token);
-
-    /// <summary>A staged activation must not replace newer neighboring data or receipts on the same target.</summary>
-    /// <param name="replicas">Number of voters in each data group.</param>
-    /// <param name="reverse">Delay the second slot instead of the first.</param>
-    /// <param name="token">Test cancellation token.</param>
-    [Test]
-    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
-    [Arguments(3, false)]
-    [Arguments(3, true)]
-    [Arguments(5, false)]
-    [Arguments(5, true)]
-    [Timeout(150_000)]
-    public Task DelayedPublishKeepsNeighborWrites(int replicas, bool reverse, CancellationToken token) => RaceScenarios.DelayedPublishAsync(replicas, reverse, token);
 
     /// <summary>Neither observed nor lost replies allow a deleted conditional create to be replayed as a fresh mutation.</summary>
     /// <param name="replicas">Number of data voters.</param>
@@ -127,14 +104,4 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     [Test]
     [Timeout(120_000)]
     public Task ReleaseContinuesAfterCatalogElection(CancellationToken token) => ReleaseAcrossElectionAsync(token);
-
-    /// <summary>Stops a data leader after sealing but before deciding and restores the winner after a seedless restart.</summary>
-    /// <param name="source">Whether to stop the source instead of the target.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
-    [Arguments(false)]
-    [Arguments(true)]
-    [Timeout(120_000)]
-    public Task SealedAttemptSurvivesDataLeaderExit(bool source, CancellationToken token) => RaceScenarios.ParticipantExitAsync(source, token);
 }

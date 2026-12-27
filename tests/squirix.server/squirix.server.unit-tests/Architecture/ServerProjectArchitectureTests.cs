@@ -84,6 +84,9 @@ public sealed class ServerProjectArchitectureTests : ServerUnitTestBase
     {
         string[] approved =
         [
+            "Squirix.ChaosTests",
+            "Squirix.PerformanceTests",
+            "Squirix.StressTests",
             "Squirix.Server.UnitTests",
             "Squirix.Server.IntegrationTests",
             "Squirix.Server.TestKit",

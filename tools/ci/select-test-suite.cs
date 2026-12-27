@@ -25,11 +25,12 @@ var suites = new Dictionary<string, (string Project, string Filter, bool Https)>
     ["server-unit"] = ("tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj", "/*/*/*/*[Suite!=Stress]", true),
     ["server-integration"] = (
         "tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj",
-        ordinaryCi ? "/*/*/*/*[Suite!=Chaos]" : string.Empty,
+        string.Empty,
         true),
     ["smoke"] = (e2e, "/*/*/*/*[Suite=Smoke]", true),
     ["dynamic-process"] = (e2e, "/*/*/*/*[Suite=DynamicProcess]", true),
     ["dynamic-metadata"] = (e2e, "/*/*/DynamicMetadataReplacementTests/*", true),
+    ["dynamic-chaos"] = ("tests/squirix.chaos.tests/Squirix.ChaosTests.csproj", "/*/*/*/*[Suite=Chaos]", true),
     ["dynamic-hosting"] = (
         "tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj",
         "/*/*/(CatalogElectionHostingTests)|(CatalogHandoffElectionHostingTests)|(CatalogHandoffRecoveryHostingTests)|(CatalogHandoffTrafficHostingTests)|(CatalogHandoffRaceHostingTests)|(CatalogLearnerHostingTests)|(CatalogPreferredLeaderHostingTests)|(CatalogMetadataJointHostingTests)|(CatalogMetadataReplacementHostingTests)|(CatalogRespDiscoveryHostingTests)|(CatalogSnapshotHostingTests)|(CatalogSourceHandoffHostingTests)|(DynamicPartitionHostingTests)/*",
@@ -45,7 +46,9 @@ string[] client = ["unit", "caching-unit", "client-integration"];
 string[] cluster = ordinaryCi
     ? ["e2e-multi-node", "e2e-failover"]
     : ["e2e-multi-node", "dynamic-process", "e2e-failover"];
-string[] server = ["server-unit", "server-integration"];
+string[] server = ordinaryCi
+    ? ["server-unit", "server-integration"]
+    : ["server-unit", "server-integration", "dynamic-chaos"];
 string[] correctness = ["dynamic-process", "dynamic-metadata"];
 var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
 {
@@ -53,7 +56,8 @@ var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
     ["arm"] = [.. client, "protocol-model", "e2e-single-node", .. cluster, .. server],
     ["desktop"] = [.. client, "e2e-single-node", .. cluster, .. server],
     ["dynamic-correctness"] = correctness,
-    ["dynamic-cluster"] = [.. correctness, "dynamic-hosting"],
+    ["dynamic-hosting"] = ["dynamic-hosting", "dynamic-chaos"],
+    ["dynamic-cluster"] = [.. correctness, "dynamic-hosting", "dynamic-chaos"],
     ["e2e-multi-node"] = ["e2e-multi-node", "dynamic-process"],
 };
 

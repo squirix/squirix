@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <ItemGroup>
+        <ProjectReference Include="../../src/squirix.protocol-model/Squirix.ProtocolModel.csproj"/>
+        <PackageReference Include="JetBrains.Annotations"/>
+        <PackageReference Include="StackExchange.Redis"/>
+        <ProjectReference Include="../squirix.server/squirix.server.testkit/Squirix.Server.TestKit.csproj"/>
+        <ProjectReference Include="../squirix/squirix.register.testkit/Squirix.RegisterTestKit.csproj"/>
+        <ProjectReference Include="../../src/squirix.server/Squirix.Server.csproj"/>
+    </ItemGroup>
+</Project>

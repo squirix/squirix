@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <ItemGroup>
+        <ProjectReference Include="../../src/squirix/Squirix.csproj"/>
+        <ProjectReference Include="../../src/squirix.server/Squirix.Server.csproj"/>
+        <ProjectReference Include="../squirix.server/squirix.server.testkit/Squirix.Server.TestKit.csproj"/>
+        <ProjectReference Include="../squirix/squirix.register.testkit/Squirix.RegisterTestKit.csproj"/>
+    </ItemGroup>
+</Project>

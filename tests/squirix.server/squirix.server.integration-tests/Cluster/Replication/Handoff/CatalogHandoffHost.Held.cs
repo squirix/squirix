@@ -15,16 +15,11 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
-    internal sealed record Qualification(bool Merged, string Role, string File, ReplicaNetworkFaults Faults);
-
-    internal static class HeldRanges
+    internal static Task RunHeldRangeAsync(int replicas, bool merged, string role, CancellationToken token)
     {
-        internal static Task RunAsync(int replicas, bool merged, string role, CancellationToken token)
-        {
-            var geometry = merged ? "merged" : "child";
-            var run = new Qualification(merged, role, $"held-rf{replicas}-{geometry}-{role}.jsonl", new ReplicaNetworkFaults { IncludeTransferLinks = true });
-            return ParallelSlots.Runner.RunClusterAsync(replicas, false, false, ParallelSchedule.Slots, run, token);
-        }
+        var geometry = merged ? "merged" : "child";
+        var run = new Qualification(merged, role, $"held-rf{replicas}-{geometry}-{role}.jsonl", new ReplicaNetworkFaults { IncludeTransferLinks = true });
+        return ParallelSlots.Runner.RunClusterAsync(replicas, false, false, ParallelSchedule.Slots, run, token);
     }
 
     internal sealed partial class ParallelSlots
@@ -151,4 +146,6 @@ internal static partial class CatalogHandoffHost
             };
         }
     }
+
+    internal sealed record Qualification(bool Merged, string Role, string File, ReplicaNetworkFaults Faults);
 }

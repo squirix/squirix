@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <ItemGroup>
+        <ProjectReference Include="../../src/squirix/Squirix.csproj" Aliases="global,Sdk"/>
+        <ProjectReference Include="../../src/squirix.server/Squirix.Server.csproj"/>
+        <ProjectReference Include="../squirix.server/squirix.server.testkit/Squirix.Server.TestKit.csproj"/>
+        <ProjectReference Include="../squirix/squirix.register.testkit/Squirix.RegisterTestKit.csproj"/>
+        <ProjectReference Include="../../src/squirix.server.host/Squirix.Server.Host.csproj" ReferenceOutputAssembly="false"/>
+        <ProjectReference Include="../squirix.processwatch/Squirix.ProcessWatch.csproj"/>
+        <PackageReference Include="Microsoft.IdentityModel.Tokens"/>
+        <PackageReference Include="StackExchange.Redis"/>
+        <PackageReference Include="System.IdentityModel.Tokens.Jwt"/>
+    </ItemGroup>
+</Project>

@@ -29,8 +29,11 @@
         <Project Path="tools/squirix.benchmark/Squirix.Benchmark.csproj"/>
     </Folder>
     <Folder Name="/tests/">
+        <Project Path="tests/squirix.chaos.tests/Squirix.ChaosTests.csproj"/>
         <Project Path="tests/squirix.e2e.tests/Squirix.E2ETests.csproj"/>
         <Project Path="tests/squirix.processwatch/Squirix.ProcessWatch.csproj"/>
+        <Project Path="tests/squirix.performance.tests/Squirix.PerformanceTests.csproj"/>
+        <Project Path="tests/squirix.stress.tests/Squirix.StressTests.csproj"/>
     </Folder>
     <Folder Name="/tests/squirix.server/">
         <Project Path="tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj"/>
@@ -47,5 +50,3 @@
         <Project Path="tests/squirix.protocol-model/squirix.protocol-model.tests/Squirix.ProtocolModel.Tests.csproj"/>
     </Folder>
 </Solution>
-
-
