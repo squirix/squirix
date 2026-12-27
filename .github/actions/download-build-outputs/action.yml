@@ -58,9 +58,16 @@ runs:
               exit 1
             fi
             # A build that succeeded uploaded the outputs; the listing may lag behind it for a few polls, not for minutes.
-            if [[ "${conclusion}" == "success" ]] && (( $(date +%s) - $(date -d "${completed}" +%s) > 120 )); then
-              echo "::error::The build outputs of this run have expired; re-run all jobs of the workflow." >&2
-              exit 1
+            if [[ "${conclusion}" == "success" ]]; then
+              if [[ "$RUNNER_OS" == macOS ]]; then
+                completed_at=$(date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$completed" +%s)
+              else
+                completed_at=$(date -d "$completed" +%s)
+              fi
+              if (( $(date +%s) - completed_at > 120 )); then
+                echo "::error::The build outputs of this run have expired; re-run all jobs of the workflow." >&2
+                exit 1
+              fi
             fi
           fi
           if (( SECONDS > deadline )); then

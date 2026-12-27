@@ -102,7 +102,7 @@ runs:
             if [ -z "$name" ]; then continue; fi
             case "$name" in
               server-unit|server-integration) group=server ;;
-              # Keep process clusters off the desktop runner during in-process RF5 bootstrap.
+              # Keep process clusters off the runner during in-process RF5 bootstrap.
               dynamic-process) group=process ;;
               *) group=client ;;
             esac
@@ -186,10 +186,11 @@ runs:
         # Limit test scheduling only. Keep the actual CPU count visible to the runtime and child servers.
         cpus=1
         case "$RUNNER_OS" in
+          Linux) cpus=$(nproc) ;;
           macOS) cpus=$(sysctl -n hw.logicalcpu) ;;
           Windows) cpus=$NUMBER_OF_PROCESSORS ;;
         esac
-        if [[ "$SUITE" != desktop ]] || (( cpus < 2 )); then
+        if [[ "$SUITE" != desktop && "$SUITE" != ubuntu && "$SUITE" != arm ]] || (( cpus < 2 )); then
           run_suites all
           exit $?
         fi
@@ -197,7 +198,7 @@ runs:
         # Give the longer server suites the extra worker on odd-sized runners.
         client=$((cpus / 2))
         server=$((cpus - client))
-        echo "Desktop test concurrency: client/E2E=$client, server=$server ($cpus logical CPUs)"
+        echo "$SUITE test concurrency: client/E2E=$client, server=$server ($cpus logical CPUs)"
         run_suites client "$client" &
         client_pid=$!
         run_suites server "$server" &
