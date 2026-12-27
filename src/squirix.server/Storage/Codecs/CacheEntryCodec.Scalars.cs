@@ -34,13 +34,13 @@ internal static partial class CacheEntryCodec
             _ => 5 + stored.Memory.Length,
         };
 
-        internal static bool TryReadValue<T>(ReadOnlySpan<byte> source, bool materialize, out T? value, out int bytesRead)
+        internal static bool TryReadValue<T>(ReadOnlySpan<byte> source, bool materialize, byte[]? ownedFrame, out T? value, out int bytesRead)
         {
             value = default;
             if (typeof(T) != typeof(StoredValue) || !materialize)
                 return TryReadInternal(source, materialize, out var decoded, out bytesRead) && (!materialize || TryCoerceTo(decoded, out value));
 
-            if (!TryReadStored(source, out var stored, out bytesRead))
+            if (!TryReadStored(source, ownedFrame, out var stored, out bytesRead))
                 return false;
             value = Unsafe.As<StoredValue, T>(ref stored);
             return true;
@@ -166,7 +166,7 @@ internal static partial class CacheEntryCodec
             };
         }
 
-        private static bool TryReadStored(ReadOnlySpan<byte> source, out StoredValue value, out int bytesRead)
+        private static bool TryReadStored(ReadOnlySpan<byte> source, byte[]? ownedFrame, out StoredValue value, out int bytesRead)
         {
             value = default;
             bytesRead = 0;
@@ -193,24 +193,46 @@ internal static partial class CacheEntryCodec
                 case ValueKind.Bytes:
                 case ValueKind.String:
                 case ValueKind.Json:
-                    return TryReadStoredPayload(source, out value, out bytesRead);
+                    return TryReadStoredPayload(source, ownedFrame, out value, out bytesRead);
                 default:
                     return false;
             }
         }
 
-        private static bool TryReadStoredPayload(ReadOnlySpan<byte> source, out StoredValue value, out int bytesRead)
+        private static bool TryReadStoredPayload(ReadOnlySpan<byte> source, byte[]? ownedFrame, out StoredValue value, out int bytesRead)
         {
             value = default;
             bytesRead = 0;
             if (!TagEncoding.TryReadUtf32Prefixed(source[1..], out var payload, out var length))
                 return false;
-            value = source[0] switch
+
+            var kind = source[0] switch
             {
-                ValueKind.Json => StoredValue.FromJson(BufferEx.CopyToOwned(payload)),
-                ValueKind.Bytes => StoredValue.FromBinary(BufferEx.CopyToOwned(payload)),
-                _ => Utf8.IsValid(payload) ? StoredValue.FromText(BufferEx.CopyToOwned(payload)) : StoredValue.FromText(Encoding.UTF8.GetString(payload)),
+                ValueKind.Bytes => StoredValueKind.Binary,
+                ValueKind.Json => StoredValueKind.Json,
+                _ => StoredValueKind.Text,
             };
+
+            // Span equality checks identity and bounds. Never retain padding or a different array with equal content.
+            if (kind == StoredValueKind.Text && !Utf8.IsValid(payload))
+            {
+                value = StoredValue.FromText(Encoding.UTF8.GetString(payload));
+            }
+            else if (ownedFrame != null && !payload.IsEmpty && payload.Length <= ownedFrame.Length && payload == ownedFrame.AsSpan(ownedFrame.Length - payload.Length))
+            {
+                value = StoredValue.FromPayloadSuffix(kind, ownedFrame, ownedFrame.Length - payload.Length);
+            }
+            else
+            {
+                var copy = BufferEx.CopyToOwned(payload);
+                value = kind switch
+                {
+                    StoredValueKind.Binary => StoredValue.FromBinary(copy),
+                    StoredValueKind.Json => StoredValue.FromOwnedJson(copy),
+                    _ => StoredValue.FromText(copy),
+                };
+            }
+
             bytesRead = 1 + length;
             return true;
         }

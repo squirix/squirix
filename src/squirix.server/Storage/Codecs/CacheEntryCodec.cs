@@ -70,9 +70,10 @@ internal static partial class CacheEntryCodec
     /// <param name="entry">The decoded entry, or null for invalid or expired input.</param>
     /// <param name="bytesRead">The length consumed from a valid entry, including one skipped by expiry.</param>
     /// <param name="expiredAsOf">The inclusive expiry cutoff, or null to retain all entries.</param>
+    /// <param name="ownedFrame">An optional immutable, non-pooled array whose exact suffix may back a stored value.</param>
     /// <returns>Whether the entry is valid; a valid expired entry is not materialized.</returns>
-    internal static bool TryRead<T>(ReadOnlySpan<byte> source, out NodeCacheEntry<T>? entry, out int bytesRead, DateTime? expiredAsOf = null) =>
-        TryReadEntry(source, true, expiredAsOf, out entry, out bytesRead);
+    internal static bool TryRead<T>(ReadOnlySpan<byte> source, out NodeCacheEntry<T>? entry, out int bytesRead, DateTime? expiredAsOf = null, byte[]? ownedFrame = null) =>
+        TryReadEntry(source, true, expiredAsOf, out entry, out bytesRead, ownedFrame);
 
     internal static void Write<T>(NodeCacheEntry<T> entry, Span<byte> destination)
     {
@@ -156,7 +157,7 @@ internal static partial class CacheEntryCodec
 
     private static bool IsExpired(DateTime? expiresUtc, DateTime? expiredAsOf) => expiredAsOf is { } cutoff && expiresUtc is { } expires && expires.ToUniversalTime() <= cutoff;
 
-    private static bool TryReadEntry<T>(ReadOnlySpan<byte> source, bool materialize, DateTime? expiredAsOf, out NodeCacheEntry<T>? entry, out int bytesRead)
+    private static bool TryReadEntry<T>(ReadOnlySpan<byte> source, bool materialize, DateTime? expiredAsOf, out NodeCacheEntry<T>? entry, out int bytesRead, byte[]? ownedFrame = null)
     {
         entry = null;
         bytesRead = 0;
@@ -172,7 +173,7 @@ internal static partial class CacheEntryCodec
             return false;
 
         var keep = materialize && !IsExpired(expiresUtc, expiredAsOf);
-        if (!TryReadTagsAndValue<T>(source, ref offset, keep, out var tags, out var value))
+        if (!TryReadTagsAndValue<T>(source, ref offset, keep, ownedFrame, out var tags, out var value))
             return false;
 
         // Preserve the constructor's version rejection after full validation, including expired and validation-only reads.
@@ -239,7 +240,7 @@ internal static partial class CacheEntryCodec
         return origin.IsKnown || (flag == HasInheritedVersion && origin == default);
     }
 
-    private static bool TryReadTagsAndValue<T>(ReadOnlySpan<byte> source, ref int offset, bool materialize, out FrozenDictionary<string, string>? tags, out T? value)
+    private static bool TryReadTagsAndValue<T>(ReadOnlySpan<byte> source, ref int offset, bool materialize, byte[]? ownedFrame, out FrozenDictionary<string, string>? tags, out T? value)
     {
         tags = null;
         value = default;
@@ -249,7 +250,7 @@ internal static partial class CacheEntryCodec
             return false;
 
         offset += tagsBytes;
-        if (!CacheEntryValueEncoding.TryReadValue(source[offset..], materialize, out value, out var valueBytes))
+        if (!CacheEntryValueEncoding.TryReadValue(source[offset..], materialize, ownedFrame, out value, out var valueBytes))
             return false;
 
         offset += valueBytes;

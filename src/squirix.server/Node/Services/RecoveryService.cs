@@ -111,14 +111,14 @@ internal sealed class RecoveryService<T> : INodeService
 
     private static int NormalizeSegmentIndex(int segmentIndex) => segmentIndex > 0 ? segmentIndex : 1;
 
-    private async Task ApplyJournalRecordAsync(JournalRecord record, CancellationToken cancellationToken)
+    private async Task ApplyJournalRecordAsync(JournalRecord record, byte[]? ownedFrame, CancellationToken cancellationToken)
     {
         switch (record.Operation)
         {
             case JournalOperationKind.Put:
                 var key = record.Key;
                 var putEntryBytes = record.PutEntryBytes;
-                if (!JournalEntryPayload.TryDecode<T>(putEntryBytes.Span, out var entry, out var bytesRead))
+                if (!JournalEntryPayload.TryDecode<T>(putEntryBytes.Span, out var entry, out var bytesRead, ownedFrame))
                     throw CreateJournalDecodeFailure();
 
                 if (record.EvictedKey is { } evictedKey)
@@ -253,7 +253,8 @@ internal sealed class RecoveryService<T> : INodeService
             if (record.Sequence <= lastAppliedSeq)
                 continue;
 
-            await ApplyJournalRecordAsync(record, cancellationToken).ConfigureAwait(false);
+            var ownedFrame = typeof(T) == typeof(StoredValue) && record.Operation == JournalOperationKind.Put ? records.DetachEntryBuffer() : null;
+            await ApplyJournalRecordAsync(record, ownedFrame, cancellationToken).ConfigureAwait(false);
         }
     }
 

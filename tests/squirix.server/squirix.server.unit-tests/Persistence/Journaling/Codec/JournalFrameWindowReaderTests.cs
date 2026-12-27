@@ -141,6 +141,35 @@ public sealed class JournalFrameWindowReaderTests : ServerUnitTestBase
             _ = await Assert.That(await CompareAllAsync(bytes, bytes.Length)).IsEqualTo(string.Empty);
     }
 
+    /// <summary>A detached frame cannot be reused by the next read. Pooled buffers and partial suffixes stay private.</summary>
+    [Test]
+    public async Task DetachedFrameSurvivesNextRead()
+    {
+        const int size = (32 * 1024 * 1024) + 1;
+        var bytes = BuildFrames(size, 16);
+        var path = await WriteTempAsync(bytes);
+        try
+        {
+            using var handle = OpenRead(path);
+            using var reader = new JournalFrameWindowReader(handle, bytes.Length);
+            var first = reader.ReadNext(0, out var buffer, out var length);
+            _ = await Assert.That(first.Status).IsEqualTo(JournalFrameReadStatus.Success);
+            _ = await Assert.That(reader.DetachEntryBuffer(buffer.AsSpan(0, length - 1))).IsNull();
+            var owned = reader.DetachEntryBuffer(buffer.AsSpan(1));
+            _ = await Assert.That(ReferenceEquals(owned, buffer)).IsTrue();
+            _ = await Assert.That(reader.DetachEntryBuffer(buffer)).IsNull();
+
+            var second = reader.ReadNext(first.NextFrameOffset, out var next, out var nextLength);
+            _ = await Assert.That(second.Status).IsEqualTo(JournalFrameReadStatus.Success);
+            _ = await Assert.That(reader.DetachEntryBuffer(next.AsSpan(0, nextLength))).IsNull();
+            _ = await Assert.That(owned.AsSpan().SequenceEqual(bytes.AsSpan(JournalFrameEnvelope.HeaderSize, size))).IsTrue();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     /// <summary>A frame larger than the pool limit must not allocate its body during a scan.</summary>
     [Test]
     public async Task ScanMemoryIsBoundedByWindow()

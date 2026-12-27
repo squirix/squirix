@@ -57,6 +57,18 @@ internal sealed class JournalFrameWindowReader : IDisposable
         _payload = null;
     }
 
+    /// <summary>Transfers a dedicated buffer to replay only when the entry ends exactly at the array boundary.</summary>
+    /// <param name="entry">The decoded put bytes in the current frame.</param>
+    /// <returns>The detached array, or null when the reader must keep ownership.</returns>
+    internal byte[]? DetachEntryBuffer(ReadOnlySpan<byte> entry)
+    {
+        if (_payload is not { } buffer || PayloadBuffer.IsPooled(buffer.Length) || entry.Length > buffer.Length || entry != buffer.AsSpan(buffer.Length - entry.Length))
+            return null;
+
+        _payload = null;
+        return buffer;
+    }
+
     /// <summary>Reads the frame that starts at <paramref name="frameOffset" />.</summary>
     /// <param name="frameOffset">The file offset of the frame length field.</param>
     /// <param name="payloadBuffer">The payload buffer on success, otherwise null; valid until the next call or disposal.</param>
