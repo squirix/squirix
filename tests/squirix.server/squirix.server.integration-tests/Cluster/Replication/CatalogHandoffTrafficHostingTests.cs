@@ -88,6 +88,7 @@ public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
     /// <param name="expected">Exact number of tuples in the first batch.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(1024, 6)]
     [Arguments(1000, 7)]
     [Timeout(90_000)]
@@ -115,6 +116,7 @@ public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
     /// <param name="replicas">Number of voting replicas.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(3)]
     [Arguments(5)]
     [Timeout(60_000)]

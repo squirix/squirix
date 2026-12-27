@@ -22,6 +22,7 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     /// <param name="targetFirst">Whether to stop the target leader first.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(3, false)]
     [Arguments(3, true)]
     [Arguments(5, false)]
@@ -34,6 +35,7 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     /// <param name="replicas">The number of voting replicas in each data group.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(3)]
     [Arguments(5)]
     [Timeout(200_000)]
@@ -43,6 +45,7 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     /// <param name="replicas">Data group size.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(3)]
     [Arguments(5)]
     [Timeout(120_000)]
@@ -52,6 +55,7 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     /// <param name="prefix">Interruption point in the activation sequence.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(1)]
     [Arguments(2)]
     [Arguments(3)]
@@ -64,6 +68,7 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     /// <param name="both">Whether the stopped node leads both groups after the decision.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(false)]
     [Arguments(true)]
     [Timeout(180_000)]
@@ -81,6 +86,7 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     /// <param name="large">Whether to rebuild more active data than the closed snapshot limit.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(true, false, false)]
     [Arguments(false, false, false)]
     [Arguments(false, true, false)]
@@ -93,6 +99,7 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     /// <param name="decided">Whether the decision is durable before stopping the hosts.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(false)]
     [Arguments(true)]
     [Timeout(130_000)]
@@ -101,6 +108,7 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     /// <summary>Resumes a multi-chunk handoff after losing the target leader and access to its volume.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Timeout(300_000)]
     public Task LargeStagingSurvivesTargetDiskLoss(CancellationToken token) => RecoveryScenarios.TargetDiskLossAsync(token);
 
@@ -116,6 +124,7 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     /// <summary>A fresh learner restores the compacted destination after its original source leader has lost its disk.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Timeout(300_000)]
     public Task LearnerRestoresLargeMovedSlot(CancellationToken token) => RecoveryScenarios.LearnerAsync(token);
 
@@ -135,6 +144,7 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     /// <param name="decided">Whether the tail decision is durable before shutdown.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(false)]
     [Arguments(true)]
     [Timeout(155_000)]
@@ -150,6 +160,7 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     /// <param name="prefix">Interruption point in the activation sequence.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(1)]
     [Arguments(2)]
     [Arguments(3)]

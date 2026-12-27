@@ -56,6 +56,7 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
     /// <param name="replicas">The number of voters in the tested data group.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(3)]
     [Arguments(5)]
     [Timeout(120_000)]
