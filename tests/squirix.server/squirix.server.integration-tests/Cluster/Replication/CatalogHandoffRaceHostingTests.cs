@@ -49,6 +49,7 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     /// <param name="abortFirst">Whether the first decision on the successor aborts the attempt.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(false)]
     [Arguments(true)]
     [Timeout(120_000)]
@@ -68,6 +69,7 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     /// <param name="reverse">Delay the second slot instead of the first.</param>
     /// <param name="token">Test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(3, false)]
     [Arguments(3, true)]
     [Arguments(5, false)]
@@ -130,6 +132,7 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     /// <param name="source">Whether to stop the source instead of the target.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
     [Arguments(false)]
     [Arguments(true)]
     [Timeout(120_000)]

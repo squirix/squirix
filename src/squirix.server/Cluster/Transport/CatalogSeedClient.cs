@@ -42,7 +42,7 @@ internal sealed class CatalogSeedClient
             cancellationToken.ThrowIfCancellationRequested();
             var seed = index < seeds.Count ? seeds[index] : referred![index - seeds.Count];
             var reply = await ContactSeedAsync(seed, request, cancellationToken).ConfigureAwait(false);
-            if (reply is { Status: CatalogJoinStatus.Unavailable, Manifest: { } manifest } && request.KnownRevision == 0 && referred == null &&
+            if (reply is { Status: CatalogJoinStatus.Unavailable, Manifest: { } manifest } && referred == null &&
                 manifest.ClusterId == request.ClusterId)
                 referred = ReadReferrals(seeds, request.Node.NodeId, manifest, reply);
             if (reply?.Status == CatalogJoinStatus.Accepted)

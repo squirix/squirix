@@ -21,7 +21,7 @@ internal static class Program
             "Durable replica state in the data directory does not match the configured topology; see the MISMATCH, UNREADABLE, or MISSING lines above.";
 
         private const string HelpText = "Squirix.Server.Host\n\n" + "Commands:\n" +
-                                        "  run [--expansion-request PATH] [--strict] [--tls] [--persist] [--enable-replication] [--metrics] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" +
+                                        "  run [--expansion-request PATH | --removal-request PATH] [--strict] [--tls] [--persist] [--enable-replication] [--metrics] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" +
                                         "  pair | pair list | pair revoke <id>\n" + "  init [--settings PATH]\n" + "  validate-config --settings PATH [--strict]\n" +
                                         "  doctor [--strict] [--tls] [--persist] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" +
                                         "  version\n" + "  help\n\nRuntime options for run and doctor:\n" + RuntimeOptionsHelp;
@@ -154,6 +154,8 @@ internal static class Program
             await WriteRunServerStatusAsync(command, options, server.ManagementUri).ConfigureAwait(false);
             if (server.RespUri is { } resp)
                 await WriteConsoleLineAsync(Console.Out, $"[Squirix.Server] RESP: {resp}").ConfigureAwait(false);
+            if (command.RemovalPath != null)
+                await RemovalRequest.ReconcileAsync(server, command.RemovalPath).ConfigureAwait(false);
             if (command.ExpansionPath != null)
                 await ExpansionRequest.ReconcileAsync(server, command.ExpansionPath).ConfigureAwait(false);
             await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, server.ApplicationStopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -271,6 +273,8 @@ internal static class Program
         {
             internal string? ExpansionPath { get; init; }
 
+            internal string? RemovalPath { get; init; }
+
             private string? EvictionMode { get; init; }
 
             private int? ExpirationSweepInterval { get; init; }
@@ -326,6 +330,7 @@ internal static class Program
                 return new SquirixServerCommand(name, state.Strict, state.Uri, state.DataDirectory, state.Persist, state.EnableReplication, state.EnableMetrics, state.SettingsPath)
                 {
                     ExpansionPath = state.ExpansionPath,
+                    RemovalPath = state.RemovalPath,
                     Tls = state.Tls,
                     EvictionMode = state.EvictionMode,
                     MaxKeys = state.MaxKeys,
@@ -394,6 +399,9 @@ internal static class Program
                         return true;
                     case "--data-dir":
                         state.SetDataDirectory(ReadFlagValue(args, ref index));
+                        return true;
+                    case "--removal-request":
+                        state.RemovalPath = Path.GetFullPath(ReadFlagValue(args, ref index));
                         return true;
                     case "--expansion-request":
                         state.ExpansionPath = Path.GetFullPath(ReadFlagValue(args, ref index));
@@ -470,6 +478,8 @@ internal static class Program
 
             private static void ValidateCommandFlags(string name, FlagState state)
             {
+                if (state.RemovalPath != null && (state.ExpansionPath != null || !string.Equals(name, "run", StringComparison.Ordinal)))
+                    throw new InvalidOperationException("--removal-request requires run without --expansion-request.");
                 if (state.ExpansionPath != null && !string.Equals(name, "run", StringComparison.Ordinal))
                     throw new InvalidOperationException("--expansion-request applies only to run.");
                 if (string.Equals(name, "run", StringComparison.Ordinal) || string.Equals(name, "doctor", StringComparison.Ordinal))
@@ -497,6 +507,8 @@ internal static class Program
                 internal string? EvictionMode { get; set; }
 
                 internal string? ExpansionPath { get; set; }
+
+                internal string? RemovalPath { get; set; }
 
                 internal int? ExpirationSweepInterval { get; set; }
 

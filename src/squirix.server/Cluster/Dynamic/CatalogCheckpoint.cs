@@ -20,6 +20,9 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
 
     internal RangeCatalogState? Ranges { get; init; }
 
+    internal CatalogRemovalRequest.Refusal PreviewRemoval(CatalogRemovalRequest request, GenesisManifest manifest, out ImmutableArray<CatalogLearnerPlan> steps) =>
+        request.Preview(this, manifest, out steps);
+
     internal void Validate()
     {
         if (ClusterId == Guid.Empty || Revision == 0 || (Membership != null && (Membership.ClusterId != ClusterId || Membership.Revision > Revision)))
@@ -37,6 +40,12 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
         CatalogMetadataLearners.Validate(this);
 
         Ranges?.Validate(this);
+        if (Membership != null)
+        {
+            foreach (var retirement in Membership.Retirements)
+                retirement.Validate(this);
+        }
+
         RangeDecisionLedger.Validate(this);
         RangeGroupLifecycle.Validate(this);
     }
@@ -54,6 +63,7 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
             RangeDecisionLedger.ValidateSuccessor(Ranges, next.Ranges!, Revision, ClusterId);
         RangeGroupLifecycle.ValidateSuccessor(this, next);
         ValidateMembershipSuccessor(next.Membership);
+        CatalogRemoval.ValidateSuccessor(Ranges?.Metadata.Removal, next, Revision);
 
         CatalogMetadataVoting.ValidateSuccessor(MetadataVoting, next.MetadataVoting, Revision);
         CatalogMetadataLearners.ValidateSuccessor(this, next);

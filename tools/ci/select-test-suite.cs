@@ -8,13 +8,25 @@ using System.Collections.Generic;
 using System.Threading;
 
 const string e2e = "tests/squirix.e2e.tests/Squirix.E2ETests.csproj";
+var suite = args.Length == 0 ? string.Empty : args[0];
+
+// Keep scheduled, manual and dedicated nightly suites complete.
+var eventName = Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME");
+var ordinaryCi = (string.Equals(eventName, "push", StringComparison.Ordinal)
+    || string.Equals(eventName, "pull_request", StringComparison.Ordinal))
+    && (string.Equals(suite, "ubuntu", StringComparison.Ordinal)
+        || string.Equals(suite, "arm", StringComparison.Ordinal)
+        || string.Equals(suite, "desktop", StringComparison.Ordinal));
 var suites = new Dictionary<string, (string Project, string Filter, bool Https)>(StringComparer.Ordinal)
 {
     ["unit"] = ("tests/squirix/squirix.unit-tests/Squirix.UnitTests.csproj", string.Empty, false),
     ["caching-unit"] = ("tests/squirix.extensions.caching/squirix.extensions.caching.unit-tests/Squirix.Extensions.Caching.UnitTests.csproj", string.Empty, false),
     ["client-integration"] = ("tests/squirix/squirix.integration-tests/Squirix.IntegrationTests.csproj", string.Empty, false),
     ["server-unit"] = ("tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj", "/*/*/*/*[Suite!=Stress]", true),
-    ["server-integration"] = ("tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj", string.Empty, true),
+    ["server-integration"] = (
+        "tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj",
+        ordinaryCi ? "/*/*/*/*[Suite!=Chaos]" : string.Empty,
+        true),
     ["smoke"] = (e2e, "/*/*/*/*[Suite=Smoke]", true),
     ["dynamic-process"] = (e2e, "/*/*/*/*[Suite=DynamicProcess]", true),
     ["dynamic-metadata"] = (e2e, "/*/*/DynamicMetadataReplacementTests/*", true),
@@ -30,7 +42,9 @@ var suites = new Dictionary<string, (string Project, string Filter, bool Https)>
 
 // Explicit tests require a separate host even when all suites share a runner.
 string[] client = ["unit", "caching-unit", "client-integration"];
-string[] cluster = ["e2e-multi-node", "dynamic-process", "e2e-failover"];
+string[] cluster = ordinaryCi
+    ? ["e2e-multi-node", "e2e-failover"]
+    : ["e2e-multi-node", "dynamic-process", "e2e-failover"];
 string[] server = ["server-unit", "server-integration"];
 string[] correctness = ["dynamic-process", "dynamic-metadata"];
 var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
@@ -43,7 +57,6 @@ var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
     ["e2e-multi-node"] = ["e2e-multi-node", "dynamic-process"],
 };
 
-var suite = args.Length == 0 ? string.Empty : args[0];
 var names = groups.TryGetValue(suite, out var members) ? members : [suite];
 var https = false;
 foreach (var name in names)

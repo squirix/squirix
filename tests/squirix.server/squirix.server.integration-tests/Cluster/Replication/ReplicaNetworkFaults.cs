@@ -22,6 +22,7 @@ internal sealed partial class ReplicaNetworkFaults
     private HeldReplies? _held;
     private LeaderCut? _leaderCut;
     private Link? _link;
+    private MajorityCut? _majority;
     private HeldAppend? _pendingAppend;
 
     internal bool IncludeTransferLinks { get; init; }
@@ -82,6 +83,10 @@ internal sealed partial class ReplicaNetworkFaults
 
     internal void ObservePreVote(string from, string to, in ReplicaRpcHeader header)
     {
+        var cut = Volatile.Read(ref _majority);
+        if (cut != null && string.Equals(header.GroupId, cut.Group, StringComparison.Ordinal) && cut.Allows(header.GroupId, from, to))
+            cut.Witness.Observe(from, to);
+
         var current = Volatile.Read(ref _link);
         if (string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal) && current?.Includes(from) == true)
             current.Observe(from, to);
@@ -106,6 +111,8 @@ internal sealed partial class ReplicaNetworkFaults
     private void RequireLink(string from, string to, in ReplicaRpcHeader header)
     {
         RequireLeaderLink(from, to, header.GroupId);
+        if (Volatile.Read(ref _majority) is { } cut && !cut.Allows(header.GroupId, from, to))
+            throw new IOException("Only one side of the joint configuration can communicate.");
         if ((string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal) && Volatile.Read(ref _link)?.Contains(from, to) == false) ||
             (Volatile.Read(ref _dataCut) is { } data && string.Equals(data.Group, header.GroupId, StringComparison.Ordinal) && data.Pair?.Contains(from, to) != false) ||
             Volatile.Read(ref _held)?.Cuts(from, to, header.GroupId) == true || Volatile.Read(ref _pendingAppend)?.Cuts(from, to, header.GroupId) == true)

@@ -286,6 +286,7 @@ internal static partial class CatalogHandoffHost
             var group = id.Target.ToString("N");
             var (prior, _) = Array.Find(hosts, h => h.Address == replay.Endpoint);
             var registry = prior.Services.Require<ReplicaGroupRegistry>();
+            await (registry, group).WaitUntilAsync(static state => state.registry.TryGetLog(state.group, out _), token);
             _ = await Assert.That(registry.TryGetLog(group, out var log)).IsTrue();
             var snapshot = (await log!.GetRetentionAsync(token)).SnapshotIndex;
             _ = await Assert.That(snapshot).IsGreaterThanOrEqualTo(replay.Through);

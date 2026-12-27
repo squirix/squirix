@@ -74,8 +74,8 @@ internal static class CatalogMetadataLearners
         {
             var item = history[i];
             if (item?.Plan is not { } plan || members == null || plan.GroupId != checkpoint.ClusterId || plan.OperationId == Guid.Empty || !seen.Add(plan.OperationId) ||
-                string.IsNullOrEmpty(plan.CandidateNodeId) || string.IsNullOrEmpty(plan.ReplacedNodeId) || !members.Contains(plan.CandidateNodeId) ||
-                !members.Contains(plan.ReplacedNodeId) || retired.Contains(plan.CandidateNodeId) || retired.Contains(plan.ReplacedNodeId) ||
+                string.IsNullOrEmpty(plan.CandidateNodeId) || string.IsNullOrEmpty(plan.ReplacedNodeId) || !members.WasAdmitted(plan.CandidateNodeId) ||
+                !members.WasAdmitted(plan.ReplacedNodeId) || retired.Contains(plan.CandidateNodeId) || retired.Contains(plan.ReplacedNodeId) ||
                 string.Equals(plan.CandidateNodeId, plan.ReplacedNodeId, StringComparison.Ordinal) || item.Revision <= previous || item.Revision > checkpoint.Revision ||
                 !ValidProgress(item, checkpoint.Revision) || (i < history.Length - 1 && item.Promotion == null))
                 throw new InvalidDataException("Catalog checkpoint metadata replacement history is invalid.");

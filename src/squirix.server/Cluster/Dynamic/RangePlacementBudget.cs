@@ -30,6 +30,26 @@ internal sealed record RangePlacementBudget(int Version, int ReplicaCount, int G
                !RangeGroupLifecycle.IsDraining(state, learner.GroupId) && !RangeDecisionLedger.Uses(state, learner.GroupId) && Project(state, null, learner);
     }
 
+    internal ImmutableArray<RangePlacementBudgetHost> ActiveHosts(CatalogMembership? membership) =>
+        membership?.Retirements.IsEmpty == false ? Hosts.RemoveAll(host => membership.IsRetired(host.NodeId)) : Hosts;
+
+    internal bool AllowsRemovalStep(CatalogCheckpoint state, CatalogLearnerPlan learner, ImmutableArray<CatalogLearnerPlan>.Builder earlier)
+    {
+        var allowed = AllowsLearner(state, learner);
+        if (!allowed || earlier.Count == 0)
+            return allowed;
+
+        // Previous steps keep their new replicas, but their temporary snapshot and staging space is reusable.
+        var projection = new Projection(this, state, true);
+        foreach (var step in earlier)
+        {
+            if (!projection.ReserveReplacement(step))
+                return false;
+        }
+
+        return projection.Fits(null, learner, []);
+    }
+
     internal bool AllowsTransfer(CatalogCheckpoint state, Guid source, Guid target) => AllowsTransfers(state, [(source, target)]);
 
     internal bool AllowsTransfers(CatalogCheckpoint state, ReadOnlySpan<(Guid Source, Guid Target)> pending) =>
@@ -45,7 +65,7 @@ internal sealed record RangePlacementBudget(int Version, int ReplicaCount, int G
     /// <returns>The revised budget, or null if enrollment is unavailable.</returns>
     internal RangePlacementBudget? Enroll(CatalogCheckpoint state, RangePlacementBudgetHost host, ulong index)
     {
-        if (state.Ranges is not { Revision: > 0 } || index <= state.Revision || host.EnrolledAt != 0)
+        if (state.Ranges is not { Revision: > 0 } || index <= state.Revision || host.EnrolledAt != 0 || state.Membership?.IsRetired(host.NodeId) == true)
             return null;
 
         var next = this with { Hosts = Hosts.Add(host with { EnrolledAt = index }) };
@@ -79,7 +99,7 @@ internal sealed record RangePlacementBudget(int Version, int ReplicaCount, int G
             if (host.EnrolledAt == 0 && previous == 0)
                 continue;
 
-            if (host.EnrolledAt <= previous || host.EnrolledAt > state.Revision || state.Membership?.FindAdmission(host.NodeId) is not { } admission ||
+            if (host.EnrolledAt <= previous || host.EnrolledAt > state.Revision || state.Membership?.HistoricalAdmission(host.NodeId) is not { } admission ||
                 admission.OperationId == Guid.Empty || admission.Revision >= host.EnrolledAt || admission.Node.Incarnation != host.Incarnation)
                 return false;
 
@@ -110,7 +130,7 @@ internal sealed record RangePlacementBudget(int Version, int ReplicaCount, int G
             Include(voter);
         foreach (var node in state.Membership.Admissions)
         {
-            if (state.MetadataVoting?.CanVote(node.Node.NodeId) ?? node.OperationId == Guid.Empty)
+            if (!state.Membership.IsRetired(node.Node.NodeId) && (state.MetadataVoting?.CanVote(node.Node.NodeId) ?? node.OperationId == Guid.Empty))
                 Include(node.Node.NodeId);
         }
 
@@ -221,6 +241,13 @@ internal sealed record RangePlacementBudget(int Version, int ReplicaCount, int G
             return HasSpread(candidate.Voters);
         }
 
+        internal bool ReserveReplacement(CatalogLearnerPlan step)
+        {
+            var placement = _state.Groups!.FindPlacement(step.GroupId)!;
+            var voters = placement.EffectiveVoters.Replace(step.ReplacedNodeId, step.CandidateNodeId, StringComparer.Ordinal);
+            return Charge(step.CandidateNodeId, false) && ReservePreferred(placement, voters);
+        }
+
         private static CatalogLearnerPlan? ProposedLearner(CatalogGroupPlacement placement, CatalogLearnerPlan? learner) =>
             learner?.GroupId == placement.Plan.GroupId ? learner : null;
 
@@ -294,14 +321,13 @@ internal sealed record RangePlacementBudget(int Version, int ReplicaCount, int G
 
             // The old voter remains charged throughout learner catch-up and joint consensus.
             var replacement = placement.EffectiveVoters.Replace(pending.ReplacedNodeId, pending.CandidateNodeId, StringComparer.Ordinal);
-            if (!Charge(pending.CandidateNodeId, false) || !HasSpread(replacement))
-                return false;
 
-            // Every current voter can become the sender after an election. Reserve a
-            // snapshot on each and a staging copy beside the new learner's own data.
-            if (_admission && (!Copy(placement.Plan.GroupId) || !Stage(pending.CandidateNodeId)))
-                return false;
+            // Any current voter can send the snapshot after an election. The learner also needs a staging copy.
+            return Charge(pending.CandidateNodeId, false) && HasSpread(replacement) && ReserveCatchUp(pending) && ReservePreferred(placement, replacement);
+        }
 
+        private bool ReservePreferred(CatalogGroupPlacement placement, ImmutableArray<string> replacement)
+        {
             var preferred = replacement.Contains(placement.Plan.PreferredLeader, StringComparer.Ordinal) ? placement.Plan.PreferredLeader : replacement[0];
             return string.Equals(placement.PreferredVoter, preferred, StringComparison.Ordinal) || ReserveLeadership(preferred);
         }
@@ -316,6 +342,8 @@ internal sealed record RangePlacementBudget(int Version, int ReplicaCount, int G
 
             return HasSpread(placement.EffectiveVoters);
         }
+
+        private bool ReserveCatchUp(CatalogLearnerPlan pending) => !_admission || (Copy(pending.GroupId) && Stage(pending.CandidateNodeId));
 
         private bool ReserveCopies(ReadOnlySpan<(Guid Source, Guid Target)> pendingCopies)
         {
@@ -347,6 +375,8 @@ internal sealed record RangePlacementBudget(int Version, int ReplicaCount, int G
 
         private bool Retain(string node)
         {
+            if (_state.Membership?.IsRetired(node) == true)
+                return true;
             if (!_hosts.TryGetValue(node, out var host) || _state.Membership?.FindNode(node)?.Incarnation != host.Incarnation)
                 return false;
 
@@ -361,7 +391,7 @@ internal sealed record RangePlacementBudget(int Version, int ReplicaCount, int G
             foreach (var node in _state.Membership.Admissions)
             {
                 var voter = node.Node.NodeId;
-                if (!(_state.MetadataVoting?.CanVote(voter) ?? node.OperationId == Guid.Empty))
+                if (_state.Membership.IsRetired(voter) || !(_state.MetadataVoting?.CanVote(voter) ?? node.OperationId == Guid.Empty))
                     continue;
                 if (!Retain(voter) || !_hosts[voter].Fits(_replicas.GetValueOrDefault(voter), _retained[voter], _copies.GetValueOrDefault(voter), true))
                     return false;

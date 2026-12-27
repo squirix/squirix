@@ -160,7 +160,7 @@ internal static class CatalogHosting
         _ = services.Own<IClusterDirectAuthority>(static sp =>
         {
             var catalog = sp.Require<CatalogHostState>();
-            return new CatalogNativeRangeAuthority(() => catalog.Current, sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>().ObserveLeaderAsync);
+            return new CatalogNativeRangeAuthority(() => catalog.Serving, sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>().ObserveLeaderAsync);
         });
         _ = services.Own<IRespRangeAuthority>(static sp => new CatalogRespRangeAuthority(
             sp.Require<CatalogHostState>(),
@@ -176,7 +176,7 @@ internal static class CatalogHosting
             var clock = sp.Require<TimeProvider>();
             return (peer, frame, token) =>
             {
-                RespPeerTransport.RequireAdmission(catalog.Current, catalog.LocalNodeId, peer, frame);
+                RespPeerTransport.RequireAdmission(catalog.Serving, catalog.LocalNodeId, peer, frame);
                 return RespPeerTransport.ReceiveAsync(frame, clock, commands.ExecuteForwardedAsync, token);
             };
         });
@@ -219,7 +219,7 @@ internal static class CatalogHosting
             sp.Require<CatalogHostState>(),
             (sp.Require<ReplicaGroupRegistry>(), sp.Require<ReplicaGroupAppliers>()),
             sp.Require<ReplicaGroupCommitters>(),
-            sp.Require<ServerClientPool>().AddAdmittedPeer,
+            (sp.Require<ServerClientPool>().AddAdmittedPeer, sp.Require<ServerClientPool>().RetirePeerAsync),
             sp.Require<TimeProvider>(),
             new CatalogSeedClient(sp.Require<MtlsCertificate>(), sp.Require<TimeProvider>()),
             sp.Require<CatalogLearnerProofObserver>()));
@@ -296,7 +296,7 @@ internal static class CatalogHosting
         }
 
         public Task<ReadinessResult> CheckHealthAsync(CancellationToken cancellationToken) => Task.FromResult(
-            _catalog.Current?.Ranges is { Revision: > 0, Routes.IsDefaultOrEmpty: false }
+            _catalog.Serving?.Ranges is { Revision: > 0, Routes.IsDefaultOrEmpty: false }
                 ? ReadinessResult.Healthy("The metadata group has published the serving range map.")
                 : ReadinessResult.Unhealthy("The metadata group has not committed a serving range map."));
     }

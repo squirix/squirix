@@ -34,6 +34,9 @@ internal static class CatalogLogApply
 
     private static CatalogCheckpoint ApplyCatalogCommand(CatalogCheckpoint? state, CatalogGenesisFile genesis, CatalogLogCommand command) => command.Operation switch
     {
+        _ when state?.Ranges?.Metadata.Removal is { } removal && !removal.Allows(state, command) => state,
+        CatalogOperation.FinishRemoval when state != null => command.Removal!.Finish(state, command.Index),
+        CatalogOperation.BeginRemoval when state != null => command.Removal!.Apply(state, genesis.Manifest, command.Index),
         CatalogOperation.Genesis => ApplyGenesis(state, genesis, command),
         CatalogOperation.AssignMetadataLearner when state?.Membership != null => CatalogMetadataLearners.Assign(state, command.Learner!, genesis.Manifest, command.Index),
         CatalogOperation.MetadataLearnerReady when state?.Membership != null => CatalogMetadataLearners.RecordProof(state, command.LearnerProof!, command.Index),

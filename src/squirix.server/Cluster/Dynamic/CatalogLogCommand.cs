@@ -20,6 +20,7 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="LearnerPromotion">The final committed configuration of the assigned learner.</param>
 /// <param name="Range">The version 2 range transition and expected catalog revision.</param>
 /// <param name="Intent">The version 2 placement queue transition.</param>
+/// <param name="Removal">A revision-bound node removal request.</param>
 [Immutable]
 internal sealed record CatalogLogCommand(
     int Version,
@@ -38,14 +39,17 @@ internal sealed record CatalogLogCommand(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     RangeCatalogCommand? Range = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    RangePlacementIntentCommand? Intent = null)
+    RangePlacementIntentCommand? Intent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    CatalogRemovalIntent? Removal = null)
 {
     internal const int CurrentVersion = 1;
     internal const string GroupId = "cluster-catalog";
     internal const int RangeVersion = 2;
 
-    internal bool HasShape() => (Operation == CatalogOperation.Range || Range == null) && (Operation == CatalogOperation.PlacementIntent || Intent == null) && Operation switch
+    internal bool HasShape() => HasMatchingPayload() && Operation switch
     {
+        CatalogOperation.BeginRemoval or CatalogOperation.FinishRemoval => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Removal?.IsValid(ClusterId) == true,
         CatalogOperation.Range => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Range?.HasShape() == true,
         CatalogOperation.PlacementIntent => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Intent?.HasShape() == true,
         CatalogOperation.Genesis => this is { GenesisDigest.Length: 64, Join: null, AuthenticatedNode: null } && HasNoPlacement(),
@@ -59,6 +63,10 @@ internal sealed record CatalogLogCommand(
         CatalogOperation.LearnerPromoted => HasNoAdmission() && this is { Plan: null, Proof: null, Learner: null, LearnerProof: null, LearnerPromotion: not null },
         _ => false,
     };
+
+    private bool HasMatchingPayload() => (Operation == CatalogOperation.Range || Range == null) &&
+                                         (Operation == CatalogOperation.PlacementIntent || Intent == null) &&
+                                         (Operation is CatalogOperation.BeginRemoval or CatalogOperation.FinishRemoval || Removal == null);
 
     private bool HasNoAdmission() => GenesisDigest == null && Join == null && AuthenticatedNode == null;
 

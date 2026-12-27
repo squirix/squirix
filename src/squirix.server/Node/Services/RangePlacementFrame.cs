@@ -227,10 +227,14 @@ internal sealed class RangePlacementFrame
 
     internal bool TryLoad(CatalogCheckpoint state, RangeObservation[] windows)
     {
-        if (state.Ranges?.Metadata.Budget is not { } budget || windows.Length != budget.Hosts.Length || state.Groups == null || !budget.FitsExisting(state) || _limits.Count > 0)
+        if (state.Ranges?.Metadata.Budget is not { } budget || state.Groups == null || !budget.FitsExisting(state) || _limits.Count > 0)
             return false;
 
-        foreach (var limit in budget.Hosts)
+        var hosts = budget.ActiveHosts(state.Membership);
+        if (windows.Length != hosts.Length)
+            return false;
+
+        foreach (var limit in hosts)
             _limits.Add(limit.NodeId, limit);
         var retained = CountRetained(state);
         foreach (var sample in windows)

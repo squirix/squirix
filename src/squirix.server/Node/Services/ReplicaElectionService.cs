@@ -112,11 +112,8 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
         _ => throw new ArgumentOutOfRangeException(nameof(denial), denial, "Unsupported failover denial."),
     };
 
-    private ReplicaGroupElection CreateElection(string groupId, IFollowerLog log)
-    {
-        var members = _locator.GetReplicaMembers(groupId);
-        return new ReplicaGroupElection(_registry.StateFor(groupId), log, _votes, _leadership, members, _header with { GroupId = groupId });
-    }
+    private ReplicaGroupElection CreateElection(string groupId, IFollowerLog log, string[] members) =>
+        new(_registry.StateFor(groupId), log, _votes, _leadership, members, _header with { GroupId = groupId });
 
     /// <summary>Steps the driver of one group until the host stops.</summary>
     /// <param name="election">The driver of the group.</param>
@@ -218,7 +215,7 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
         for (var i = 0; i < groupIds.Count; i++)
         {
             if (_registry.TryGetLog(groupIds[i], out var log))
-                loops.Add(DriveAsync(CreateElection(groupIds[i], log), stopping.Token));
+                loops.Add(DriveAsync(CreateElection(groupIds[i], log, _locator.GetReplicaMembers(groupIds[i])), stopping.Token));
             else
                 ReplicaElectionLog.ReplicaElectionNoLog(_log, groupIds[i]);
         }
@@ -228,11 +225,19 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
 
     private Task StartDynamicElectionAsync(string groupId, CancellationToken token)
     {
-        if (_registry.TryGetLog(groupId, out var log))
-            return _registry.IsLearner(groupId) ? WaitForVotingAsync(groupId, log, token) : DriveAsync(CreateElection(groupId, log), token);
+        if (!_registry.TryGetLog(groupId, out var log))
+        {
+            ReplicaElectionLog.ReplicaElectionNoLog(_log, groupId);
+            return Task.CompletedTask;
+        }
 
-        ReplicaElectionLog.ReplicaElectionNoLog(_log, groupId);
-        return Task.CompletedTask;
+        if (_registry.IsLearner(groupId))
+            return WaitForVotingAsync(groupId, log, token);
+
+        // A restored journal can remain open until reconciliation retires it. Use the same
+        // membership snapshot for the local voter check and for the election driver.
+        var members = _locator.GetReplicaMembers(groupId);
+        return members.AsSpan().Contains(_header.SenderNodeId) ? DriveAsync(CreateElection(groupId, log, members), token) : Task.CompletedTask;
     }
 
     private async Task WaitForVotingAsync(string groupId, IFollowerLog log, CancellationToken token)
@@ -244,7 +249,7 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
             if (status.VotingConfiguration is { } configuration && configuration.CanVote(_header.SenderNodeId))
             {
                 string[] members = [.. configuration.Members];
-                var election = new ReplicaGroupElection(state, log, _votes, _leadership, members, _header with { GroupId = groupId });
+                var election = CreateElection(groupId, log, members);
                 await DriveAsync(election, token).ConfigureAwait(false);
                 return;
             }

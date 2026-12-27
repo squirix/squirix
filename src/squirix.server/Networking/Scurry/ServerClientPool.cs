@@ -117,7 +117,7 @@ internal sealed class ServerClientPool : IServerClientPool
             _closing.Dispose();
     }
 
-    public IPeerClient ForNode(string nodeId) => _channels[nodeId].Forward;
+    public IPeerClient ForNode(string nodeId) => _channels.TryGetValue(nodeId, out var channels) ? channels.Forward : throw new ServerCallException(FrameStatus.Unavailable, $"No internode channel is registered for peer '{nodeId}'.");
 
     public ServerChannelLease LeaseChannel(string nodeId, CancellationToken cancellationToken)
     {
@@ -142,7 +142,7 @@ internal sealed class ServerClientPool : IServerClientPool
         }
     }
 
-    public IServerCallPolicy PolicyFor(string nodeId) => _policies[nodeId];
+    public IServerCallPolicy PolicyFor(string nodeId) => _policies.TryGetValue(nodeId, out var policy) ? policy : throw new ServerCallException(FrameStatus.Unavailable, $"No internode channel is registered for peer '{nodeId}'.");
 
     internal void AddAdmittedPeer(ServerPeer peer)
     {
@@ -156,6 +156,36 @@ internal sealed class ServerClientPool : IServerClientPool
             Array.Sort(nodeIds, StringComparer.Ordinal);
             RegisterPeer(peer, _registration.Options);
             Volatile.Write(ref _nodeIds, nodeIds);
+        }
+    }
+
+    internal async ValueTask RetirePeerAsync(string nodeId)
+    {
+        IServerCallPolicy policy;
+        PeerChannels channels;
+        lock (_registration.Gate)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || !_channels.TryRemove(nodeId, out channels!))
+                return;
+
+            policy = _policies[nodeId];
+            _ = _policies.TryRemove(nodeId, out _);
+
+            Volatile.Write(ref _nodeIds, Array.FindAll(_nodeIds, id => !string.Equals(id, nodeId, StringComparison.Ordinal)));
+        }
+
+        try
+        {
+            policy.BeginDrain();
+            var failure = channels.Close();
+            if (failure == null)
+                _metrics.AddDisposal();
+            else
+                TransportLog.ClientPoolChannelDisposeFailed(_logger, failure, nodeId);
+        }
+        finally
+        {
+            await DisposePolicyAsync(nodeId, policy).ConfigureAwait(false);
         }
     }
 
@@ -218,9 +248,9 @@ internal sealed class ServerClientPool : IServerClientPool
         }
     }
 
-    private async Task DisposePolicyAsync(string nodeId)
+    private async Task DisposePolicyAsync(string nodeId, IServerCallPolicy policy)
     {
-        var failure = await _policies[nodeId].CaptureFailureAsync().ConfigureAwait(false);
+        var failure = await policy.CaptureFailureAsync().ConfigureAwait(false);
         if (failure != null)
             TransportLog.ClientPoolPolicyDisposeFailed(_logger, failure, nodeId);
     }
@@ -236,7 +266,7 @@ internal sealed class ServerClientPool : IServerClientPool
         await CancelLeasesAsync().ConfigureAwait(false);
         var drains = new Task[_nodeIds.Length + 1];
         for (var i = 0; i < _nodeIds.Length; i++)
-            drains[i] = DisposePolicyAsync(_nodeIds[i]);
+            drains[i] = DisposePolicyAsync(_nodeIds[i], _policies[_nodeIds[i]]);
 
         drains[_nodeIds.Length] = _calls.WaitAsync(CancellationToken.None).AsTask();
         try

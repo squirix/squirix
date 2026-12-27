@@ -99,13 +99,14 @@ internal sealed class CatalogJoinedReplica
         Volatile.Write(ref _current, checkpoint);
     }
 
-    internal async Task SynchronizeAsync(CatalogSeedClient client, CancellationToken token)
+    internal async Task<CatalogJoinStatus> SynchronizeAsync(CatalogSeedClient client, CancellationToken token)
     {
         var checkpoint = Current;
         var seeds = SynchronizationSeeds(_seeds, checkpoint, _request.Node.NodeId);
         var reply = await client.JoinAnyAsync(seeds, _request with { KnownRevision = checkpoint?.Revision ?? 0 }, token).ConfigureAwait(false);
         if (reply is { Status: CatalogJoinStatus.Accepted, Checkpoint.Length: > 0 })
             await InstallAsync(reply, token).ConfigureAwait(false);
+        return reply.Status;
     }
 
     private void Validate(CatalogCheckpoint checkpoint)

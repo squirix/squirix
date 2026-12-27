@@ -49,11 +49,29 @@ internal static class DynamicMetadataReplacementScenario
         var before = await VerifyAdmissionAsync((directory, cluster), voters, [processes[0], joined], "metadata-first-admission", token);
         await Task.WhenAll(processes[0].StopAsync(token), joined.StopAsync(token));
 
-        await using var originalRestored = await original[0].StartAsync(directory, cluster, null, Replicas, token);
-        await using var candidateRestored = await candidate.StartAsync(directory, cluster, null, Replicas, token);
-        await DynamicAdmissionProbe.VerifyReceiptAsync(directory, cluster, candidate.NodeId, Replicas, token);
-        var after = await VerifyAdmissionAsync((directory, cluster), voters, [originalRestored, candidateRestored], "metadata-restored-admission", token);
-        await WriteEvidenceAsync((cluster, operation), (before, after), token);
+        // Both surviving voters must be running before either can confirm membership.
+        DynamicProcessNode[] survivors = [voters.Original, voters.Candidate];
+        var starting = RestartVoters(directory, cluster, survivors, token);
+        try
+        {
+            var restored = await DynamicProcessNode.AwaitClusterStartupAsync(cluster, survivors, starting);
+            await DynamicAdmissionProbe.VerifyReceiptAsync(directory, cluster, candidate.NodeId, Replicas, token);
+            var after = await VerifyAdmissionAsync((directory, cluster), voters, restored, "metadata-restored-admission", token);
+            await WriteEvidenceAsync((cluster, operation), (before, after), token);
+        }
+        finally
+        {
+            await DynamicProcessNode.DisposeStartedAsync(starting);
+        }
+    }
+
+    private static Task<ServerProcess>[] RestartVoters(string directory, Guid cluster, DynamicProcessNode[] survivors, CancellationToken token)
+    {
+        var starts = new Task<ServerProcess>[survivors.Length];
+        for (var i = 0; i < starts.Length; i++)
+            starts[i] = survivors[i].StartAsync(directory, cluster, null, Replicas, token);
+
+        return starts;
     }
 
     private static async Task<ServerProcess> JoinAfterSeedReconnectAsync(

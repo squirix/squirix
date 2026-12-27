@@ -101,6 +101,20 @@ public sealed class SquirixServer : IAsyncDisposable
         return ObservePlacementAsync(_handle.Placement(), worker => worker.DeclareGroupAsync(clusterId, operationId, preferredLeader, voters, cancellationToken));
     }
 
+    /// <summary>Requests evacuation of one admitted volume. Repeat with the same identity to read committed progress.</summary>
+    /// <param name="clusterId">Expected cluster.</param>
+    /// <param name="operationId">Stable request ID.</param>
+    /// <param name="nodeId">Member to remove.</param>
+    /// <param name="incarnation">Expected volume identity.</param>
+    /// <param name="cancellationToken">Cancels the wait without rolling back a committed request.</param>
+    /// <returns>Current progress, a refusal, or the original retirement result.</returns>
+    public Task<SquirixNodeRemovalStatus> RemoveNodeAsync(Guid clusterId, Guid operationId, string nodeId, Guid incarnation, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+        var request = new CatalogRemovalRequest(clusterId, operationId, nodeId, incarnation);
+        return ObservePlacementAsync(_handle.Placement(), worker => worker.BeginRemovalAsync(request, cancellationToken));
+    }
+
     /// <summary>Reads placement controls on the local catalog leader through a fresh quorum barrier.</summary>
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns>A detached policy for the host administrator to inspect or edit.</returns>

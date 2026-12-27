@@ -46,6 +46,15 @@ internal static class RangeGroupAllocation
 
     internal static Guid InitialRangeId(Guid clusterId, int ordinal) => InitialId(clusterId, ordinal, 2);
 
+    internal static Guid RemovalStepId(Guid operation, Guid group, bool metadata)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        _ = group.TryWriteBytes(bytes, true, out _);
+        const byte dataStep = 4;
+        const byte metadataStep = 5;
+        return Derive(operation, metadata ? metadataStep : dataStep, bytes);
+    }
+
     private static Guid Derive(Guid cluster, byte purpose, ReadOnlySpan<byte> identity)
     {
         if (cluster == Guid.Empty)

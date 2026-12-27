@@ -27,6 +27,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
     private readonly Action<ServerPeer> _registerPeer;
     private readonly ReplicaGroupRegistry _registry;
     private readonly Func<string, CancellationToken, Task<bool>> _retireLeadership;
+    private readonly Func<string, ValueTask> _retirePeer;
     private readonly CatalogSeedClient _seedClient;
     private bool _metadataRetired;
 
@@ -34,7 +35,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         CatalogHostState catalog,
         (ReplicaGroupRegistry Registry, ReplicaGroupAppliers Appliers) replication,
         ReplicaGroupCommitters committers,
-        Action<ServerPeer> registerPeer,
+        (Action<ServerPeer> Register, Func<string, ValueTask> Retire) peers,
         TimeProvider clock,
         CatalogSeedClient seedClient,
         CatalogLearnerProofObserver learners)
@@ -43,7 +44,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         (_registry, _appliers) = replication;
         _committers = committers;
         _clock = clock;
-        _registerPeer = registerPeer;
+        (_registerPeer, _retirePeer) = peers;
         _seedClient = seedClient;
         _learners = learners;
         _retireLeadership = committers.RetireAsync;
@@ -167,7 +168,11 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
                     : null;
         }
 
-        return _catalog.ProposedMetadataLearner is { } plan && CatalogMetadataLearners.CanAssign(current, plan, _catalog.Manifest)
+        if (current.Ranges?.Metadata.Removal is { } removal)
+            return removal.NextAssignment(current);
+
+        var plan = _catalog.ProposedMetadataLearner;
+        return plan != null && CatalogMetadataLearners.CanAssign(current, plan, _catalog.Manifest)
             ? request with { Operation = CatalogOperation.AssignMetadataLearner, Learner = plan }
             : null;
     }
@@ -254,12 +259,14 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         return false;
     }
 
-    private void RegisterAdmittedPeers(CatalogMembership membership, string self)
+    private async ValueTask RegisterAdmittedPeersAsync(CatalogMembership membership, string self)
     {
         foreach (var admission in membership.Admissions)
         {
             var peer = admission.Node;
-            if (!string.Equals(peer.NodeId, self, StringComparison.Ordinal))
+            if (membership.IsRetired(peer.NodeId))
+                await _retirePeer(peer.NodeId).ConfigureAwait(false);
+            else if (!string.Equals(peer.NodeId, self, StringComparison.Ordinal))
                 _registerPeer(new ServerPeer { NodeId = peer.NodeId, Uri = peer.NativeAddress, InterNodeUri = peer.PeerAddress });
         }
     }
@@ -281,12 +288,13 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
             var current = _catalog.Current;
             if (current?.Membership is { } membership && membership.Revision > registeredMembership)
             {
-                RegisterAdmittedPeers(membership, _catalog.LocalNodeId);
+                await RegisterAdmittedPeersAsync(membership, _catalog.LocalNodeId).ConfigureAwait(false);
                 registeredMembership = membership.Revision;
             }
 
-            await OpenLocalGroupsAsync(_catalog.LocalNodeId, current, stoppingToken).ConfigureAwait(false);
             await UpdateLocalMetadataAsync(stoppingToken).ConfigureAwait(false);
+            if (_catalog.LocalAdmission == CatalogJoinStatus.Accepted)
+                await OpenLocalGroupsAsync(_catalog.LocalNodeId, _catalog.Current, stoppingToken).ConfigureAwait(false);
             if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { } committer &&
                 await ReconcilePlacementAsync(committer, request, _catalog.State?.Current, plans, stoppingToken).ConfigureAwait(false))
             {
@@ -302,7 +310,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
     private async Task UpdateLocalMetadataAsync(CancellationToken token)
     {
-        await _catalog.SynchronizeAsync(_seedClient, token).ConfigureAwait(false);
+        await _catalog.SynchronizeAsync(_seedClient, _committers.FindAuthorized(CatalogLogCommand.GroupId) != null, token).ConfigureAwait(false);
         await _catalog.AttachLearnerAsync(_registry, _appliers, token).ConfigureAwait(false);
         if (!_metadataRetired && _catalog.RequiresMetadataRetirement)
             _metadataRetired = await _registry.RetireCatalogGroupAsync(CatalogLogCommand.GroupId, _retireLeadership, token).ConfigureAwait(false);

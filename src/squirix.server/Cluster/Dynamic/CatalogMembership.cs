@@ -19,8 +19,9 @@ internal sealed class CatalogMembership
     private readonly ImmutableHashSet<Guid> _incarnations;
     private readonly bool _rangeFormat;
     private readonly int _replicaCount;
+    private readonly ImmutableHashSet<string> _retired;
 
-    internal CatalogMembership(Guid clusterId, ulong revision, ImmutableArray<CatalogAdmission> admissions, bool rangeFormat = false)
+    internal CatalogMembership(Guid clusterId, ulong revision, ImmutableArray<CatalogAdmission> admissions, bool rangeFormat = false, ImmutableArray<CatalogRetirement> retirements = default)
     {
         if (clusterId == Guid.Empty || revision == 0 || admissions.IsDefaultOrEmpty)
             throw new InvalidDataException("Catalog membership requires a committed cluster identity and its voters.");
@@ -57,11 +58,15 @@ internal sealed class CatalogMembership
         _byOperation = operations.ToImmutable();
         _incarnations = [.. incarnations];
         _addresses = [.. addresses];
+        Retirements = retirements.IsDefault ? [] : retirements;
+        _retired = CatalogRetirement.Index(this, rangeFormat);
     }
 
     internal ImmutableArray<CatalogAdmission> Admissions { get; }
 
     internal Guid ClusterId { get; }
+
+    internal ImmutableArray<CatalogRetirement> Retirements { get; }
 
     internal ulong Revision { get; }
 
@@ -86,27 +91,35 @@ internal sealed class CatalogMembership
             return (this, null);
 
         var admitted = new CatalogAdmission(request.Node, request.OperationId, committedIndex);
-        var updated = new CatalogMembership(ClusterId, committedIndex, Admissions.Add(admitted), _rangeFormat);
+        var updated = new CatalogMembership(ClusterId, committedIndex, Admissions.Add(admitted), _rangeFormat, Retirements);
         return (updated, admitted);
     }
 
-    internal bool Contains(string nodeId) => _byNode.ContainsKey(nodeId);
+    internal bool Contains(string nodeId) => !IsRetired(nodeId) && WasAdmitted(nodeId);
 
-    internal CatalogAdmission? FindAdmission(string nodeId) => _byNode.GetValueOrDefault(nodeId);
+    internal CatalogAdmission? FindAdmission(string nodeId) => IsRetired(nodeId) ? null : HistoricalAdmission(nodeId);
 
     internal CatalogAdmission? FindGenesisAdmission(CatalogNodeIdentity node) =>
-        _byNode.TryGetValue(node.NodeId, out var entry) && entry.OperationId == Guid.Empty && entry.Node == node ? entry : null;
+        !IsRetired(node.NodeId) && _byNode.TryGetValue(node.NodeId, out var entry) && entry.OperationId == Guid.Empty && entry.Node == node ? entry : null;
 
-    internal CatalogNodeIdentity? FindNode(string nodeId) => _byNode.GetValueOrDefault(nodeId)?.Node;
+    internal CatalogNodeIdentity? FindNode(string nodeId) => FindAdmission(nodeId)?.Node;
 
     internal CatalogAdmission? FindReceipt(CatalogJoinRequest request, string authenticatedNode) =>
         IsAuthenticated(request, authenticatedNode) && TryFind(request, out var admission) && admission.Node == request.Node ? admission : null;
+
+    internal CatalogAdmission? HistoricalAdmission(string nodeId) => _byNode.GetValueOrDefault(nodeId);
+
+    internal bool IsRetired(string nodeId) => _retired.Contains(nodeId);
+
+    internal CatalogMembership Retire(CatalogRemoval removal, ulong revision) =>
+        new(ClusterId, revision, Admissions, _rangeFormat, Retirements.Add(new CatalogRetirement(removal, revision)));
 
     internal void ValidateSuccessor(CatalogMembership next, ulong previousCheckpointRevision)
     {
         if (next.ClusterId != ClusterId || next._rangeFormat != _rangeFormat || next.Revision < Revision)
             throw new InvalidDataException("Catalog membership rolled back or changed clusters.");
 
+        CatalogRetirement.ValidateSuccessor(Retirements, next.Retirements, previousCheckpointRevision);
         foreach (var entry in next.Admissions)
         {
             if (_byNode.TryGetValue(entry.Node.NodeId, out var previous))
@@ -122,13 +135,15 @@ internal sealed class CatalogMembership
 
         foreach (var entry in Admissions)
         {
-            if (!next.Contains(entry.Node.NodeId))
+            if (!next.WasAdmitted(entry.Node.NodeId))
                 throw new InvalidDataException("Catalog membership lost an admitted identity.");
         }
     }
 
+    internal bool WasAdmitted(string nodeId) => _byNode.ContainsKey(nodeId);
+
     private bool IsAuthenticated(CatalogJoinRequest request, string authenticatedNode) => request.Matches(ClusterId, _rangeFormat, _replicaCount) &&
-                                                                                          request.OperationId != Guid.Empty && request.Node != null &&
+                                                                                          request.OperationId != Guid.Empty && request.Node != null && !IsRetired(request.Node.NodeId) &&
                                                                                           !string.IsNullOrEmpty(authenticatedNode) && string.Equals(
                                                                                               request.Node.NodeId,
                                                                                               authenticatedNode,

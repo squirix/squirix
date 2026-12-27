@@ -11,7 +11,7 @@ internal static class RangeObservationSet
 {
     internal static bool Valid(CatalogCheckpoint state, RangeObservation[] samples, TimeProvider clock)
     {
-        if (state.Ranges is not { Metadata.Budget: { } budget } ranges || state.Groups == null || samples.Length != budget.Hosts.Length || samples.Length == 0 ||
+        if (state.Ranges is not { Metadata.Budget: not null } ranges || state.Groups == null || samples.Length == 0 ||
             ranges.Routes.IsDefaultOrEmpty || ranges.Routes.Length > RangeSamplingPolicy.MaximumCardinality)
             return false;
 
@@ -90,7 +90,7 @@ internal static class RangeObservationSet
 
     private static bool CollectAssignments(CatalogCheckpoint state, Dictionary<string, HashSet<Guid>> expected)
     {
-        foreach (var host in state.Ranges!.Metadata.Budget!.Hosts)
+        foreach (var host in state.Ranges!.Metadata.Budget!.ActiveHosts(state.Membership))
         {
             if (state.Membership?.FindNode(host.NodeId)?.Incarnation != host.Incarnation || !expected.TryAdd(host.NodeId, []))
                 return false;

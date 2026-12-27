@@ -23,7 +23,7 @@ internal sealed record CatalogGroupPlan(Guid OperationId, Guid GroupId, string P
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var voter in Voters)
         {
-            if (string.IsNullOrEmpty(voter) || !membership.Contains(voter) || !seen.Add(voter))
+            if (string.IsNullOrEmpty(voter) || !membership.WasAdmitted(voter) || !seen.Add(voter))
                 return false;
         }
 
