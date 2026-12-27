@@ -7,7 +7,6 @@ namespace Squirix.E2ETests.Cluster;
 
 /// <summary>Runs the public host's metadata replacement and seedless recovery with independent OS processes.</summary>
 [NotInParallel]
-[Property("Suite", "Smoke")]
 public sealed class DynamicMetadataReplacementTests
 {
     /// <summary>With only one original metadata voter alive the replacement admits peers before and after their abrupt restart.</summary>
