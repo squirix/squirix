@@ -19,6 +19,7 @@ internal sealed class ClusterEventSource
     private ClusterEventLog? _log;
     private Dictionary<Guid, (GroupLeaderView Route, bool Contact)> _next = [];
     private ulong _revision;
+    private int _subscriptions;
 
     internal ClusterEventSource(CatalogHostState catalog, ReplicaGroupRegistry registry, TimeProvider clock)
     {
@@ -46,6 +47,17 @@ internal sealed class ClusterEventSource
     }
 
     internal string? Capture(ClusterCollection collection) => collection == ClusterCollection.Snapshot ? Log.Capture() : null;
+
+    internal ClusterEvent Project(ClusterEventLog.Entry? entry) => new(Log, _catalog.LocalNodeId, entry, _clock);
+
+    internal IDisposable Subscribe(CancellationToken token)
+    {
+        if (Interlocked.Increment(ref _subscriptions) <= 32)
+            return new Subscription(this, token);
+
+        _ = Interlocked.Decrement(ref _subscriptions);
+        throw new InvalidOperationException("The cluster event subscription limit has been reached.");
+    }
 
     internal void Sample()
     {
@@ -99,5 +111,29 @@ internal sealed class ClusterEventSource
         _next[group] = (route, contact);
         if (!_leaders.TryGetValue(group, out var before) || before != (route, contact))
             log?.Publish(new ClusterObservation(ClusterEventKind.LeadershipChanged, _revision, group == Guid.Empty ? null : group, Term: route.Term));
+    }
+
+    private sealed class Subscription : IDisposable
+    {
+        private readonly CancellationTokenRegistration _registration;
+        private ClusterEventSource? _source;
+
+        internal Subscription(ClusterEventSource source, CancellationToken token)
+        {
+            _source = source;
+            _registration = token.UnsafeRegister(static value => (value as Subscription)?.Release(), this);
+        }
+
+        public void Dispose()
+        {
+            _registration.Dispose();
+            Release();
+        }
+
+        private void Release()
+        {
+            if (Interlocked.Exchange(ref _source, null) is { } source)
+                _ = Interlocked.Decrement(ref source._subscriptions);
+        }
     }
 }

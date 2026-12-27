@@ -35,7 +35,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
     private const string Localhost = "localhost";
     private readonly CancellationTokenSource _abort = new();
     private readonly CancellationTokenSource _graceful = new();
-    private readonly Uri? _managementUri;
+    private readonly (Uri? Uri, bool Events) _management;
     private readonly bool _mutationReplay;
     private readonly Uri? _respUri;
 
@@ -50,12 +50,19 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
     private long _respConnectionSequence;
     private Task _run = Task.CompletedTask;
 
-    internal NativeClientService(IServiceProvider services, TopologyOptions topology, bool mutationReplay, Uri? managementUri, X509Certificate2? suppliedCertificate, Uri? respUri)
+    internal NativeClientService(
+        IServiceProvider services,
+        TopologyOptions topology,
+        bool mutationReplay,
+        Uri? managementUri,
+        X509Certificate2? suppliedCertificate,
+        Uri? respUri,
+        bool enableClusterEvents)
     {
         _services = services;
         _topology = topology;
         _mutationReplay = mutationReplay;
-        _managementUri = managementUri;
+        _management = (managementUri, enableClusterEvents);
         _suppliedCertificate = suppliedCertificate;
         _respUri = respUri;
     }
@@ -93,7 +100,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         var monitoringKey = MonitoringApiKey.Load(Environment.GetEnvironmentVariable("SQUIRIX_MONITORING_API_KEY_FILE"));
         var publicTls = string.Equals(_topology.Uri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal);
-        var configuredManagement = _managementUri ?? ReadManagementUri();
+        var configuredManagement = _management.Uri ?? ReadManagementUri();
         SslServerAuthenticationOptions? tls = null;
         if (publicTls || string.Equals(configuredManagement?.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
         {
@@ -287,15 +294,21 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
             RespUri = new UriBuilder(_respUri) { Port = bound.Port }.Uri;
     }
 
-    private NativeManagementEndpoint CreateManagementEndpoint(MonitoringApiKey? monitoringKey, PairingStore? pairing, Uri managementUri) =>
-        new(
+    private NativeManagementEndpoint CreateManagementEndpoint(MonitoringApiKey? monitoringKey, PairingStore? pairing, Uri managementUri)
+    {
+        var reads = ClusterHttpReads.Create(_services, managementUri, _management.Events);
+        return new NativeManagementEndpoint(
             _services,
             AuthenticateManagementAsync,
             new CategoryLogger<NativeManagementEndpoint>(_services.Require<IServerLoggerFactory>().CreateLogger(NativeManagementEndpoint.LogCategory)),
             monitoringKey,
             pairing,
-            ClusterHttpReads.Create(_services, managementUri),
-            ClusterHttpCommands.Create(_services, managementUri));
+            reads == null ? null : reads.ReadAsync,
+            ClusterHttpCommands.Create(_services, managementUri))
+        {
+            StreamEvents = _management.Events ? reads!.StreamAsync : null,
+        };
+    }
 
     private ValueTask<bool> AuthenticateManagementAsync(string bearer, CancellationToken cancellationToken)
     {

@@ -258,6 +258,16 @@ public sealed class NativeManagementEndpointTests
         _ = await Assert.That(response.StartsWith($"HTTP/1.1 {status}\r\n", StringComparison.Ordinal)).IsTrue();
     }
 
+    /// <summary>Duplicate replay positions are rejected during HTTP framing.</summary>
+    [Test]
+    public async Task RejectsDuplicateEventPositions()
+    {
+        await using var services = new TestServiceCollection().BuildServiceProvider();
+        const string request = "GET /cluster/v1/events HTTP/1.1\r\nHost: localhost\r\nLast-Event-ID: a\r\nlast-event-id: b\r\n\r\n";
+        var response = await ExchangeAsync(services, request, IPAddress.Loopback, 1);
+        _ = await Assert.That(response.StartsWith("HTTP/1.1 400 Bad Request\r\n", StringComparison.Ordinal)).IsTrue();
+    }
+
     /// <summary>Cluster routes are opt-in and accept no request body.</summary>
     /// <param name="headers">Extra request fields.</param>
     /// <param name="status">Expected status line.</param>

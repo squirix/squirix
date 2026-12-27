@@ -10,6 +10,7 @@ namespace Squirix.Server.Node.Services;
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true,
     Converters = [typeof(DecimalStringConverter<ulong>), typeof(DecimalStringConverter<long>), typeof(DecimalStringConverter<UInt128>)])]
+[JsonSerializable(typeof(ClusterEvent))]
 [JsonSerializable(typeof(ClusterOperation))]
 [JsonSerializable(typeof(ClusterTopology))]
 [JsonSerializable(typeof(ClusterSnapshot))]

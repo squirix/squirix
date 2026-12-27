@@ -306,7 +306,8 @@ internal static class ServerHostingComposition
             FeatureState.Resolve(cluster, args.FoundationOnly).NetworkReplicationEnabled,
             args.ManagementUri,
             args.ServerCertificate,
-            args.RespUri));
+            args.RespUri,
+            args.EnableClusterEvents));
         _ = services.RunService(static sp => sp.Require<NativeClientService>());
     }
 

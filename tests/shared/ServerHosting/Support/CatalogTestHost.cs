@@ -341,16 +341,15 @@ internal static class CatalogTestHost
             (ClusterJoinOptions? Settings, Guid Cluster)? joining = null,
             (Uri? Resp, MetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
                 configuration = default,
-            (MtlsOptions? ChildTls, ClusterReadAuthorizer? AuthorizeReads) security = default)
+            (MtlsOptions? ChildTls, ClusterReadAuthorizer? AuthorizeReads, bool Events) security = default)
         {
             var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = members.Replicas };
-            var childTls = security.ChildTls;
-            var mtls = childTls;
+            var mtls = security.ChildTls;
             MtlsCertificate? certificate;
-            if (childTls == null)
+            if (mtls == null)
                 (_, mtls, certificate, _, _) = await ClusterIdentity.ResolveForBindAsync(identity, topology, null, cancellationToken);
             else
-                certificate = MtlsCertificate.Load(childTls, members.Node.Uri.Port, true, members.Node.NodeId);
+                certificate = MtlsCertificate.Load(mtls, members.Node.Uri.Port, true, members.Node.NodeId);
 
             var services = TestNodeBuilder.CreateServices();
             _ = await services.ConfigureNodeAsync(
@@ -361,6 +360,7 @@ internal static class CatalogTestHost
                     options.GenesisManifestPath = paths.Path;
                     options.Join = joining?.Settings;
                     options.AuthorizeClusterRead = security.AuthorizeReads;
+                    options.EnableClusterEvents = security.Events;
                     options.MetadataReplacement = configuration.Replacement;
                     options.ClusterId = joining?.Cluster.ToString("D") ?? "cluster";
                     options.ReplicaCount = members.Replicas;
@@ -389,7 +389,7 @@ internal static class CatalogTestHost
 
             // The parent releases the child voter’s manifest ports before launch. Opening a pool
             // in the child would claim an unrelated process slice just to release an unheld port.
-            if (childTls == null)
+            if (security.ChildTls == null)
             {
                 ListenPortPool.IntegrationTests.ReleasePort(topology.Uri.Port);
                 if (configuration.Resp is { } resp)

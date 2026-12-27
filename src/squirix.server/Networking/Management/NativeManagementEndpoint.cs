@@ -66,6 +66,8 @@ internal sealed class NativeManagementEndpoint
         _authenticateBearer = authenticateBearer;
     }
 
+    internal Func<Stream, string?, string?, string?, CancellationToken, Task<Response?>>? StreamEvents { get; init; }
+
     internal ValueTask<bool> CanAccessDetailsAsync(IPAddress? remote, string? bearer, CancellationToken cancellationToken, string? apiKey = null)
     {
         if (apiKey != null && AuthenticatePairing(apiKey))
@@ -96,6 +98,12 @@ internal sealed class NativeManagementEndpoint
         if (parsed.Request is not { } request)
             return;
         LogRequest(_logger, request.Path.StartsWith("/cluster/", StringComparison.Ordinal) ? "/cluster/" : request.Path);
+        if (StreamEvents != null && request.Path.Equals("/cluster/v1/events", StringComparison.Ordinal))
+        {
+            await request.ServeEventsAsync(stream, this, timeout).ConfigureAwait(false);
+            return;
+        }
+
         var response = request.Path.StartsWith("/cluster/", StringComparison.Ordinal)
             ? await ReadClusterAsync(in request, token).ConfigureAwait(false)
             : await ExecuteAsync(request, remote.Address, token).ConfigureAwait(false);
@@ -189,9 +197,7 @@ internal sealed class NativeManagementEndpoint
         if (!supportedMethod)
             return (null, Response.Empty("405 Method Not Allowed"));
 
-        var query = start[1].IndexOf('?', StringComparison.Ordinal);
-        var path = query < 0 ? start[1] : start[1][..query];
-        return (new Request(path, bearer, apiKey, head, null, query < 0 ? null : start[1][(query + 1)..]), null);
+        return Request.Read(lines, start[1], bearer, apiKey, head);
     }
 
     private static bool RejectTrailingBytes(ReadOnlySpan<byte> header, int total) =>
@@ -437,7 +443,49 @@ internal sealed class NativeManagementEndpoint
         internal static Response Empty(string status) => new(status, null, ReadOnlyMemory<byte>.Empty, false);
     }
 
-    private readonly record struct Request(string Path, string? Bearer, string? ApiKey, bool Head, string? PairTicket, string? Query = null, string? CommandMethod = null);
+    private readonly record struct Request(string Path, string? Bearer, string? ApiKey, bool Head, string? PairTicket, string? Query = null, string? CommandMethod = null)
+    {
+        internal string? LastEventId { get; init; }
+
+        internal static (Request? Request, Response? Error) Read(string[] lines, string target, string? bearer, string? apiKey, bool head)
+        {
+            var query = target.IndexOf('?', StringComparison.Ordinal);
+            var path = query < 0 ? target : target[..query];
+            var request = new Request(path, bearer, apiKey, head, null, query < 0 ? null : target[(query + 1)..]);
+            if (!path.Equals("/cluster/v1/events", StringComparison.Ordinal))
+                return (request, null);
+
+            string? lastId = null;
+            foreach (var header in lines.AsSpan(1))
+            {
+                if (!header.StartsWith("Last-Event-ID:", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (lastId != null)
+                    return (null, Response.Empty("400 Bad Request"));
+
+                lastId = header["Last-Event-ID:".Length..].Trim();
+            }
+
+            return (request with { LastEventId = lastId }, null);
+        }
+
+        internal async Task ServeEventsAsync(Stream stream, NativeManagementEndpoint endpoint, CancellationTokenSource lifetime)
+        {
+            if (Head)
+            {
+                await WriteAsync(stream, Response.Empty("405 Method Not Allowed") with { Allow = "GET" }, true, lifetime.Token).ConfigureAwait(false);
+                return;
+            }
+
+            lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
+            var error = await endpoint.StreamEvents!(stream, Query, LastEventId, Bearer, lifetime.Token).ConfigureAwait(false);
+            if (error is { } response)
+            {
+                lifetime.CancelAfter(RequestTimeout);
+                await WriteAsync(stream, response, false, lifetime.Token).ConfigureAwait(false);
+            }
+        }
+    }
 
     private static class Events
     {

@@ -6,11 +6,12 @@ public sealed class ClusterCapabilities
     internal const int PageLimit = 500;
     internal const int ProjectionLimit = 4096;
 
-    internal ClusterCapabilities(bool enabled, bool readOnly = false)
+    internal ClusterCapabilities(bool enabled, bool readOnly = false, bool events = true)
     {
         SupportsNodeRemoval = enabled && !readOnly;
         SupportsGroupChanges = enabled && !readOnly;
         SupportsPlacementChanges = enabled && !readOnly;
+        SupportsEvents = enabled && events;
         SupportsTopology = enabled;
         SupportsSnapshots = enabled;
         SupportsPaging = enabled;
@@ -26,6 +27,9 @@ public sealed class ClusterCapabilities
 
     /// <summary>Gets a value indicating whether embedded policy edits and host enrollment are supported.</summary>
     public bool SupportsPlacementChanges { get; }
+
+    /// <summary>Gets a value indicating whether this surface supports resumable cluster events.</summary>
+    public bool SupportsEvents { get; }
 
     /// <summary>Gets a value indicating whether the server supports topology reads.</summary>
     public bool SupportsTopology { get; }

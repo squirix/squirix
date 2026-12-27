@@ -35,6 +35,8 @@ internal sealed class CompositionArgs
 
     internal ClusterReadAuthorizer? AuthorizeClusterRead { get; set; }
 
+    internal bool EnableClusterEvents { get; set; }
+
     internal Uri? ManagementUri { get; set; }
 
     internal bool? MemoryAccountingEnabled { get; set; }

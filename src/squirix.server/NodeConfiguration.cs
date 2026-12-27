@@ -26,6 +26,7 @@ internal static class NodeConfiguration
             {
                 args.AuthorizeClusterCommand = options.AuthorizeClusterCommand;
                 args.AuthorizeClusterRead = options.AuthorizeClusterRead;
+                args.EnableClusterEvents = options.EnableClusterEvents;
                 args.DynamicGenesis = genesis;
                 args.DynamicJoin = options.Join;
                 args.DynamicJoinReceipt = joined;

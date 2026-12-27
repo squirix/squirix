@@ -39,6 +39,11 @@ public sealed class SquirixServerOptions
     [JsonIgnore]
     public ClusterReadAuthorizer? AuthorizeClusterRead { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether the HTTPS listener serves cluster events. Disabled by default.</summary>
+    /// <remarks>Requires <see cref="AuthorizeClusterRead"/>. Access is checked on connection and before each event or heartbeat.</remarks>
+    [JsonIgnore]
+    public bool EnableClusterEvents { get; set; }
+
     /// <summary>Gets or sets the cluster identifier.</summary>
     public string ClusterId { get; set; } = "cluster";
 

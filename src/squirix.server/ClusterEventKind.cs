@@ -1,7 +1,7 @@
-namespace Squirix.Server.Node.Services;
+namespace Squirix.Server;
 
 /// <summary>Local invalidations. Only committed evidence identifies a specific catalog transition.</summary>
-internal enum ClusterEventKind
+public enum ClusterEventKind
 {
     /// <summary>A newer catalog checkpoint is visible.</summary>
     CatalogChanged = 0,

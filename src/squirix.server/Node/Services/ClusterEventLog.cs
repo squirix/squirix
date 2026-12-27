@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Squirix.Server.Node.Services;
 
@@ -17,6 +18,7 @@ internal sealed class ClusterEventLog
     private readonly Guid _generation = Guid.NewGuid();
     private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
     private readonly Lock _sync = new();
+    private TaskCompletionSource? _changed;
     private ulong _sequence;
 
     internal ClusterEventLog(Guid clusterId, Guid incarnation, TimeProvider clock)
@@ -58,17 +60,25 @@ internal sealed class ClusterEventLog
             var next = checked(_sequence + 1);
             _entries[_sequence % Capacity] = new Entry(Encode(next), _clock.GetUtcNow(), observation);
             _sequence = next;
+            _ = _changed?.TrySetResult();
+            _changed = null;
         }
     }
 
-    internal ReadStatus ReadNext(string cursor, out Entry? entry)
+    internal ReadStatus ReadNext(string cursor, out Entry? entry) => ReadNext(cursor, out entry, out _);
+
+    internal ReadStatus ReadNext(string cursor, out Entry? entry, out bool sourceChanged)
     {
+        sourceChanged = false;
         entry = null;
         Span<byte> bytes = stackalloc byte[TokenSize];
         if (cursor.Length != Base64Url.GetEncodedLength(TokenSize) || !Base64Url.TryDecodeFromChars(cursor, bytes, out var length) || length != TokenSize || bytes[0] != 1)
             return ReadStatus.InvalidCursor;
         if (new Guid(bytes.Slice(1, 16)) != ClusterId || new Guid(bytes.Slice(17, 16)) != Incarnation || new Guid(bytes.Slice(33, 16)) != _generation)
+        {
+            sourceChanged = true;
             return ReadStatus.ResyncRequired;
+        }
 
         Span<byte> tag = stackalloc byte[HMACSHA256.HashSizeInBytes];
         _ = HMACSHA256.HashData(_key, bytes[..PayloadSize], tag);
@@ -92,6 +102,22 @@ internal sealed class ClusterEventLog
             entry = next;
             return ReadStatus.Available;
         }
+    }
+
+    internal Task WaitForChangeAsync(string cursor, CancellationToken token)
+    {
+        Task signal;
+        lock (_sync)
+        {
+            // Check the position under the same lock as registration so a publication cannot fall between them.
+            if (ReadNext(cursor, out _) != ReadStatus.CaughtUp)
+                return Task.CompletedTask;
+
+            _changed ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            signal = _changed.Task;
+        }
+
+        return signal.WaitAsync(token);
     }
 
     private string Encode(ulong sequence)

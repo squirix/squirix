@@ -10,7 +10,7 @@ using Response = Squirix.Server.Networking.Management.NativeManagementEndpoint.R
 namespace Squirix.Server.Node.Hosting;
 
 /// <summary>Dispatches authorized reads on the same placement worker as the embedded facade.</summary>
-internal sealed class ClusterHttpReads
+internal sealed partial class ClusterHttpReads
 {
     private static readonly LogEvent AuthorizationFailure = new(3048, nameof(AuthorizeAsync), "Cluster read authorization failed ({ExceptionType})");
     private static readonly LogEvent ReadOutcome = new(3049, nameof(ReadAsync), "Cluster read {Resource} returned {Status}");
@@ -22,19 +22,19 @@ internal sealed class ClusterHttpReads
     private readonly RangePlacementWorker _worker;
     private int _active;
 
-    private ClusterHttpReads(ClusterReadAuthorizer authorize, CatalogHostState catalog, RangePlacementWorker worker, IServerLogger<ClusterHttpReads> logger, bool readOnly)
+    private ClusterHttpReads(ClusterReadAuthorizer authorize, CatalogHostState catalog, RangePlacementWorker worker, IServerLogger<ClusterHttpReads> logger, bool readOnly, bool events)
     {
         _logger = logger;
-        _capabilities = new ClusterCapabilities(true, readOnly);
+        _capabilities = new ClusterCapabilities(true, readOnly, events);
         _authorize = authorize;
         _catalog = catalog;
         _worker = worker;
     }
 
-    internal static Func<string, string?, string?, CancellationToken, ValueTask<Response>>? Create(IServiceProvider services, Uri origin)
+    internal static ClusterHttpReads? Create(IServiceProvider services, Uri origin, bool events = false)
     {
         if (services.Find<ClusterReadAuthorizer>() is not { } authorize)
-            return null;
+            return events ? throw new InvalidOperationException("Cluster events require a cluster read authorizer.") : null;
 
         if (!string.Equals(origin.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
             throw new InvalidOperationException("Cluster reads require an HTTPS management listener.");
@@ -44,14 +44,14 @@ internal sealed class ClusterHttpReads
             if (service is RangePlacementWorker worker)
             {
                 var logger = services.Require<IServerLoggerFactory>().CreateLogger<ClusterHttpReads>();
-                return new ClusterHttpReads(authorize, services.Require<CatalogHostState>(), worker, logger, services.Find<ClusterCommandAuthorizer>() == null).ReadAsync;
+                return new ClusterHttpReads(authorize, services.Require<CatalogHostState>(), worker, logger, services.Find<ClusterCommandAuthorizer>() == null, events);
             }
         }
 
         throw new InvalidOperationException("Cluster reads require a dynamic cluster.");
     }
 
-    private async ValueTask<Response> ReadAsync(string path, string? query, string? bearer, CancellationToken token)
+    internal async ValueTask<Response> ReadAsync(string path, string? query, string? bearer, CancellationToken token)
     {
         var response = await HandleAsync(path, query, bearer, token).ConfigureAwait(false);
         if (_logger.IsEnabled(ServerLogLevel.Information))

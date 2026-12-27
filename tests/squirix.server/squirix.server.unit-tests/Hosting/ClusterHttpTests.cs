@@ -28,6 +28,18 @@ public sealed class ClusterHttpTests
         _ = await Assert.That(ClusterHttpQuery.Parse("nodes", "expectedCatalogRevision=18446744073709551616", tokens)).IsNull();
     }
 
+    /// <summary>Reconnect inputs may agree but cannot silently override one another.</summary>
+    [Test]
+    public async Task ValidatesEventPosition()
+    {
+        _ = await Assert.That(ClusterHttpQuery.ParseEvents(null, "a", out _)!.Cursor).IsEqualTo("a");
+        _ = await Assert.That(ClusterHttpQuery.ParseEvents("cursor=a", "a", out _)!.Cursor).IsEqualTo("a");
+        _ = await Assert.That(ClusterHttpQuery.ParseEvents("cursor=a", "b", out _)).IsNull();
+        _ = await Assert.That(ClusterHttpQuery.ParseEvents("cursor=a&cursor=a", null, out _)).IsNull();
+        _ = await Assert.That(ClusterHttpQuery.ParseEvents("cursor=a&unused=x", null, out _)).IsNull();
+        _ = await Assert.That(ClusterHttpQuery.ParseEvents(null, null, out _)).IsNull();
+    }
+
     /// <summary>Only the issuing listener can resume its own unmodified cursor.</summary>
     [Test]
     public async Task BindsContinuationToListener()
@@ -105,13 +117,25 @@ public sealed class ClusterHttpTests
         _ = await Assert.That(excess.Validate(out _)).IsEqualTo(400);
     }
 
+    /// <summary>Streaming cannot be enabled without explicit read authorization.</summary>
+    [Test]
+    public async Task RequiresEventAuthorization()
+    {
+        await using var services = new TestServiceCollection().BuildServiceProvider();
+        var error = NodeExceptionAssert.For<InvalidOperationException>().Throws(
+            services,
+            static provider => _ = ClusterHttpReads.Create(provider, new Uri("https://localhost:5000"), true));
+        _ = await Assert.That(error.Message).Contains("read authorizer");
+    }
+
     /// <summary>Checks the opt-in survives a programmatic copy and cannot enable plaintext reads.</summary>
     [Test]
     public async Task RequiresHttps()
     {
-        var source = new SquirixServerOptions { AuthorizeClusterRead = static (_, _, _) => ValueTask.FromResult(ClusterReadAccess.Read) };
+        var source = new SquirixServerOptions { EnableClusterEvents = true, AuthorizeClusterRead = static (_, _, _) => ValueTask.FromResult(ClusterReadAccess.Read) };
         var target = new SquirixServerOptions();
         Configurator.CopyOptions(source, target);
+        _ = await Assert.That(target.EnableClusterEvents).IsTrue();
         _ = await Assert.That(ReferenceEquals(source.AuthorizeClusterRead, target.AuthorizeClusterRead)).IsTrue();
         var registrations = new TestServiceCollection();
         _ = registrations.AddSingleton(target.AuthorizeClusterRead!);

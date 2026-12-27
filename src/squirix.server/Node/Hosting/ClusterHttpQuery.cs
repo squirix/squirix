@@ -46,6 +46,21 @@ internal sealed class ClusterHttpQuery
         return slash < 0 || Routes.Contains(path) ? path : path[..slash];
     }
 
+    internal static ClusterWatchQuery? ParseEvents(string? raw, string? lastId, out Guid? cluster)
+    {
+        cluster = null;
+        var fields = ParseFields(raw);
+        if (fields == null || !TryId(fields, "clusterId", out cluster))
+            return null;
+
+        _ = fields.Remove("cursor", out var cursor);
+        if (fields.Count != 0 || (cursor != null && lastId != null && !string.Equals(lastId, cursor, StringComparison.Ordinal)))
+            return null;
+
+        cursor ??= lastId;
+        return string.IsNullOrEmpty(cursor) ? null : new ClusterWatchQuery { Cursor = cursor };
+    }
+
     internal static ClusterHttpQuery? Parse(string path, string? raw, ClusterPageTokens tokens)
     {
         var fields = ParseFields(raw);

@@ -106,6 +106,7 @@ public static class Configurator
         target.RebalanceConcurrency = source.RebalanceConcurrency;
         target.AuthorizeClusterCommand = source.AuthorizeClusterCommand;
         target.AuthorizeClusterRead = source.AuthorizeClusterRead;
+        target.EnableClusterEvents = source.EnableClusterEvents;
         target.GenesisManifestPath = source.GenesisManifestPath;
         target.Join = source.Join?.Snapshot();
         target.MetadataReplacement = source.MetadataReplacement?.Snapshot();

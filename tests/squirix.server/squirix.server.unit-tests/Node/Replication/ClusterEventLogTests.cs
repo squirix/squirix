@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Buffers.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Services;
@@ -64,6 +65,24 @@ public sealed class ClusterEventLogTests
         var bytes = Base64Url.DecodeFromChars(cursor);
         BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(49), ulong.MaxValue);
         _ = await Assert.That(log.ReadNext(Base64Url.EncodeToString(bytes), out _)).IsEqualTo(ReadStatus.InvalidCursor);
+    }
+
+    /// <summary>A publication before or after waiter registration wakes every reader at that cursor.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Timeout(5000)]
+    public async Task WakesReadersWithoutLosingAPublication(CancellationToken token)
+    {
+        var log = new ClusterEventLog(Guid.NewGuid(), Guid.NewGuid(), TimeProvider.System);
+        var cursor = log.Capture();
+        var first = log.WaitForChangeAsync(cursor, token);
+        var second = log.WaitForChangeAsync(cursor, token);
+        _ = await Assert.That(first.IsCompleted).IsFalse();
+        _ = await Assert.That(second.IsCompleted).IsFalse();
+        log.Publish(new ClusterObservation(ClusterEventKind.CatalogChanged, 1));
+        await Task.WhenAll(first, second, log.WaitForChangeAsync(cursor, token));
+        _ = await Assert.That(log.ReadNext(cursor, out var item)).IsEqualTo(ReadStatus.Available);
+        _ = await Assert.That(item!.Observation.CatalogRevision).IsEqualTo(1UL);
     }
 
     internal static async Task VerifyPublicationAsync(CatalogCheckpoint committed, CatalogCheckpoint published, ClusterEventKind kind)

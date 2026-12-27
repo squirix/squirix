@@ -37,12 +37,13 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+            var checks = new ClusterEventChecks(HttpClient, GetAsync, AuthorizeAsync);
             var first = await VoterHost.StartBoundVoterAsync(
                 owned,
                 (nodes[0], peers, 3, null),
                 (path, Path.Join(root, "a")),
                 token,
-                security: (null, AuthorizeAsync));
+                security: (null, checks.AuthorizeAsync, true));
             await using var firstHandle = new SquirixServer.ApplicationHandle(first);
             await using var a = new SquirixServer(firstHandle);
             var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token);
@@ -59,6 +60,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
                 token);
             await VerifyLocalAsync(left, manifest.Voters[0].Incarnation, token);
             await VerifyHttpAsync(a, b, token);
+            await checks.VerifyEventsAsync(a, b, firstHandle.Placement().Events, token);
             var query = new ClusterTopologyQuery { ExpectedClusterId = manifest.ClusterId, RequireCatalogQuorum = true };
             var one = await left.GetTopologyAsync(query, token);
             var two = await right.GetTopologyAsync(query, token);
@@ -72,7 +74,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
             await VerifySnapshotAsync(survivor.Cluster, stopped.Cluster, catalog.Current!, token);
             await VerifyPagesAsync(survivor.Cluster, token);
             await VerifyPlacementAsync(survivor, stopped, (one.IsSuccess ? firstHandle : secondHandle).Placement().Events, token);
-            await stopped.DisposeAsync();
+            await ClusterEventChecks.VerifyWatchShutdownAsync(stopped, (one.IsSuccess ? secondHandle : firstHandle).Placement().Events, token);
             await VerifyIsolationAsync(survivor.Cluster, query, token);
         }
         finally
