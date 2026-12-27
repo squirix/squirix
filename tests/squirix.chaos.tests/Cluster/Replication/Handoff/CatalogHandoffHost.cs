@@ -671,7 +671,7 @@ internal static partial class CatalogHandoffHost
             await FreshReads.ChangeAsync(replaced.Target, owner.Epoch, state.Range, token);
             var acknowledged = Stopwatch.GetTimestamp();
             var reads = FreshReads.AfterAckAsync(stale, current, acknowledged, token);
-            var fresh = Task.WhenAll(Array.ConvertAll(probes, probe => DynamicMinorityNativeProbe.VerifyAsync(before.Source.Address, probe.Hint, "default", [probe.Key], token)));
+            var fresh = Task.WhenAll(Array.ConvertAll(probes, probe => DynamicMinorityNativeProbe.VerifyAsync(before.Source.Address, probe.Hint, "default", probe.Key, token)));
             var confirmation = before.Source.Committer.ConfirmReadAsync(token);
             held.Release();
             await held.WaitForDeliveryAsync(token);
@@ -814,7 +814,9 @@ internal static partial class CatalogHandoffHost
                 var current = await CreateRace.FindAsync(hosts, groups, null, token);
                 _ = await Assert.That(current.Source.Address).IsEqualTo(current.Target.Address);
                 _ = await Assert.That(current.Target.Term).IsGreaterThan(pair.Target.Term);
-                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"Prepared common authority at {current.Target.Address} in target term {current.Target.Term}.".AsMemory(), token);
+                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
+                    $"Prepared common authority at {current.Target.Address} in target term {current.Target.Term}.".AsMemory(),
+                    token);
                 return current;
             }
             finally
@@ -900,7 +902,10 @@ internal static partial class CatalogHandoffHost
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
                 var cursorHandoff = cursor != CursorSchedule.None;
                 var setup = network ?? (scenario.LoseBoth || cursorHandoff ? new ReplicaNetworkFaults() : null);
-                var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, probe != null || cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader))
+                var control = new CursorHosts(
+                    (owned, nodes, peers),
+                    (path, directory),
+                    (hosts, voters, setup, probe != null || cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader))
                 {
                     UseFastElections = restart == RestartPoint.None && apply == null && scenario.UseFastElections(probe != null),
                 };
@@ -930,7 +935,8 @@ internal static partial class CatalogHandoffHost
 
                 var rebuild = await ExerciseAsync(
                     hosts,
-                    (scenario.LoseSource, scenario.LoseBoth, scenario.LargeAfter, scenario.LoseVolume ? address => HandoffVolume.LoseVolumeAsync(directory, nodes, address, token) : null),
+                    (scenario.LoseSource, scenario.LoseBoth, scenario.LargeAfter,
+                        scenario.LoseVolume ? address => HandoffVolume.LoseVolumeAsync(directory, nodes, address, token) : null),
                     (LateReplies: network, Setup: setup),
                     token);
                 if (rebuild is { } target)
@@ -1050,11 +1056,15 @@ internal static partial class CatalogHandoffHost
             if (loss.LoseBoth)
                 _ = await RespRace.VerifyAsync(hosts, activePair, stopped.App, RespRace.Active, original, token, await race);
 
-            if (staged != null)
+            if (staged == null)
             {
-                var index = await PublicationIndexAsync(activePair.Target, target, id, token);
-                staged = staged.Transferred(in active, index);
+                return loss.LoseSource || loss.LoseBoth
+                    ? null
+                    : await LargeStage.PrepareRecoveryAsync(hosts, activePair.Target, (stopped, key, active), loss.LargeAfter, staged, token);
             }
+
+            var index = await PublicationIndexAsync(activePair.Target, target, id, token);
+            staged = staged.Transferred(in active, index);
 
             return loss.LoseSource || loss.LoseBoth
                 ? null

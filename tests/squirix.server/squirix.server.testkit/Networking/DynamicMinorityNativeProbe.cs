@@ -9,18 +9,17 @@ namespace Squirix.Server.TestKit.Networking;
 /// <summary>Checks that a reachable endpoint cannot serve or write through a specific stale route.</summary>
 internal static class DynamicMinorityNativeProbe
 {
-    internal static Task VerifyAsync(Uri endpoint, (string Group, ulong Epoch, ulong Term) route, string cache, string[] keys, CancellationToken token) => VerifyAsync(
+    internal static Task VerifyAsync(Uri endpoint, (string Group, ulong Epoch, ulong Term) route, string cache, string key, CancellationToken token) => VerifyAsync(
         endpoint,
         new ClusterDirectHint(route.Group, route.Epoch, route.Term),
         cache,
-        keys,
+        key,
         token);
 
-    internal static async Task VerifyAsync(Uri endpoint, ClusterDirectHint hint, string cache, string[] keys, CancellationToken token)
+    internal static async Task VerifyAsync(Uri endpoint, ClusterDirectHint hint, string cache, string key, CancellationToken token)
     {
         using var channel = new PublicBinaryChannel(endpoint);
-        foreach (var key in keys)
-            await VerifyKeyAsync(channel, hint, cache, key, token).ConfigureAwait(false);
+        await VerifyKeyAsync(channel, hint, cache, key, token).ConfigureAwait(false);
     }
 
     internal static async Task<string[]> VerifyIsolatedAsync(Uri endpoint, string? credential, string cache, string key, CancellationToken token)

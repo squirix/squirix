@@ -306,9 +306,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
     private ValueTask<NativeClusterTopology> GetViewAsync(string key, in DeadlineBudget budget, CancellationToken token)
     {
         var view = Volatile.Read(ref _view);
-        return view == null || view.RouteFor(key) == null || ReferenceEquals(view, Volatile.Read(ref _invalidated))
-            ? RefreshAsync(view, budget, token, key)
-            : ValueTask.FromResult(view);
+        return view?.RouteFor(key) == null || ReferenceEquals(view, Volatile.Read(ref _invalidated)) ? RefreshAsync(view, budget, token, key) : ValueTask.FromResult(view);
     }
 
     private async ValueTask<NativeClusterTopology> PublishAsync(NativeClusterTopology next, NativeClusterTopology? expected)

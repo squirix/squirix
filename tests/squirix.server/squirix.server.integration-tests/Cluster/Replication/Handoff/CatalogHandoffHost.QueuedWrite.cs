@@ -298,7 +298,7 @@ internal static partial class CatalogHandoffHost
             var cache = new CacheWireClient(channel);
             var read = await cache.GetValueAsync(new GetValueAsyncRequest { CacheName = Cache, Key = Displaced }, cancellationToken: token);
             _ = await Assert.That(read.Found).IsFalse();
-            await DynamicMinorityNativeProbe.VerifyAsync(placement.Former, placement.Prior, Cache, [Displaced], token);
+            await DynamicMinorityNativeProbe.VerifyAsync(placement.Former, placement.Prior, Cache, Displaced, token);
             var created = await SendCreateAsync(pair.Target, Hint(pair.Target), RpcOperationIdentity.New(), "new-owner-write", token);
             _ = await Assert.That(created.Added).IsTrue();
             await VerifyValueAsync(pair.Target.Address, Displaced, "new-owner-write", token);

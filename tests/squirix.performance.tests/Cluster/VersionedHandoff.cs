@@ -68,12 +68,11 @@ internal sealed class VersionedHandoff
         _ = await Assert.That(written.Count).IsEqualTo(3);
         for (var index = 0; index < written.Count; index++)
         {
-            if (written[index].Error is { } failure)
-            {
-                var (key, value) = entries[index];
-                TestContext.GetRequiredCurrent().Output.WriteLine(
-                    $"SetMany failed after restart index={index} key={key} value={value} started={started} finished={Stopwatch.GetTimestamp()} {DescribeError(failure)}");
-            }
+            if (written[index].Error is not { } failure)
+                continue;
+            var (key, value) = entries[index];
+            TestContext.GetRequiredCurrent().Output.WriteLine(
+                $"SetMany failed after restart index={index} key={key} value={value} started={started} finished={Stopwatch.GetTimestamp()} {DescribeError(failure)}");
         }
 
         _ = await Assert.That((written[0].Succeeded, written[1].Succeeded, written[2].Succeeded)).IsEqualTo((true, true, true));

@@ -218,7 +218,7 @@ internal static partial class CatalogHandoffHost
             {
                 Range = new NativeRangeStamp(claim.Cluster, claim.Parent.Id, claim.TargetConfiguration, claim.Attempt, RangePartitioner.Hash(key)),
             };
-            return DynamicMinorityNativeProbe.VerifyAsync(target.Address, hint, "default", [key], token);
+            return DynamicMinorityNativeProbe.VerifyAsync(target.Address, hint, "default", key, token);
         }
 
         private static ClusterDirectHint TargetHint(Authority target, RangeTransferIdentity claim)
@@ -301,7 +301,7 @@ internal static partial class CatalogHandoffHost
                 };
                 await WaitForCatalogAsync(source, Revision, token);
                 await source.Committer.ConfirmReadAsync(token);
-                await DynamicMinorityNativeProbe.VerifyAsync(source.Address, stale, "default", [Key], token);
+                await DynamicMinorityNativeProbe.VerifyAsync(source.Address, stale, "default", Key, token);
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
                 await (catalog, claim).WaitUntilAsync(
                     static state => RangeHandoffProof.Find(state.catalog.Current, state.claim) is { Released: > 0, Aborted: false },
@@ -312,7 +312,7 @@ internal static partial class CatalogHandoffHost
                 var current = RangeHandoffProof.Find(settled, claim)!.Change.Successors[0];
                 _ = await Assert.That((current.Owner, current.Epoch)).IsEqualTo((claim.Target, claim.Parent.Epoch + 1));
                 await Task.WhenAll(WaitForCatalogAsync(target, settled.Revision, token), WaitForCatalogAsync(source, settled.Revision, token));
-                await DynamicMinorityNativeProbe.VerifyAsync(source.Address, stale, "default", [Key], token);
+                await DynamicMinorityNativeProbe.VerifyAsync(source.Address, stale, "default", Key, token);
                 await VerifyValueAsync(target.Address, Key, Updated, token);
                 _ = await Assert.That(await TransferRunner.CompactCommittedPrefixAsync(target, token)).IsGreaterThan(Applied.Index);
                 await VerifyReceiptAsync(target, evidence, Applied, token);

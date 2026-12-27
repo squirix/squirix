@@ -227,13 +227,11 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
             if (upper < outcomes.Retention)
                 _ = await Assert.That(actual).IsNotNull().Because("the remaining snapshot replay window has not elapsed");
 
-            if (actual is { } age)
-            {
-                _ = await Assert.That(age).IsGreaterThanOrEqualTo(restart.Age);
-                _ = await Assert.That(age).IsLessThanOrEqualTo(upper);
-                _ = await Assert.That(age).IsLessThanOrEqualTo(outcomes.Retention);
-            }
-
+            if (actual is not { } age)
+                return;
+            _ = await Assert.That(age).IsGreaterThanOrEqualTo(restart.Age);
+            _ = await Assert.That(age).IsLessThanOrEqualTo(upper);
+            _ = await Assert.That(age).IsLessThanOrEqualTo(outcomes.Retention);
             return;
         }
 

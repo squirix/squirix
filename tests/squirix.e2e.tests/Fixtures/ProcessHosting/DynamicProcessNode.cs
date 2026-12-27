@@ -70,12 +70,10 @@ internal sealed class DynamicProcessNode : IDisposable
             {
                 var task = starting[i];
                 TestContext.GetRequiredCurrent().Output.WriteLine($"Genesis {clusterId:D} node {nodes[i].NodeId} native {nodes[i].Uri} peer {nodes[i].PeerUri} RESP {nodes[i].RespUri} startup {task.Status}");
-                if (task.Exception is { } failure)
-                {
-                    foreach (var error in failure.InnerExceptions)
-                        TestContext.GetRequiredCurrent().Output.WriteLine(error.Message);
-                }
-            }
+                if (task.Exception is not { } failure)
+                    continue;
+                foreach (var error in failure.InnerExceptions)
+                    TestContext.GetRequiredCurrent().Output.WriteLine(error.Message); }
 
             throw;
         }

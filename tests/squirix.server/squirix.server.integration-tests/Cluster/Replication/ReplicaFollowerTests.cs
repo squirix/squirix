@@ -246,13 +246,14 @@ public sealed class ReplicaFollowerTests : NodeIntegrationTestBase
         await SequenceAssert.EqualAsync(before, after);
     }
 
-    private static FollowerBatch Batch(string leader, ulong term, ulong prevIndex, ulong prevTerm, ulong commit, params ReplicaLogRecord[] records) => new(
-        Array.ConvertAll(records, static record => FollowerLogEntry.Of(in record)),
-        leader,
-        term,
-        prevIndex,
-        prevTerm,
-        commit);
+    private static FollowerBatch Batch(string leader, ulong term, ulong prevIndex, ulong prevTerm, ulong commit, params ReadOnlySpan<ReplicaLogRecord> records)
+    {
+        var entries = new FollowerLogEntry[records.Length];
+        for (var i = 0; i < records.Length; i++)
+            entries[i] = FollowerLogEntry.Of(in records[i]);
+
+        return new FollowerBatch(entries, leader, term, prevIndex, prevTerm, commit);
+    }
 
     private static async Task<ReplicaGroupRegistry> OpenAsync(TempDirectory dir, string groupId, CancellationToken cancellationToken)
     {

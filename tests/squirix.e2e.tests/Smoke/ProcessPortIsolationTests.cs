@@ -110,7 +110,8 @@ public sealed class ProcessPortIsolationTests
         {
             using var reservation = ProcessPortReservation.Reserve();
             reservation.ReleaseForStart();
-            await using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+            await using var output = new StreamWriter(Console.OpenStandardOutput());
+            output.AutoFlush = true;
             await output.WriteLineAsync((PortPrefix + reservation.Uri.Port.ToString(CultureInfo.InvariantCulture) + "|" + Path.GetTempPath()).AsMemory(), cancellationToken);
             _ = await Console.In.ReadLineAsync(cancellationToken);
             return;
@@ -132,7 +133,8 @@ public sealed class ProcessPortIsolationTests
             var rootPath = Path.GetDirectoryName(ServerProcess.FindHostPath())!;
             Environment.SetEnvironmentVariable(OperatingSystem.IsWindows() ? "TMP" : "TMPDIR", rootPath);
             await using var host = await ServerProcess.StartAsync(false, cancellationToken, clientPort: port);
-            await using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+            await using var output = new StreamWriter(Console.OpenStandardOutput());
+            output.AutoFlush = true;
             await output.WriteLineAsync((ServerPrefix + host.Id.ToString(CultureInfo.InvariantCulture) + "|" + Path.GetTempPath()).AsMemory(), cancellationToken);
             _ = await Console.In.ReadLineAsync(cancellationToken);
             return;
@@ -278,13 +280,11 @@ public sealed class ProcessPortIsolationTests
         info.ArgumentList.Add(Path.Join(tempRoot, "results"));
         info.Environment["TESTINGPLATFORM_PIPE_DIRECTORY"] = pipeRoot;
         info.Environment[ChildMode] = "worker";
-        if (host == null)
-        {
-            info.Environment["TEMP"] = tempRoot;
-            info.Environment["TMP"] = tempRoot;
-            info.Environment["TMPDIR"] = tempRoot;
-        }
-
+        if (host != null)
+            return ProcessPortReservation.StartChild(info) ?? ThrowStartFailed();
+        info.Environment["TEMP"] = tempRoot;
+        info.Environment["TMP"] = tempRoot;
+        info.Environment["TMPDIR"] = tempRoot;
         return ProcessPortReservation.StartChild(info) ?? ThrowStartFailed();
     }
 

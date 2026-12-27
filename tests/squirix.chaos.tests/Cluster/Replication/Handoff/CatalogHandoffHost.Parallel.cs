@@ -792,13 +792,11 @@ internal static partial class CatalogHandoffHost
                 var leader = hosts == null ? metadata : FindAuthorizedLeader(hosts, CatalogLogCommand.GroupId, null);
                 if (leader == null)
                     return null;
-                if (metadata.App != leader.App || metadata.Term != leader.Term)
-                {
-                    driver = null;
-                    peers = null;
-                    metadata = leader;
-                }
-
+                if (metadata.App == leader.App && metadata.Term == leader.Term)
+                    return leader.App.Services.Require<CatalogHostState>();
+                driver = null;
+                peers = null;
+                metadata = leader;
                 return leader.App.Services.Require<CatalogHostState>();
             }
         }

@@ -56,7 +56,7 @@ internal static class ReplicaBatchKit
     /// <param name="run">The entries.</param>
     /// <returns>One letter per entry.</returns>
     /// <exception cref="ArgumentOutOfRangeException">The lookup result is not a known one.</exception>
-    internal static string LookupStates(GroupIdempotencyState idempotency, PreparedReplicaMutation[] run)
+    internal static string LookupStates(GroupIdempotencyState idempotency, ReadOnlySpan<PreparedReplicaMutation> run)
     {
         var states = new char[run.Length];
         for (var i = 0; i < run.Length; i++)

@@ -109,7 +109,7 @@ public sealed class RangeTransferPayloadGrantTests
         return new RangeTransferRecord(id, new HandoffLogPosition(index, 2), RangeTransferStep.Freeze, new HandoffLogPosition(index, 2), 0, ReplicaTargetStageDigest.Empty);
     }
 
-    private static HashSet<string> Namespaces(params string[] names) => [with(StringComparer.Ordinal), .. names];
+    private static HashSet<string> Namespaces(params ReadOnlySpan<string> names) => [with(StringComparer.Ordinal), .. names];
 
     private static RangeBatchPin Pin(Guid owner, RangeGroupImage prefix)
     {

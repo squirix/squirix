@@ -46,7 +46,7 @@ internal sealed class RespTestHost : IAsyncDisposable
         }
     }
 
-    internal static string Command(params string[] arguments)
+    internal static string Command(params ReadOnlySpan<string> arguments)
     {
         var wire = new StringBuilder();
         _ = wire.Append(CultureInfo.InvariantCulture, $"*{arguments.Length}\r\n");

@@ -60,13 +60,7 @@ internal static class DynamicRegisterHandoff
             stages.Begin("expand and transfer range");
             await DynamicWholeBalanceScenario.RequestExpansionAsync(directory, clusterId, nodes, candidate, token);
             var (surviving, targetGroup, targetEpoch, timing) = await ReplayTargetExitAsync(
-                (joined, processes),
-                (initialGroup, initialEpoch),
-                prefix,
-                workload.History,
-                versioned,
-                stages,
-                token);
+                (joined, processes), (initialGroup, initialEpoch), prefix, workload.History, versioned, stages, token);
             stages.Begin("verify routes and history after failover");
             await VerifyAfterExitAsync((writer, reader), scan, prefix, (joined, processes), token);
             await VerifyStationaryProgressAsync(surviving, stationaryGroup, stationaryEpoch, workload.History, knownHealthy, token);
@@ -74,11 +68,7 @@ internal static class DynamicRegisterHandoff
             await running;
             await RegisterHistoryFile.SaveAsync(prefix + ".before-restart.history.json", workload.History, token, false);
             await DynamicHandoffTiming.SaveAsync(
-                prefix,
-                workload.History,
-                (workloadStarted, joinAt, timing.Cutover, timing.Fault, timing.Exited, timing.Recovered),
-                (Moving, Stationary),
-                token);
+                prefix, workload.History, (workloadStarted, joinAt, timing.Cutover, timing.Fault, timing.Exited, timing.Recovered), (Moving, Stationary), token);
             stages.Begin("cold restart and verify history");
             await VerifyRestartAsync(
                 (directory, clusterId, [.. nodes, candidate], [.. processes, joined]),

@@ -34,7 +34,7 @@ internal static class DynamicDocumentationScenario
         await using var sdk = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var native = await sdk.GetCacheAsync<string>("docs", token);
         var binary = await sdk.GetCacheAsync<byte[]>("resp", token);
-        await using var redis = await DynamicRespHandoff.ConnectAsync([nodes[0]], false, token);
+        await using var redis = await DynamicRespHandoff.ConnectAsync(nodes[0], false, token);
         var resp = redis.GetDatabase();
         var (sourceGroup, sourceEpoch) = await CheckInitialAsync(nodes[0], (native, binary, resp), token);
         await NativeOperationProbe.VerifyAsync(await sdk.GetCacheAsync<string>("operation-probe", token), true, token);
@@ -161,7 +161,7 @@ internal static class DynamicDocumentationScenario
     private static async Task VerifyLeaderReadAsync(DynamicProcessNode leader, string[] voters, CancellationToken token)
     {
         _ = await Assert.That(Array.IndexOf(voters, leader.NodeId)).IsGreaterThanOrEqualTo(0);
-        await using var redis = await DynamicRespHandoff.ConnectAsync([leader], false, token);
+        await using var redis = await DynamicRespHandoff.ConnectAsync(leader, false, token);
         var (value, _) = await DynamicRespHandoff.ReadWhenAvailableAsync(redis.GetDatabase(), RespKey, token);
         _ = await Assert.That(value).IsEqualTo((RedisValue)"resp-before-stop");
     }

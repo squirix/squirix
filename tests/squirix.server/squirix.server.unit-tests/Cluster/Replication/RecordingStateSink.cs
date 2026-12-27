@@ -160,7 +160,7 @@ internal sealed class RecordingStateSink : IReplicaStateSink
     /// <summary>Computes the count and the checksum this sink reports for entries written in the given order.</summary>
     /// <param name="entries">The entries.</param>
     /// <returns>The totals.</returns>
-    internal static ReplicaStateTotals TotalsOf(params ReplicaStateEntry[] entries)
+    internal static ReplicaStateTotals TotalsOf(params ReadOnlySpan<ReplicaStateEntry> entries)
     {
         var totals = new ReplicaStateTotals(0UL, 0U);
         for (var i = 0; i < entries.Length; i++)

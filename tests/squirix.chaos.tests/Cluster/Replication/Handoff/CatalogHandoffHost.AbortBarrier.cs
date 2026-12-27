@@ -65,7 +65,7 @@ internal static partial class CatalogHandoffHost
             foreach (var endpoint in new[] { pair.Source, pair.Target })
             {
                 var hint = CursorWire.DirectHint(endpoint, "default", Key, id.Parent.Epoch);
-                await DynamicMinorityNativeProbe.VerifyAsync(endpoint.Address, hint, "default", [Key], token);
+                await DynamicMinorityNativeProbe.VerifyAsync(endpoint.Address, hint, "default", Key, token);
             }
         }
 
@@ -342,7 +342,7 @@ internal static partial class CatalogHandoffHost
             }
 
             var stale = CursorWire.DirectHint(elected, "default", Key, fresh.Parent.Epoch);
-            await DynamicMinorityNativeProbe.VerifyAsync(elected.Address, stale, "default", [Key], token);
+            await DynamicMinorityNativeProbe.VerifyAsync(elected.Address, stale, "default", Key, token);
             var unchanged = await metadata.Committer.CommitCatalogAsync(
                 Command(approved, new RangeCatalogCommand(RangeCatalogAction.Abort, approved.Revision, abandoned.Change)),
                 token);

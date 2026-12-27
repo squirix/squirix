@@ -308,7 +308,7 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
         return JournalFraming.FrameTotalLength(BinaryJournalCodec.PrepareEncode(record).BodyLength);
     }
 
-    private static string Keys(params string[] keys)
+    private static string Keys(params ReadOnlySpan<string> keys)
     {
         var described = new string[keys.Length];
         for (var i = 0; i < keys.Length; i++)

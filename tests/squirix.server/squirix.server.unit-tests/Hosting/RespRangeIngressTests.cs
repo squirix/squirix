@@ -48,7 +48,7 @@ public sealed partial class RespRangeIngressTests
         for (var i = 1; i < arguments.Length; i++)
             arguments[i] = i.ToString(CultureInfo.InvariantCulture);
 
-        var commands = RespTestHost.Command(arguments[..33]) + RespTestHost.Command(arguments) + RespTestHost.Command("PING");
+        var commands = RespTestHost.Command(arguments.AsSpan(0, 33)) + RespTestHost.Command(arguments) + RespTestHost.Command("PING");
         var result = await RunAsync(host, authority, commands, token);
         _ = await Assert.That(result).IsEqualTo(":32\r\n-ERR invalid RESP request framing\r\n");
         _ = await Assert.That(authority.Keys.Count).IsEqualTo(1);

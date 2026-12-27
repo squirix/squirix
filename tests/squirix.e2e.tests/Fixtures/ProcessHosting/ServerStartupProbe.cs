@@ -33,12 +33,10 @@ internal sealed class ServerStartupProbe
     internal static bool ConfigureDiagnostics(ProcessStartInfo start)
     {
         var clustered = start.Environment.ContainsKey("SQUIRIX_CLUSTER_MTLS_INTERNAL_PORT");
-        if (clustered && OperatingSystem.IsMacOS())
-        {
-            start.Environment["Logging__LogLevel__Squirix.Server.Node.Services.ReplicaElectionService"] = "Information";
-            start.Environment["Logging__LogLevel__Squirix.Server.Node.Services.CatalogBootstrapService"] = "Information";
-        }
-
+        if (!clustered || !OperatingSystem.IsMacOS())
+            return clustered;
+        start.Environment["Logging__LogLevel__Squirix.Server.Node.Services.ReplicaElectionService"] = "Information";
+        start.Environment["Logging__LogLevel__Squirix.Server.Node.Services.CatalogBootstrapService"] = "Information";
         return clustered;
     }
 

@@ -671,7 +671,7 @@ internal static partial class CatalogHandoffHost
             await FreshReads.ChangeAsync(replaced.Target, owner.Epoch, state.Range, token);
             var acknowledged = Stopwatch.GetTimestamp();
             var reads = FreshReads.AfterAckAsync(stale, current, acknowledged, token);
-            var fresh = Task.WhenAll(Array.ConvertAll(probes, probe => DynamicMinorityNativeProbe.VerifyAsync(before.Source.Address, probe.Hint, "default", [probe.Key], token)));
+            var fresh = Task.WhenAll(Array.ConvertAll(probes, probe => DynamicMinorityNativeProbe.VerifyAsync(before.Source.Address, probe.Hint, "default", probe.Key, token)));
             var confirmation = before.Source.Committer.ConfirmReadAsync(token);
             held.Release();
             await held.WaitForDeliveryAsync(token);
