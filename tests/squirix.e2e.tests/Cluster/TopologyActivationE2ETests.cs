@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.TestKit;
@@ -15,10 +16,10 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Activated topology changes against an existing data directory are rejected at startup.</summary>
 public sealed class TopologyActivationE2ETests
 {
-    /// <summary>A live cluster refuses a restarted node whose peer set differs from the activated one.</summary>
+    /// <summary>Changing peers cannot allow a marked volume to rejoin a live cluster.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task LiveActivatedRfTopologyChangeIsRejected(CancellationToken cancellationToken)
+    public async Task LiveClusterRejectsLegacyVolume(CancellationToken cancellationToken)
     {
         using var heldA = ListenPortPool.EndToEndTests.HoldPort();
         using var heldB = ListenPortPool.EndToEndTests.HoldPort();
@@ -31,6 +32,7 @@ public sealed class TopologyActivationE2ETests
         _ = await cluster.StartNodeAsync("nodeA", optionsA, cancellationToken);
         _ = await cluster.StartNodeAsync("nodeB", optionsB, cancellationToken);
         await cluster.StopNodeAsync("nodeA");
+        await File.WriteAllBytesAsync(Path.Join(dir, "nodeA", "topology.stamp"), [], cancellationToken);
 
         // NodeB stays live while nodeA restarts with a peer set that differs from the activated one.
         ClusterNode[] changedTopology = [new("nodeA", heldA.HttpUri), new("nodeC", heldC.HttpUri)];
@@ -40,18 +42,13 @@ public sealed class TopologyActivationE2ETests
             TimeProvider.System,
             cancellationToken);
 
-        _ = await Assert.That(exception.Message).Contains(": topology fingerprint changed (stamped ", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains("not supported in this release", StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).IsEqualTo("Legacy topology stamp found. Use a fresh volume.");
     }
 
-    /// <summary>A stopped cluster refuses a restart with a generation that differs from the activated one.</summary>
-    /// <remarks>
-    /// The mandated name is "StoppedActivatedRfTopologyChangeIsRejected"; it is shortened here because SQR0005
-    /// limits test method names to 40 characters (mandated name documented here for traceability). Renaming a test to satisfy the analyzer changes nothing about the covered behavior.
-    /// </remarks>
+    /// <summary>A stopped cluster cannot reuse a marked volume with a new generation.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task StoppedActivatedRfTopologyIsRejected(CancellationToken cancellationToken)
+    public async Task StoppedClusterRejectsLegacyVolume(CancellationToken cancellationToken)
     {
         using var heldA = ListenPortPool.EndToEndTests.HoldPort();
         using var heldB = ListenPortPool.EndToEndTests.HoldPort();
@@ -64,15 +61,14 @@ public sealed class TopologyActivationE2ETests
         _ = await cluster.StartNodeAsync("nodeB", new ClusterStartOptions { ReplicaCount = 2, DataDir = dirB }, cancellationToken);
         await cluster.StopNodeAsync("nodeA");
         await cluster.StopNodeAsync("nodeB");
+        await File.WriteAllBytesAsync(Path.Join(dirA, "topology.stamp"), [1], cancellationToken);
 
-        // The whole cluster is stopped, yet the generation change is refused.
         var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
             cluster.StartNodeAsync("nodeA", new ClusterStartOptions { ReplicaCount = 2, DataDir = dirA, ConfigurationGeneration = 2 }, cancellationToken),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
 
-        _ = await Assert.That(exception.Message).Contains(": generation changed (stamped 1, configured 2). ", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains("not supported in this release", StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).IsEqualTo("Legacy topology stamp found. Use a fresh volume.");
     }
 }

@@ -219,6 +219,8 @@ internal sealed class LeaderRouteProbe
             _probe = probe;
         }
 
+        public int PeerCount => _inner.PeerCount;
+
         public ValueTask DisposeAsync() => _inner.DisposeAsync();
 
         public IPeerClient ForNode(string nodeId) => new RecordingClient(_inner.ForNode(nodeId), nodeId, this);

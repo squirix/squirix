@@ -35,14 +35,14 @@ internal static class NodeEndpointServiceRegistration
                         sp.Require<IRetentionCleanupReadinessStatus>(),
                         sp.Require<IJournalCoordinator>(),
                         sp.Require<Coordinator>(),
-                        sp.Require<TopologyOptions>()),
+                        sp.Require<IServerClientPool>()),
                     FindMemoryPressureReader(sp),
                     sp.Find<IReplicaStatusSource>(),
                     sp.Require<TimeProvider>()));
             }
             else
             {
-                _ = services.Own<IHealthReadyDetailsProvider>(static sp => new EphemeralHealthReadyDetailsProvider(sp.Require<TopologyOptions>(), FindMemoryPressureReader(sp)));
+                _ = services.Own<IHealthReadyDetailsProvider>(static sp => new EphemeralHealthReadyDetailsProvider(sp.Require<IServerClientPool>(), FindMemoryPressureReader(sp)));
             }
 
             return services;
@@ -87,20 +87,20 @@ internal static class NodeEndpointServiceRegistration
     [Immutable]
     private sealed class EphemeralHealthReadyDetailsProvider : IHealthReadyDetailsProvider
     {
-        private readonly TopologyOptions _cluster;
+        private readonly IServerClientPool _pool;
         private readonly Func<HealthMemoryPressureSnapshot>? _readMemoryPressure;
 
-        internal EphemeralHealthReadyDetailsProvider(TopologyOptions cluster, Func<HealthMemoryPressureSnapshot>? readMemoryPressure)
+        internal EphemeralHealthReadyDetailsProvider(IServerClientPool pool, Func<HealthMemoryPressureSnapshot>? readMemoryPressure)
         {
-            ArgumentNullException.ThrowIfNull(cluster);
-            _cluster = cluster;
+            ArgumentNullException.ThrowIfNull(pool);
+            _pool = pool;
             _readMemoryPressure = readMemoryPressure;
         }
 
         /// <inheritdoc />
         public Task<HealthReadyDetailsSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
         {
-            var clientPool = new HealthClientPoolSnapshot(true, _cluster.Peers.Count);
+            var clientPool = new HealthClientPoolSnapshot(true, _pool.PeerCount);
             var coordination = new HealthCoordinationSnapshot(new HealthLeaseSnapshot(false, 0, 0, 0), new HealthWatchSnapshot(false, 0, 0, 0));
 
             var healthReadyDetailsSnapshot = new HealthReadyDetailsSnapshot
@@ -126,21 +126,21 @@ internal static class NodeEndpointServiceRegistration
             IRetentionCleanupReadinessStatus retentionCleanup,
             IJournalCoordinator journal,
             Coordinator snapshot,
-            TopologyOptions cluster)
+            IServerClientPool pool)
         {
             ArgumentNullException.ThrowIfNull(manifestStore);
             ArgumentNullException.ThrowIfNull(retentionCleanup);
             ArgumentNullException.ThrowIfNull(journal);
             ArgumentNullException.ThrowIfNull(snapshot);
-            ArgumentNullException.ThrowIfNull(cluster);
+            ArgumentNullException.ThrowIfNull(pool);
             Ledger = manifestStore;
             RetentionCleanup = retentionCleanup;
             Journal = journal;
             Snapshot = snapshot;
-            Cluster = cluster;
+            Pool = pool;
         }
 
-        internal TopologyOptions Cluster { get; }
+        internal IServerClientPool Pool { get; }
 
         internal IJournalCoordinator Journal { get; }
 
@@ -155,7 +155,7 @@ internal static class NodeEndpointServiceRegistration
     [Immutable]
     private sealed class HealthReadyDetailsProvider : IHealthReadyDetailsProvider
     {
-        private readonly TopologyOptions _cluster;
+        private readonly IServerClientPool _pool;
         private readonly IJournalCoordinator _journal;
         private readonly Ledger _manifestStore;
         private readonly Func<HealthMemoryPressureSnapshot>? _readMemoryPressure;
@@ -176,7 +176,7 @@ internal static class NodeEndpointServiceRegistration
             _retentionCleanup = deps.RetentionCleanup;
             _journal = deps.Journal;
             _snapshot = deps.Snapshot;
-            _cluster = deps.Cluster;
+            _pool = deps.Pool;
             ArgumentNullException.ThrowIfNull(timeProvider);
             _readMemoryPressure = readMemoryPressure;
             _timeProvider = timeProvider;
@@ -198,7 +198,7 @@ internal static class NodeEndpointServiceRegistration
             if (manifest.LastSnapshot != null)
                 snapshotAgeSeconds = Math.Max(0, (_timeProvider.GetUtcNow().UtcDateTime - manifest.LastSnapshot.CreatedUtc).TotalSeconds);
 
-            var clientPool = new HealthClientPoolSnapshot(true, _cluster.Peers.Count);
+            var clientPool = new HealthClientPoolSnapshot(true, _pool.PeerCount);
             var coordination = new HealthCoordinationSnapshot(new HealthLeaseSnapshot(false, 0, 0, 0), new HealthWatchSnapshot(false, 0, 0, 0));
 
             var memoryPressure = _readMemoryPressure?.Invoke();

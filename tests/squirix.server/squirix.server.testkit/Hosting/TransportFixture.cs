@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
@@ -10,6 +11,7 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.Replication;
 using static Squirix.Server.Node.Hosting.ServerHostingComposition;
 
@@ -39,7 +41,7 @@ internal static class TransportFixture
     internal static async Task OpenStorageAsync(IServiceProvider services, CancellationToken token)
     {
         if (services.Find<CatalogHostState>() != null || services.Find<PersistenceOptions>() is not { } persistence ||
-            services.Find<ReplicaGroupActivation>() is not { } activation)
+            services.Find<ReplicaGroupActivation>() == null)
         {
             await ServerHostingComposition.OpenStorageAsync(services, token).ConfigureAwait(false);
             return;
@@ -47,9 +49,9 @@ internal static class TransportFixture
 
         _ = services.Require<DataDirectoryLock>();
         await ValidateStandaloneStorageAsync(persistence, token).ConfigureAwait(false);
-        var cluster = services.Require<TopologyOptions>();
-        await EnsureActivatedTopologyAsync(persistence.DataDir, activation.FingerprintBytes.AsMemory(), cluster.ConfigurationGeneration, cluster.ReplicaCount, token)
-           .ConfigureAwait(false);
+        if (!Directory.Exists(GroupStoragePaths.GetRoot(persistence.DataDir)) && LegacyVolume.HasDurableCacheJournalState(persistence.DataDir))
+            throw new InvalidOperationException("Cannot adopt standalone journal data into replica storage. Use a fresh volume.");
+
         await OpenAuthorizedStorageAsync(services, services.Require<ReplicaGroupRegistry>(), null, token).ConfigureAwait(false);
     }
 
@@ -102,42 +104,5 @@ internal static class TransportFixture
         ReplicaGroups.AddDataGroupMaintenance(services, args.ExpirationSweepInterval);
         if (cluster.AutomaticFailoverEnabled)
             ReplicaGroups.AddReplicaElection(services);
-    }
-
-    private static async Task EnsureActivatedTopologyAsync(
-        string dataDir,
-        ReadOnlyMemory<byte> fingerprint,
-        ulong generation,
-        int replicaCount,
-        CancellationToken cancellationToken)
-    {
-        var store = new ActivatedTopologyStampStore(dataDir);
-        var current = new ActivatedTopologyStamp { Generation = generation, Fingerprint = fingerprint, ReplicaCount = replicaCount };
-        var stamped = await store.ReadAsync(cancellationToken).ConfigureAwait(false);
-        if (stamped == null)
-        {
-            // A truly empty data directory is a first activation: record the configured identity and proceed.
-            // Only RF>1 activation writes the stamp, so a directory that already carries durable cache journal
-            // state belonged to an RF=1 node. Stamping it as RF>1 would adopt data no replica group holds, and
-            // moving RF=1 data to RF>1 is not supported, so refuse startup.
-            if (replicaCount > 1 && ActivatedTopologyStampStore.HasDurableCacheJournalState(dataDir))
-            {
-                throw new InvalidOperationException(
-                    "Data directory holds durable cache journal state but no activated topology stamp, so it was last used by an RF=1 node; " +
-                    "moving existing RF=1 data to RF>1 is not supported in this release. " +
-                    "Start the RF>1 node on an empty data directory, or migrate the data at the application level.");
-            }
-
-            await store.PublishAsync(current, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        if (!stamped.Matches(current))
-        {
-            throw new InvalidOperationException(
-                $"Configured topology does not match the activated topology stamp in the data directory: {stamped.DescribeChange(current)}. " +
-                "Changing the activated topology of an existing data directory is not supported in this release; " +
-                "start the node with the configuration and package version the directory was activated with, or on an empty data directory.");
-        }
     }
 }

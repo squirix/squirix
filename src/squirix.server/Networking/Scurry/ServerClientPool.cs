@@ -91,6 +91,8 @@ internal sealed class ServerClientPool : IServerClientPool
         _nodeIds = RegisterPeers(peers, args);
     }
 
+    public int PeerCount => NodeIds.Count;
+
     internal IReadOnlyCollection<string> NodeIds => Volatile.Read(ref _nodeIds);
 
     /// <summary>Gets the number of connections of the pool's handlers, owned or factory-supplied, that are still open.</summary>

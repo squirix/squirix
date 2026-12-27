@@ -7,6 +7,9 @@ namespace Squirix.Server.Cluster;
 /// <summary>Small pool for squirix peer clients keyed by NodeId.</summary>
 internal interface IServerClientPool : IAsyncDisposable
 {
+    /// <summary>Gets the number of registered peers, including the local node, regardless of open connections.</summary>
+    int PeerCount { get; }
+
     IPeerClient ForNode(string nodeId);
 
     /// <summary>Leases the pooled peer channel of one peer for a single call that bypasses the peer's call policy.</summary>

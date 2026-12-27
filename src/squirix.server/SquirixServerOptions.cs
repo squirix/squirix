@@ -4,7 +4,6 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Observability.Metrics;
@@ -111,8 +110,7 @@ public sealed class SquirixServerOptions
     /// <remarks>
     /// A value greater than one activates replication. It requires persistence (see <see cref="UsePersistence" />), which
     /// <see cref="Validate()" /> checks, and at host startup also cluster mTLS material and the <see cref="ReplicationEnabled" />
-    /// opt-in; startup is refused when any of them is missing. The first RF&gt;1 start records the replica count in the
-    /// activated topology stamp of the data directory, and every later RF&gt;1 start on that directory refuses a different value.
+    /// opt-in. The cluster manifest defines the replica count.
     /// </remarks>
     public int ReplicaCount { get; set; } = 1;
 
@@ -223,14 +221,6 @@ public sealed class SquirixServerOptions
         if (!TopologyValidator.TryValidate(validated, options.PersistenceEnabled, options.DataDirectory, out errors))
             return false;
 
-        var groupIdFailures = new List<string>();
-        ReplicaGroupIdLimit.CollectFailures(groupIdFailures, topology);
-        if (groupIdFailures.Count > 0)
-        {
-            errors = groupIdFailures;
-            return false;
-        }
-
         var sectionFailure = ValidateSections(options) ?? (options.Resp == null ? "Resp cannot be null." : options.Resp.Validate());
         if (sectionFailure != null)
         {
@@ -258,6 +248,7 @@ public sealed class SquirixServerOptions
     private static string? ValidateDynamicOptions(SquirixServerOptions options) => options switch
     {
         { UsesClusterCatalog: false } => null,
+        _ when !CatalogNodeIdentity.IsValidNodeId(options.NodeId) => "NodeId must be a nonblank catalog identifier of at most 128 characters without control characters.",
         { PersistenceEnabled: false } => "Dynamic clustering requires persistence on a fresh or previously admitted volume.",
         { AutomaticFailoverEnabled: true, QuorumReadsEnabled: false } => TopologyValidator.AutomaticFailoverRequiresQuorumReads,
         { AutomaticFailoverEnabled: false, QuorumReadsEnabled: true } => TopologyValidator.QuorumReadsRequireAutomaticFailover,

@@ -282,9 +282,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         var settingsPath = await WriteSettingsAsync(dir, 1, cancellationToken);
         var dataDir = Path.Join(dir, "data");
         _ = Directory.CreateDirectory(dataDir);
-        await new ActivatedTopologyStampStore(dataDir).PublishAsync(
-            new ActivatedTopologyStamp { Generation = 5, Fingerprint = new ReadOnlyMemory<byte>(new byte[32]), ReplicaCount = 2 },
-            cancellationToken);
+        await File.WriteAllBytesAsync(Path.Join(dataDir, "topology.stamp"), [], cancellationToken);
 
         var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, dataDir, true, cancellationToken);
 

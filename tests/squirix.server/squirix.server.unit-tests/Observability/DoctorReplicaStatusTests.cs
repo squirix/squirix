@@ -139,10 +139,7 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
     public async Task RejectsLegacyStamp(bool corrupt, CancellationToken token)
     {
         using var dir = new TempDirectory("doctor-legacy");
-        var store = new ActivatedTopologyStampStore(dir);
-        await store.PublishAsync(new ActivatedTopologyStamp { Generation = 5, Fingerprint = new byte[32], ReplicaCount = 3 }, token);
-        if (corrupt)
-            await File.WriteAllBytesAsync(store.StampPath, [1], token);
+        await File.WriteAllBytesAsync(Path.Join(dir, "topology.stamp"), corrupt ? [1] : [], token);
 
         var before = await SnapshotAsync(dir, token);
         var report = await ReplicaDoctor.BuildReportAsync(new SquirixServerOptions(), dir, token);

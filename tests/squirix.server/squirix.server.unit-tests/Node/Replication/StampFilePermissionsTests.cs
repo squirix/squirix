@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.UnitTests.Support;
@@ -17,7 +18,7 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 [Immutable]
 public sealed class StampFilePermissionsTests : ServerUnitTestBase
 {
-    /// <summary>The activated topology stamp is created owner-only.</summary>
+    /// <summary>The activated topology stamp is restricted to its owner.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StampFileIsOwnerOnly(CancellationToken cancellationToken)
@@ -26,8 +27,9 @@ public sealed class StampFilePermissionsTests : ServerUnitTestBase
             return;
 
         using var root = new TempDirectory("squirix-private-stamp");
-        await new ActivatedTopologyStampStore(root).PublishAsync(new ActivatedTopologyStamp { Generation = 1, Fingerprint = new byte[32], ReplicaCount = 2 }, cancellationToken);
+        await File.WriteAllBytesAsync(Path.Join(root, LegacyVolume.StampFileName), [], cancellationToken);
+        _ = DataDirectoryPermissions.TightenExisting(root);
 
-        _ = await Assert.That(File.GetUnixFileMode(Path.Join(root, ActivatedTopologyStampStore.StampFileName))).IsEqualTo(FileEx.PrivateFileMode);
+        _ = await Assert.That(File.GetUnixFileMode(Path.Join(root, LegacyVolume.StampFileName))).IsEqualTo(FileEx.PrivateFileMode);
     }
 }

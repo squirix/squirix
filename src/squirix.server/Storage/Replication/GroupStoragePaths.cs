@@ -59,7 +59,11 @@ internal static class GroupStoragePaths
     /// <param name="persistenceRoot">The persistence data directory.</param>
     /// <param name="groupId">The replica group identifier.</param>
     /// <returns>The group directory path.</returns>
-    internal static string GetGroupDirectory(string persistenceRoot, string groupId) => PathEx.Combine(GetRoot(persistenceRoot), EncodeGroupSegment(groupId));
+    /// <exception cref="ArgumentOutOfRangeException">The encoded group name exceeds the file name limit.</exception>
+    internal static string GetGroupDirectory(string persistenceRoot, string groupId) =>
+        Encoding.UTF8.GetByteCount(groupId) > MaxGroupIdUtf8Bytes
+            ? throw new ArgumentOutOfRangeException(nameof(groupId), $"Group identifiers cannot exceed {MaxGroupIdUtf8Bytes} UTF-8 bytes.")
+            : PathEx.Combine(GetRoot(persistenceRoot), EncodeGroupSegment(groupId));
 
     /// <summary>Resolves the path of the single log file written by earlier builds, which this build refuses to read.</summary>
     /// <param name="persistenceRoot">The persistence data directory.</param>

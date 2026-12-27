@@ -47,8 +47,8 @@ internal sealed class CatalogGenesisStore
 
     internal static void EnsureFreshDirectory(string directory)
     {
-        var hasLegacyState = File.Exists(PathEx.Combine(directory, ActivatedTopologyStampStore.StampFileName)) || File.Exists(PathEx.Combine(directory, Ledger.CurrentFileName)) ||
-                             Directory.Exists(PathEx.Combine(directory, GroupStoragePaths.RootSegment)) || ActivatedTopologyStampStore.HasDurableCacheJournalState(directory);
+        var hasLegacyState = LegacyVolume.HasStamp(directory) || File.Exists(PathEx.Combine(directory, Ledger.CurrentFileName)) ||
+                             Directory.Exists(PathEx.Combine(directory, GroupStoragePaths.RootSegment)) || LegacyVolume.HasDurableCacheJournalState(directory);
         var hasOrphanCatalog = File.Exists(PathEx.Combine(directory, CatalogCheckpointStore.FirstName)) ||
                                File.Exists(PathEx.Combine(directory, CatalogCheckpointStore.SecondName));
         if (hasLegacyState || hasOrphanCatalog)
