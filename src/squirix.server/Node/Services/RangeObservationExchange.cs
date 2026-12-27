@@ -102,12 +102,13 @@ internal sealed class RangeObservationExchange : IRangeObservationPeer
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3), _clock);
             using var call = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, token);
-            var samples = new RangeObservation[budget.Hosts.Length];
+            var hosts = budget.ActiveHosts(state.Membership);
+            var samples = new RangeObservation[hosts.Length];
             var remaining = 32 * 1024 * 1024;
             for (var i = 0; i < samples.Length; i++)
             {
                 call.Token.ThrowIfCancellationRequested();
-                var host = budget.Hosts[i];
+                var host = hosts[i];
                 var scope = new RangeObservationScope(state.ClusterId, state.Revision, ranges.Revision, coordinator.Incarnation, coordinatorTerm, host.Incarnation, Guid.NewGuid());
                 if (!Current(state) || !Coordinator(self, coordinatorTerm) || !Matches(state, host.NodeId, self, in scope))
                     return null;

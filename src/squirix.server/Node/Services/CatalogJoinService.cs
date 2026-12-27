@@ -79,17 +79,18 @@ internal sealed class CatalogJoinService
             return Rejected;
 
         var current = _catalog.Current;
-        if (request.OperationId == Guid.Empty)
-            return ReadGenesisMember(request, manifest, current);
-        if (current?.Membership?.FindReceipt(request, authenticatedNode) is { } previous)
-            return BuildReply(request, current, previous, manifest);
         if (current?.Membership == null)
             return Unavailable;
+        if (current.Membership.IsRetired(authenticatedNode))
+            return Rejected;
         if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is not { } committer)
             return CatalogJoinReply.Redirect(manifest, current);
 
         try
         {
+            if (request.OperationId == Guid.Empty || current.Membership.FindReceipt(request, authenticatedNode) != null)
+                return await VerifyMemberAsync(request, committer, token).ConfigureAwait(false);
+
             var command = new CatalogLogCommand(
                 ranges ? CatalogLogCommand.RangeVersion : CatalogLogCommand.CurrentVersion,
                 request.ClusterId,
@@ -110,5 +111,21 @@ internal sealed class CatalogJoinService
         {
             return CatalogJoinReply.Redirect(manifest, current);
         }
+    }
+
+    private async Task<CatalogJoinReply> VerifyMemberAsync(CatalogJoinRequest request, ReplicaGroupCommitter committer, CancellationToken token)
+    {
+        var manifest = _catalog.Manifest;
+        var tenure = committer.Tenure;
+        await committer.ConfirmReadAsync(token).ConfigureAwait(false);
+        var verified = committer.Applier.Catalog?.Current;
+        if (verified?.Membership == null || !ReferenceEquals(tenure, committer.Tenure) || tenure?.Authorized != true)
+            return Unavailable;
+
+        if (request.OperationId == Guid.Empty)
+            return ReadGenesisMember(request, manifest, verified);
+
+        var receipt = verified.Membership.FindReceipt(request, request.Node.NodeId);
+        return receipt is { } previous ? BuildReply(request, verified, previous, manifest) : Rejected;
     }
 }

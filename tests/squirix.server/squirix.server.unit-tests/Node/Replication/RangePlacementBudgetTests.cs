@@ -3,6 +3,9 @@ using System.Collections.Immutable;
 using System.IO;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Node.Replication;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -158,12 +161,181 @@ public sealed class RangePlacementBudgetTests
         _ = await Assert.That(state.Groups.Placements.Length).IsEqualTo(1);
     }
 
-    private static (CatalogCheckpoint State, RangePlacementBudget Budget, CatalogGroupPlan Plan) Create()
+    /// <summary>A preview reserves data replicas before replacing the catalog vote and never changes the checkpoint.</summary>
+    /// <param name="replicas">The configured data replica count.</param>
+    [Test]
+    [Arguments(3)]
+    [Arguments(5)]
+    public async Task RemovalPlansDataBeforeMetadata(int replicas)
+    {
+        var (state, manifest, request) = Removal(replicas);
+        _ = await Assert.That(state.PreviewRemoval(request, manifest, out var steps)).IsEqualTo(CatalogRemovalRequest.Refusal.None);
+        _ = await Assert.That(steps.Length).IsEqualTo(2);
+        _ = await Assert.That(steps[0].GroupId).IsEqualTo(state.Groups!.Placements[0].Plan.GroupId);
+        _ = await Assert.That(steps[1].GroupId).IsEqualTo(state.ClusterId);
+        _ = await Assert.That(steps[0].OperationId).IsNotEqualTo(steps[1].OperationId);
+        _ = await Assert.That(steps[0].CandidateNodeId).IsEqualTo(replicas == 3 ? "d" : "f");
+        _ = await Assert.That(steps[1].CandidateNodeId).IsEqualTo("d");
+        foreach (var step in steps)
+            _ = await Assert.That(step.ReplacedNodeId).IsEqualTo("a");
+
+        _ = await Assert.That(state.PreviewRemoval(request, manifest, out var retry)).IsEqualTo(CatalogRemovalRequest.Refusal.None);
+        _ = await Assert.That(steps.AsSpan().SequenceEqual(retry.AsSpan())).IsTrue();
+        _ = await Assert.That(state.Groups.Placements[0].Learner).IsNull();
+        _ = await Assert.That(state.MetadataLearners.IsEmpty).IsTrue();
+    }
+
+    /// <summary>Wrong disk identity, a missing spare or an active learner must never produce a partial plan.</summary>
+    [Test]
+    public async Task RemovalRejectsUnsafeTargets()
+    {
+        var (state, manifest, request) = Removal();
+        var stale = request with { Incarnation = Guid.NewGuid() };
+        _ = await Assert.That(state.PreviewRemoval(stale, manifest, out var wrong)).IsEqualTo(CatalogRemovalRequest.Refusal.InvalidIdentity);
+        _ = await Assert.That(wrong.IsEmpty).IsTrue();
+
+        var metadata = state.Ranges!.Metadata;
+        var budget = metadata.Budget!;
+        var reduced = state with { Ranges = state.Ranges with { Metadata = metadata with { Budget = budget with { Hosts = budget.Hosts.RemoveAt(3) } } } };
+        _ = await Assert.That(reduced.PreviewRemoval(request, manifest, out var unavailable)).IsEqualTo(CatalogRemovalRequest.Refusal.InsufficientDataCapacity);
+        _ = await Assert.That(unavailable.IsEmpty).IsTrue();
+
+        var plan = new CatalogLearnerPlan(Guid.NewGuid(), state.Groups!.Placements[0].Plan.GroupId, "d", "b");
+        var busy = state with { Groups = state.Groups.AssignLearner(plan, state.Membership!, 6), Revision = 6 };
+        _ = await Assert.That(busy.PreviewRemoval(request, manifest, out var conflict)).IsEqualTo(CatalogRemovalRequest.Refusal.PlacementBusy);
+        _ = await Assert.That(conflict.IsEmpty).IsTrue();
+    }
+
+    /// <summary>A single free replica slot cannot replace two replicas at once.</summary>
+    [Test]
+    public async Task RemovalAccountsForEveryGroup()
+    {
+        var (state, manifest, request) = Removal();
+        var budget = state.Ranges!.Metadata.Budget!;
+        var limited = Replace(budget, 3, budget.Hosts[3] with { ReplicaLimit = 1, LeaderLimit = 1 });
+        state = state with { Ranges = state.Ranges with { Metadata = state.Ranges.Metadata with { Budget = limited } } };
+        _ = await Assert.That(state.PreviewRemoval(request, manifest, out _)).IsEqualTo(CatalogRemovalRequest.Refusal.None);
+
+        var second = Plan();
+        var groups = state.Groups!.Declare(second, state.Membership!, 6).MarkReady(
+            new CatalogGroupProof(second.GroupId, second.OperationId, 2, 2, 1),
+            state.Membership!,
+            7);
+        var both = state with { Groups = groups, Revision = 7 };
+        _ = await Assert.That(both.PreviewRemoval(request, manifest, out var steps)).IsEqualTo(CatalogRemovalRequest.Refusal.InsufficientDataCapacity);
+        _ = await Assert.That(steps.IsEmpty).IsTrue();
+
+        var enough = both with { Ranges = both.Ranges with { Metadata = both.Ranges.Metadata with { Budget = budget } } };
+        _ = await Assert.That(enough.PreviewRemoval(request, manifest, out var sequential)).IsEqualTo(CatalogRemovalRequest.Refusal.None);
+        _ = await Assert.That(sequential.Length).IsEqualTo(3);
+    }
+
+    /// <summary>Replaying the log and installing snapshots must preserve one ordered evacuation across terms.</summary>
+    /// <param name="replicas">The configured data replication factor.</param>
+    [Test]
+    [Arguments(3)]
+    [Arguments(5)]
+    public async Task ResumesCommittedRemoval(int replicas)
+    {
+        var (state, manifest, request) = Removal(replicas);
+        var genesis = new CatalogGenesisFile("a", request.Incarnation, manifest, new string('A', 64));
+        var routes = RangeInitialPlacement.Create(state, 6, [state.Groups!.Placements[0].Plan.GroupId], [Guid.NewGuid()]);
+        state = state with { Revision = 6, Ranges = state.Ranges! with { Revision = 6, Routes = routes } };
+        var begin = new CatalogLogCommand(
+            CatalogLogCommand.RangeVersion,
+            state.ClusterId,
+            0,
+            0,
+            CatalogOperation.BeginRemoval,
+            null,
+            null,
+            null,
+            Removal: new CatalogRemovalIntent(state.Revision, request));
+        var stale = ReplayRemoval(state, genesis, begin with { Removal = new CatalogRemovalIntent(state.Revision - 1, request) });
+        _ = await Assert.That(stale.Ranges!.Metadata.Removal).IsNull();
+        var accepted = ReplayRemoval(state, genesis, begin);
+        await VerifyRemovalIdentityAsync(accepted, manifest, request);
+        var premature = ReplayRemoval(accepted, genesis, begin with { Operation = CatalogOperation.FinishRemoval, Removal = new CatalogRemovalIntent(accepted.Revision, request) });
+        _ = await Assert.That(premature.Membership!.Contains(request.NodeId)).IsTrue();
+        var removal = accepted.Ranges!.Metadata.Removal!;
+        _ = await Assert.That(removal.Request).IsEqualTo(request);
+        _ = await Assert.That(removal.Revision).IsEqualTo(accepted.Revision);
+        var retry = ReplayRemoval(accepted, genesis, begin);
+        _ = await Assert.That(retry.PreviewRemoval(request, manifest, out var steps)).IsEqualTo(CatalogRemovalRequest.Refusal.None);
+        _ = await Assert.That(steps.AsSpan().SequenceEqual(removal.Steps.AsSpan())).IsTrue();
+        var next = retry.Ranges!.Metadata.Removal!.NextAssignment(retry)!;
+        var early = next with { Operation = CatalogOperation.AssignMetadataLearner, Learner = steps[1] };
+        var denied = ReplayRemoval(retry, genesis, early);
+        _ = await Assert.That(denied.MetadataLearners.IsEmpty).IsTrue();
+        var assigned = ReplayRemoval(denied, genesis, next);
+        _ = await Assert.That(assigned.Groups!.Placements[0].Learner!.Plan).IsEqualTo(steps[0]);
+        _ = await Assert.That(removal.NextAssignment(assigned)).IsNull();
+        await PromoteBeforeMetadataAsync(assigned, genesis, next, early);
+    }
+
+    /// <summary>Terminal removal survives snapshots and reserves every identity even for a spare without votes.</summary>
+    [Test]
+    public async Task RetirementFencesOldVolume()
+    {
+        var (state, manifest, original) = Removal();
+        var genesis = new CatalogGenesisFile("a", original.Incarnation, manifest, new string('A', 64));
+        var routes = RangeInitialPlacement.Create(state, 6, [state.Groups!.Placements[0].Plan.GroupId], [Guid.NewGuid()]);
+        state = state with { Revision = 6, Ranges = state.Ranges! with { Revision = 6, Routes = routes } };
+        var admission = state.Membership!.FindAdmission("d")!;
+        var request = original with { NodeId = "d", Incarnation = admission.Node.Incarnation };
+        var intent = new CatalogRemovalIntent(state.Revision, request);
+        var begin = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.BeginRemoval, null, null, null, Removal: intent);
+        var draining = ReplayRemoval(state, genesis, begin);
+        var finish = draining.Ranges!.Metadata.Removal!.NextAssignment(draining)!;
+        var stale = ReplayRemoval(draining, genesis, finish with { Removal = intent });
+        _ = await Assert.That(stale.Membership!.Contains("d")).IsTrue();
+        var retired = ReplayRemoval(stale, genesis, stale.Ranges!.Metadata.Removal!.NextAssignment(stale)!);
+        var repeat = ReplayRemoval(retired, genesis, begin with { Removal = new CatalogRemovalIntent(retired.Revision, request) });
+        _ = await Assert.That(repeat.PreviewRemoval(request, manifest, out _)).IsEqualTo(CatalogRemovalRequest.Refusal.None);
+        _ = await Assert.That(repeat.Membership!.Retirements.Length).IsEqualTo(1);
+        _ = await Assert.That(repeat.Ranges!.Metadata.Removal).IsNull();
+        _ = await Assert.That(repeat.Ranges.Metadata.Budget!.ActiveHosts(repeat.Membership).Length).IsEqualTo(3);
+        var lost = repeat with { Revision = repeat.Revision + 1, Membership = state.Membership };
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((repeat, lost), static pair => pair.repeat.ValidateSuccessor(pair.lost));
+        await VerifyRejoinAsync(repeat, admission);
+    }
+
+    private static async Task VerifyRejoinAsync(CatalogCheckpoint state, CatalogAdmission old)
+    {
+        var members = state.Membership!;
+        var replay = CatalogJoinRequest.ForRange(state.ClusterId, old.OperationId, old.Node, 3);
+        _ = await Assert.That(members.FindReceipt(replay, old.Node.NodeId)).IsNull();
+        _ = await Assert.That(members.FindNode(old.Node.NodeId)).IsNull();
+        _ = await Assert.That(members.ApplyAdmission(replay, old.Node.NodeId, state.Revision + 1).Admission).IsNull();
+        var fresh = new CatalogNodeIdentity("e", Guid.NewGuid(), new Uri("https://e.example:5100"), new Uri("https://e.example:6100"), new Uri("rediss://e.example:7100"));
+        CatalogNodeIdentity[] reused =
+        [
+            fresh with { NodeId = old.Node.NodeId },
+            fresh with { Incarnation = old.Node.Incarnation },
+            fresh with { PeerAddress = old.Node.PeerAddress },
+            fresh with { NativeAddress = old.Node.NativeAddress },
+            fresh with { RespAddress = old.Node.RespAddress },
+        ];
+        foreach (var node in reused)
+        {
+            var request = replay with { Node = node, OperationId = Guid.NewGuid() };
+            _ = await Assert.That(members.ApplyAdmission(request, node.NodeId, state.Revision + 1).Admission).IsNull();
+        }
+
+        var join = replay with { Node = fresh, OperationId = Guid.NewGuid() };
+        var (updated, receipt) = members.ApplyAdmission(join, fresh.NodeId, state.Revision + 1);
+        _ = await Assert.That(receipt).IsNotNull();
+        _ = await Assert.That(updated.ApplyAdmission(join, fresh.NodeId, state.Revision + 2).Membership).IsSameReferenceAs(updated);
+        _ = await Assert.That(updated.IsRetired(old.Node.NodeId)).IsTrue();
+    }
+
+    private static (CatalogCheckpoint State, RangePlacementBudget Budget, CatalogGroupPlan Plan) Create(int replicas = 3)
     {
         var cluster = Guid.NewGuid();
         var admissions = ImmutableArray.CreateBuilder<CatalogAdmission>();
         var hosts = ImmutableArray.CreateBuilder<RangePlacementBudgetHost>();
-        foreach (var id in new[] { "a", "b", "c", "d" })
+        string[] ids = replicas == 3 ? ["a", "b", "c", "d"] : ["a", "b", "c", "d", "e", "f"];
+        foreach (var id in ids)
         {
             var node = new CatalogNodeIdentity(
                 id,
@@ -174,8 +346,8 @@ public sealed class RangePlacementBudgetTests
             admissions.Add(
                 new CatalogAdmission(
                     node,
-                    string.Equals(id, "d", StringComparison.Ordinal) ? Guid.NewGuid() : Guid.Empty,
-                    string.Equals(id, "d", StringComparison.Ordinal) ? 2UL : 1UL));
+                    string.Equals(id, ids[^1], StringComparison.Ordinal) ? Guid.NewGuid() : Guid.Empty,
+                    string.Equals(id, ids[^1], StringComparison.Ordinal) ? 2UL : 1UL));
             hosts.Add(
                 new RangePlacementBudgetHost(
                     id,
@@ -191,17 +363,67 @@ public sealed class RangePlacementBudgetTests
         }
 
         var membership = new CatalogMembership(cluster, 2, admissions.ToImmutable(), true);
-        var plan = Plan();
+        var plan = Plan() with { Voters = [.. ids.AsSpan(0, replicas)] };
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
         var state = new CatalogCheckpoint(cluster, 5, membership)
         {
             Groups = new CatalogGroupDirectory([new CatalogGroupPlacement(plan, 3, null, 0)], membership, 5),
             Ranges = new RangeCatalogState(0, [], metadata),
         };
-        return (state, new RangePlacementBudget(1, 3, 256, 3, 2, hosts.ToImmutable()), plan);
+        return (state, new RangePlacementBudget(1, replicas, 256, 3, (replicas / 2) + 1, hosts.ToImmutable()), plan);
     }
 
     private static CatalogGroupPlan Plan() => new(Guid.NewGuid(), Guid.NewGuid(), "a", ["a", "b", "c"]);
+
+    private static async Task VerifyRemovalIdentityAsync(CatalogCheckpoint state, GenesisManifest manifest, CatalogRemovalRequest request)
+    {
+        var other = request with { NodeId = "b", Incarnation = state.Membership!.FindNode("b")!.Incarnation };
+        _ = await Assert.That(state.PreviewRemoval(other, manifest, out _)).IsEqualTo(CatalogRemovalRequest.Refusal.ConflictingOperation);
+        var concurrent = request with { OperationId = Guid.NewGuid() };
+        _ = await Assert.That(state.PreviewRemoval(concurrent, manifest, out _)).IsEqualTo(CatalogRemovalRequest.Refusal.PlacementBusy);
+        var ranges = state.Ranges!;
+        var lost = state with { Revision = state.Revision + 1, Ranges = ranges with { Metadata = ranges.Metadata with { Removal = null } } };
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((state, lost), static pair => pair.state.ValidateSuccessor(pair.lost));
+    }
+
+    private static async Task PromoteBeforeMetadataAsync(CatalogCheckpoint state, CatalogGenesisFile genesis, CatalogLogCommand data, CatalogLogCommand metadata)
+    {
+        var step = data.Learner!;
+        var proof = new CatalogLearnerProof(step.GroupId, step.OperationId, 2, 3);
+        var ready = ReplayRemoval(state, genesis, data with { Operation = CatalogOperation.LearnerReady, Learner = null, LearnerProof = proof });
+        _ = await Assert.That(ready.Ranges!.Metadata.Removal!.NextAssignment(ready)).IsNull();
+        var promotion = new CatalogLearnerPromotion(step.GroupId, step.OperationId, 4, 3);
+        var moved = ReplayRemoval(ready, genesis, data with { Operation = CatalogOperation.LearnerPromoted, Learner = null, LearnerPromotion = promotion });
+        _ = await Assert.That(moved.Ranges!.Metadata.Removal!.NextAssignment(moved)).IsEqualTo(metadata);
+        var pending = ReplayRemoval(moved, genesis, metadata);
+        _ = await Assert.That(CatalogMetadataLearners.Pending(pending.MetadataLearners)!.Plan).IsEqualTo(metadata.Learner);
+    }
+
+    private static CatalogCheckpoint ReplayRemoval(CatalogCheckpoint state, CatalogGenesisFile genesis, CatalogLogCommand command)
+    {
+        var positioned = command with { Index = state.Revision + 1, Term = state.Revision };
+        var entry = new FollowerLogEntry(positioned.Index, positioned.Term, CatalogLogCodec.Encode(positioned));
+        var applied = CatalogLogApply.Apply(state, genesis, in entry, true);
+        var restored = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(applied));
+        state.ValidateSuccessor(restored);
+        return restored;
+    }
+
+    private static (CatalogCheckpoint State, GenesisManifest Manifest, CatalogRemovalRequest Request) Removal(int replicas = 3)
+    {
+        var (state, budget, plan) = Create(replicas);
+        var members = state.Membership!;
+        var ready = state.Groups!.MarkReady(new CatalogGroupProof(plan.GroupId, plan.OperationId, 2, 2, 1), members, 4);
+        var ranges = state.Ranges! with { Metadata = state.Ranges.Metadata with { Budget = budget } };
+        var first = members.FindNode("a")!;
+        var manifest = new GenesisManifest(GenesisManifest.RangeVersion, state.ClusterId, [first, members.FindNode("b")!, members.FindNode("c")!])
+        {
+            PlacementBudget = budget,
+            DataMembers = replicas == 3 ? [] : [members.FindNode("d")!, members.FindNode("e")!],
+        };
+        var request = new CatalogRemovalRequest(state.ClusterId, Guid.NewGuid(), first.NodeId, first.Incarnation);
+        return (state with { Groups = ready, Ranges = ranges }, manifest, request);
+    }
 
     private static RangePlacementBudget Replace(RangePlacementBudget budget, int index, RangePlacementBudgetHost host) => budget with { Hosts = budget.Hosts.SetItem(index, host) };
 }

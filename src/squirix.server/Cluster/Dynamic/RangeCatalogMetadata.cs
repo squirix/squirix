@@ -44,9 +44,14 @@ internal sealed record RangeCatalogMetadata(
     [JsonRequired]
     internal RangePlacementQueue Placement { get; init; }
 
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal CatalogRemoval? Removal { get; init; }
+
     internal void Validate(CatalogCheckpoint checkpoint, Dictionary<Guid, RangeRoute> active)
     {
         Budget?.Validate();
+        Removal?.Validate(checkpoint);
         Placement.Validate(checkpoint, Policy);
         Expansion?.Validate(checkpoint);
         NamespaceQuota?.Validate();

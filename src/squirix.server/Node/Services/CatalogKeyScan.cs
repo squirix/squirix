@@ -42,14 +42,14 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
         if (!Guid.TryParseExact(request.GroupId, "N", out var group) || request.Limit is 0 or > ClusterScanContract.MaximumPageSize || request.Revision == 0)
             throw new ServerCallException(FrameStatus.InvalidArgument, "Invalid scan page.");
 
-        var current = RequireRevision(_catalog.Current, request);
+        var current = RequireRevision(_catalog.Serving, request);
         if (current.Groups?.HasProof(group) != true || RangeGroupLifecycle.IsRetired(current, group))
             throw new ServerCallException(FrameStatus.InvalidArgument, "Unknown scan data group.");
 
         var leader = _committers.FindAuthorized(request.GroupId) ?? ThrowHelper.Throw<ReplicaGroupCommitter>(ServerOpContract.NoLeaderAuthority());
         await leader.ConfirmReadAsync(cancellationToken).ConfigureAwait(false);
         var prefix = await ReadKeysAsync(request, cacheName, leader, cancellationToken).ConfigureAwait(false);
-        _ = RequireRevision(_catalog.Current, request);
+        _ = RequireRevision(_catalog.Serving, request);
         return ReferenceEquals(_committers.FindAuthorized(request.GroupId), leader) ? prefix : ThrowHelper.Throw<ClusterScanResponse>(ServerOpContract.NoLeaderAuthority());
     }
 
@@ -100,6 +100,6 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
     {
         var leader = _committers.FindAuthorized(CatalogLogCommand.GroupId) ?? ThrowHelper.Throw<ReplicaGroupCommitter>(ServerOpContract.NoLeaderAuthority());
         await leader.ConfirmReadAsync(token).ConfigureAwait(false);
-        return new ClusterScanResponse { Revision = RequireRevision(_catalog.Current, request).Revision };
+        return new ClusterScanResponse { Revision = RequireRevision(_catalog.Serving, request).Revision };
     }
 }

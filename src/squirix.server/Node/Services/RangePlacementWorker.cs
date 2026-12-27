@@ -104,6 +104,30 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         return result.Groups?.FindPlacement(plan.GroupId)?.Learner?.Plan == plan;
     }
 
+    internal async Task<SquirixNodeRemovalStatus> BeginRemovalAsync(CatalogRemovalRequest request, CancellationToken token)
+    {
+        var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
+        var refusal = state.PreviewRemoval(request, _catalog.Manifest, out _);
+        if (refusal != CatalogRemovalRequest.Refusal.None || state.Ranges!.Metadata.Removal != null || state.Membership!.IsRetired(request.NodeId))
+            return SquirixNodeRemovalStatus.Observe(state, request, refusal);
+
+        var command = new CatalogLogCommand(
+            CatalogLogCommand.RangeVersion,
+            state.ClusterId,
+            0,
+            0,
+            CatalogOperation.BeginRemoval,
+            null,
+            null,
+            null,
+            Removal: new CatalogRemovalIntent(state.Revision, request));
+        var applied = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
+        var result = applied.Ranges?.Metadata.Removal == null && applied.Membership?.IsRetired(request.NodeId) != true
+            ? CatalogRemovalRequest.Refusal.RevisionChanged
+            : applied.PreviewRemoval(request, _catalog.Manifest, out _);
+        return SquirixNodeRemovalStatus.Observe(applied, request, result);
+    }
+
     internal async Task<Guid?> DeclareGroupAsync(Guid cluster, Guid operation, string preferred, IReadOnlyList<string> voters, CancellationToken token)
     {
         if (cluster == Guid.Empty || operation == Guid.Empty || voters.Count is < 3 or > 5)
@@ -170,7 +194,7 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
     internal async Task ObserveAsync(CancellationToken token)
     {
         var term = Term();
-        if (_catalog.Current is not { Ranges.Revision: > 0 } state || term == 0)
+        if (_catalog.Current is not { Ranges: { Revision: > 0, Metadata.Removal: null } } state || term == 0)
         {
             Volatile.Write(ref _latest, null);
             return;

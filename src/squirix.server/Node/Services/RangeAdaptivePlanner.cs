@@ -32,7 +32,7 @@ internal sealed class RangeAdaptivePlanner
 
             if (forExecution && state.Ranges?.Metadata is { Policy.ObserveOnly: false, Budget: { } budget })
             {
-                var veto = RangePlacementAdmission.CheckWindow(budget, windows, _clock);
+                var veto = RangePlacementAdmission.CheckWindow(budget with { Hosts = budget.ActiveHosts(state.Membership) }, windows, _clock);
                 if (veto != RangePlacementAdmission.Veto.None)
                     return Missing() with { Admission = veto };
             }

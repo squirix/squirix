@@ -2,8 +2,9 @@ using System.Text.Json.Serialization;
 
 namespace Squirix.Server.Host;
 
-/// <summary>Strict JSON metadata for local expansion requests.</summary>
+/// <summary>Strict JSON metadata for local placement requests.</summary>
 [JsonSerializable(typeof(ExpansionRequest))]
+[JsonSerializable(typeof(RemovalRequest))]
 [JsonSourceGenerationOptions(
     AllowDuplicateProperties = false,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,

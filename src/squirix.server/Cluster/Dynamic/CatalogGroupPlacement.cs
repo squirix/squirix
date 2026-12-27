@@ -48,7 +48,7 @@ internal sealed record CatalogGroupPlacement(
 
     internal bool CanAssign(CatalogLearnerPlan learner, CatalogMembership membership)
     {
-        if (Proof == null || Learner is { Promotion: null } || !learner.Matches(EffectivePlan, membership))
+        if (Proof == null || Learner is { Promotion: null } || !learner.Matches(EffectivePlan, membership) || membership.IsRetired(learner.CandidateNodeId))
             return false;
 
         // A removed identity still owns its old journal and ballot history. Only a fresh

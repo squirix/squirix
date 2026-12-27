@@ -41,7 +41,7 @@ internal sealed class CatalogRespRangeAuthority : IRespRangeAuthority
     public async Task<RespForwardReply> ForwardAsync(string nodeId, RespForwardFrame frame, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        RespPeerTransport.RequireAdmission(_catalog.Current, _catalog.LocalNodeId, nodeId, frame);
+        RespPeerTransport.RequireAdmission(_catalog.Serving, _catalog.LocalNodeId, nodeId, frame);
         _metrics.OwnerForwards?.Add(1);
         var route = new LeaderRoute(nodeId, frame.Hint.Term);
         var retain = false;
@@ -62,7 +62,7 @@ internal sealed class CatalogRespRangeAuthority : IRespRangeAuthority
     public ValueTask<RespRangeRoute?> ResolveRangeAsync(string[] keys, CancellationToken token) => ResolveRangeAsync(
         keys,
         _catalog.LocalNodeId,
-        () => _catalog.Current,
+        () => _catalog.Serving,
         _leaders,
         _observer.ObserveLeaderAsync,
         token);

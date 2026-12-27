@@ -35,4 +35,10 @@ internal enum CatalogOperation
 
     /// <summary>Records a placement plan or closes its one pending slot without granting serving authority.</summary>
     PlacementIntent = 13,
+
+    /// <summary>Reserve a validated evacuation plan before changing any voters.</summary>
+    BeginRemoval = 14,
+
+    /// <summary>Fence an evacuated node after final voter configurations are committed.</summary>
+    FinishRemoval = 15,
 }

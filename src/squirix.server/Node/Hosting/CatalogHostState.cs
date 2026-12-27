@@ -20,6 +20,7 @@ internal sealed class CatalogHostState
     private readonly CatalogJoinStore _joinStore;
     private readonly CatalogJoinReceipt? _joined;
     private readonly CatalogCheckpointStore _learnerCheckpointStore;
+    private volatile CatalogJoinStatus _localAdmission = CatalogJoinStatus.Accepted;
     private CatalogJoinedReplica? _mirror;
     private CatalogReplicaState? _state;
 
@@ -57,6 +58,8 @@ internal sealed class CatalogHostState
 
     internal CatalogJoinedReplica? Joined => Volatile.Read(ref _mirror);
 
+    internal CatalogJoinStatus LocalAdmission => _localAdmission;
+
     internal string LocalNodeId { get; }
 
     internal GenesisManifest Manifest { get; }
@@ -68,6 +71,9 @@ internal sealed class CatalogHostState
     internal AppliedIndexSignal PublishedRevision { get; } = new();
 
     internal bool RequiresMetadataRetirement => State != null && HasRetiredVotingView;
+
+    /// <summary>Gets the serving view once a restored voter confirms membership for client traffic.</summary>
+    internal CatalogCheckpoint? Serving => LocalAdmission == CatalogJoinStatus.Accepted && Current is { Membership: { } members } view && members.Contains(LocalNodeId) ? view : null;
 
     internal bool SkipsInitialMetadataLog => _initialMetadataVoter && HasRetiredVotingView;
 
@@ -130,16 +136,26 @@ internal sealed class CatalogHostState
             if (retained.Current != null)
                 Volatile.Write(ref _mirror, retained);
         }
+
+        if (Joined?.Current != null)
+            _localAdmission = CatalogJoinStatus.Unavailable;
     }
 
-    internal bool? AuthorizesPeer(string nodeId) => string.Equals(nodeId, LocalNodeId, StringComparison.Ordinal) ? false : Current?.Membership?.Contains(nodeId);
+    internal bool? AuthorizesPeer(string nodeId)
+    {
+        var members = Current?.Membership;
+        if (LocalAdmission == CatalogJoinStatus.Rejected || members?.IsRetired(LocalNodeId) == true)
+            return false;
+
+        return string.Equals(nodeId, LocalNodeId, StringComparison.Ordinal) ? false : members?.Contains(nodeId);
+    }
 
     internal bool IsMetadataVoter(string nodeId) => Current?.MetadataVoting?.CanVote(nodeId) ?? Manifest.IsVoter(nodeId);
 
     internal Task<CatalogGroupProof?> ObserveGroupAsync(Guid groupId, IFollowerLog log, ulong electedTerm, CancellationToken cancellationToken) =>
         (State != null && !_initialMetadataVoter ? _learnerCheckpointStore : _checkpointStore).ObserveReadyGroupAsync(groupId, log, electedTerm, cancellationToken);
 
-    internal async Task SynchronizeAsync(CatalogSeedClient seed, CancellationToken token)
+    internal async Task SynchronizeAsync(CatalogSeedClient seed, bool leader, CancellationToken token)
     {
         var view = Current;
         var removal = view == null ? null : CatalogMetadataLearners.Pending(view.MetadataLearners)?.Plan.ReplacedNodeId;
@@ -155,9 +171,16 @@ internal sealed class CatalogHostState
 
         if (replica != null && (awaitingRetirement || State?.Current?.MetadataVoting?.CanVote(LocalNodeId) != true))
         {
-            await replica.SynchronizeAsync(seed, token).ConfigureAwait(false);
+            ObserveAdmission(await replica.SynchronizeAsync(seed, token).ConfigureAwait(false));
             if (replica.Current is { } mirrored)
                 PublishedRevision.Notify(mirrored.Revision);
+        }
+        else if (LocalAdmission != CatalogJoinStatus.Accepted && view?.Membership != null)
+        {
+            if (leader)
+                ObserveAdmission(CatalogJoinStatus.Accepted);
+            else
+                await VerifyRecoveredVoterAsync(seed, view, token).ConfigureAwait(false);
         }
     }
 
@@ -168,6 +191,8 @@ internal sealed class CatalogHostState
 
         var state = new CatalogReplicaState(store, genesis, log) { PublishedRevision = PublishedRevision };
         await state.RecoverAsync(token).ConfigureAwait(false);
+        if (_initialMetadataVoter && state.Current?.Membership != null)
+            _localAdmission = CatalogJoinStatus.Unavailable;
         log.Idempotency.MarkOutcomesRebuilt();
         appliers.AttachCatalog(state);
         Volatile.Write(ref _state, state);
@@ -183,4 +208,27 @@ internal sealed class CatalogHostState
     }
 
     private CatalogJoinedReplica CreateRetirementMirror() => new(_learnerCheckpointStore, Manifest, Manifest.RequireMember(LocalNodeId));
+
+    private void ObserveAdmission(CatalogJoinStatus status)
+    {
+        if (status != CatalogJoinStatus.Unavailable)
+            _localAdmission = status;
+    }
+
+    private async Task VerifyRecoveredVoterAsync(CatalogSeedClient seed, CatalogCheckpoint view, CancellationToken token)
+    {
+        var local = _joined?.Admission.Node ?? Manifest.RequireMember(LocalNodeId);
+        var request = CatalogJoinRequest.ForRange(Manifest.ClusterId, _joined?.Admission.OperationId ?? Guid.Empty, local, Manifest.DataReplicaCount);
+        var seeds = new System.Collections.Generic.List<(string NodeId, Uri Address)>();
+        foreach (var voter in Manifest.Voters)
+        {
+            if (!string.Equals(voter.NodeId, LocalNodeId, StringComparison.Ordinal))
+                seeds.Add((voter.NodeId, voter.PeerAddress));
+        }
+
+        var targets = CatalogJoinedReplica.SynchronizationSeeds(seeds, view, LocalNodeId);
+        var reply = await seed.JoinAnyAsync(targets, request, token).ConfigureAwait(false);
+        if (reply.Status != CatalogJoinStatus.Accepted || reply.Admission?.Node == local)
+            ObserveAdmission(reply.Status);
+    }
 }

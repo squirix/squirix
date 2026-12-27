@@ -226,7 +226,7 @@ internal sealed class CatalogCheckpointStore
             if (payload is not { Groups.IsDefault: false })
                 throw new InvalidDataException("Catalog checkpoint state is missing.");
 
-            var membership = new CatalogMembership(cluster, membershipRevision, payload.Admissions, rangeFormat);
+            var membership = new CatalogMembership(cluster, membershipRevision, payload.Admissions, rangeFormat, payload.Retirements);
             var groups = payload.Groups.IsEmpty ? null : new CatalogGroupDirectory(payload.Groups, membership, revision);
             return (membership, groups, payload.MetadataVoting, payload.MetadataLearners.IsDefault ? [] : payload.MetadataLearners);
         }
@@ -358,9 +358,17 @@ internal sealed class CatalogCheckpointStore
         internal static byte[] EncodeState(CatalogCheckpoint checkpoint)
         {
             var learners = checkpoint.MetadataLearners.IsDefaultOrEmpty ? default : checkpoint.MetadataLearners;
+            var retired = checkpoint.Membership?.Retirements ?? default;
+            if (retired.IsDefaultOrEmpty)
+                retired = default;
             var state = checkpoint.Membership is { } membership
                 ? JsonSerializer.SerializeToUtf8Bytes(
-                    new CatalogCheckpointPayload(membership.Admissions, checkpoint.Groups?.Placements ?? [], checkpoint.MetadataVoting, learners),
+                    new CatalogCheckpointPayload(
+                        membership.Admissions,
+                        checkpoint.Groups?.Placements ?? [],
+                        checkpoint.MetadataVoting,
+                        learners,
+                        retired),
                     CatalogCheckpointJsonContext.Default.Payload)
                 : [];
             return checkpoint.Ranges switch

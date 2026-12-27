@@ -39,7 +39,7 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
     public async Task<ClusterTopologyResponse?> ReadAsync(CancellationToken cancellationToken)
     {
         using var lease = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
-        if (_catalog.Manifest.Version != GenesisManifest.RangeVersion || _catalog.Current is not { } view)
+        if (_catalog.Manifest.Version != GenesisManifest.RangeVersion || _catalog.Serving is not { } view)
             return null;
 
         if (_cached != null && view.Revision == _revision && _clock.GetElapsedTime(_readAt) < RefreshWindow)
@@ -72,6 +72,9 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
         foreach (var member in members.Admissions)
         {
             var node = member.Node;
+            if (members.IsRetired(node.NodeId))
+                continue;
+
             topology.Nodes.Add(
                 new ClusterTopologyNode
                 {

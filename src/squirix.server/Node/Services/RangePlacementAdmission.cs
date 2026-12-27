@@ -229,7 +229,7 @@ internal static class RangePlacementAdmission
         var moving = candidate.Kind is RangePlacementKind.Transfer or RangePlacementKind.Colocate or RangePlacementKind.SplitAndMove;
         var target = moving ? state.Groups.FindPlacement(Guid.ParseExact(candidate.Target, "N"))!.EffectiveVoters : default;
         var sampled = false;
-        foreach (var limit in budget.Hosts)
+        foreach (var limit in budget.ActiveHosts(state.Membership))
         {
             var sample = FindSample(windows, limit.NodeId)!;
             var sends = source.AsSpan().Contains(sample.Node);

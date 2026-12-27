@@ -53,6 +53,7 @@ M:Squirix.Server.SquirixServer::DeclareGroupAsync(System.Guid,System.Guid,System
 M:Squirix.Server.SquirixServer::DisposeAsync()
 M:Squirix.Server.SquirixServer::ReadPlacementAsync(System.Threading.CancellationToken)
 M:Squirix.Server.SquirixServer::ReadPlacementHostAsync(System.String,System.Threading.CancellationToken)
+M:Squirix.Server.SquirixServer::RemoveNodeAsync(System.Guid,System.Guid,System.String,System.Guid,System.Threading.CancellationToken)
 M:Squirix.Server.SquirixServer::StartAsync(Squirix.Server.SquirixServerOptions,System.Threading.CancellationToken)
 M:Squirix.Server.SquirixServer::StartAsync(System.Threading.CancellationToken)
 M:Squirix.Server.SquirixServer::TryApplyPlacementAsync(Squirix.Server.SquirixPlacementPolicy,System.Threading.CancellationToken)
@@ -96,6 +97,10 @@ P:Squirix.Server.RespOptions::Enabled:System.Boolean.get
 P:Squirix.Server.RespOptions::Enabled:System.Boolean.set
 P:Squirix.Server.RespOptions::Port:System.Int32.get
 P:Squirix.Server.RespOptions::Port:System.Int32.set
+P:Squirix.Server.SquirixNodeRemovalStatus::Reason:System.String.get
+P:Squirix.Server.SquirixNodeRemovalStatus::RemainingGroups:System.Int32.get
+P:Squirix.Server.SquirixNodeRemovalStatus::Revision:System.UInt64.get
+P:Squirix.Server.SquirixNodeRemovalStatus::Stage:System.String.get
 P:Squirix.Server.SquirixPlacementHost::AdmissionId:System.Guid.get
 P:Squirix.Server.SquirixPlacementHost::Capacity:Squirix.Server.SquirixPlacementResources.get
 P:Squirix.Server.SquirixPlacementHost::CatalogRevision:System.UInt64.get
@@ -263,6 +268,7 @@ T:Squirix.Server.Errors.SquirixException
 T:Squirix.Server.ReplicaDoctor
 T:Squirix.Server.ReplicaDoctorReport
 T:Squirix.Server.RespOptions
+T:Squirix.Server.SquirixNodeRemovalStatus
 T:Squirix.Server.SquirixPlacementHost
 T:Squirix.Server.SquirixPlacementPolicy
 T:Squirix.Server.SquirixPlacementResources
