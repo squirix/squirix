@@ -9,9 +9,14 @@ using System.Threading;
 
 const string e2e = "tests/squirix.e2e.tests/Squirix.E2ETests.csproj";
 var suite = args.Length == 0 ? string.Empty : args[0];
+
 // Keep scheduled, manual and dedicated nightly suites complete.
-var ordinaryCi = suite is "ubuntu" or "arm" or "desktop"
-    && Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME") is "push" or "pull_request";
+var eventName = Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME");
+var ordinaryCi = (string.Equals(eventName, "push", StringComparison.Ordinal)
+    || string.Equals(eventName, "pull_request", StringComparison.Ordinal))
+    && (string.Equals(suite, "ubuntu", StringComparison.Ordinal)
+        || string.Equals(suite, "arm", StringComparison.Ordinal)
+        || string.Equals(suite, "desktop", StringComparison.Ordinal));
 var suites = new Dictionary<string, (string Project, string Filter, bool Https)>(StringComparer.Ordinal)
 {
     ["unit"] = ("tests/squirix/squirix.unit-tests/Squirix.UnitTests.csproj", string.Empty, false),
