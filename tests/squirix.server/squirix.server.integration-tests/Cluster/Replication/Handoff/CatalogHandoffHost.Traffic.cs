@@ -220,7 +220,8 @@ internal static partial class CatalogHandoffHost
 
             await control.RestartWithoutGenesisAsync(token);
             var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
-            await WaitForCatalogAsync(metadata, revision, token);
+            var catalog = metadata.App.Services.Require<CatalogHostState>();
+            await (catalog, revision).WaitUntilAsync(static state => state.catalog.Serving?.Revision >= state.revision, token);
             var scan = await ReadScanAtAsync(metadata.Address, expected.Cluster, token);
             _ = await Assert.That(scan.Revision).IsGreaterThanOrEqualTo(revision);
             var restored = await FindLeaderAsync(nodes, group, null, token);

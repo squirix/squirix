@@ -111,12 +111,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             }
 
             timing.Mark("shutdown");
-            var dataDirectory = Path.Join(candidateDirectory, RangeVolume.DataName);
-            var groupId = admitted.Learner.Owner.ToString("N");
-            var image = admitted.Image == null ? null : await admitted.Image.ForRestartAsync(dataDirectory, groupId, cancellationToken, manifest.ClusterId);
-            await using var resumed = await StartVoterAsync(ownedIdentity, (nodes[3], peers), null, candidateDirectory, cancellationToken, (null, manifest.ClusterId));
-            await Admission.VerifyRecoveryAsync(resumed, nodes[3].NodeId, dataDirectory, admitted, image, cancellationToken);
-            await AssertPeerCountAsync(resumed, 4, cancellationToken);
+            await RestartCandidateAsync(ownedIdentity, (nodes, peers, manifest.ClusterId), (firstDirectory, secondDirectory, candidateDirectory), admitted, cancellationToken);
             timing.Mark("restart-and-verify");
         }
         finally
@@ -168,6 +163,41 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         {
             CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters, applicant);
         }
+    }
+
+    private static async Task RestartCandidateAsync(
+        ClusterIdentity ownedIdentity,
+        (ClusterNode[] Nodes, ServerPeer[] Peers, Guid Cluster) topology,
+        (string First, string Second, string Candidate) directories,
+        (CatalogAdmission Admission, RangeRoute Learner, RangeRoute Moved, LargeReplicaImage? Image) admitted,
+        CancellationToken cancellationToken)
+    {
+        var (nodes, peers, cluster) = topology;
+        var (firstDirectory, secondDirectory, candidateDirectory) = directories;
+        var dataDirectory = Path.Join(candidateDirectory, RangeVolume.DataName);
+        var groupId = admitted.Learner.Owner.ToString("N");
+        var image = admitted.Image == null ? null : await admitted.Image.ForRestartAsync(dataDirectory, groupId, cancellationToken, cluster);
+
+        // Confirm membership with a live catalog without allowing peers to repair the restored data.
+        var network = new ReplicaNetworkFaults { IncludeTransferLinks = true };
+        network.IsolateDataGroup(groupId);
+        await using var resumed = await StartVoterAsync(
+            ownedIdentity,
+            (nodes[3], peers),
+            null,
+            candidateDirectory,
+            cancellationToken,
+            (null, cluster),
+            (null, null, null, network.Bind(nodes[3].NodeId)));
+        _ = await Assert.That(resumed.Services.Require<CatalogHostState>().Serving).IsNull();
+        _ = await Assert.That(resumed.Services.Require<ReplicaGroupRegistry>().TryGetLog(groupId, out _)).IsFalse();
+        var restored = await VoterHost.StartVotersAsync(
+            StartVoterAsync(ownedIdentity, (nodes[0], peers), null, firstDirectory, cancellationToken, configuration: (null, null, null, network.Bind(nodes[0].NodeId))),
+            StartVoterAsync(ownedIdentity, (nodes[1], peers), null, secondDirectory, cancellationToken, configuration: (null, null, null, network.Bind(nodes[1].NodeId))));
+        await using var restoredFirst = restored[0];
+        await using var restoredSecond = restored[1];
+        await Admission.VerifyRecoveryAsync(resumed, nodes[3].NodeId, dataDirectory, admitted, image, cancellationToken);
+        await AssertPeerCountAsync(resumed, 4, cancellationToken);
     }
 
     private static async Task AssertPeerCountAsync(ServerApplication host, int expected, CancellationToken token)
@@ -517,7 +547,9 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
 
             var persisted = await store.PrepareAsync(cluster, identityToJoin, cancellationToken, 3);
             _ = await Assert.That(persisted).IsEqualTo(request);
-            var repeated = await client.JoinAsync((alternate.NodeId, alternate.InterNodeUri!), persisted, cancellationToken);
+
+            // The alternate seed can refer the caller, but only a quorum-confirmed leader can replay admission.
+            var repeated = await client.JoinAnyAsync([(alternate.NodeId, alternate.InterNodeUri!)], persisted, cancellationToken);
             _ = await Assert.That(repeated.Status).IsEqualTo(CatalogJoinStatus.Accepted);
             _ = await Assert.That(repeated.Admission).IsEqualTo(alternateCatalog.Current.Membership.FindReceipt(request, candidate.NodeId));
             _ = await store.CompleteAsync(repeated, cancellationToken);
