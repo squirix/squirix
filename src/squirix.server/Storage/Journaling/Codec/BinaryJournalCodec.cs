@@ -53,7 +53,7 @@ internal static class BinaryJournalCodec
         var frameBody = SliceFrameBody(frameBuffer, frameLength);
         var header = ReadCheckedFrameHeader(frameBody);
         var cacheKey = ReadCacheKey(frameBody, in header, out var offset);
-        ThrowIfPayloadTruncated(frameBody, offset, header.PayloadLength);
+        ThrowIfPayloadTruncated(frameBody.Length, offset, header.PayloadLength);
         return DispatchDecode(frameBuffer, frameBody, in header, cacheKey, offset);
     }
 
@@ -73,16 +73,15 @@ internal static class BinaryJournalCodec
     /// Reads only the sequence of a frame body. Checks the fixed prefix, the timestamp range, the opcode and that the key and payload fit the
     /// frame, as <see cref="Decode" /> does; the operation payload contents are not parsed, and replay still validates them.
     /// </summary>
-    /// <param name="frameBuffer">The buffer holding the frame body from its first byte.</param>
-    /// <param name="frameLength">The frame body length in bytes.</param>
+    /// <param name="prefix">The initial bytes of the checksum-verified body.</param>
+    /// <param name="frameLength">The full frame body length in bytes.</param>
     /// <returns>The journal sequence of the frame.</returns>
     /// <exception cref="InvalidDataException">Thrown when the frame prefix is invalid or the key or payload overruns the frame.</exception>
-    internal static ulong ReadSequence(byte[] frameBuffer, int frameLength)
+    internal static ulong ReadSequence(ReadOnlySpan<byte> prefix, int frameLength)
     {
-        var frameBody = SliceFrameBody(frameBuffer, frameLength);
-        var header = ReadCheckedFrameHeader(frameBody);
-        ValidateKeyBounds(frameBody, in header);
-        ThrowIfPayloadTruncated(frameBody, FixedPrefixSize + header.NamespaceLength + header.KeyLength, header.PayloadLength);
+        var header = ReadCheckedFrameHeader(prefix[..Math.Min(prefix.Length, frameLength)]);
+        ValidateKeyBounds(frameLength, in header);
+        ThrowIfPayloadTruncated(frameLength, FixedPrefixSize + header.NamespaceLength + header.KeyLength, header.PayloadLength);
         return header.Sequence;
     }
 
@@ -271,7 +270,7 @@ internal static class BinaryJournalCodec
 
     private static CacheKey ReadCacheKey(ReadOnlySpan<byte> frameBody, in FrameHeader header, out int offset)
     {
-        ValidateKeyBounds(frameBody, in header);
+        ValidateKeyBounds(frameBody.Length, in header);
         offset = FixedPrefixSize;
         var ns = Encoding.UTF8.GetString(frameBody.Slice(offset, header.NamespaceLength));
         offset += header.NamespaceLength;
@@ -308,11 +307,11 @@ internal static class BinaryJournalCodec
         return frameBuffer.AsSpan(SequenceOffset, frameLength);
     }
 
-    private static void ThrowIfPayloadTruncated(ReadOnlySpan<byte> frameBody, int offset, int payloadLen)
+    private static void ThrowIfPayloadTruncated(int frameLength, int offset, int payloadLen)
     {
         // Helpers slice the full frame buffer: reject a payload length that overruns the bounded
         // frame body first, so truncated frames cannot silently consume padded trailing bytes.
-        if (!WireBounds.Fits(payloadLen, offset, frameBody.Length))
+        if (!WireBounds.Fits(payloadLen, offset, frameLength))
             throw new InvalidDataException("binary journal frame payload is truncated.");
     }
 
@@ -335,12 +334,12 @@ internal static class BinaryJournalCodec
         };
     }
 
-    private static void ValidateKeyBounds(ReadOnlySpan<byte> frameBody, in FrameHeader header)
+    private static void ValidateKeyBounds(int frameLength, in FrameHeader header)
     {
         if (header is { NamespaceLength: 0, Opcode: not (JournalOpcode.IdempotencyOutcome or JournalOpcode.IdempotencyStarted) })
             throw new InvalidDataException("binary journal mutation is missing its cache name.");
 
-        if (!WireBounds.Fits(header.NamespaceLength + header.KeyLength, FixedPrefixSize, frameBody.Length))
+        if (!WireBounds.Fits(header.NamespaceLength + header.KeyLength, FixedPrefixSize, frameLength))
             throw new InvalidDataException("binary journal frame key is truncated.");
     }
 
@@ -381,8 +380,9 @@ internal static class BinaryJournalCodec
         if (record.EvictedKey is { } evictedKey)
             offset = WriteStringField(evictedKey, context.EvictedKeyLength, destination, offset);
 
-        record.PutEntryBytes.Span.CopyTo(destination[offset..]);
-        return offset + record.PutEntryBytes.Length;
+        var entry = record.PutPayload;
+        entry.WriteTo(destination.Slice(offset, entry.Length));
+        return offset + entry.Length;
     }
 
     private static int WriteStringField(string value, int utf8Length, Span<byte> destination, int offset)

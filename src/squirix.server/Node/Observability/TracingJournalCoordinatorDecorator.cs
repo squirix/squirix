@@ -51,7 +51,7 @@ internal sealed class TracingJournalCoordinatorDecorator : IJournalCoordinator
 
     public long UsedBytes => _inner.UsedBytes;
 
-    public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, CancellationToken cancellationToken) => _tracer.IsEnabled
+    public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, CancellationToken cancellationToken) => _tracer.IsEnabled
         ? TracedAsync(
             JournalOperationKind.Put,
             JournalCoordinatorTracing.ForKey(_inner, key, entryBytes.Length),
@@ -62,7 +62,7 @@ internal sealed class TracingJournalCoordinatorDecorator : IJournalCoordinator
     public ValueTask AppendPutWithEvictionAsync(
         JournalAppendContext ownership,
         CacheKey key,
-        ReadOnlyMemory<byte> entryBytes,
+        JournalPutPayload entryBytes,
         string evictedKey,
         CancellationToken cancellationToken)
     {

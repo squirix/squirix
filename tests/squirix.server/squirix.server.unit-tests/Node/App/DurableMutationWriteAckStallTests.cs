@@ -351,13 +351,13 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
 
         public long UsedBytes => 0;
 
-        public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, CancellationToken cancellationToken) =>
+        public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, CancellationToken cancellationToken) =>
             Interlocked.Exchange(ref _faultNextPut, 0) == 1 ? WriteAckFaultAsync() : ValueTask.CompletedTask;
 
         public ValueTask AppendPutWithEvictionAsync(
             JournalAppendContext ownership,
             CacheKey key,
-            ReadOnlyMemory<byte> entryBytes,
+            JournalPutPayload entryBytes,
             string evictedKey,
             CancellationToken cancellationToken) => throw new NotSupportedException();
 

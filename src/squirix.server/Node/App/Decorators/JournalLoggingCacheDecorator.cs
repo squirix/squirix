@@ -215,13 +215,13 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
         (bool ReplicaApply, object? Scope) mutation,
         CancellationToken cancellationToken)
     {
-        using var payload = JournalEntryPayload.Encode(in prepared);
+        var payload = new JournalPutPayload(prepared);
         _ = await _executor.ExecuteAsync(
             cacheKey,
             static (_, _) => ValueTask.FromResult(DurableMutationCondition<bool>.Apply()),
             new DurableMutationPipeline<(JournalLoggingCacheDecorator<T> Self, PutJournalArgs Journal, SetMemoryArgs Memory), bool>(
-                (this, new PutJournalArgs(cacheKey, payload.Memory),
-                    new SetMemoryArgs(operationId, cacheKey, entry, payload.Memory.Length, _capacityCache == null ? null : new CapacityDecision())),
+                (this, new PutJournalArgs(cacheKey, payload),
+                    new SetMemoryArgs(operationId, cacheKey, entry, payload.Length, _capacityCache == null ? null : new CapacityDecision())),
                 static (s, ownership, ct) => CapacityDecision.AppendPutAsync(s.Self, in ownership, s.Journal.CacheKey, s.Journal.Payload, s.Memory.Capacity, ct),
                 static (s, ct) => s.Self.ApplySetEntryAsync(s.Memory, ct)),
             cancellationToken,
@@ -239,14 +239,9 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
         if (decided == null)
             return DurableMutationCondition<bool>.Skip(false);
 
-        state.Upsert.Set(decided, state.PreparedValue is { } value ? JournalEntryPayload.EncodeWithPreparedValue(decided, value) : EncodeWhole(decided));
+        var prepared = state.PreparedValue is { } value ? PreparedJournalEntryBase.WithValue(decided, value) : JournalEntryPayload.PrepareEncode(decided);
+        state.Upsert.Set(decided, prepared);
         return DurableMutationCondition<bool>.Apply();
-
-        static PooledJournalPayload EncodeWhole(NodeCacheEntry<T> decided)
-        {
-            var prepared = JournalEntryPayload.PrepareEncode(decided);
-            return JournalEntryPayload.Encode(in prepared);
-        }
     }
 
     private async ValueTask<bool> ApplySetEntryAsync(SetMemoryArgs args, CancellationToken cancellationToken)
@@ -316,11 +311,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             static (s, ct) => EvaluateTryAddPreconditionAsync(s.Self, s.Args, ct),
             new DurableMutationPipeline<(JournalLoggingCacheDecorator<T> Self, TryAddMutationArgs Args), bool>(
                 (this, args),
-                static async (s, ownership, ct) =>
-                {
-                    using var payload = JournalEntryPayload.Encode(s.Args.Prepared);
-                    await CapacityDecision.AppendPutAsync(s.Self, in ownership, s.Args.CacheKey, payload.Memory, s.Args.Capacity, ct).ConfigureAwait(false);
-                },
+                static (s, ownership, ct) => CapacityDecision.AppendPutAsync(s.Self, in ownership, s.Args.CacheKey, new JournalPutPayload(s.Args.Prepared), s.Args.Capacity, ct),
                 static (s, ct) => s.Args.Capacity is { } capacity
                     ? ValueTask.FromResult(s.Self._capacityCache!.TryAddJournaled(s.Args.CacheKey, s.Args.Entry, s.Args.Prepared.EncodedLength, ct, capacity.Victim))
                     : s.Self._inner.TryAddEntryAsync(s.Args.OperationId, s.Args.CacheKey, s.Args.Entry, s.Args.Prepared.EncodedLength, ct),
@@ -362,7 +353,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
     private readonly record struct NoDecisionArgs;
 
     [Immutable]
-    private readonly record struct PutJournalArgs(CacheKey CacheKey, ReadOnlyMemory<byte> Payload);
+    private readonly record struct PutJournalArgs(CacheKey CacheKey, JournalPutPayload Payload);
 
     [Immutable]
     private readonly record struct RemoveMutationArgs(JournalLoggingCacheDecorator<T> Self, CacheKey Key, string OperationId, StrongBox<bool>? RecordedPresence)
@@ -390,7 +381,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             JournalLoggingCacheDecorator<T> cache,
             in JournalAppendContext ownership,
             CacheKey key,
-            ReadOnlyMemory<byte> payload,
+            in JournalPutPayload payload,
             CapacityDecision? capacity,
             CancellationToken cancellationToken)
         {
@@ -403,23 +394,18 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
         }
     }
 
-    /// <summary>Carries the entry a precondition decided and its encoded journal payload from the precondition to the append and apply stages.</summary>
+    /// <summary>Carries the entry a precondition decided and its prepared journal payload from the precondition to the append and apply stages.</summary>
     [Mutable]
     private sealed class DecidedUpsert : IDisposable
     {
         private ReplacementAdmission<T>? _admission;
-        private PooledJournalPayload? _payload;
         private long _reservedGrowth;
 
         internal NodeCacheEntry<T>? Entry { get; private set; }
 
-        internal ReadOnlyMemory<byte> Payload => _payload?.Memory ?? ReadOnlyMemory<byte>.Empty;
+        internal JournalPutPayload Payload { get; private set; }
 
-        public void Dispose()
-        {
-            ReleaseGrowth();
-            _payload?.Dispose();
-        }
+        public void Dispose() => ReleaseGrowth();
 
         internal void ReleaseGrowth()
         {
@@ -436,11 +422,10 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             _admission = admission;
         }
 
-        internal void Set(NodeCacheEntry<T> entry, PooledJournalPayload payload)
+        internal void Set(NodeCacheEntry<T> entry, PreparedJournalEntryBase prepared)
         {
-            _payload?.Dispose();
             Entry = entry;
-            _payload = payload;
+            Payload = new JournalPutPayload(prepared);
         }
     }
 }

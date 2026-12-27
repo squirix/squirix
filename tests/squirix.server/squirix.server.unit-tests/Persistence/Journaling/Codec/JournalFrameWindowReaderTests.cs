@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 using Squirix.Server.Attributes;
 using Squirix.Server.Storage;
+using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -140,6 +141,53 @@ public sealed class JournalFrameWindowReaderTests : ServerUnitTestBase
             _ = await Assert.That(await CompareAllAsync(bytes, bytes.Length)).IsEqualTo(string.Empty);
     }
 
+    /// <summary>A frame larger than the pool limit must not allocate its body during a scan.</summary>
+    [Test]
+    public async Task ScanMemoryIsBoundedByWindow()
+    {
+        const int payloadSize = (32 * 1024 * 1024) + 1;
+        var bytes = new byte[JournalFrameEnvelope.TotalLength(payloadSize)];
+        JournalFraming.SealFrame(bytes);
+        var path = await WriteTempAsync(bytes);
+        try
+        {
+            using var handle = OpenRead(path);
+            using var reader = new JournalFrameWindowReader(handle, bytes.Length);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var result = reader.ScanNext(0, [], out var length);
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            _ = await Assert.That(result.Status).IsEqualTo(JournalFrameReadStatus.Success);
+            _ = await Assert.That(length).IsEqualTo(payloadSize);
+            _ = await Assert.That(allocated).IsLessThan(JournalFrameWindowReader.DefaultWindowSize);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>Corruption outside both the prefix and first window must fail even with a valid following frame.</summary>
+    [Test]
+    public async Task ScanChecksLastPayloadByte()
+    {
+        var bytes = BuildFrames(JournalFrameWindowReader.DefaultWindowSize + EdgeBytes, 10);
+        bytes[bytes.Length - JournalFrameEnvelope.TotalLength(10) - JournalFrameEnvelope.FooterSize - 1] ^= 1;
+        var path = await WriteTempAsync(bytes);
+        try
+        {
+            using var handle = OpenRead(path);
+            using var reader = new JournalFrameWindowReader(handle, bytes.Length);
+            var result = reader.ScanNext(0, [], out _);
+            _ = await Assert.That(result.Status).IsEqualTo(JournalFrameReadStatus.ChecksumMismatch);
+            _ = await Assert.That(result.NextFrameOffset).IsEqualTo(0L);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static byte[] BuildFrames(params int[] payloadLengths)
     {
         var total = 0;
@@ -232,10 +280,18 @@ public sealed class JournalFrameWindowReaderTests : ServerUnitTestBase
     {
         var results = new List<string>();
         using var reader = new JournalFrameWindowReader(handle, fileLength, windowSize);
+        using var scanner = new JournalFrameWindowReader(handle, fileLength, windowSize);
+        Span<byte> prefix = stackalloc byte[BinaryJournalCodec.FixedPrefixSize];
         long offset = 0;
         while (true)
         {
             var result = reader.ReadNext(offset, out var buffer, out var payloadLength);
+            var scan = scanner.ScanNext(offset, prefix, out var scannedLength);
+            var count = Math.Min(prefix.Length, payloadLength);
+            if (scan != result || scannedLength != payloadLength)
+                results.Add($"Scan differs at {offset}: {scan}, length {scannedLength}.");
+            if (buffer != null && !prefix[..count].SequenceEqual(buffer.AsSpan(0, count)))
+                results.Add($"Scan prefix differs at {offset}.");
             results.Add(Describe(result, payloadLength, buffer == null ? [] : buffer.AsSpan(0, payloadLength)));
             if (result.Status != JournalFrameReadStatus.Success)
                 return results;

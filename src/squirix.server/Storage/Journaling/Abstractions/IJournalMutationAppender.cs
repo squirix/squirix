@@ -13,9 +13,9 @@ namespace Squirix.Server.Storage.Journaling.Abstractions;
 /// </remarks>
 internal interface IJournalMutationAppender
 {
-    ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, CancellationToken cancellationToken);
+    ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, CancellationToken cancellationToken);
 
-    ValueTask AppendPutWithEvictionAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, string evictedKey, CancellationToken cancellationToken);
+    ValueTask AppendPutWithEvictionAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, string evictedKey, CancellationToken cancellationToken);
 
     ValueTask AppendRemoveAsync(JournalAppendContext ownership, CacheKey key, CancellationToken cancellationToken);
 }

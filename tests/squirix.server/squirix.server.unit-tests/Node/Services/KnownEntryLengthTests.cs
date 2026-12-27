@@ -323,10 +323,10 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         foreach (var hint in new[] { measured - 5, measured + 5, 1 })
         {
             var prepared = JournalEntryPayload.PrepareEncode(entry, hint);
-            using var payload = JournalEntryPayload.Encode(in prepared);
+            var payload = JournalEntryPayloadKit.EncodePrepared(prepared);
 
-            _ = await Assert.That(payload.Memory.Length).IsEqualTo(measured);
-            var isDecoded = JournalEntryPayload.TryDecode<StoredValue>(payload.Memory.Span, out var decoded, out var bytesRead);
+            _ = await Assert.That(payload.Length).IsEqualTo(measured);
+            var isDecoded = JournalEntryPayload.TryDecode<StoredValue>(payload, out var decoded, out var bytesRead);
             _ = await Assert.That(isDecoded).IsTrue();
             _ = await Assert.That(bytesRead).IsEqualTo(measured);
             _ = await Assert.That(PreparedJournalEntryBase.MeasureEncodedLength(decoded!)).IsEqualTo(measured);

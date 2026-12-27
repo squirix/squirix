@@ -235,19 +235,19 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
         }
     }
 
-    public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, CancellationToken cancellationToken) =>
+    public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, CancellationToken cancellationToken) =>
         _appendPipeline.AppendRecordCoreAsync(
-            _appendPipeline.AllocateRecord(ownership.Ownership, key, JournalOperationKind.Put, entryBytes),
+            _appendPipeline.AllocateRecord(ownership.Ownership, key, JournalOperationKind.Put, in entryBytes),
             ownership.ReleaseAfterEnqueue,
             cancellationToken);
 
     public ValueTask AppendPutWithEvictionAsync(
         JournalAppendContext ownership,
         CacheKey key,
-        ReadOnlyMemory<byte> entryBytes,
+        JournalPutPayload entryBytes,
         string evictedKey,
         CancellationToken cancellationToken) => _appendPipeline.AppendRecordCoreAsync(
-        _appendPipeline.AllocateRecord(ownership.Ownership, key, JournalOperationKind.Put, entryBytes, evictedKey),
+        _appendPipeline.AllocateRecord(ownership.Ownership, key, JournalOperationKind.Put, in entryBytes, evictedKey),
         ownership.ReleaseAfterEnqueue,
         cancellationToken);
 
@@ -425,7 +425,7 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
             AsyncLockOwnership ownership,
             CacheKey key,
             JournalOperationKind operation,
-            ReadOnlyMemory<byte> putEntryBytes = default,
+            in JournalPutPayload putEntryBytes = default,
             string? evictedKey = null)
         {
             // Allocated before renting: a caller refused for not holding the gate leaves no record out of the pool.
@@ -435,7 +435,7 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
             record.UnixMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
             record.Operation = operation;
             record.Key = key;
-            record.PutEntryBytes = putEntryBytes;
+            record.PutPayload = putEntryBytes;
             record.EvictedKey = evictedKey;
             return record;
         }

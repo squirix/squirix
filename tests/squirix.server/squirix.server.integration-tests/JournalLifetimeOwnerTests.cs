@@ -192,7 +192,7 @@ public sealed class JournalLifetimeOwnerTests : NodeIntegrationTestBase
             _ = expectations.NextSequence.Returns(() => journal.NextSequence);
             _ = expectations.RecentAppendLatencyMs.Returns(() => journal.RecentAppendLatencyMs);
             _ = expectations.UsedBytes.Returns(() => journal.UsedBytes);
-            _ = expectations.AppendPutAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>())
+            _ = expectations.AppendPutAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<JournalPutPayload>(), Arg.Any<CancellationToken>())
                             .ReturnsAsync(journal.AppendPutAsync);
             _ = expectations.AppendRemoveAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>()).ReturnsAsync(journal.AppendRemoveAsync);
             _ = expectations.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(journal.AwaitDurabilityCommitAsync);

@@ -3,19 +3,27 @@ using System.Collections.Frozen;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage.Codecs;
+using Squirix.Server.Storage.Journaling.Abstractions;
 
 namespace Squirix.Server.Storage.Journaling;
 
 /// <summary>Journal put payload materialized once for sizing and encode.</summary>
 [Immutable]
-internal abstract class PreparedJournalEntryBase
+internal abstract class PreparedJournalEntryBase : IJournalEntryWriter
 {
-    private PreparedJournalEntryBase(int encodedLength)
+    private readonly bool _hasLengthHint;
+
+    private PreparedJournalEntryBase(int encodedLength, bool hasLengthHint = false)
     {
         EncodedLength = encodedLength;
+        _hasLengthHint = hasLengthHint;
     }
 
     internal int EncodedLength { get; }
+
+    int IJournalEntryWriter.GetEncodedLength() => _hasLengthHint ? Measure() : EncodedLength;
+
+    int IJournalEntryWriter.WriteTo(Span<byte> destination) => WriteTo(destination);
 
     /// <summary>Prepares the deadline-free replica payload.</summary>
     /// <param name="value">The requested value.</param>
@@ -50,6 +58,15 @@ internal abstract class PreparedJournalEntryBase
         entry.ReplicaOrigin.IsKnown,
         entry.InheritedVersion != null);
 
+    internal static PreparedJournalEntryBase WithValue<T>(NodeCacheEntry<T> entry, PreparedJournalValue value)
+    {
+        if (entry.Expiration != null)
+            throw new InvalidOperationException("A journal entry assembled around a prepared value must carry an absolute deadline, not a relative expiration.");
+
+        var length = CacheEntryCodec.ComputeEncodedLength(entry.ExpiresUtc, null, entry.Tags, value.EncodedLength, entry.ReplicaOrigin.IsKnown, entry.InheritedVersion != null);
+        return new AssembledPayload<T>(entry, value, length);
+    }
+
     internal abstract int Measure();
 
     internal abstract int WriteTo(Span<byte> destination);
@@ -66,7 +83,30 @@ internal abstract class PreparedJournalEntryBase
         var bytes = GC.AllocateUninitializedArray<byte>(length);
         var offset = CacheEntryCodec.WriteHeader(expires, null, entry.Version, entry.Tags, bytes, entry.ReplicaOrigin, entry.InheritedVersion);
         _ = CacheEntryCodec.WriteValue(value, bytes.AsSpan(offset));
-        return new EncodedPayload(bytes, encodedLength ?? length);
+        return new EncodedPayload(bytes, encodedLength);
+    }
+
+    [Immutable]
+    private sealed class AssembledPayload<T> : PreparedJournalEntryBase
+    {
+        private readonly NodeCacheEntry<T> _entry;
+        private readonly PreparedJournalValue _value;
+
+        internal AssembledPayload(NodeCacheEntry<T> entry, PreparedJournalValue value, int length)
+            : base(length)
+        {
+            _entry = entry;
+            _value = value;
+        }
+
+        internal override int Measure() => EncodedLength;
+
+        internal override int WriteTo(Span<byte> destination)
+        {
+            var offset = CacheEntryCodec.WriteHeader(_entry.ExpiresUtc, null, _entry.Version, _entry.Tags, destination, _entry.ReplicaOrigin, _entry.InheritedVersion);
+            _value.WriteTo(destination.Slice(offset, _value.EncodedLength));
+            return offset + _value.EncodedLength;
+        }
     }
 
     [Immutable]
@@ -74,8 +114,8 @@ internal abstract class PreparedJournalEntryBase
     {
         private readonly byte[] _bytes;
 
-        internal EncodedPayload(byte[] bytes, int encodedLength)
-            : base(encodedLength)
+        internal EncodedPayload(byte[] bytes, int? encodedLength)
+            : base(encodedLength ?? bytes.Length, encodedLength != null)
         {
             _bytes = bytes;
         }
@@ -95,7 +135,7 @@ internal abstract class PreparedJournalEntryBase
         private readonly NodeCacheEntry<StoredValue> _entry;
 
         internal StoredPayload(NodeCacheEntry<StoredValue> entry, int? encodedLength)
-            : base(encodedLength ?? CacheEntryCodec.ComputeEncodedLength(entry))
+            : base(encodedLength ?? CacheEntryCodec.ComputeEncodedLength(entry), encodedLength != null)
         {
             _entry = entry;
         }

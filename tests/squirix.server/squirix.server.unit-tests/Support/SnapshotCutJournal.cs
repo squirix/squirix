@@ -68,13 +68,13 @@ internal sealed class SnapshotCutJournal : IJournalCoordinator
     /// <summary>Gets or sets the failure <see cref="GetJournalThreadFailure" /> reports, or <see langword="null" /> while the pipeline is not latched.</summary>
     internal Exception? LatchedFailure { get; set; }
 
-    public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, CancellationToken cancellationToken) => default;
+    public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, CancellationToken cancellationToken) => default;
 
     /// <inheritdoc />
     public ValueTask AppendPutWithEvictionAsync(
         JournalAppendContext ownership,
         CacheKey key,
-        ReadOnlyMemory<byte> entryBytes,
+        JournalPutPayload entryBytes,
         string evictedKey,
         CancellationToken cancellationToken) => throw new NotSupportedException();
 

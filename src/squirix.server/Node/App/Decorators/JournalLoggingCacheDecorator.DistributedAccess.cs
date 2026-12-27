@@ -74,7 +74,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
 
             var entry = new NodeCacheEntry<T>(current!.Value, current.Version, deadline, tags: current.Tags);
             var prepared = JournalEntryPayload.PrepareEncode(entry);
-            state.Upsert.Set(entry, JournalEntryPayload.Encode(in prepared));
+            state.Upsert.Set(entry, prepared);
             return DurableMutationCondition<ValueTuple<ReadOnlyMemory<byte>?>>.Apply();
         }
 

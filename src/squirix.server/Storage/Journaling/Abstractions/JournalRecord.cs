@@ -33,8 +33,14 @@ internal sealed class JournalRecord
     /// <summary>Gets or sets the journal operation kind.</summary>
     internal JournalOperationKind Operation { get; set; }
 
-    /// <summary>Gets or sets put entry bytes; only set for <see cref="JournalOperationKind.Put" />.</summary>
-    internal ReadOnlyMemory<byte> PutEntryBytes { get; set; }
+    /// <summary>Gets or initializes put entry bytes; only set for <see cref="JournalOperationKind.Put" />.</summary>
+    internal ReadOnlyMemory<byte> PutEntryBytes
+    {
+        get => PutPayload.Encoded;
+        init => PutPayload = value;
+    }
+
+    internal JournalPutPayload PutPayload { get; set; }
 
     /// <summary>Gets or sets the monotonic journal sequence number.</summary>
     internal ulong Sequence { get; set; }
@@ -46,7 +52,7 @@ internal sealed class JournalRecord
 
     internal void ReturnToAppendPool()
     {
-        PutEntryBytes = default;
+        PutPayload = default;
         EvictedKey = null;
         MutationOperationId = null;
         MutationFingerprint = null;

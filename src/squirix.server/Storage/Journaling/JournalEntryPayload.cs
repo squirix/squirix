@@ -7,39 +7,6 @@ namespace Squirix.Server.Storage.Journaling;
 /// <summary>Sync encode/decode of journal Put payloads via <see cref="CacheEntryCodec" />.</summary>
 internal static class JournalEntryPayload
 {
-    /// <summary>Encodes a prepared entry.</summary>
-    /// <param name="prepared">The prepared entry.</param>
-    /// <returns>The pooled payload; its length is the encoded length of the entry.</returns>
-    /// <remarks>
-    /// The prepared length may be a hint taken from bytes the entry was decoded from. When the entry does not encode to exactly that length, it is
-    /// measured and encoded again at its real length.
-    /// </remarks>
-    /// <exception cref="InvalidOperationException">The entry does not encode to its measured length.</exception>
-    internal static PooledJournalPayload Encode(in PreparedJournalEntryBase prepared)
-    {
-        byte[]? pooledBuffer = null;
-        try
-        {
-            var length = prepared.EncodedLength;
-            pooledBuffer = PayloadBuffer.Rent(length);
-            if (WriteWithin(prepared, pooledBuffer.AsSpan(0, length)) == length)
-                return new PooledJournalPayload(pooledBuffer, length);
-            PayloadBuffer.Release(pooledBuffer);
-            length = prepared.Measure();
-            pooledBuffer = PayloadBuffer.Rent(length);
-            return prepared.WriteTo(pooledBuffer.AsSpan(0, length)) != length
-                ? throw new InvalidOperationException("The journal entry encoded to a length other than the measured one.")
-                : new PooledJournalPayload(pooledBuffer, length);
-        }
-        catch
-        {
-            if (pooledBuffer != null)
-                PayloadBuffer.Release(pooledBuffer);
-
-            throw;
-        }
-    }
-
     /// <summary>Encodes a measured entry directly into an independently owned buffer.</summary>
     /// <param name="prepared">The normalized entry and its measured encoded length.</param>
     /// <returns>The owned payload, without an intermediate pooled buffer.</returns>
@@ -49,39 +16,6 @@ internal static class JournalEntryPayload
         var bytes = GC.AllocateUninitializedArray<byte>(prepared.EncodedLength);
         WritePrepared(in prepared, bytes);
         return bytes;
-    }
-
-    /// <summary>Assembles an entry around a prepared value, without normalizing or serializing the value again.</summary>
-    /// <typeparam name="T">The cache value type.</typeparam>
-    /// <param name="entry">The entry that supplies the deadline, version and tags; its value is not read.</param>
-    /// <param name="value">The prepared value of the entry.</param>
-    /// <returns>The pooled payload.</returns>
-    /// <exception cref="Squirix.Server.Errors.SquirixException">The assembled entry exceeds the entry size limit.</exception>
-    /// <exception cref="InvalidOperationException">The entry has a relative expiration; callers pass a decided absolute deadline.</exception>
-    internal static PooledJournalPayload EncodeWithPreparedValue<T>(NodeCacheEntry<T> entry, PreparedJournalValue value)
-    {
-        if (entry.Expiration != null)
-            throw CreateRelativeExpirationException();
-
-        var length = CacheEntryCodec.ComputeEncodedLength(
-            entry.ExpiresUtc,
-            entry.Expiration,
-            entry.Tags,
-            value.EncodedLength,
-            entry.ReplicaOrigin.IsKnown,
-            entry.InheritedVersion != null);
-        var pooledBuffer = PayloadBuffer.Rent(length);
-        try
-        {
-            var offset = CacheEntryCodec.WriteHeader(entry.ExpiresUtc, entry.Expiration, entry.Version, entry.Tags, pooledBuffer, entry.ReplicaOrigin, entry.InheritedVersion);
-            value.WriteTo(pooledBuffer.AsSpan(offset, value.EncodedLength));
-            return new PooledJournalPayload(pooledBuffer, length);
-        }
-        catch
-        {
-            PayloadBuffer.Release(pooledBuffer);
-            throw;
-        }
     }
 
     /// <summary>Checks an encoded entry without materializing its value or tags.</summary>
@@ -152,21 +86,5 @@ internal static class JournalEntryPayload
     {
         if (prepared.WriteTo(destination) != destination.Length)
             throw new InvalidOperationException("The journal entry encoded to a length other than the measured one.");
-    }
-
-    private static InvalidOperationException CreateRelativeExpirationException() =>
-        new("A journal entry assembled around a prepared value must carry an absolute deadline, not a relative expiration.");
-
-    private static int WriteWithin(PreparedJournalEntryBase entry, Span<byte> destination)
-    {
-        try
-        {
-            return entry.WriteTo(destination);
-        }
-        catch (Exception error) when (error is ArgumentException or IndexOutOfRangeException)
-        {
-            // The destination is the length the caller expected: a longer encoding runs out of it, and the caller measures the entry and tries again.
-            return -1;
-        }
     }
 }

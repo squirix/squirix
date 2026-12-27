@@ -51,12 +51,12 @@ public sealed class ReplicaEntryEncodingTests : ServerUnitTestBase
         DateTime? deadline = metadata ? new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc) : null;
         var entry = new NodeCacheEntry<object?>(value, 7, deadline, null, tags);
         var prepared = JournalEntryPayload.PrepareEncode(entry);
-        using var expected = JournalEntryPayload.Encode(in prepared);
+        var expected = JournalEntryPayloadKit.EncodePrepared(prepared);
 
         var actual = ReplicaCacheApplier.EncodeEntry(entry);
         var owned = JournalEntryPayload.EncodeOwned(in prepared);
 
-        await SequenceAssert.EqualAsync(expected.Memory.ToArray(), actual);
+        await SequenceAssert.EqualAsync(expected, actual);
         await SequenceAssert.EqualAsync(actual, owned);
         _ = await Assert.That(JournalEntryPayload.TryDecode<object?>(actual, out var decoded, out _)).IsTrue();
         _ = await Assert.That(decoded!.Version).IsEqualTo(7L);

@@ -78,7 +78,7 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
         ActivitySource.AddActivityListener(listener);
         var innerExpectations = IJournalCoordinator.Mock(MockBehavior.Strict);
         _ = innerExpectations.IsJournalGroupCommitEnabled.Returns(false);
-        _ = innerExpectations.AppendPutAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>())
+        _ = innerExpectations.AppendPutAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<JournalPutPayload>(), Arg.Any<CancellationToken>())
                              .ReturnsAsync(ValueTask.CompletedTask);
         _ = innerExpectations.AppendRemoveAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
         await using var journal = new TracingJournalCoordinatorDecorator(innerExpectations.Object, new OpenTelemetryJournalOperationTracer());
@@ -105,7 +105,7 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
         var tracerExpectations = IJournalOperationTracer.Mock(MockBehavior.Strict);
         _ = tracerExpectations.IsEnabled.Returns(false);
         var innerExpectations = IJournalCoordinator.Mock(MockBehavior.Strict);
-        _ = innerExpectations.AppendPutAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>())
+        _ = innerExpectations.AppendPutAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<JournalPutPayload>(), Arg.Any<CancellationToken>())
                              .ReturnsAsync((_, _, _, _) =>
                               {
                                   calls++;

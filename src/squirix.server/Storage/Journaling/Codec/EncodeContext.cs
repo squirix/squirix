@@ -50,7 +50,7 @@ internal readonly record struct EncodeContext
         var keyLength = Encoding.UTF8.GetByteCount(record.Key.Key);
         return record.Operation switch
         {
-            JournalOperationKind.Put => ForMutation(record, namespaceLength, keyLength, record.PutEntryBytes.Length),
+            JournalOperationKind.Put => ForMutation(record, namespaceLength, keyLength, record.PutPayload.Length),
             JournalOperationKind.Remove => ForMutation(record, namespaceLength, keyLength, 0),
             JournalOperationKind.IdempotencyOutcome => ForIdempotency(
                 record,

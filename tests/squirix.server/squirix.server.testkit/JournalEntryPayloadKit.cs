@@ -1,5 +1,6 @@
 using Squirix.Server.Core;
 using Squirix.Server.Storage.Journaling;
+using Squirix.Server.Storage.Journaling.Abstractions;
 
 namespace Squirix.Server.TestKit;
 
@@ -21,4 +22,12 @@ public static class JournalEntryPayloadKit
     /// <param name="version">Entry version.</param>
     /// <returns>Binary cache-entry bytes for a journal Put frame.</returns>
     public static byte[] EncodePut(object? value, long version = 1) => Encode(new NodeCacheEntry<object?> { Value = value, Version = version });
+
+    internal static byte[] EncodePrepared(PreparedJournalEntryBase entry)
+    {
+        var payload = new JournalPutPayload(entry);
+        var bytes = new byte[payload.Length];
+        payload.WriteTo(bytes);
+        return bytes;
+    }
 }

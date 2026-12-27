@@ -23,9 +23,9 @@ public sealed class JournalEntryPayloadTests : ServerUnitTestBase
         byte[] json = [0xFF, 0x7B, 0x22, 0x61, 0x22];
         var entry = new NodeCacheEntry<object?>(JsonUtf8Value.FromCopy(json), 9);
         var prepared = JournalEntryPayload.PrepareEncode(entry);
-        using var buffer = JournalEntryPayload.Encode(in prepared);
+        var buffer = JournalEntryPayloadKit.EncodePrepared(prepared);
 
-        _ = await Assert.That(JournalEntryPayload.TryDecode<object?>(buffer.Memory.Span, out var roundTrip, out _)).IsTrue();
+        _ = await Assert.That(JournalEntryPayload.TryDecode<object?>(buffer, out var roundTrip, out _)).IsTrue();
 
         var value = (await Assert.That(roundTrip!.Value).IsTypeOf<JsonUtf8Value>())!;
         _ = await Assert.That(value.Bytes.Span.SequenceEqual(json)).IsTrue();
@@ -40,8 +40,8 @@ public sealed class JournalEntryPayloadTests : ServerUnitTestBase
     {
         var entry = new NodeCacheEntry<IValueContract>(new DerivedValue { DerivedField = "journal-survives" });
         var prepared = JournalEntryPayload.PrepareEncode(entry);
-        using var buffer = JournalEntryPayload.Encode(in prepared);
-        _ = await Assert.That(JournalEntryPayload.TryDecode<object?>(buffer.Memory.Span, out var roundTrip, out _)).IsTrue();
+        var buffer = JournalEntryPayloadKit.EncodePrepared(prepared);
+        _ = await Assert.That(JournalEntryPayload.TryDecode<object?>(buffer, out var roundTrip, out _)).IsTrue();
         var decodedEntry = await Assert.That(roundTrip).IsNotNull();
         var json = (await Assert.That(decodedEntry.Value).IsTypeOf<JsonUtf8Value>())!;
         using var document = JsonDocument.Parse(json.Bytes);
@@ -50,16 +50,17 @@ public sealed class JournalEntryPayloadTests : ServerUnitTestBase
         _ = await Assert.That(field.GetString()).IsEqualTo("journal-survives");
     }
 
-    /// <summary>Disposing the same pooled payload lease multiple times returns the rented buffer to the pool only once.</summary>
+    /// <summary>Disposing the same prepared value lease multiple times returns the rented buffer to the pool only once.</summary>
     [Test]
     public async Task PooledPayloadDisposeIsIdempotent()
     {
         var prepared = JournalEntryPayload.PrepareEncode(new NodeCacheEntry<string> { Value = "lease", Version = 1 });
-        var lease = JournalEntryPayload.Encode(in prepared);
+        using var lease = JournalEntryPayload.PrepareValue("lease");
+        var payload = JournalEntryPayloadKit.EncodePrepared(PreparedJournalEntryBase.WithValue(new NodeCacheEntry<string>("lease", 1), lease));
 
         // Golden lengths: flags (2) + version (8) + empty tags (2) + string value (1 + 4 + 5).
         _ = await Assert.That(prepared.EncodedLength).IsEqualTo(22);
-        _ = await Assert.That(lease.Memory.Span.Length).IsEqualTo(22);
+        _ = await Assert.That(payload.Length).IsEqualTo(22);
         lease.Dispose();
         lease.Dispose();
         lease.Dispose();
@@ -75,8 +76,8 @@ public sealed class JournalEntryPayloadTests : ServerUnitTestBase
         // Golden length: expiry (1 + 8) + no-expiration flag (1) + version (8) +
         // one tag (2 + 2 + 6 + 2 + 4) + string value (1 + 4 + 15).
         _ = await Assert.That(prepared.EncodedLength).IsEqualTo(54);
-        using var buffer = JournalEntryPayload.Encode(in prepared);
-        _ = await Assert.That(JournalEntryPayload.TryDecode<string>(buffer.Memory.Span, out var roundTrip, out _)).IsTrue();
+        var buffer = JournalEntryPayloadKit.EncodePrepared(prepared);
+        _ = await Assert.That(JournalEntryPayload.TryDecode<string>(buffer, out var roundTrip, out _)).IsTrue();
         var decodedEntry = await Assert.That(roundTrip).IsNotNull();
         _ = await Assert.That(decodedEntry.Value).IsEqualTo(entry.Value);
         _ = await Assert.That(decodedEntry.Version).IsEqualTo(entry.Version);
@@ -93,8 +94,8 @@ public sealed class JournalEntryPayloadTests : ServerUnitTestBase
 
         // Golden length: flags (2) + version (8) + empty tags (2) + string value (1 + 4 + 13).
         _ = await Assert.That(prepared.EncodedLength).IsEqualTo(30);
-        using var buffer = JournalEntryPayload.Encode(in prepared);
-        _ = await Assert.That(JournalEntryPayload.TryDecode<string>(buffer.Memory.Span, out var roundTrip, out _)).IsTrue();
+        var buffer = JournalEntryPayloadKit.EncodePrepared(prepared);
+        _ = await Assert.That(JournalEntryPayload.TryDecode<string>(buffer, out var roundTrip, out _)).IsTrue();
         var decodedEntry = await Assert.That(roundTrip).IsNotNull();
         _ = await Assert.That(decodedEntry.Value).IsEqualTo("journal-value");
         _ = await Assert.That(decodedEntry.Version).IsEqualTo(4);

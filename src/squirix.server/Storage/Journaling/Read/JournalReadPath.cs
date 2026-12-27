@@ -102,18 +102,26 @@ internal static class JournalReadPath
         private bool MoveNextFrame()
         {
             // The payload buffer is owned by the reader and the decoded record aliases it until the next read.
-            var read = _reader!.ReadNext(_offset, out var buffer, out var payloadLength);
+            Span<byte> prefix = stackalloc byte[BinaryJournalCodec.FixedPrefixSize];
+            byte[]? buffer = null;
+            var read = _sequenceOnly
+                ? _reader!.ScanNext(_offset, prefix, out var payloadLength)
+                : _reader!.ReadNext(_offset, out buffer, out payloadLength);
             if (read.Status is JournalFrameReadStatus.EndOfFile)
                 return false;
 
             if (read.Status != JournalFrameReadStatus.Success)
                 return ShouldThrowOnReadFailure(read.Status) ? throw new InvalidDataException("journal segment corruption.") : Stop();
 
-            var frameBuffer = buffer ?? ThrowHelper.Throw<byte[]>(new InvalidDataException("journal segment missing payload buffer."));
             if (_sequenceOnly)
-                CurrentSequence = BinaryJournalCodec.ReadSequence(frameBuffer, payloadLength);
+            {
+                CurrentSequence = BinaryJournalCodec.ReadSequence(prefix, payloadLength);
+            }
             else
+            {
+                var frameBuffer = buffer ?? ThrowHelper.Throw<byte[]>(new InvalidDataException("journal segment missing payload buffer."));
                 _current = BinaryJournalCodec.Decode(frameBuffer, payloadLength);
+            }
 
             _offset = read.NextFrameOffset;
             return true;
