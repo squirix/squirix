@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <PropertyGroup>
+        <MSBuildAllProjects>$(MSBuildAllProjects);$(MSBuildThisFileFullPath)</MSBuildAllProjects>
+        <HasSharedItems>true</HasSharedItems>
+        <SharedGUID>a7b667d4-134d-475c-b2d2-64b575b4e026</SharedGUID>
+    </PropertyGroup>
+    <PropertyGroup Label="Configuration">
+        <Import_RootNamespace>Squirix.Testing</Import_RootNamespace>
+    </PropertyGroup>
+    <ItemGroup>
+        <Compile Include="$(MSBuildThisFileDirectory)LoggerArchitectureScanner.cs">
+            <Link>Shared\%(Filename)%(Extension)</Link>
+            <Link Condition="'$(MSBuildProjectName)' == 'Squirix.Server.UnitTests'">Architecture\%(Filename)%(Extension)</Link>
+        </Compile>
+        <Compile Include="$(MSBuildThisFileDirectory)LoggerScanResult.cs">
+            <Link>Shared\%(Filename)%(Extension)</Link>
+            <Link Condition="'$(MSBuildProjectName)' == 'Squirix.Server.UnitTests'">Architecture\%(Filename)%(Extension)</Link>
+        </Compile>
+    </ItemGroup>
+</Project>

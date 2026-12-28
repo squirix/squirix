@@ -11,6 +11,20 @@
         <Project Path="src/squirix.server/Squirix.Server.csproj"/>
         <Project Path="src/squirix/Squirix.csproj"/>
     </Folder>
+    <Folder Name="/tests/shared/">
+        <Project Path="tests/shared/Squirix.Testing.Common.shproj"/>
+        <Project Path="tests/shared/Squirix.Testing.ExceptionGuard.shproj"/>
+        <Project Path="tests/shared/Squirix.Testing.Logging.shproj"/>
+        <Project Path="tests/shared/Squirix.Testing.UnitTests.shproj"/>
+        <Project Path="tests/shared/ClusterHosting/Client/Squirix.Testing.ClusterHosting.Client.shproj"/>
+        <Project Path="tests/shared/ClusterHosting/Common/Squirix.Testing.ClusterHosting.Common.shproj"/>
+        <Project Path="tests/shared/ClusterHosting/Recovery/Squirix.Testing.ClusterHosting.Recovery.shproj"/>
+        <Project Path="tests/shared/ClusterHosting/Timing/Squirix.Testing.ClusterHosting.Timing.shproj"/>
+        <Project Path="tests/shared/RegisterChecker/Squirix.Testing.RegisterChecker.shproj"/>
+        <Project Path="tests/shared/RegisterReplay/Squirix.Testing.RegisterReplay.shproj"/>
+        <Project Path="tests/shared/ServerHosting/Squirix.Testing.ServerHosting.shproj"/>
+        <Project Path="tests/shared/ServerHosting/Chaos/Squirix.Testing.ServerHosting.Chaos.shproj"/>
+    </Folder>
     <Folder Name="/tests/squirix/">
         <Project Path="tests/squirix/squirix.register.testkit/Squirix.RegisterTestKit.csproj"/>
         <Project Path="tests/squirix/squirix.testkit/Squirix.TestKit.csproj"/>

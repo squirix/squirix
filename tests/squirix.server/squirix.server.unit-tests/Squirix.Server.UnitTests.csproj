@@ -12,8 +12,6 @@
 
     <ItemGroup>
         <PackageReference Include="TUnit.Mocks" PrivateAssets="all"/>
-        <Compile Include="..\..\shared\GoldenSnapshotAssert.cs" Link="Shared\GoldenSnapshotAssert.cs"/>
-        <Compile Include="..\..\shared\RangePartitionerTests.cs" Link="Shared\RangePartitionerTests.cs"/>
         <PackageReference Include="System.IdentityModel.Tokens.Jwt"/>
         <PackageReference Include="JetBrains.Annotations" PrivateAssets="all"/>
     </ItemGroup>
@@ -25,10 +23,6 @@
         <Content Include="ApiSnapshots\SquirixBinaryOperations.golden.txt" CopyToOutputDirectory="PreserveNewest"/>
     </ItemGroup>
 
-    <ItemGroup>
-        <Compile Include="..\..\shared\LoggerArchitectureScanner.cs" Link="Architecture\LoggerArchitectureScanner.cs"/>
-        <Compile Include="..\..\shared\LoggerScanResult.cs" Link="Architecture\LoggerScanResult.cs"/>
-    </ItemGroup>
 
     <ItemGroup>
         <ProjectReference Include="..\squirix.server.testkit\Squirix.Server.TestKit.csproj"/>
@@ -41,4 +35,7 @@
             <_Parameter2>$([System.IO.Path]::GetFullPath('$([System.IO.Path]::Combine($(MSBuildProjectDirectory), '..', '..', '..'))'))</_Parameter2>
         </AssemblyAttribute>
     </ItemGroup>
+
+    <Import Project="../../shared/Squirix.Testing.Logging.projitems" Label="Shared"/>
+    <Import Project="../../shared/Squirix.Testing.UnitTests.projitems" Label="Shared"/>
 </Project>
