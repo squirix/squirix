@@ -16,6 +16,8 @@ M:System.String.Format``1(System.IFormatProvider,System.Text.CompositeFormat,``0
 M:System.String.Format``2(System.IFormatProvider,System.Text.CompositeFormat,``0,``1);Use string interpolation ($"") instead.
 M:System.String.Format``3(System.IFormatProvider,System.Text.CompositeFormat,``0,``1,``2);Use string interpolation ($"") instead.
 M:System.FormattableString.Invariant(System.FormattableString);Use string interpolation ($"") instead.
+N:System.Linq;LINQ is banned in this solution. Use explicit loops instead.
+T:System.Linq.ImmutableArrayExtensions;Use explicit loops over immutable arrays.
 T:System.Linq.Enumerable;LINQ is banned in this solution. Use explicit loops instead.
 T:System.Linq.EnumerableQuery`1;LINQ is banned in this solution. Use explicit loops instead.
 T:System.Linq.ParallelEnumerable;LINQ is banned in this solution. Use explicit loops instead.
