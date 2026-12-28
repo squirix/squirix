@@ -107,18 +107,13 @@ public sealed partial class Cluster
         return new ConfirmedSnapshotResult(view, cancellationToken);
     }
 
-    /// <summary>Reads topology, placement and progress from one checkpoint, with independently sampled local replica evidence.</summary>
-    /// <param name="query">Optional identity and consistency requirements. Local reads contact no peers.</param>
+    /// <summary>Reads topology, placement and progress from a local checkpoint without contacting peers.</summary>
+    /// <param name="expectedClusterId">Optional persistent cluster identifier to check before reading.</param>
     /// <param name="cancellationToken">Cancels this read.</param>
     /// <returns>A snapshot on success or the reason the read was refused.</returns>
-    public async Task<SnapshotResult> GetSnapshotAsync(SnapshotQuery? query = null, CancellationToken cancellationToken = default)
+    public async Task<SnapshotResult> GetSnapshotAsync(Guid? expectedClusterId = null, CancellationToken cancellationToken = default)
     {
-        var view = await _handle.ReadViewAsync(
-            ClusterCollection.Snapshot,
-            query?.ExpectedClusterId,
-            query?.RequireCatalogQuorum == true,
-            null,
-            cancellationToken).ConfigureAwait(false);
+        var view = await _handle.ReadViewAsync(ClusterCollection.Snapshot, expectedClusterId, false, null, cancellationToken).ConfigureAwait(false);
         return view.Topology == null
             ? new SnapshotResult(view.Status, view.Checkpoint?.Revision)
             : new SnapshotResult(new Snapshot(view.Topology, view.Checkpoint, view.EventCursor!, cancellationToken));

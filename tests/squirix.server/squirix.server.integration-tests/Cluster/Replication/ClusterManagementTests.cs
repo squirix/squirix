@@ -162,18 +162,21 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
 
     private static async Task VerifySnapshotAsync(Clustering.Cluster leader, Clustering.Cluster follower, CatalogCheckpoint checkpoint, CancellationToken token)
     {
-        var query = new SnapshotQuery { ExpectedClusterId = checkpoint.ClusterId, RequireCatalogQuorum = true };
-        var refused = await follower.GetSnapshotAsync(query, token);
-        _ = await Assert.That(refused.Status).IsEqualTo(ReadStatus.NotCatalogLeader);
-        _ = await Assert.That(refused.IsSuccess).IsFalse();
-        _ = await Assert.That(refused.Snapshot).IsNull();
-        var compatible = await leader.GetSnapshotAsync(query, token);
-        _ = await Assert.That(compatible.IsSuccess).IsTrue();
+        var local = await follower.GetSnapshotAsync(checkpoint.ClusterId, token);
+        if (!local.IsSuccess)
+            throw new InvalidOperationException($"Local snapshot read failed with {local.Status}.");
+
+        _ = await Assert.That(local.Snapshot.Topology.ClusterId).IsEqualTo(checkpoint.ClusterId);
+        _ = await Assert.That(local.Snapshot.Topology.IsCatalogConfirmed).IsFalse();
+        var localMismatch = await follower.GetSnapshotAsync(Id(502), token);
+        _ = await Assert.That(localMismatch.Status).IsEqualTo(ReadStatus.ClusterIdMismatch);
+        _ = await Assert.That(localMismatch.Snapshot).IsNull();
         var mismatch = await leader.GetConfirmedSnapshotAsync(Id(502), token);
         _ = await Assert.That(mismatch.Status).IsEqualTo(ReadStatus.ClusterIdMismatch);
         _ = await Assert.That(mismatch.Snapshot).IsNull();
         var rejected = await follower.GetConfirmedSnapshotAsync(checkpoint.ClusterId, token);
         _ = await Assert.That(rejected.Status).IsEqualTo(ReadStatus.NotCatalogLeader);
+        _ = await Assert.That(rejected.IsSuccess).IsFalse();
         _ = await Assert.That(rejected.Snapshot).IsNull();
         var result = await leader.GetConfirmedSnapshotAsync(checkpoint.ClusterId, token);
         _ = await Assert.That(result.Status).IsEqualTo(ReadStatus.Success);

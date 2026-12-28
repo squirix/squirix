@@ -124,7 +124,7 @@ M:Squirix.Server.Clustering.Cluster::GetNodesAsync(Squirix.Server.Clustering.Pag
 M:Squirix.Server.Clustering.Cluster::GetOperationAsync(Squirix.Server.Clustering.OperationQuery,System.Threading.CancellationToken)
 M:Squirix.Server.Clustering.Cluster::GetOperationsAsync(Squirix.Server.Clustering.PageQuery,System.Threading.CancellationToken)
 M:Squirix.Server.Clustering.Cluster::GetRangesAsync(Squirix.Server.Clustering.PageQuery,System.Threading.CancellationToken)
-M:Squirix.Server.Clustering.Cluster::GetSnapshotAsync(Squirix.Server.Clustering.SnapshotQuery,System.Threading.CancellationToken)
+M:Squirix.Server.Clustering.Cluster::GetSnapshotAsync(System.Nullable<System.Guid>,System.Threading.CancellationToken)
 M:Squirix.Server.Clustering.Cluster::GetTopologyAsync(Squirix.Server.Clustering.TopologyQuery,System.Threading.CancellationToken)
 M:Squirix.Server.Clustering.Cluster::MoveReplicaAsync(Squirix.Server.Clustering.MoveReplicaRequest,System.Threading.CancellationToken)
 M:Squirix.Server.Clustering.Cluster::PauseRebalancingAsync(Squirix.Server.Clustering.PauseRebalancingRequest,System.Threading.CancellationToken)
@@ -140,7 +140,6 @@ M:Squirix.Server.Clustering.ReadAuthorizer::.ctor(System.Object,System.IntPtr)
 M:Squirix.Server.Clustering.ReadAuthorizer::BeginInvoke(System.Guid,System.String,System.Threading.CancellationToken,System.AsyncCallback,System.Object)
 M:Squirix.Server.Clustering.ReadAuthorizer::EndInvoke(System.IAsyncResult)
 M:Squirix.Server.Clustering.ReadAuthorizer::Invoke(System.Guid,System.String,System.Threading.CancellationToken)
-M:Squirix.Server.Clustering.SnapshotQuery::.ctor()
 M:Squirix.Server.Clustering.TopologyQuery::.ctor()
 M:Squirix.Server.Clustering.WatchQuery::.ctor()
 M:Squirix.Server.Configurator::ApplyCacheEvictionOverrides(Squirix.Server.SquirixServerOptions,System.String,System.Nullable<System.Int32>)
@@ -419,10 +418,6 @@ P:Squirix.Server.Clustering.Snapshot::PartialTransfers:System.Collections.Immuta
 P:Squirix.Server.Clustering.Snapshot::Placement:Squirix.Server.Clustering.PlacementSnapshot.get
 P:Squirix.Server.Clustering.Snapshot::Removal:Squirix.Server.Clustering.NodeRemovalProgress.get
 P:Squirix.Server.Clustering.Snapshot::Topology:Squirix.Server.Clustering.Topology.get
-P:Squirix.Server.Clustering.SnapshotQuery::ExpectedClusterId:System.Nullable<System.Guid>.get
-P:Squirix.Server.Clustering.SnapshotQuery::ExpectedClusterId:System.Nullable<System.Guid>.set
-P:Squirix.Server.Clustering.SnapshotQuery::RequireCatalogQuorum:System.Boolean.get
-P:Squirix.Server.Clustering.SnapshotQuery::RequireCatalogQuorum:System.Boolean.set
 P:Squirix.Server.Clustering.SnapshotResult::CatalogRevision:System.Nullable<System.UInt64>.get
 P:Squirix.Server.Clustering.SnapshotResult::IsSuccess:System.Boolean.get
 P:Squirix.Server.Clustering.SnapshotResult::Snapshot:Squirix.Server.Clustering.Snapshot.get
@@ -889,7 +884,6 @@ T:Squirix.Server.Clustering.ReadAccess
 T:Squirix.Server.Clustering.ReadAuthorizer
 T:Squirix.Server.Clustering.ReadStatus
 T:Squirix.Server.Clustering.Snapshot
-T:Squirix.Server.Clustering.SnapshotQuery
 T:Squirix.Server.Clustering.SnapshotResult
 T:Squirix.Server.Clustering.Topology
 T:Squirix.Server.Clustering.TopologyQuery

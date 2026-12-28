@@ -51,8 +51,7 @@ internal static class ClusterManagementExample
             throw new InvalidOperationException("The event stream ended. Start from a fresh snapshot.");
 
         // Both a normal invalidation and ResyncRequired call for a new snapshot here.
-        var query = new SnapshotQuery { ExpectedClusterId = snapshot.Topology.ClusterId };
-        var fresh = await server.Cluster.GetSnapshotAsync(query, token).ConfigureAwait(false);
+        var fresh = await server.Cluster.GetSnapshotAsync(snapshot.Topology.ClusterId, token).ConfigureAwait(false);
         return fresh.IsSuccess ? fresh.Snapshot : throw new InvalidOperationException($"Refresh after {events.Current.Kind:G} failed with {fresh.Status:G}.");
     }
 
