@@ -15,14 +15,9 @@
     <ItemGroup>
         <Compile Include="..\..\..\src\squirix.attributes\SquirixAttribute.cs" Link="Attributes\SquirixAttribute.cs"/>
         <Compile Include="..\..\..\src\squirix.attributes\ImmutableAttribute.cs" Link="Attributes\ImmutableAttribute.cs"/>
-        <Compile Include="..\..\shared\ExportedApiMetadata.cs" Link="Shared\ExportedApiMetadata.cs"/>
-        <Compile Include="..\..\shared\FakeTimeProvider.cs" Link="Shared\FakeTimeProvider.cs"/>
-        <Compile Include="..\..\shared\LoggerArchitectureScanner.cs" Link="Shared\LoggerArchitectureScanner.cs"/>
-        <Compile Include="..\..\shared\LoggerScanResult.cs" Link="Shared\LoggerScanResult.cs"/>
-        <Compile Include="..\..\shared\MeasurementSink.cs" Link="Shared\MeasurementSink.cs"/>
-        <Compile Include="..\..\shared\PathKit.cs" Link="Shared\PathKit.cs"/>
     </ItemGroup>
-    <ItemGroup>
-        <Compile Include="..\..\shared\ExceptionTypeGuard.cs" Link="ExceptionTypeGuard.cs"/>
-    </ItemGroup>
+
+    <Import Project="../../shared/Squirix.Testing.Common.projitems" Label="Shared"/>
+    <Import Project="../../shared/Squirix.Testing.ExceptionGuard.projitems" Label="Shared"/>
+    <Import Project="../../shared/Squirix.Testing.Logging.projitems" Label="Shared"/>
 </Project>

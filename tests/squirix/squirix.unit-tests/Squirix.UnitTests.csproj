@@ -6,8 +6,6 @@
 
     <ItemGroup>
         <PackageReference Include="TUnit.Mocks" PrivateAssets="all"/>
-        <Compile Include="..\..\shared\GoldenSnapshotAssert.cs" Link="Shared\GoldenSnapshotAssert.cs"/>
-        <Compile Include="..\..\shared\RangePartitionerTests.cs" Link="Shared\RangePartitionerTests.cs"/>
         <Compile Include="..\..\..\src\shared\Squirix\Transport\Wire\RangeTupleComparer.cs" Link="Shared\RangeTupleComparer.cs"/>
         <PackageReference Include="JetBrains.Annotations"/>
     </ItemGroup>
@@ -27,4 +25,6 @@
             <_Parameter2>$([System.IO.Path]::GetFullPath('$([System.IO.Path]::Combine($(MSBuildProjectDirectory), '..', '..', '..'))'))</_Parameter2>
         </AssemblyAttribute>
     </ItemGroup>
+
+    <Import Project="../../shared/Squirix.Testing.UnitTests.projitems" Label="Shared"/>
 </Project>

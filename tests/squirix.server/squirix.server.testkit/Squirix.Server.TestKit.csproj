@@ -18,14 +18,6 @@
         <ProjectReference Include="..\..\..\src\squirix.server\Squirix.Server.csproj"/>
     </ItemGroup>
 
-    <ItemGroup>
-        <Compile Include="..\..\shared\ExportedApiMetadata.cs" Link="Shared\ExportedApiMetadata.cs"/>
-        <Compile Include="..\..\shared\FakeTimeProvider.cs" Link="Shared\FakeTimeProvider.cs"/>
-        <Compile Include="..\..\shared\MeasurementSink.cs" Link="Shared\MeasurementSink.cs"/>
-        <Compile Include="..\..\shared\PathKit.cs" Link="Shared\PathKit.cs"/>
-    </ItemGroup>
-
-    <ItemGroup>
-        <Compile Include="..\..\shared\ExceptionTypeGuard.cs" Link="ExceptionTypeGuard.cs"/>
-    </ItemGroup>
+    <Import Project="../../shared/Squirix.Testing.Common.projitems" Label="Shared"/>
+    <Import Project="../../shared/Squirix.Testing.ExceptionGuard.projitems" Label="Shared"/>
 </Project>

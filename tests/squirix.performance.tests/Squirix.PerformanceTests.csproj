@@ -1,9 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <ItemGroup>
-        <Compile Include="../shared/ClusterHosting/Common/**/*.cs" Link="ClusterHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
-        <Compile Include="../shared/ClusterHosting/Timing/**/*.cs" Link="ClusterHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
-        <Compile Include="../shared/ClusterHosting/Recovery/**/*.cs" Link="ClusterHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
-        <Compile Include="../shared/RegisterReplay/HistoryJsonContext.cs;../shared/RegisterReplay/RegisterEffects.cs" Link="Support/%(Filename)%(Extension)"/>
         <ProjectReference Include="../../src/squirix/Squirix.csproj" Aliases="global,Sdk"/>
         <ProjectReference Include="../../src/squirix.server/Squirix.Server.csproj"/>
         <ProjectReference Include="../squirix.server/squirix.server.testkit/Squirix.Server.TestKit.csproj"/>
@@ -14,4 +10,9 @@
         <PackageReference Include="StackExchange.Redis"/>
         <PackageReference Include="System.IdentityModel.Tokens.Jwt"/>
     </ItemGroup>
+
+    <Import Project="../shared/ClusterHosting/Common/Squirix.Testing.ClusterHosting.Common.projitems" Label="Shared"/>
+    <Import Project="../shared/ClusterHosting/Recovery/Squirix.Testing.ClusterHosting.Recovery.projitems" Label="Shared"/>
+    <Import Project="../shared/ClusterHosting/Timing/Squirix.Testing.ClusterHosting.Timing.projitems" Label="Shared"/>
+    <Import Project="../shared/RegisterReplay/Squirix.Testing.RegisterReplay.projitems" Label="Shared"/>
 </Project>

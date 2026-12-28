@@ -12,6 +12,7 @@
         <InternalsVisibleTo Include="Squirix.ChaosTests"/>
         <InternalsVisibleTo Include="Squirix.PerformanceTests"/>
         <InternalsVisibleTo Include="Squirix.StressTests"/>
-        <Compile Include="../../shared/RegisterChecker/*.cs" Link="RegisterChecker/%(Filename)%(Extension)"/>
     </ItemGroup>
+
+    <Import Project="../../shared/RegisterChecker/Squirix.Testing.RegisterChecker.projitems" Label="Shared"/>
 </Project>

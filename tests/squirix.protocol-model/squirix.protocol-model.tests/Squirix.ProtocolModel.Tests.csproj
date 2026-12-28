@@ -11,8 +11,7 @@
     <ItemGroup>
         <PackageReference Include="JetBrains.Annotations" PrivateAssets="All"/>
     </ItemGroup>
-    <ItemGroup>
-        <Compile Include="..\..\shared\ExceptionTypeGuard.cs" Link="ExceptionTypeGuard.cs"/>
-        <Compile Include="../../shared/RegisterChecker/*.cs" Link="RegisterChecker/%(Filename)%(Extension)"/>
-    </ItemGroup>
+
+    <Import Project="../../shared/RegisterChecker/Squirix.Testing.RegisterChecker.projitems" Label="Shared"/>
+    <Import Project="../../shared/Squirix.Testing.ExceptionGuard.projitems" Label="Shared"/>
 </Project>

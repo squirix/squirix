@@ -1,16 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <ItemGroup>
-        <Compile Include="../shared/ClusterHosting/Common/**/*.cs" Link="ClusterHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
-        <Compile Include="../shared/ClusterHosting/Recovery/**/*.cs" Link="ClusterHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
         <ProjectReference Include="../../src/squirix/Squirix.csproj" Aliases="Sdk"/>
         <ProjectReference Include="../../src/squirix.extensions.caching/Squirix.Extensions.Caching.csproj"/>
         <ProjectReference Include="../../src/squirix.server.host/Squirix.Server.Host.csproj" ReferenceOutputAssembly="false"/>
         <ProjectReference Include="../squirix.processwatch/Squirix.ProcessWatch.csproj"/>
         <PackageReference Include="Microsoft.IdentityModel.Tokens"/>
         <PackageReference Include="System.IdentityModel.Tokens.Jwt"/>
-        <Compile Include="../shared/ClusterHosting/Client/**/*.cs" Link="ClusterHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
-        <Compile Include="../shared/RegisterReplay/HistoryJsonContext.cs;../shared/RegisterReplay/RegisterEffects.cs" Link="Support/%(Filename)%(Extension)"/>
-        <Compile Include="../shared/ServerHosting/**/*.cs" Link="ServerHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
         <ProjectReference Include="../../src/squirix.protocol-model/Squirix.ProtocolModel.csproj"/>
         <PackageReference Include="JetBrains.Annotations"/>
         <PackageReference Include="StackExchange.Redis"/>
@@ -18,4 +13,11 @@
         <ProjectReference Include="../squirix/squirix.register.testkit/Squirix.RegisterTestKit.csproj"/>
         <ProjectReference Include="../../src/squirix.server/Squirix.Server.csproj"/>
     </ItemGroup>
+
+    <Import Project="../shared/ClusterHosting/Client/Squirix.Testing.ClusterHosting.Client.projitems" Label="Shared"/>
+    <Import Project="../shared/ClusterHosting/Common/Squirix.Testing.ClusterHosting.Common.projitems" Label="Shared"/>
+    <Import Project="../shared/ClusterHosting/Recovery/Squirix.Testing.ClusterHosting.Recovery.projitems" Label="Shared"/>
+    <Import Project="../shared/RegisterReplay/Squirix.Testing.RegisterReplay.projitems" Label="Shared"/>
+    <Import Project="../shared/ServerHosting/Chaos/Squirix.Testing.ServerHosting.Chaos.projitems" Label="Shared"/>
+    <Import Project="../shared/ServerHosting/Squirix.Testing.ServerHosting.projitems" Label="Shared"/>
 </Project>
