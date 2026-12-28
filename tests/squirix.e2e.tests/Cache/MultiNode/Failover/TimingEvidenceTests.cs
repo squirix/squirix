@@ -1,9 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
-using Squirix.E2ETests.Fixtures;
 using Squirix.Server.TestKit.Benchmarks;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

@@ -13,9 +13,9 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
+using static Squirix.Testing.ServerHosting.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
+namespace Squirix.Testing.ServerHosting.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {

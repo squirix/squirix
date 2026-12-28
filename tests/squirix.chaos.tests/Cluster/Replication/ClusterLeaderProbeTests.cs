@@ -1,18 +1,21 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.ChaosTests.Cluster.Replication;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Core.Enums;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.ChaosTests.Cluster.Replication;
 
-public sealed partial class ClusterLeaderProbeTests
+/// <summary>Checks leader observations across clock skew, partitions and stops.</summary>
+[ExecutionPriority(Priority.High)]
+public sealed class ClusterLeaderProbeTests : ClusterLeaderProbeFixture
 {
     /// <summary>The no-election watch fails as soon as the majority elects a new leader after the leader is cut off.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>

@@ -7,7 +7,7 @@ using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Testing.ServerHosting.Cluster.Replication;
 
 internal static class CatalogPrefixBarrier
 {

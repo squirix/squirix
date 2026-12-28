@@ -2,7 +2,7 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit.Hosting;
 
-namespace Squirix.Server.IntegrationTests.Support;
+namespace Squirix.Testing.ServerHosting.Support;
 
 /// <summary>Finds the committer of the replica group a test node owns among the committers of the groups it leads.</summary>
 internal static class ReplicaNodeCommitters

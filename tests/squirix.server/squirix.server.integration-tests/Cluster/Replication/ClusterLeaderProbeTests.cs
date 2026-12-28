@@ -3,16 +3,20 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Core.Enums;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
-public sealed partial class ClusterLeaderProbeTests
+/// <summary>Checks election configuration and stable authority observations.</summary>
+[ExecutionPriority(Priority.High)]
+public sealed class ClusterLeaderProbeTests : ClusterLeaderProbeFixture
 {
     /// <summary>The election timing of the start options reaches every node, each with its own jitter seed.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>

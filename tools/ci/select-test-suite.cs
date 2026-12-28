@@ -7,6 +7,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 
+const string chaos = "tests/squirix.chaos.tests/Squirix.ChaosTests.csproj";
 const string e2e = "tests/squirix.e2e.tests/Squirix.E2ETests.csproj";
 var suite = args.Length == 0 ? string.Empty : args[0];
 
@@ -28,16 +29,18 @@ var suites = new Dictionary<string, (string Project, string Filter, bool Https)>
         string.Empty,
         true),
     ["smoke"] = (e2e, "/*/*/*/*[Suite=Smoke]", true),
-    ["dynamic-process"] = (e2e, "/*/*/*/*[Suite=DynamicProcess]", true),
-    ["dynamic-metadata"] = (e2e, "/*/*/DynamicMetadataReplacementTests/*", true),
-    ["dynamic-chaos"] = ("tests/squirix.chaos.tests/Squirix.ChaosTests.csproj", "/*/*/*/*[Suite=Chaos]", true),
+    ["dynamic-process"] = (chaos, "/*/*/*/*[Suite=DynamicProcess]", true),
+    ["dynamic-metadata"] = (chaos, "/*/*/DynamicMetadataReplacementTests/*", true),
+    ["deployment"] = (chaos, "/*/*/(DynamicDocumentationTests)|(DynamicWholeBalanceTests)/(DocumentedBootstrapAndFailover)|(OperatorExpandsFounders)", true),
+    ["client-chaos"] = (chaos, "/*/*/*/*[Suite=ClientChaos]", true),
+    ["dynamic-chaos"] = (chaos, "/*/*/*/*[Suite=Chaos]", true),
     ["dynamic-hosting"] = (
         "tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj",
         "/*/*/(CatalogElectionHostingTests)|(CatalogHandoffTrafficHostingTests)|(CatalogPreferredLeaderHostingTests)|(CatalogRespDiscoveryHostingTests)|(CatalogSnapshotHostingTests)|(DynamicPartitionHostingTests)/*",
         true),
     ["e2e-single-node"] = (e2e, "/*/Squirix.E2ETests.Cache.SingleNode*/*/*[Suite!=Stress]", true),
-    ["e2e-multi-node"] = (e2e, "/*/(*)&(!Squirix.E2ETests.Cache.SingleNode*)&(!Squirix.E2ETests.Cache.MultiNode.Failover*)&(!Squirix.E2ETests.Smoke*)/(!DynamicProcessTests)/*[Suite!=Stress]", true),
-    ["e2e-failover"] = (e2e, "/*/Squirix.E2ETests.Cache.MultiNode.Failover*/(!ProcessChaosTests)/*[Suite!=Stress]", true),
+    ["e2e-multi-node"] = (e2e, "/*/(*)&(!Squirix.E2ETests.Cache.SingleNode*)&(!Squirix.E2ETests.Cache.MultiNode.Failover*)&(!Squirix.E2ETests.Smoke*)/*/*[Suite!=Stress]", true),
+    ["e2e-failover"] = (e2e, "/*/Squirix.E2ETests.Cache.MultiNode.Failover*/*/*[Suite!=Stress]", true),
     ["protocol-model"] = ("tests/squirix.protocol-model/squirix.protocol-model.tests/Squirix.ProtocolModel.Tests.csproj", string.Empty, false),
 };
 
@@ -45,11 +48,11 @@ var suites = new Dictionary<string, (string Project, string Filter, bool Https)>
 string[] client = ["unit", "caching-unit", "client-integration"];
 string[] cluster = ordinaryCi
     ? ["e2e-multi-node", "e2e-failover"]
-    : ["e2e-multi-node", "dynamic-process", "e2e-failover"];
+    : ["e2e-multi-node", "dynamic-process", "dynamic-metadata", "e2e-failover", "client-chaos"];
 string[] server = ordinaryCi
     ? ["server-unit", "server-integration"]
     : ["server-unit", "server-integration", "dynamic-chaos"];
-string[] correctness = ["dynamic-process", "dynamic-metadata"];
+string[] correctness = ["dynamic-process", "dynamic-metadata", "deployment", "client-chaos"];
 var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
 {
     ["ubuntu"] = [.. client, "protocol-model", "smoke", "e2e-single-node", .. cluster, .. server],
@@ -58,7 +61,6 @@ var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
     ["dynamic-correctness"] = correctness,
     ["dynamic-hosting"] = ["dynamic-hosting", "dynamic-chaos"],
     ["dynamic-cluster"] = [.. correctness, "dynamic-hosting", "dynamic-chaos"],
-    ["e2e-multi-node"] = ["e2e-multi-node", "dynamic-process"],
 };
 
 var names = groups.TryGetValue(suite, out var members) ? members : [suite];

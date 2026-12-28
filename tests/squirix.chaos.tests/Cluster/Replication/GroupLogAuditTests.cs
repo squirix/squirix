@@ -2,22 +2,23 @@ using System;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.ChaosTests.Cluster.Replication;
 using Squirix.Server.Cluster;
 using Squirix.Server.Core;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Snapshot;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.ChaosTests.Cluster.Replication;
 
-public sealed partial class GroupLogAuditTests
+/// <summary>Checks committed history after a leader stops.</summary>
+public sealed class GroupLogAuditTests : GroupLogAuditFixture
 {
     /// <summary>
     /// Writes before and after the leader stops, and a retry of an earlier write through the new leader, appear once each and identically on

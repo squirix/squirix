@@ -2,22 +2,23 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.ChaosTests.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.TestKit.Replication;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.ChaosTests.Cluster.Replication;
 
-public sealed partial class GroupLogCompactionTests
+/// <summary>Checks log compaction during member loss and repair.</summary>
+public sealed class GroupLogCompactionTests : GroupLogCompactionFixture
 {
     /// <summary>Below the retention limit a follower that misses committed entries blocks the compaction: the owner keeps every entry it may still need.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>

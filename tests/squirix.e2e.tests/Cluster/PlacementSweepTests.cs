@@ -10,9 +10,10 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
-using Squirix.E2ETests.Fixtures.ProcessHosting;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ClusterHosting.Cluster;
+using Squirix.Testing.ClusterHosting.Fixtures.ProcessHosting;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -187,7 +188,7 @@ public sealed class PlacementSweepTests
     {
         var cluster = new Guid(622, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         var path = Path.Join(root, "genesis.json");
-        await DynamicProcessScenario.WriteGenesisAsync((root, path, cluster), nodes, token);
+        await DynamicDeployment.WriteGenesisAsync((root, path, cluster), nodes, token);
         var genesis = JsonNode.Parse(await File.ReadAllTextAsync(path, token))!.AsObject();
         run.Configure(genesis);
         await File.WriteAllTextAsync(path, genesis.ToJsonString(), token);

@@ -19,8 +19,9 @@ var runs = new[]
     new ResiliencyRun("tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj", "/*/*/RoutingDeadlineFlowTests/*", "Routing deadline flow integration tests"),
     new ResiliencyRun("tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj", "/*/*/GroupReplayMatrixTests/*", "Replicated mutation retry matrix"),
     new ResiliencyRun("tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj", "/*/*/GroupIdempotencyAuthorityTests/*", "Group operation idempotency integration tests"),
-    new ResiliencyRun("tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj", "/*/*/LeaderOverlapRecoveryTests/*", "Leader overlap recovery integration tests"),
-    new ResiliencyRun("tests/squirix.e2e.tests/Squirix.E2ETests.csproj", "/*/Squirix.E2ETests.Cache.MultiNode.Failover*/*/*[Suite!=Stress]", "Failover end-to-end tests"),
+    new ResiliencyRun("tests/squirix.chaos.tests/Squirix.ChaosTests.csproj", "/*/*/LeaderOverlapRecoveryTests/*", "Leader overlap recovery integration tests"),
+    new ResiliencyRun("tests/squirix.e2e.tests/Squirix.E2ETests.csproj", "/*/Squirix.E2ETests.Cache.MultiNode.Failover*/*/*[Suite!=Stress]", "Failover fixture tests"),
+    new ResiliencyRun("tests/squirix.chaos.tests/Squirix.ChaosTests.csproj", "/*/*/*/*[Suite=ClientChaos]", "Client fault scenarios"),
 };
 
 var output = Console.Out;

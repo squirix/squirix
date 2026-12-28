@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Threading.Tasks;
+using Squirix.Testing.ClusterHosting.Cluster;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

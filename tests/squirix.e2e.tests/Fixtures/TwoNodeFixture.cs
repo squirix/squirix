@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using JetBrains.Annotations;
 using Squirix.Client;
+using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Core.Interfaces;
 
 namespace Squirix.E2ETests.Fixtures;

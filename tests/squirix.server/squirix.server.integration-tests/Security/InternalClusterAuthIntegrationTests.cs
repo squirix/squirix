@@ -15,6 +15,7 @@ using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.Utils;
 using Squirix.Testing;
+using Squirix.Testing.ServerHosting.Support;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;

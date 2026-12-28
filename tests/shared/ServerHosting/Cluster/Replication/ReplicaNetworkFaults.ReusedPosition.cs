@@ -4,7 +4,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Testing.ServerHosting.Cluster.Replication;
 
 internal sealed partial class ReplicaNetworkFaults
 {

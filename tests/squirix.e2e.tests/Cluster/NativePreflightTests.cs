@@ -10,6 +10,7 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ClusterHosting.Cluster;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

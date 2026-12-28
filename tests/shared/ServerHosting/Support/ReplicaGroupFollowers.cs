@@ -8,7 +8,7 @@ using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.Hosting;
 using SkipTestException = TUnit.Core.Exceptions.SkipTestException;
 
-namespace Squirix.Server.IntegrationTests.Support;
+namespace Squirix.Testing.ServerHosting.Support;
 
 /// <summary>Waits until the followers of an owned replica group hold everything its owner has appended.</summary>
 /// <remarks>

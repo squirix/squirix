@@ -99,7 +99,7 @@ jobs:
                   path: ${{ runner.temp }}/squirix-chaos-controls/**
 
     dynamic-cluster-correctness:
-        name: Cluster correctness (E2E)
+        name: Cluster lifecycle
         needs: checker-controls
         runs-on: windows-latest
         timeout-minutes: 40
@@ -144,6 +144,57 @@ jobs:
                       'RespClientRecoversAfterRangeMoveRf3', 'RespClientRecoversAfterRangeMoveRf5'
                     )
                     'dynamic-metadata' = @('ReplacedMetadataVoterKeepsAdmission')
+                    'deployment' = @('DocumentedBootstrapAndFailover', 'OperatorExpandsFounders(3)', 'OperatorExpandsFounders(5)')
+                    'client-chaos' = @(
+                      'ConditionalAddReportsLostResponse',
+                      'ConditionalOpsApplyOnceAcrossFailover',
+                      'ContinuesOnAlternateEndpointAfterLoss',
+                      'ExpiredEntryDoesNotReappear',
+                      'ExpiredEntryDoesNotReappearAfterFailover',
+                      'FailoverRespectsOneAbsoluteDeadline',
+                      'FormerLeaderCatchesUpBeforeEligible',
+                      'GetOrAddReplaysAfterLeaderChange',
+                      'GetOrAddReportsLostResponse',
+                      'IsolatedLeaderFailsClosed',
+                      'LeaderRestartRegainsWriteQuorum',
+                      'LeaderStopWithoutFailoverMissesBound',
+                      'LostRespReplyPreservesNewerWrite(1)',
+                      'LostRespReplyPreservesNewerWrite(3)',
+                      'MajorityRecoversAfterLeaderStop',
+                      'NonMemberEntriesReachNewLeader',
+                      'OwnerRejectsOversizedRespRead(1)',
+                      'OwnerRejectsOversizedRespRead(3)',
+                      'ReadAndWriteContinueOnRfThreeMajority',
+                      'RemoveReplaysAfterLostResponse(False, 1)',
+                      'RemoveReplaysAfterLostResponse(False, 3)',
+                      'RemoveReplaysAfterLostResponse(True, 1)',
+                      'RemoveReplaysAfterLostResponse(True, 3)',
+                      'RepairedFollowerLeadsAndServesEveryKey',
+                      'RequestsSurviveLeaderLoss(False)',
+                      'RequestsSurviveLeaderLoss(True)',
+                      'RespReplacementSurvivesLeaderLoss',
+                      'RestartWithFollowerDownCommits',
+                      'RetryAfterLeaderDeathTakesEffectOnce',
+                      'RfFiveSurvivesTwoLeaderStops',
+                      'RfOneHasNoElectionPath',
+                      'RfThreeCurrentReadRequiresQuorumReadGate',
+                      'RfThreeCurrentReadUsesQuorumAuthority',
+                      'RfThreeLeaderStopRecovers',
+                      'RfTwoDoesNotFailOverAfterOneMemberStops',
+                      'RfTwoRefusesMutationKeepsLocalRead',
+                      'SetReplaysAfterLeaderChange',
+                      'SetReportsLostResponse',
+                      'SlidingGetReadsCurrentAfterLostResponse(False, 1)',
+                      'SlidingGetReadsCurrentAfterLostResponse(False, 3)',
+                      'SlidingGetReadsCurrentAfterLostResponse(True, 1)',
+                      'SlidingGetReadsCurrentAfterLostResponse(True, 3)',
+                      'SurvivingFollowerFailsWrites',
+                      'SurvivingLeaderFailsWrites',
+                      'TwoNodeMinorityFailsClosed',
+                      'UnaffectedGroupsKeepServing',
+                      'UncommittedTailRestartRegainsQuorum',
+                      'WipedFollowerIsRepaired'
+                    )
                   }
                   foreach ($suite in $expected.Keys) {
                     [xml]$report = Get-Content -Raw "TestResults/$suite.trx"
@@ -174,7 +225,7 @@ jobs:
                         throw "Missing dynamic handoff history for RF$replicas ($($replay.Key))."
                       }
                       $env:SQUIRIX_CHAOS_HISTORY = $replay.Value
-                      dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                      dotnet test --project tests/squirix.chaos.tests/Squirix.ChaosTests.csproj -c Release --no-build `
                         --treenode-filter '/*/*/ProcessChaosTests/SavedHistoryHasLegalOrder' `
                         --maximum-parallel-tests 1 --minimum-expected-tests 1 --zero-tests-policy strict `
                         --results-directory TestResults --report-trx --report-trx-filename "dynamic-history-rf$replicas-$($replay.Key)-replay.trx"
@@ -187,7 +238,7 @@ jobs:
             - name: Check frozen slots
               shell: pwsh
               run: |
-                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                  dotnet test --project tests/squirix.chaos.tests/Squirix.ChaosTests.csproj -c Release --no-build `
                     --treenode-filter '/*/*/DynamicBatchFreezeTests/(HealthyBatchItemsContinueDuringFreeze)|(RecoversInterruptedSourceImage)' `
                     --maximum-parallel-tests 1 --minimum-expected-tests 2 --zero-tests-policy strict `
                     --results-directory TestResults --report-trx --report-trx-filename dynamic-batch-freeze.trx
@@ -202,7 +253,7 @@ jobs:
                     Where-Object { $_.Directory.Parent.Name -eq 'net10.0' })
                   if ($hosts.Count -ne 1) { throw 'Expected one .NET 10 server from the pinned package.' }
                   $env:SQUIRIX_LEGACY_SERVER_HOST = $hosts[0].FullName
-                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release `
                     --treenode-filter '/*/*/DynamicLegacyVolumeTests/RefusesPopulatedVolume' `
                     --maximum-parallel-tests 1 --minimum-expected-tests 1 --zero-tests-policy strict `
                     --results-directory TestResults --report-trx --report-trx-filename dynamic-legacy-volume.trx
@@ -210,7 +261,7 @@ jobs:
             - name: Check bootstrap recovery
               shell: pwsh
               run: |
-                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                  dotnet test --project tests/squirix.chaos.tests/Squirix.ChaosTests.csproj -c Release --no-build `
                     --treenode-filter '/*/*/DynamicGenesisProcessTests/*' `
                     --maximum-parallel-tests 1 --minimum-expected-tests 2 --zero-tests-policy strict `
                     --results-directory TestResults --report-trx --report-trx-filename dynamic-genesis.trx
@@ -229,7 +280,7 @@ jobs:
                   $revision | Add-Member -NotePropertyName quorumLossSeed -NotePropertyValue $seed
                   $revision | ConvertTo-Json | Set-Content TestResults/revision.json
                   "Dynamic metadata quorum-loss seed $seed" >> $env:GITHUB_STEP_SUMMARY
-                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                  dotnet test --project tests/squirix.chaos.tests/Squirix.ChaosTests.csproj -c Release --no-build `
                     --treenode-filter '/*/*/DynamicProcessTests/CatalogQuorumLossFencesAdmission' `
                     --maximum-parallel-tests 1 --minimum-expected-tests 1 --zero-tests-policy strict `
                     --results-directory TestResults --report-trx --report-trx-filename dynamic-quorum-loss-rotation.trx
@@ -239,7 +290,7 @@ jobs:
               env:
                   SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/dynamic-histories
               run: |
-                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                  dotnet test --project tests/squirix.chaos.tests/Squirix.ChaosTests.csproj -c Release --no-build `
                     --treenode-filter '/*/*/DynamicLargeTransferTests/MovesMoreThanClosedSnapshotSize' `
                     --maximum-parallel-tests 1 --minimum-expected-tests 1 --zero-tests-policy strict `
                     --results-directory TestResults --report-trx --report-trx-filename dynamic-large-transfer.trx
@@ -259,7 +310,7 @@ jobs:
                       test-output-dynamic-*.log
 
     dynamic-cluster-hosting:
-        name: Cluster correctness (Server integration)
+        name: Cluster resilience
         needs: checker-controls
         runs-on: windows-latest
         timeout-minutes: 40
@@ -521,7 +572,7 @@ jobs:
                     --revision (git rev-parse HEAD) --classpath-file $classpath
                   if ($LASTEXITCODE) { throw 'Geometry history replay failed.' }
                   $env:SQUIRIX_REGISTER_REPLAY = Join-Path $PWD 'TestResults/dynamic-histories/knossos'
-                  dotnet test --project tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj `
+                  dotnet test --project tests/squirix.chaos.tests/Squirix.ChaosTests.csproj `
                     -c Release --no-build --treenode-filter '/*/*/JointRegisterReplayTests/ReplayCapturedBatch' `
                     --minimum-expected-tests 1 --zero-tests-policy strict --results-directory $env:SQUIRIX_REGISTER_REPLAY `
                     --report-trx --report-trx-filename internal.trx
@@ -544,7 +595,7 @@ jobs:
                       test-output-dynamic-*.log
 
     parallel-handoff-cp:
-        name: Parallel handoffs (CP)
+        name: Parallel handoffs
         needs: checker-controls
         runs-on: ubuntu-latest
         timeout-minutes: 30
@@ -772,7 +823,7 @@ jobs:
                   New-Item -ItemType Directory -Force TestResults | Out-Null
                   @{workflow = $env:GITHUB_WORKFLOW_SHA; tested = (git rev-parse HEAD)} |
                     ConvertTo-Json | Set-Content TestResults/revision.json
-                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release `
+                  dotnet test --project tests/squirix.chaos.tests/Squirix.ChaosTests.csproj -c Release `
                     --treenode-filter '/*/*/DynamicWholeBalanceTests/${{ matrix.filter }}' `
                     --minimum-expected-tests 1 --zero-tests-policy strict `
                     --results-directory TestResults --report-trx --report-trx-filename dynamic-whole-balance.trx
@@ -848,9 +899,9 @@ jobs:
             - name: Build Docker image
               id: build-image
               run: |
-                  dotnet build tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release -r linux-x64
+                  dotnet build tests/squirix.chaos.tests/Squirix.ChaosTests.csproj -c Release -r linux-x64
                   mkdir -p "$CHAOS_ROOT/bundle/client"
-                  cp -a tests/squirix.e2e.tests/bin/Release/net10.0/linux-x64/. "$CHAOS_ROOT/bundle/client/"
+                  cp -a tests/squirix.chaos.tests/bin/Release/net10.0/linux-x64/. "$CHAOS_ROOT/bundle/client/"
                   dotnet publish src/squirix.server.host/Squirix.Server.Host.csproj -c Release \
                     -r linux-x64 --self-contained false -o "$CHAOS_ROOT/bundle/server"
                   cp tools/chaos/start.sh "$CHAOS_ROOT/bundle/start.sh"
@@ -864,6 +915,15 @@ jobs:
                     --mount "type=bind,source=$GITHUB_WORKSPACE/tools/chaos/run-dynamic-process.sh,target=/app/run-dynamic-process.sh,readonly" \
                     --mount "type=bind,source=$CHAOS_ROOT/dynamic-handoff,target=/results" \
                     squirix-chaos:local /app/run-dynamic-process.sh "$(git rev-parse HEAD)"
+                  mkdir -p "$CHAOS_ROOT/dynamic-handoff/firewall"
+                  docker run --rm --network none --cap-add NET_ADMIN --entrypoint dotnet \
+                    --mount "type=bind,source=$CHAOS_ROOT/dynamic-handoff/firewall,target=/results" \
+                    -e SQUIRIX_TEST_SERVER_HOST=/app/server/Squirix.Server.Host.dll \
+                    -e SQUIRIX_REQUIRE_LINUX_CHAOS=1 -e SQUIRIX_DYNAMIC_TEST_RESULTS=/results \
+                    squirix-chaos:local exec /app/client/Squirix.ChaosTests.dll \
+                    --treenode-filter '/*/*/DynamicPartitionProcessTests/AdmittedLeaderLosesAuthority*' \
+                    --maximum-parallel-tests 1 --minimum-expected-tests 2 --zero-tests-policy strict \
+                    --results-directory /results --report-trx --report-trx-filename dynamic-linux-firewall.trx
 
             - name: Check handoff results
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' && matrix.replicas == 3 }}
@@ -918,7 +978,7 @@ jobs:
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' }}
               run: |
                   export SQUIRIX_REGISTER_REPLAY="$CHAOS_ROOT/knossos"
-                  dotnet exec "$CHAOS_ROOT/bundle/client/Squirix.E2ETests.dll" \
+                  dotnet exec "$CHAOS_ROOT/bundle/client/Squirix.ChaosTests.dll" \
                     --treenode-filter '/*/*/JointRegisterReplayTests/ReplayCapturedBatch' \
                     --maximum-parallel-tests 1 --minimum-expected-tests 1 --zero-tests-policy strict \
                     --results-directory "$SQUIRIX_REGISTER_REPLAY" --report-trx --report-trx-filename internal.trx

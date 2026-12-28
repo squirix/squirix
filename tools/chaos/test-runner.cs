@@ -232,7 +232,7 @@ static async Task CheckStoppedVotersAsync(string scratch, string scenario, int r
         Check(
             entrypoint > 1 && entrypoint + 1 < image && image + 1 < args.Length
             && string.Equals(args[entrypoint + 1], "dotnet", StringComparison.Ordinal)
-            && string.Equals(args[image + 1], "/app/client/Squirix.E2ETests.dll", StringComparison.Ordinal),
+            && string.Equals(args[image + 1], "/app/client/Squirix.ChaosTests.dll", StringComparison.Ordinal),
             "Stopped-voter audit must launch the test assembly directly without certificate setup.");
         Check(
             string.Equals(args[1], "run", StringComparison.Ordinal)

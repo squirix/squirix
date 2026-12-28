@@ -11,7 +11,7 @@ using Squirix.Server.Composition;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Testing.ServerHosting.Cluster.Replication;
 
 /// <summary>Controls selected raft links while leaving unrelated groups on the ordinary peer transport.</summary>
 internal sealed partial class ReplicaNetworkFaults

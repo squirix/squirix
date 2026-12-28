@@ -5,7 +5,7 @@ using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Snapshot;
 using Squirix.Server.TestKit;
 
-namespace Squirix.Server.IntegrationTests.Support;
+namespace Squirix.Testing.ServerHosting.Support;
 
 internal static class SnapshotPublicationWait
 {

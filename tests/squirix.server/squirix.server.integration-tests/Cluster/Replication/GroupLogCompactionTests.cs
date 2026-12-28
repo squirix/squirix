@@ -6,19 +6,21 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Core;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Replication;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
-public sealed partial class GroupLogCompactionTests
+/// <summary>Checks log bounds and repeated compaction under steady writes.</summary>
+public sealed class GroupLogCompactionTests : GroupLogCompactionFixture
 {
     /// <summary>The group log maintenance interval of the test nodes that rely on the timer, far below the production default so the bound above holds.</summary>
     private static readonly TimeSpan MaintenanceInterval = TimeSpan.FromMilliseconds(100);

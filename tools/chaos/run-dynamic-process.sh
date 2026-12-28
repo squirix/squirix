@@ -15,44 +15,44 @@ export SQUIRIX_RESP_JOIN_PACE_MS=0
 export TESTINGPLATFORM_TELEMETRY_OPTOUT=1
 
 printf '{"tested":"%s","runtime":"linux","workload":"dynamic-correctness-rf3-rf5"}\n' "$test_revision" > "$output/revision.json"
-dotnet exec /app/client/Squirix.E2ETests.dll \
+dotnet exec /app/client/Squirix.ChaosTests.dll \
     --treenode-filter '/*/*/DynamicProcessTests/(RegisterHandoffKeepsLegalHistory*)|(RespClientRecoversAfterRangeMoveRf*)|(CandidateRestoresMovedRangeRf*)' \
     --maximum-parallel-tests 1 --minimum-expected-tests 6 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-handoff.trx
 
-dotnet exec /app/client/Squirix.E2ETests.dll \
+dotnet exec /app/client/Squirix.ChaosTests.dll \
     --treenode-filter '/*/*/DynamicMetadataReplacementTests/*' \
     --minimum-expected-tests 1 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-metadata-replacement.trx
 test -s "$output/rf3-metadata-replacement.json"
 
-dotnet exec /app/client/Squirix.E2ETests.dll \
+dotnet exec /app/client/Squirix.ChaosTests.dll \
     --treenode-filter '/*/*/DynamicClockProcessTests/ExpirySurvivesFastLeaderExit*' \
     --minimum-expected-tests 2 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-clock-expiry.trx
 
-dotnet exec /app/client/Squirix.E2ETests.dll \
+dotnet exec /app/client/Squirix.ChaosTests.dll \
     --treenode-filter '/*/*/DynamicDiskProcessTests/ActivatedGroupRecoversAfterDiskLoss*' \
     --minimum-expected-tests 2 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-active-disk-loss.trx
 
-dotnet exec /app/client/Squirix.E2ETests.dll \
+dotnet exec /app/client/Squirix.ChaosTests.dll \
     --treenode-filter '/*/*/DynamicLargeTransferTests/MovesMoreThanClosedSnapshotSize' \
     --minimum-expected-tests 1 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-large-transfer.trx
 test -s "$output/rf3-large-transfer.json"
 
-dotnet exec /app/client/Squirix.E2ETests.dll \
+dotnet exec /app/client/Squirix.ChaosTests.dll \
     --treenode-filter '/*/*/DynamicGenesisProcessTests/ChangedManifestCannotRebootstrap' \
     --minimum-expected-tests 1 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-conflicting-genesis.trx
 
-dotnet exec /app/client/Squirix.E2ETests.dll \
+dotnet exec /app/client/Squirix.ChaosTests.dll \
     --treenode-filter '/*/*/DynamicGenesisProcessTests/RestartsAtGenesisPublicationBoundaries' \
     --minimum-expected-tests 1 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-genesis-publication.trx
 
-dotnet exec /app/client/Squirix.E2ETests.dll \
+dotnet exec /app/client/Squirix.ChaosTests.dll \
     --treenode-filter '/*/*/DynamicPartitionProcessTests/AdmittedLeaderBehindPeerProxy*' \
     --minimum-expected-tests 2 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-proxy-partition.trx
@@ -74,7 +74,7 @@ for rf in 3 5; do
             history="$prefix.before-restart.history.json"
         fi
         test -s "$history"
-        SQUIRIX_CHAOS_HISTORY="$history" dotnet exec /app/client/Squirix.E2ETests.dll \
+        SQUIRIX_CHAOS_HISTORY="$history" dotnet exec /app/client/Squirix.ChaosTests.dll \
             --treenode-filter '/*/*/ProcessChaosTests/SavedHistoryHasLegalOrder' \
             --minimum-expected-tests 1 --zero-tests-policy strict \
             --results-directory "$output" --report-trx --report-trx-filename "dynamic-linux-rf$rf-$phase-replay.trx"

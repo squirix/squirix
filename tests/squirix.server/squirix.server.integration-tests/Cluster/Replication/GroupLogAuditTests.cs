@@ -2,17 +2,19 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Core;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
-public sealed partial class GroupLogAuditTests
+/// <summary>Checks write and eviction agreement on healthy replicas.</summary>
+public sealed class GroupLogAuditTests : GroupLogAuditFixture
 {
     /// <summary>Writes committed through the leader, one of them retried, appear once each and identically on every member.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>

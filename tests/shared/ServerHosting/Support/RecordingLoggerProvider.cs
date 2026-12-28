@@ -7,7 +7,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Logging;
 using Squirix.Server.TestKit;
 
-namespace Squirix.Server.IntegrationTests.Support;
+namespace Squirix.Testing.ServerHosting.Support;
 
 /// <summary>Logger provider recording every entry a host logs, with its category.</summary>
 [ThreadSafe]

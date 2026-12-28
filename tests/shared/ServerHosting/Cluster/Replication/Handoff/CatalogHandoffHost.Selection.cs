@@ -3,7 +3,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
+namespace Squirix.Testing.ServerHosting.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {

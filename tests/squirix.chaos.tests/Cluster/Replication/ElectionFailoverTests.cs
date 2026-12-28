@@ -1,22 +1,23 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.ChaosTests.Cluster.Replication;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using SkipTestException = TUnit.Core.Exceptions.SkipTestException;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.ChaosTests.Cluster.Replication;
 
-public sealed partial class ElectionFailoverTests
+/// <summary>Checks replacement elections after a leader or owner stops.</summary>
+public sealed class ElectionFailoverTests : ElectionFailoverFixture
 {
     /// <summary>The setups the owner-first scenario may try before it gives up on a machine too loaded for the owner to keep term one.</summary>
     private const int OwnerSetupAttempts = 3;

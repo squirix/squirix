@@ -4,19 +4,23 @@ using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Errors;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Core.Enums;
 
 namespace Squirix.Server.IntegrationTests;
 
-public sealed partial class DistributedRenewalQuorumTests
+/// <summary>Checks renewal state during concurrent writes.</summary>
+[ExecutionPriority(Priority.High)]
+public sealed class DistributedRenewalQuorumTests : DistributedRenewalQuorumFixture
 {
     /// <summary>A write submitted during an in-flight renewal wins after the renewal and preserves its own state.</summary>
     /// <param name="remove">Whether the competing mutation removes the key.</param>

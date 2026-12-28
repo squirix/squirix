@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Threading.Tasks;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ClusterHosting.Cache.MultiNode.Failover;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;

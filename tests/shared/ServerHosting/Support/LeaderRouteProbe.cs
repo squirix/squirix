@@ -9,7 +9,7 @@ using Squirix.Server.Node.Observability;
 using Squirix.Server.TestKit;
 using Squirix.Server.Utils;
 
-namespace Squirix.Server.IntegrationTests.Support;
+namespace Squirix.Testing.ServerHosting.Support;
 
 /// <summary>
 /// Pins a stale leader route in the leader table of one entry node until the router refutes it, and records every write the entry node

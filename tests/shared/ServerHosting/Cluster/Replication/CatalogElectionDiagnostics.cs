@@ -11,7 +11,7 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Testing.ServerHosting.Cluster.Replication;
 
 /// <summary>Collects per-node election and durable progress only after a failed cluster assertion.</summary>
 internal static class CatalogElectionDiagnostics

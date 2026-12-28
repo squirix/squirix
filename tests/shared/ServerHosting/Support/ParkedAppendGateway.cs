@@ -6,7 +6,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 
-namespace Squirix.Server.IntegrationTests.Support;
+namespace Squirix.Testing.ServerHosting.Support;
 
 /// <summary>Holds nonempty append batches to selected followers until the test releases them. Empty probes and heartbeats still pass through.</summary>
 internal sealed class ParkedAppendGateway : IReplicaRpcGateway

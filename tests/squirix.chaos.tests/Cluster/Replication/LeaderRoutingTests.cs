@@ -5,28 +5,30 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.ChaosTests.Cluster.Replication;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Serialization.Wire;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.Utils;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using TUnit.Core.Enums;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.ChaosTests.Cluster.Replication;
 
-public sealed partial class LeaderRoutingTests
+/// <summary>Checks forwarding through unavailable owners and leader changes.</summary>
+[ExecutionPriority(Priority.High)]
+public sealed class LeaderRoutingTests : LeaderRoutingFixture
 {
     private const string EntryOutsideGroup = "node-d";
 
@@ -395,7 +397,7 @@ public sealed partial class LeaderRoutingTests
     /// <param name="follower">The follower.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>An asynchronous operation.</returns>
-    /// <exception cref="TimeoutException">The follower did not catch up within <see cref="Bound" />.</exception>
+    /// <exception cref="TimeoutException">The follower did not catch up within <see cref="LeaderRoutingFixture.Bound" />.</exception>
     private static Task AwaitCaughtUpAsync(ITestNodeHost leader, ITestNodeHost follower, CancellationToken cancellationToken)
     {
         _ = leader.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var leaderLog);
@@ -408,8 +410,8 @@ public sealed partial class LeaderRoutingTests
 
     /// <summary>
     /// Options under which the owner leads its group from the start, in the term that belongs to it alone, and the others elect a successor
-    /// well within <see cref="Bound" /> once it stops: no sooner than <see cref="OthersElectionTimeout" /> after the owner went silent, or
-    /// <see cref="ShortElectionTimeout" /> when the owner stops instead of being cut off.
+    /// well within <see cref="LeaderRoutingFixture.Bound" /> once it stops: no sooner than <see cref="OthersElectionTimeout" /> after the owner went silent, or
+    /// <see cref="LeaderRoutingFixture.ShortElectionTimeout" /> when the owner stops instead of being cut off.
     /// </summary>
     /// <remarks>
     /// The election timeout of a leader is also how long it waits for a majority to answer before it steps down. With one second the owner

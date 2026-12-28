@@ -14,7 +14,7 @@ using Squirix.Server.TestKit.Hosting;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 
-namespace Squirix.Server.IntegrationTests.Support;
+namespace Squirix.Testing.ServerHosting.Support;
 
 /// <summary>Steps the tests of copies on a lost disk share: the three-node cluster, the readiness of a node, writes through it, and its copy of a group.</summary>
 internal static class WipedCluster

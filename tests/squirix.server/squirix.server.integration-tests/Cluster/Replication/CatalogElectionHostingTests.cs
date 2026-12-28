@@ -1,12 +1,13 @@
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Storage.Replication;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using TUnit.Core.Enums;
-using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
+using static Squirix.Testing.ServerHosting.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 

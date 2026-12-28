@@ -2,17 +2,19 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
-public sealed partial class ElectionFailoverTests
+/// <summary>Checks election registration with automatic failover disabled.</summary>
+public sealed class ElectionFailoverTests : ElectionFailoverFixture
 {
     /// <summary>Without automatic failover no election runs: the owner leads its group statically, as before.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>

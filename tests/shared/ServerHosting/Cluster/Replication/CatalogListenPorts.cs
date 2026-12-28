@@ -3,7 +3,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Testing.ServerHosting.Cluster.Replication;
 
 /// <summary>Returns the native and RESP reservations only once the entire fixture has stopped, including any restarts.</summary>
 internal static class CatalogListenPorts

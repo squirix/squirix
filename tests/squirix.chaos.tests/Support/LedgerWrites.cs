@@ -4,9 +4,9 @@ using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Testing.ServerHosting.Support;
 
 namespace Squirix.ChaosTests.Support;
 

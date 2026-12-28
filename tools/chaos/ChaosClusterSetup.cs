@@ -297,7 +297,7 @@ internal sealed class ChaosClusterSetup
             "-e", $"SQUIRIX_CHAOS_PROBE_STEP={this.session.ClientProbeStep}",
             "-e", $"SQUIRIX_CHAOS_TOKEN={CreateToken(this.session.SigningKey)}",
             "-e", $"SQUIRIX_CHAOS_ENDPOINTS={string.Join(';', endpoints)}",
-            this.session.Options.Image, "dotnet", "/app/client/Squirix.E2ETests.dll",
+            this.session.Options.Image, "dotnet", "/app/client/Squirix.ChaosTests.dll",
             "--treenode-filter", $"/*/*/ProcessChaosTests/{test}", "--report-trx", "--results-directory", "/control/results",
         ]).ConfigureAwait(false);
     }

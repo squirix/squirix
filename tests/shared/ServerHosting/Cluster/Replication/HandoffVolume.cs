@@ -13,7 +13,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Testing.ServerHosting.Cluster.Replication;
 
 /// <summary>Detaches only the stopped voter's test volume before recovery proceeds.</summary>
 internal static class HandoffVolume

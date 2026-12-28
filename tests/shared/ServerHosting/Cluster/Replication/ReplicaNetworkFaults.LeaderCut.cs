@@ -5,7 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Testing.ServerHosting.Cluster.Replication;
 
 internal sealed partial class ReplicaNetworkFaults
 {
@@ -62,8 +62,8 @@ internal sealed partial class ReplicaNetworkFaults
         {
             lock (_owner._leaderGate)
             {
-                var counts = _groups[group];
-                return (counts.Outbound, counts.Inbound);
+                var (_, outbound, inbound) = _groups[group];
+                return (outbound, inbound);
             }
         }
 

@@ -14,7 +14,7 @@
 
     <ItemGroup>
         <Compile Include="../../shared/RegisterReplay/*.cs" Link="Fixtures/%(Filename)%(Extension)"/>
-        <Compile Include="../../shared/ServerHosting/**/*.cs" Link="ServerHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
+        <Compile Include="../../shared/ServerHosting/**/*.cs" Exclude="../../shared/ServerHosting/Chaos/**/*.cs" Link="ServerHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
         <ProjectReference Include="../../squirix/squirix.register.testkit/Squirix.RegisterTestKit.csproj"/>
         <ProjectReference Include="..\squirix.server.testkit\Squirix.Server.TestKit.csproj"/>
         <ProjectReference Include="..\..\..\src\squirix.protocol-model\Squirix.ProtocolModel.csproj"/>

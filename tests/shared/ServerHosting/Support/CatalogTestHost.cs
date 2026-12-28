@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
@@ -22,9 +23,9 @@ using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
+using static Squirix.Testing.ServerHosting.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Support;
+namespace Squirix.Testing.ServerHosting.Support;
 
 /// <summary>Hosts catalog voters and coordinates admission and placement for integration scenarios.</summary>
 internal static class CatalogTestHost

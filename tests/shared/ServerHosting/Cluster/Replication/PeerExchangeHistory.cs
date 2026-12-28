@@ -7,7 +7,7 @@ using System.Threading;
 using Squirix.Server.Cluster;
 using Squirix.Server.Networking.Scurry;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Testing.ServerHosting.Cluster.Replication;
 
 /// <summary>One bounded history per node lifetime. Only a failed election formats the samples.</summary>
 internal sealed class PeerExchangeHistory

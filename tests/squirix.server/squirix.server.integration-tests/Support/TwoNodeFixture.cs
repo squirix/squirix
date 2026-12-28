@@ -4,6 +4,7 @@ using JetBrains.Annotations;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.Utils;
 using Squirix.Testing;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Core.Interfaces;
 
 namespace Squirix.Server.IntegrationTests.Support;

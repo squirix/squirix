@@ -4,14 +4,14 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.IntegrationTests.Cluster.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
 using TUnit.Core;
-using static Squirix.Server.IntegrationTests.Cluster.Replication.Handoff.CatalogHandoffHost;
-using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
+using static Squirix.Testing.ServerHosting.Cluster.Replication.Handoff.CatalogHandoffHost;
+using static Squirix.Testing.ServerHosting.Support.CatalogTestHost;
 
 namespace Squirix.ChaosTests.Cluster.Replication;
 

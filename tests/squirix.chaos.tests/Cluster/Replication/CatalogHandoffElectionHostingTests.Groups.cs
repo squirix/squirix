@@ -2,7 +2,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using TUnit.Core;
 using TUnit.Core.Enums;
-using static Squirix.Server.IntegrationTests.Cluster.Replication.Handoff.CatalogHandoffHost;
+using static Squirix.Testing.ServerHosting.Cluster.Replication.Handoff.CatalogHandoffHost;
 
 namespace Squirix.ChaosTests.Cluster.Replication;
 

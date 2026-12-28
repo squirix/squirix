@@ -5,17 +5,21 @@ using Squirix.ChaosTests.Cluster.Replication;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Core.Enums;
 
-namespace Squirix.Server.IntegrationTests;
+namespace Squirix.ChaosTests;
 
-public sealed partial class DistributedRenewalQuorumTests
+/// <summary>Checks renewal safety across elections and quorum loss.</summary>
+[ExecutionPriority(Priority.High)]
+public sealed class DistributedRenewalQuorumTests : DistributedRenewalQuorumFixture
 {
     /// <summary>A duplicate in the lost response window and a later retry after election share one renewal.</summary>
     /// <param name="token">The test cancellation token.</param>

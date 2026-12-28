@@ -8,7 +8,7 @@ using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
+namespace Squirix.Testing.ServerHosting.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {

@@ -121,7 +121,7 @@ internal sealed class ChaosCluster
         }
 
         args.AddRange([
-            this.session.Options.Image, "/app/client/Squirix.E2ETests.dll",
+            this.session.Options.Image, "/app/client/Squirix.ChaosTests.dll",
             "--treenode-filter", "/*/*/ProcessChaosTests/ReadStoppedVoters", "--minimum-expected-tests", "1",
             "--zero-tests-policy", "strict", "--report-trx", "--results-directory", recovered ? "/control/audit" : "/control/checkpoint",
         ]);

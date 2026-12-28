@@ -3,6 +3,7 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
@@ -14,10 +15,10 @@ using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
-using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
+using static Squirix.Testing.ServerHosting.Support.CatalogTestHost;
+using static Squirix.Testing.ServerHosting.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
+namespace Squirix.Testing.ServerHosting.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
