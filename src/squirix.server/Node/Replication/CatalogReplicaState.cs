@@ -27,6 +27,8 @@ internal sealed class CatalogReplicaState
         _log = log;
     }
 
+    internal CatalogBootstrapProgress? BootstrapProgress { get; init; }
+
     internal CatalogCheckpoint? Current => Volatile.Read(ref _current);
 
     internal AppliedIndexSignal? PublishedRevision { get; init; }
@@ -79,8 +81,12 @@ internal sealed class CatalogReplicaState
 
     private void Publish(CatalogCheckpoint? checkpoint)
     {
+        var previous = Current;
         Volatile.Write(ref _current, checkpoint);
         if (checkpoint != null)
+        {
             PublishedRevision?.Notify(checkpoint.Revision);
+            BootstrapProgress?.OnCatalogPublished(previous, checkpoint);
+        }
     }
 }

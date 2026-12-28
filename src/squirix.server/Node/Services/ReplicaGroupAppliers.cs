@@ -56,10 +56,12 @@ internal sealed class ReplicaGroupAppliers
         _registry = registry;
         var (catalog, payload, rangeWork) = range;
         _catalog = catalog;
+        BootstrapProgress = new CatalogBootstrapProgress(catalog);
         RangeWork = rangeWork ?? new RangeHostWork();
         var cluster = registry.EntryPolicy.RangeCluster;
         _create = groupId => new ReplicaGroupApplier(local, log, groupId, nodeId, metrics)
         {
+            BootstrapProgress = BootstrapProgress,
             Owners = owners,
             ActivationRecovery = { PersistAsync = PersistRangeBoundaryAsync },
             RangeCluster = string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal) ? null : cluster,
@@ -81,6 +83,8 @@ internal sealed class ReplicaGroupAppliers
 
     /// <summary>Gets the identifier of this node, the node label of the metrics.</summary>
     internal string NodeId { get; }
+
+    internal CatalogBootstrapProgress BootstrapProgress { get; }
 
     internal RangeHostWork RangeWork { get; }
 

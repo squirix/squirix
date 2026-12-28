@@ -378,7 +378,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
 
             var election = new ReplicaGroupState(replicaCount, Election, ElectionClock, plan != null || metadata ? PolicyOptions.MaxReplicaCount + 1 : null)
             {
-                PreferredInitialLeader = plan?.PreferredLeader,
+                PreferredInitialLeader = plan?.PreferredLeader ?? FirstCatalogCandidate(metadata, learner),
                 RestoreStartupPreference = restoreStartupPreference && !learner,
             };
             var state = new GroupState(log, eligibility, new ReplicaApplySignal(), election, new ReplicaTransferHold(), learner);
@@ -391,6 +391,13 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
                 await log.DisposeAsync().ConfigureAwait(false);
         }
     }
+
+    /// <summary>Shortens only the first genesis voter's initial deadline, leaving all other voters on their regular timers.</summary>
+    /// <param name="metadata">Whether this is the catalog group.</param>
+    /// <param name="learner">Whether the local replica is joining as a learner.</param>
+    /// <returns>The local identifier for an early campaign, or null for ordinary election timing.</returns>
+    private string? FirstCatalogCandidate(bool metadata, bool learner) =>
+        metadata && !learner && string.Equals(LocalNodeId, MetadataGenesisVoters[0], StringComparison.Ordinal) ? LocalNodeId : null;
 
     /// <summary>Pins every decodable entry of the recovered uncommitted tail in the idempotency state of a group log.</summary>
     /// <param name="log">The opened group log.</param>

@@ -22,6 +22,24 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 /// <summary>Exercises the local registry with more independent voting groups than physical members.</summary>
 public sealed class RangeGroupLogTests
 {
+    /// <summary>Only the first genesis voter campaigns early and it still needs a quorum.</summary>
+    /// <param name="node">The local metadata voter.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments("a")]
+    [Arguments("b")]
+    [Arguments("c")]
+    public async Task CatalogHeadStartDoesNotGrantAuthority(string node, CancellationToken token)
+    {
+        using var root = new TempDirectory("catalog-campaign");
+        await using var registry = Registry(root, Guid.NewGuid(), node);
+        await registry.OpenAsync(token);
+        var state = registry.StateFor(CatalogLogCommand.GroupId);
+        _ = await Assert.That(state.PreferredInitialLeader).IsEqualTo(string.Equals(node, "a", StringComparison.Ordinal) ? "a" : null);
+        _ = await Assert.That(state.RestoreStartupPreference).IsFalse();
+        _ = await Assert.That(state.ReadRoute().HasAuthority).IsFalse();
+    }
+
     /// <summary>A range WAL retains its committed history until the complete participant image is available.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -140,17 +158,18 @@ public sealed class RangeGroupLogTests
 
     private static CatalogGroupPlan Plan(int i) => new(new Guid(11 + i, 0, 0, new byte[8]), new Guid(21 + i, 0, 0, new byte[8]), "b", ["a", "b", "c"]);
 
-    private static ReplicaGroupRegistry Registry(string root, Guid? cluster = null) => new(
+    private static ReplicaGroupRegistry Registry(string root, Guid? cluster = null, string node = "a") => new(
         root,
         [CatalogLogCommand.GroupId],
         3,
         ReadOnlyMemory<byte>.Of(9),
         1,
         NullLoggerFactory.Instance,
-        new FollowerLogOptions { LocalNodeId = "a", TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
+        new FollowerLogOptions { LocalNodeId = node, TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
     {
         EntryPolicy = cluster is { } identity ? new ReplicaEntryPolicy(identity, true, 3) : default,
         ExplicitMetadataGenesis = true,
+        MetadataGenesisVoters = ["a", "b", "c"],
         ElectionClock = TimeProvider.System,
         QuorumReads = true,
     };

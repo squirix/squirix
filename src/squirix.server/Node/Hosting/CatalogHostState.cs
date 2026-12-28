@@ -189,7 +189,11 @@ internal sealed class CatalogHostState
         if (Genesis is not { } genesis)
             throw new InvalidOperationException("Catalog startup requires an authenticated cluster identity.");
 
-        var state = new CatalogReplicaState(store, genesis, log) { PublishedRevision = PublishedRevision };
+        var state = new CatalogReplicaState(store, genesis, log)
+        {
+            BootstrapProgress = appliers.BootstrapProgress,
+            PublishedRevision = PublishedRevision,
+        };
         await state.RecoverAsync(token).ConfigureAwait(false);
         if (_initialMetadataVoter && state.Current?.Membership != null)
             _localAdmission = CatalogJoinStatus.Unavailable;
