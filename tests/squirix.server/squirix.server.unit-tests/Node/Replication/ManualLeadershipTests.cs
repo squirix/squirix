@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
@@ -17,6 +18,33 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 /// <summary>Checks durable manual leadership transfers.</summary>
 public sealed class ManualLeadershipTests
 {
+    /// <summary>Charge the encoded history and leave space to record the election outcome.</summary>
+    /// <param name="extra">Bytes beyond the last admissible history size.</param>
+    [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    public async Task ReservesElectionOutcomeBytes(int extra)
+    {
+        var (original, _) = PlacementSetup.Create();
+        var state = EnableTransfers(original);
+        var plan = ManualPlan(state);
+        var prior = new LeadershipReceipt(ManualPlan(state) with { Target = string.Empty }, 1, 2, Winner);
+        var next = new LeadershipReceipt(plan, state.Revision + 1);
+        var context = RangeCatalogJsonContext.Default.Transfers;
+        var size = (256 * 1024) - 2048 + extra;
+
+        // Pad only the historical record to isolate byte accounting from node admission.
+        var padding = size - JsonSerializer.SerializeToUtf8Bytes([prior, next], context).Length;
+        prior = prior with { Plan = prior.Plan with { Target = new string('a', padding) } };
+        var metadata = state.Ranges!.Metadata with { Transfers = [prior] };
+        var accepted = LeadershipReceipt.TryRecord(state, plan, next.Accepted, null, ref metadata);
+        _ = await Assert.That(accepted).IsEqualTo(extra == 0);
+        _ = await Assert.That(metadata.Transfers.Length).IsEqualTo(extra == 0 ? 2 : 1);
+        _ = await Assert.That(metadata.Transfers[0]).IsEqualTo(prior);
+        if (accepted)
+            _ = await Assert.That(JsonSerializer.SerializeToUtf8Bytes(metadata.Transfers, context).Length).IsEqualTo(size);
+    }
+
     /// <summary>Reconcile a committed offer after failover and preserve the result past queue turnover.</summary>
     /// <param name="winner">Observed leader.</param>
     /// <param name="term">Observed term after the election budget.</param>

@@ -68,7 +68,7 @@ internal static partial class ClusterTopologyReader
         if (collection == ClusterCollection.Details)
             return Task.FromResult(new ClusterReadView(ClusterReadStatus.Success, state));
 
-        var samples = new Samples(registry, clock, catalog.LocalNodeId, state);
+        var samples = new Samples(registry, clock, catalog, state);
         return collection == ClusterCollection.Group
             ? ReadSingleGroupAsync(state, query.GroupId, samples, catalog.Manifest, token)
             : ReadGroupsAsync(state, query, samples, catalog.Manifest, token);

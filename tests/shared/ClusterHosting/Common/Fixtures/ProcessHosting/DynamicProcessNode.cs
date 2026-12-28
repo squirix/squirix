@@ -35,6 +35,8 @@ internal sealed class DynamicProcessNode : IDisposable
 
     internal bool AcceptExpansion { get; init; }
 
+    internal string? ManagementSecret { get; init; }
+
     internal string NodeId { get; }
 
     internal bool ObserveRegister { get; init; }
@@ -151,6 +153,23 @@ internal sealed class DynamicProcessNode : IDisposable
         }
     }
 
+    private void ConfigureHost(ProcessStartInfo start)
+    {
+        if (ManagementSecret != null)
+        {
+            start.Environment["SQUIRIX_TEST_MANAGEMENT"] = ManagementSecret;
+            start.ArgumentList.Clear();
+            start.ArgumentList.Add("exec");
+            start.ArgumentList.Add(Path.Join(AppContext.BaseDirectory, "Squirix.E2ETests.dll"));
+            start.ArgumentList.Add("--treenode-filter");
+            start.ArgumentList.Add("/*/*/ManagementProcessTests/HostMember");
+        }
+        else
+        {
+            start.ArgumentList.Add("--metrics");
+        }
+    }
+
     private Task<ServerProcess> LaunchAsync(
         string directory,
         Guid clusterId,
@@ -182,7 +201,7 @@ internal sealed class DynamicProcessNode : IDisposable
                     start.Environment["FAKETIME_FORCE_MONOTONIC_FIX"] = "0";
                 }
 
-                start.ArgumentList.Add("--metrics");
+                ConfigureHost(start);
                 if (Sweep is { } sweep)
                 {
                     start.Environment["SQUIRIX_SWEEP_MODE"] = sweep.Mode;

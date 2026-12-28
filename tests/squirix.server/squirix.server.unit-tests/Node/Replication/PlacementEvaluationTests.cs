@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
@@ -18,6 +19,36 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 /// <summary>Exercises the claim and result boundaries independently of local planner timing.</summary>
 public sealed class PlacementEvaluationTests
 {
+    /// <summary>Charge the encoded history and leave space to record the planner decision.</summary>
+    /// <param name="extra">Bytes beyond the last admissible history size.</param>
+    [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    public async Task ReservesPlannerDecisionBytes(int extra)
+    {
+        var (original, _) = PlacementSetup.Create();
+        var state = Enable(original);
+        _ = Request(state).Prepare(state, out var command);
+        var claim = command!.Evaluation!;
+        var next = claim with { Accepted = state.Revision + 1, Term = 2 };
+        var prior = new PlacementEvaluation(Guid.NewGuid(), Guid.NewGuid(), 1, 1, 2, 1, EvaluationResult.Proposed, Move with { Target = string.Empty }, 3);
+        var context = RangeCatalogJsonContext.Default.Evaluations;
+        var size = (256 * 1024) - 4096 + extra;
+
+        // Pad only the historical record to isolate byte accounting from node admission.
+        var padding = size - JsonSerializer.SerializeToUtf8Bytes([prior, next], context).Length;
+        prior = prior with { Plan = prior.Plan! with { Target = new string('a', padding) } };
+        var ranges = state.Ranges!;
+        state = state with { Ranges = ranges with { Metadata = ranges.Metadata with { Evaluations = [prior] } } };
+        var result = claim.Apply(state, next.Accepted, next.Term);
+        var history = result.Ranges!.Metadata.Evaluations;
+        _ = await Assert.That(history.Length).IsEqualTo(extra == 0 ? 2 : 1);
+        _ = await Assert.That(history[0]).IsEqualTo(prior);
+        _ = await Assert.That(result.Revision).IsEqualTo(extra == 0 ? next.Accepted : state.Revision);
+        if (extra == 0)
+            _ = await Assert.That(JsonSerializer.SerializeToUtf8Bytes(history, context).Length).IsEqualTo(size);
+    }
+
     /// <summary>A competing attempt cannot score or publish against another claimant's identity.</summary>
     [Test]
     public async Task RecoveryRejectsLateResults()

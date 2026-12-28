@@ -28,7 +28,7 @@ internal static partial class ClusterTopologyReader
         if (state?.Membership is { } members)
         {
             AddNodes(nodes, state, members, token);
-            var reader = new Samples(registry, clock, catalog.LocalNodeId, state);
+            var reader = new Samples(registry, clock, catalog, state);
             metadata = await reader.ReadGroupAsync(null, catalog.Manifest, token).ConfigureAwait(false);
             if (state.Groups != null)
             {
@@ -98,16 +98,18 @@ internal static partial class ClusterTopologyReader
 
     private sealed class Samples
     {
+        private readonly CatalogHostState _catalog;
         private readonly TimeProvider _clock;
         private readonly string _local;
         private readonly ReplicaGroupRegistry _registry;
         private readonly CatalogCheckpoint _state;
 
-        internal Samples(ReplicaGroupRegistry registry, TimeProvider clock, string local, CatalogCheckpoint state)
+        internal Samples(ReplicaGroupRegistry registry, TimeProvider clock, CatalogHostState catalog, CatalogCheckpoint state)
         {
             _registry = registry;
             _clock = clock;
-            _local = local;
+            _catalog = catalog;
+            _local = catalog.LocalNodeId;
             _state = state;
         }
 
@@ -190,7 +192,8 @@ internal static partial class ClusterTopologyReader
             }
 
             if (status.VotingConfiguration is not { } record || record.Index > status.CommitIndex || status.Readiness != FollowerLogReadiness.Ready ||
-                status.MemberState != GroupMemberState.Complete || !_registry.TryGetLog(id, out var active) || !ReferenceEquals(active, log))
+                status.MemberState != GroupMemberState.Complete || !_registry.TryGetLog(id, out var active) || !ReferenceEquals(active, log) ||
+                _catalog.ReadAppliedIndex(id, status.LastAppliedIndex, status.CommitIndex) is not { } applied)
                 return null;
 
             var outgoing = Voters(record, record.Voting.OldVoters);
@@ -209,7 +212,7 @@ internal static partial class ClusterTopologyReader
                 CurrentTerm = status.CurrentTerm,
                 LastLogIndex = status.LastLogIndex,
                 CommitIndex = status.CommitIndex,
-                LastAppliedIndex = status.LastAppliedIndex,
+                LastAppliedIndex = applied,
                 ConfirmedLeaderId = quorum && record.CanVote(_local) ? _local : null,
                 LeaderHintId = hint ? route.Known.NodeId : null,
                 OutgoingVoterIds = outgoing,

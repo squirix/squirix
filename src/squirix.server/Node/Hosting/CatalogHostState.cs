@@ -20,6 +20,7 @@ internal sealed class CatalogHostState
     private readonly CatalogJoinStore _joinStore;
     private readonly CatalogJoinReceipt? _joined;
     private readonly CatalogCheckpointStore _learnerCheckpointStore;
+    private ReplicaGroupAppliers? _appliers;
     private volatile CatalogJoinStatus _localAdmission = CatalogJoinStatus.Accepted;
     private CatalogJoinedReplica? _mirror;
     private CatalogReplicaState? _state;
@@ -93,8 +94,18 @@ internal sealed class CatalogHostState
         }
     }
 
+    internal ulong? ReadAppliedIndex(string groupId, ulong durable, ulong committed)
+    {
+        if (string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
+            return durable;
+
+        var applied = _appliers?.ReadRangeProgress(groupId);
+        return applied >= durable && applied <= committed ? applied : null;
+    }
+
     internal async Task AttachAsync(ReplicaGroupRegistry registry, ReplicaGroupAppliers appliers, CancellationToken cancellationToken)
     {
+        _appliers = appliers;
         if (SkipsInitialMetadataLog)
             return;
 
