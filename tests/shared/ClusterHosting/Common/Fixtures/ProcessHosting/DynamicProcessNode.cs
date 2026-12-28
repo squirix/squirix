@@ -39,6 +39,8 @@ internal sealed class DynamicProcessNode : IDisposable
 
     internal bool ObserveRegister { get; init; }
 
+    internal bool ObserveResp { get; init; }
+
     internal int PeerPort => _peer.Uri.Port;
 
     internal Uri PeerUri { get; set; }
@@ -136,6 +138,12 @@ internal sealed class DynamicProcessNode : IDisposable
     {
         start.Environment["Logging__Console__FormatterName"] = "simple";
         start.Environment["Logging__Console__LogLevel__Squirix.Server.Cluster.Handoff"] = "Debug";
+        if (ObserveResp)
+        {
+            start.Environment["Logging__Console__LogLevel__Squirix.Server.Adapters.Endpoint.NativeTlsListener"] = "Debug";
+            start.Environment["Logging__Console__LogLevel__Squirix.Server.Node.Services.CatalogRespRangeAuthority"] = "Debug";
+        }
+
         if (ObserveRegister)
         {
             start.Environment["Logging__Console__LogLevel__Squirix.Server.Node.Services.ReplicaGroupCommitter"] = "Debug";

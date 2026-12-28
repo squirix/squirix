@@ -87,7 +87,7 @@ internal static class DynamicRespHandoff
         var native = await sdk.GetCacheAsync<string>("route-probes", token);
         before["groups"] = await GroupRoutes.VerifyGroupRoutesAsync((native, nodes), processes, null, (timing, "before join"), token);
         timing.Begin("prepare candidate");
-        using var candidate = new DynamicProcessNode("resp-candidate", observeHandoff: true);
+        using var candidate = new DynamicProcessNode("resp-candidate", observeHandoff: true) { ObserveResp = true };
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         var joinTraffic = await DynamicRouteMetrics.ReadRespTrafficAsync(processes, null, token);
         timing.Begin("join candidate");
@@ -357,6 +357,36 @@ internal static class DynamicRespHandoff
             (DynamicProcessTiming Timing, string Phase) stage,
             CancellationToken token)
         {
+            try
+            {
+                return await MeasureGroupRoutesAsync(clients, members, offline, stage, token);
+            }
+            catch (RedisServerException error) when (error.Message.StartsWith("TRYAGAIN", StringComparison.Ordinal))
+            {
+                foreach (var node in clients.Nodes)
+                    TestContext.GetRequiredCurrent().Output.WriteLine($"RESP {stage.Phase} node={node.NodeId} native={node.Uri} resp={node.RespUri} offline={node.Uri == offline?.Uri}");
+
+                Array.ForEach(members, static member => _ = member.CaptureFailure());
+                throw;
+            }
+        }
+
+        internal static async Task WarmUpAsync(ConnectionMultiplexer movingClient, ConnectionMultiplexer stationaryClient, CancellationToken token)
+        {
+            // Keep discovery and connection establishment outside the direct samples.
+            var (moving, _) = await ReadWhenAvailableAsync(movingClient.GetDatabase(), Moving, token);
+            var (stationary, _) = await ReadWhenAvailableAsync(stationaryClient.GetDatabase(), Stationary, token);
+            _ = await Assert.That(moving).IsEqualTo((RedisValue)"confirmed");
+            _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
+        }
+
+        private static async Task<JsonArray> MeasureGroupRoutesAsync(
+            (CacheSdk.ICache<string> Native, DynamicProcessNode[] Nodes) clients,
+            ServerProcess[] members,
+            ServerProcess? offline,
+            (DynamicProcessTiming Timing, string Phase) stage,
+            CancellationToken token)
+        {
             var seed = ReferenceEquals(members[0], offline) ? members[1] : members[0];
             stage.Timing.Begin($"{stage.Phase} discover routes");
             var keys = await DynamicTopologyProbe.ReadGroupKeysAsync(seed.Uri, members.Length, token);
@@ -396,6 +426,7 @@ internal static class DynamicRespHandoff
                 _ = await Assert.That(readTraffic).IsEqualTo(direct);
                 var other = OtherNode(clients.Nodes, target, offline);
                 var ingress = await connections.GetAsync(other, token);
+                stage.Timing.Begin($"{stage.Phase} group {group} RESP forwarding ingress={other.NodeId} expected={target.NodeId}");
                 var (readForwards, writeForwards) = await VerifyForwardingAsync((ingress, resp), members, offline, key, value, token);
                 JsonNode observation = new JsonObject
                 {
@@ -413,15 +444,6 @@ internal static class DynamicRespHandoff
             }
 
             return evidence;
-        }
-
-        internal static async Task WarmUpAsync(ConnectionMultiplexer movingClient, ConnectionMultiplexer stationaryClient, CancellationToken token)
-        {
-            // Keep discovery and connection establishment outside the direct samples.
-            var (moving, _) = await ReadWhenAvailableAsync(movingClient.GetDatabase(), Moving, token);
-            var (stationary, _) = await ReadWhenAvailableAsync(stationaryClient.GetDatabase(), Stationary, token);
-            _ = await Assert.That(moving).IsEqualTo((RedisValue)"confirmed");
-            _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
         }
 
         private static DynamicProcessNode OtherNode(DynamicProcessNode[] nodes, DynamicProcessNode target, ServerProcess? offline) =>

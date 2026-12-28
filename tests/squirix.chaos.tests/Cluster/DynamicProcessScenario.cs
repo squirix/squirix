@@ -101,6 +101,7 @@ internal static class DynamicProcessScenario
                     observeHandoff: scenario is Scenario.RegisterHandoff or Scenario.RespHandoff or Scenario.JoinAndTargetLoss)
                 {
                     ObserveRegister = scenario == Scenario.RegisterHandoff,
+                    ObserveResp = scenario == Scenario.RespHandoff,
                     AcceptExpansion = index < 3 && scenario is Scenario.WholeBalance or Scenario.PopulatedWholeBalance or Scenario.OperatorExpansion or Scenario.ActiveDiskLoss
                         or Scenario.RespHandoff or Scenario.Documentation or Scenario.LargeTransfer or Scenario.JoinAndTargetLoss or Scenario.RegisterHandoff
                         or Scenario.ExpiryClockFault or Scenario.AdmittedPeerPartition or Scenario.AdmittedProxyPartition,

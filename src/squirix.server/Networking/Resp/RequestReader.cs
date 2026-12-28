@@ -39,6 +39,8 @@ internal sealed class RequestReader : IDisposable
 
     internal int Count { get; private set; }
 
+    internal long ForwardDeadlineUtcTicks { get; init; }
+
     internal bool HasFollowingBytes => _end - _start > _frameBytes;
 
     internal ValueReadBuffer ReadBuffer => _readBuffer ??= new ValueReadBuffer();
