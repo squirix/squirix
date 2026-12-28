@@ -13,7 +13,7 @@ public sealed class OperationResult
         ClusterId = view.Checkpoint?.ClusterId;
         CatalogRevision = view.Checkpoint?.Revision;
         Operation = view.Operation;
-        IsCatalogConfirmed = confirmed && Status is ReadStatus.Success or ReadStatus.OperationUnknown;
+        IsConfirmed = confirmed && Status is ReadStatus.Success or ReadStatus.OperationUnknown;
     }
 
     /// <summary>Gets the read outcome. Missing evidence does not establish rejection.</summary>
@@ -29,8 +29,8 @@ public sealed class OperationResult
     /// <summary>Gets the applied revision when available.</summary>
     public ulong? CatalogRevision { get; }
 
-    /// <summary>Gets a value indicating whether the reporting leader confirmed the lookup.</summary>
-    public bool IsCatalogConfirmed { get; }
+    /// <summary>Gets a value indicating whether the catalog leader confirmed the lookup through a quorum barrier, even if the operation was unknown.</summary>
+    public bool IsConfirmed { get; }
 
     /// <summary>Gets the retained operation, or null if unavailable.</summary>
     public Operation? Operation { get; }

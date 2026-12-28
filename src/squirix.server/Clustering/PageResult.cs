@@ -11,7 +11,7 @@ public abstract class PageResult
         Status = view.Status;
         ClusterId = view.Checkpoint?.ClusterId;
         CatalogRevision = view.Checkpoint?.Revision;
-        IsCatalogConfirmed = confirmed && Status == ReadStatus.Success;
+        IsConfirmed = confirmed && Status == ReadStatus.Success;
         Continuation = view.Continuation;
     }
 
@@ -25,7 +25,7 @@ public abstract class PageResult
     public ulong? CatalogRevision { get; }
 
     /// <summary>Gets a value indicating whether the server confirmed this page's catalog facts through a quorum barrier.</summary>
-    public bool IsCatalogConfirmed { get; }
+    public bool IsConfirmed { get; }
 
     /// <summary>Gets the next position, or null at the end or on refusal.</summary>
     public ContinuationToken? Continuation { get; }

@@ -111,6 +111,7 @@ public sealed partial class ClusterManagementTests
         var unknown = await enabled.Cluster.GetOperationAsync(new OperationQuery { OperationRef = reference }, token);
         _ = await Assert.That(unknown.Status).IsEqualTo(ReadStatus.OperationUnknown);
         _ = await Assert.That(unknown.Operation).IsNull();
+        _ = await Assert.That(unknown.IsConfirmed).IsFalse();
         var missing = await GetAsync(uri, $"operations/{reference}", "reader", HttpStatusCode.NotFound, token);
         _ = await Assert.That(missing.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("resourceUnknown");
         _ = await GetAsync(uri, "operations/invalid", "reader", HttpStatusCode.BadRequest, token);

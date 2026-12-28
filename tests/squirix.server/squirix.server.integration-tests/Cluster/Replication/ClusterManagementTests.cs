@@ -129,6 +129,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         if (!first.IsSuccess)
             throw new InvalidOperationException($"Range page failed with {first.Status}.");
 
+        _ = await Assert.That(first.IsConfirmed).IsFalse();
         _ = await Assert.That(first.Ranges.Count).IsEqualTo(1);
         _ = await Assert.That(first.Continuation).IsNotNull();
         var next = new PageQuery { Continuation = first.Continuation };
@@ -153,7 +154,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         if (!nodes.IsSuccess || !groups.IsSuccess)
             throw new InvalidOperationException($"Pinned read failed with {nodes.Status} and {groups.Status}.");
 
-        _ = await Assert.That(nodes.IsCatalogConfirmed).IsTrue();
+        _ = await Assert.That(nodes.IsConfirmed).IsTrue();
         _ = await Assert.That(nodes.Members.Count).IsEqualTo(3);
         _ = await Assert.That(groups.Groups.Count).IsEqualTo(4);
         _ = await Assert.That(groups.Groups[0].GroupId).IsNull();

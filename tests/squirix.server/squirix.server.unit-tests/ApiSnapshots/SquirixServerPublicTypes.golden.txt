@@ -388,7 +388,7 @@ P:Squirix.Server.Clustering.OperationQuery::OperationRef:System.String.get
 P:Squirix.Server.Clustering.OperationQuery::OperationRef:System.String.set
 P:Squirix.Server.Clustering.OperationResult::CatalogRevision:System.Nullable<System.UInt64>.get
 P:Squirix.Server.Clustering.OperationResult::ClusterId:System.Nullable<System.Guid>.get
-P:Squirix.Server.Clustering.OperationResult::IsCatalogConfirmed:System.Boolean.get
+P:Squirix.Server.Clustering.OperationResult::IsConfirmed:System.Boolean.get
 P:Squirix.Server.Clustering.OperationResult::IsSuccess:System.Boolean.get
 P:Squirix.Server.Clustering.OperationResult::Operation:Squirix.Server.Clustering.Operation.get
 P:Squirix.Server.Clustering.OperationResult::Status:Squirix.Server.Clustering.ReadStatus.get
@@ -415,7 +415,7 @@ P:Squirix.Server.Clustering.PageQuery::TargetGroupId:System.Nullable<System.Guid
 P:Squirix.Server.Clustering.PageResult::CatalogRevision:System.Nullable<System.UInt64>.get
 P:Squirix.Server.Clustering.PageResult::ClusterId:System.Nullable<System.Guid>.get
 P:Squirix.Server.Clustering.PageResult::Continuation:Squirix.Server.Clustering.ContinuationToken.get
-P:Squirix.Server.Clustering.PageResult::IsCatalogConfirmed:System.Boolean.get
+P:Squirix.Server.Clustering.PageResult::IsConfirmed:System.Boolean.get
 P:Squirix.Server.Clustering.PageResult::Status:Squirix.Server.Clustering.ReadStatus.get
 P:Squirix.Server.Clustering.KeyRange::EndExclusive:System.UInt128.get
 P:Squirix.Server.Clustering.KeyRange::OwnerGroupId:System.Guid.get
