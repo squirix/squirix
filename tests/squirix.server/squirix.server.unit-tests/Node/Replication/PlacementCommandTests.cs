@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Services;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -20,8 +21,8 @@ public sealed class PlacementCommandTests
         var original = state.Ranges!.Metadata.Policy;
         var edit = new PlacementEdit(state.ClusterId, state.Revision, PolicyRevision: original.Revision, Paused: !original.Paused);
         var stale = edit with { PolicyRevision = original.Revision + 1 };
-        _ = await Assert.That(stale.Prepare(state, out _)).IsEqualTo(ClusterCommandCode.PolicyRevisionChanged);
-        _ = await Assert.That(edit.Prepare(state, out var update)).IsEqualTo(ClusterCommandCode.Applied);
+        _ = await Assert.That(stale.Prepare(state, out _)).IsEqualTo(CommandCode.PolicyRevisionChanged);
+        _ = await Assert.That(edit.Prepare(state, out var update)).IsEqualTo(CommandCode.Applied);
         _ = await Assert.That(update!.Policy).IsEqualTo(original with { Paused = !original.Paused });
         var index = state.Revision + 3;
         var applied = RangeDecisionLedger.Apply(state, update, index, 2);
@@ -33,7 +34,7 @@ public sealed class PlacementCommandTests
         _ = await Assert.That(loser.IsSuccess).IsFalse();
         _ = await Assert.That(loser.ChangeRevision).IsNull();
         var overwritten = RangePlacementWorker.EvaluatePlacement(later, update, index - 1).Result;
-        _ = await Assert.That(overwritten.Outcome).IsEqualTo(ClusterCommandOutcome.Unknown);
+        _ = await Assert.That(overwritten.Outcome).IsEqualTo(CommandOutcome.Unknown);
     }
 
     /// <summary>Only the stamped enrollment can claim the matching budget after replay.</summary>
@@ -44,21 +45,21 @@ public sealed class PlacementCommandTests
         var join = CatalogJoinRequest.ForRange(state.ClusterId, Guid.NewGuid(), PlacementSetup.Node("delta"), 3);
         var admitted = state with { Membership = state.Membership!.ApplyAdmission(join, "delta", 5).Membership, Revision = 5 };
         var edit = PlacementEdit.From(Request(admitted, join));
-        _ = await Assert.That(edit.Prepare(admitted, out var update)).IsEqualTo(ClusterCommandCode.Applied);
+        _ = await Assert.That(edit.Prepare(admitted, out var update)).IsEqualTo(CommandCode.Applied);
         _ = await Assert.That(update).IsEqualTo(EnrollmentSetup.Enrollment(admitted).Update(admitted));
         var stale = edit with { AdmissionId = Guid.NewGuid() };
-        _ = await Assert.That(stale.Prepare(admitted, out _)).IsEqualTo(ClusterCommandCode.InvalidAdmission);
+        _ = await Assert.That(stale.Prepare(admitted, out _)).IsEqualTo(CommandCode.InvalidAdmission);
         var invalid = edit with { Host = edit.Host! with { ReplicaLimit = 0 } };
-        _ = await Assert.That(invalid.Prepare(admitted, out _)).IsEqualTo(ClusterCommandCode.InvalidBudget);
+        _ = await Assert.That(invalid.Prepare(admitted, out _)).IsEqualTo(CommandCode.InvalidBudget);
 
         var applied = PlacementSetup.Restore(RangeDecisionLedger.Apply(admitted, update!, 6, 2));
         var winner = RangePlacementWorker.EvaluatePlacement(applied, update!, 6).Result;
         _ = await Assert.That(winner.ChangeRevision).IsEqualTo(6UL);
         var loser = RangePlacementWorker.EvaluatePlacement(applied with { Revision = 7 }, update!, 7).Result;
-        _ = await Assert.That(loser.Outcome).IsEqualTo(ClusterCommandOutcome.Rejected);
+        _ = await Assert.That(loser.Outcome).IsEqualTo(CommandOutcome.Rejected);
         _ = await Assert.That(loser.ChangeRevision).IsNull();
         var retry = invalid with { Revision = applied.Revision };
-        _ = await Assert.That(retry.Prepare(applied, out _)).IsEqualTo(ClusterCommandCode.AlreadyEnrolled);
+        _ = await Assert.That(retry.Prepare(applied, out _)).IsEqualTo(CommandCode.AlreadyEnrolled);
         var host = new PlacementHostBudget(applied.Ranges!.Metadata.Budget!.Hosts[^1]);
         _ = await Assert.That(host.EnrollmentRevision).IsEqualTo(winner.ChangeRevision);
         _ = await Assert.That(host.MaxReplicas).IsEqualTo(3);

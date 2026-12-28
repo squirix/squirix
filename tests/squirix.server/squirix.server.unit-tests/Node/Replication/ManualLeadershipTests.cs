@@ -3,8 +3,9 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Testing;
@@ -60,12 +61,12 @@ public sealed class ManualLeadershipTests
         var state = EnableTransfers(original);
         var plan = ManualPlan(state);
         var edit = Transfer(state, plan);
-        _ = await Assert.That(edit.Prepare(original, out _)!.Code).IsEqualTo(ClusterCommandCode.CapabilityUnavailable);
+        _ = await Assert.That(edit.Prepare(original, out _)!.Code).IsEqualTo(CommandCode.CapabilityUnavailable);
         _ = await Assert.That(edit.Prepare(state, out _)).IsNull();
         var pending = PlacementSetup.Restore(PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, plan)));
         var accepted = edit.Prepare(pending, out _)!.Operation!;
-        _ = await Assert.That(accepted.Status).IsEqualTo(ClusterOperationStatus.Accepted);
-        _ = await Assert.That(Transfer(state, plan with { LeaderTerm = 4 }).Prepare(pending, out _)!.Code).IsEqualTo(ClusterCommandCode.OperationConflict);
+        _ = await Assert.That(accepted.Status).IsEqualTo(OperationState.Accepted);
+        _ = await Assert.That(Transfer(state, plan with { LeaderTerm = 4 }).Prepare(pending, out _)!.Code).IsEqualTo(CommandCode.OperationConflict);
         var clock = new FakeTimeProvider();
         var driver = new RangeLeadershipDriver(clock);
         RangeLeadershipDriver.Observation observed = new("alpha", 2, 1);
@@ -146,7 +147,7 @@ public sealed class ManualLeadershipTests
         var state = EnableTransfers(original);
         var plan = ManualPlan(state);
         var stale = plan with { Manual = plan.Manual! with { TargetIncarnation = Guid.NewGuid() } };
-        _ = await Assert.That(Transfer(state, stale).Prepare(state, out _)!.Code).IsEqualTo(ClusterCommandCode.InvalidAdmission);
+        _ = await Assert.That(Transfer(state, stale).Prepare(state, out _)!.Code).IsEqualTo(CommandCode.InvalidAdmission);
         var command = new RangePlacementIntentCommand(state.Revision, stale);
         _ = await Assert.That(PlacementSetup.Replay(state, genesis, command).Ranges!.Metadata.Transfers.IsEmpty).IsTrue();
         var changed = plan with { Manual = plan.Manual with { Configuration = 2 } };
@@ -199,8 +200,8 @@ public sealed class ManualLeadershipTests
         var command = new RangePlacementIntentCommand(state.Revision, extra, AfterCooldown: state.Revision);
         _ = await Assert.That(PlacementSetup.Replay(restored, genesis, command).Ranges!.Metadata.Placement.Pending).IsNull();
         var retry = Transfer(restored, first).Prepare(restored, out _)!;
-        _ = await Assert.That(retry.Code).IsEqualTo(ClusterCommandCode.Completed);
-        var query = new ClusterPageQuery { OperationKey = OperationKey.Decode(retry.Operation!.OperationRef) };
+        _ = await Assert.That(retry.Code).IsEqualTo(CommandCode.Completed);
+        var query = new PageQuery { OperationKey = OperationKey.Decode(retry.Operation!.OperationRef) };
         var lookup = ClusterOperationReader.Read(restored, query, CancellationToken.None);
         _ = await Assert.That(lookup.Operation!.AcceptedRevision).IsEqualTo(original.Revision + 1);
         _ = await Assert.That(lookup.Operation.TerminalRevision).IsEqualTo(original.Revision + 2);
@@ -224,6 +225,6 @@ public sealed class ManualLeadershipTests
         GroupId = Group,
         ExpectedTerm = plan.LeaderTerm,
         ExpectedVotingConfigurationIndex = 1,
-        Target = new ClusterNodeReference { NodeId = plan.Target, Incarnation = plan.Manual.TargetIncarnation },
+        Target = new NodeReference { NodeId = plan.Target, Incarnation = plan.Manual.TargetIncarnation },
     });
 }

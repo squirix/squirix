@@ -4,7 +4,8 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -42,7 +43,7 @@ public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
         var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)], 1);
         var candidate = Voter(peers[3], 4);
         var path = Path.Join(root, "genesis.json");
-        var join = new ClusterJoinOptions
+        var join = new JoinOptions
         {
             PeerAddress = candidate.PeerAddress,
             NativeAddress = candidate.NativeAddress,

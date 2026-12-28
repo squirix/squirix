@@ -8,19 +8,21 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Composition;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
+using static Squirix.Testing.ServerHosting.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -67,7 +69,7 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
         {
             logs.Register(services);
             if (remote)
-                _ = services.AddSingleton<ClusterCommandAuthorizer>(AuthorizeAsync);
+                _ = services.AddSingleton<CommandAuthorizer>(AuthorizeAsync);
         }
 
         ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];
@@ -94,7 +96,7 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
                 TimeSpan.FromSeconds(40),
                 TimeProvider.System,
                 token);
-            var confirmed = await left.GetTopologyAsync(new ClusterTopologyQuery { RequireCatalogQuorum = true }, token);
+            var confirmed = await left.GetTopologyAsync(new TopologyQuery { RequireCatalogQuorum = true }, token);
             var (leader, follower) = confirmed.IsSuccess ? (a, b) : (b, a);
             return await ExecuteAsync(leader, follower, remote, logs, manifest, token);
         }
@@ -138,7 +140,7 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
         {
             _ = await SendAsync(uri, Pause, body, "admin-secret", HttpStatusCode.NotFound, token);
             var result = await leader.Cluster.PauseRebalancingAsync(request, token);
-            _ = await Assert.That(result.Code).IsEqualTo(ClusterCommandCode.Applied);
+            _ = await Assert.That(result.Code).IsEqualTo(CommandCode.Applied);
             revision = result.ChangeRevision?.ToString(CultureInfo.InvariantCulture);
         }
 
@@ -176,18 +178,18 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
         else
         {
             var race = await Task.WhenAll(leader.Cluster.RebalanceAsync(request, token), leader.Cluster.RebalanceAsync(request, token));
-            _ = await Assert.That(race[0].Code).IsEqualTo(ClusterCommandCode.Accepted);
+            _ = await Assert.That(race[0].Code).IsEqualTo(CommandCode.Accepted);
             reference = race[0].Operation!.OperationRef;
             _ = await Assert.That(race[1].Operation!.OperationRef).IsEqualTo(reference);
         }
 
-        var query = new ClusterOperationQuery { OperationRef = reference, RequireCatalogQuorum = true };
+        var query = new OperationQuery { OperationRef = reference, RequireCatalogQuorum = true };
         await (leader, query).WaitUntilValueAsync(
             static async (s, ct) => (await s.leader.Cluster.GetOperationAsync(s.query, ct)).Operation?.TerminalRevision != null,
             TimeSpan.FromSeconds(20),
             token);
         var retry = await leader.Cluster.RebalanceAsync(request, token);
-        _ = await Assert.That(retry.Code).IsEqualTo(ClusterCommandCode.Blocked);
+        _ = await Assert.That(retry.Code).IsEqualTo(CommandCode.Blocked);
         _ = await Assert.That(retry.Operation!.OperationRef).IsEqualTo(reference);
         _ = await Assert.That(retry.Operation.Reason).IsEqualTo("Paused");
         _ = await Assert.That(retry.Operation.Placement).IsNull();
@@ -207,13 +209,13 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
             ClusterId = manifest.ClusterId,
             GroupId = Id(933),
             OperationId = Id(934),
-            Target = new ClusterNodeReference { NodeId = manifest.Voters[1].NodeId, Incarnation = manifest.Voters[1].Incarnation },
+            Target = new NodeReference { NodeId = manifest.Voters[1].NodeId, Incarnation = manifest.Voters[1].Incarnation },
             ExpectedTerm = 1,
             ExpectedVotingConfigurationIndex = 1,
         };
         _ = await Assert.That(leader.Cluster.Capabilities.SupportsLeadershipTransfer).IsTrue();
         var result = await leader.Cluster.TransferLeadershipAsync(request, token);
-        _ = await Assert.That(result.Code).IsEqualTo(ClusterCommandCode.ChangeRefused);
+        _ = await Assert.That(result.Code).IsEqualTo(CommandCode.ChangeRefused);
         if (!remote)
             return;
 
@@ -226,7 +228,7 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
 
     private async Task DeclareAsync(Uri uri, GenesisManifest manifest, CancellationToken token)
     {
-        ClusterNodeReference Node(int i)
+        NodeReference Node(int i)
         {
             return new() { NodeId = manifest.Voters[i].NodeId, Incarnation = manifest.Voters[i].Incarnation };
         }
@@ -318,10 +320,10 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
         }
     }
 
-    private async ValueTask<ClusterCommandGrant> AuthorizeAsync(Guid clusterId, ClusterCommandKind command, string bearer, CancellationToken token)
+    private async ValueTask<CommandGrant> AuthorizeAsync(Guid clusterId, CommandKind command, string bearer, CancellationToken token)
     {
-        if (clusterId != Id(501) || command == ClusterCommandKind.None)
-            return ClusterCommandGrant.Forbidden;
+        if (clusterId != Id(501) || command == CommandKind.None)
+            return CommandGrant.Forbidden;
         if (string.Equals(bearer, "wait", StringComparison.Ordinal))
         {
             if (Interlocked.Increment(ref _waiting) == 4)
@@ -332,11 +334,11 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
 
         return bearer switch
         {
-            "pause-only" when command == ClusterCommandKind.PauseRebalancing => ClusterCommandGrant.Administer(Id(702)),
-            "admin-secret" => ClusterCommandGrant.Administer(Id(701)),
-            "expired" => ClusterCommandGrant.Unauthenticated,
+            "pause-only" when command == CommandKind.PauseRebalancing => CommandGrant.Administer(Id(702)),
+            "admin-secret" => CommandGrant.Administer(Id(701)),
+            "expired" => CommandGrant.Unauthenticated,
             "unavailable" => throw new InvalidOperationException("secret"),
-            _ => ClusterCommandGrant.Forbidden,
+            _ => CommandGrant.Forbidden,
         };
     }
 

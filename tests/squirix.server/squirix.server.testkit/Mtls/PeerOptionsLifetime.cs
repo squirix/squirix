@@ -1,7 +1,7 @@
 using System;
 using System.Threading;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.ClusterRuntime.Transport;
 
 namespace Squirix.Server.TestKit.Mtls;
 

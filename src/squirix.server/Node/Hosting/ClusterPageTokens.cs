@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Security.Cryptography;
+using Squirix.Server.Clustering;
 using Squirix.Server.Node.Services;
 
 namespace Squirix.Server.Node.Hosting;
@@ -13,7 +14,7 @@ internal sealed class ClusterPageTokens
     private const int TokenSize = PayloadSize + HMACSHA256.HashSizeInBytes;
     private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
 
-    internal string Encode(ClusterContinuation cursor)
+    internal string Encode(ContinuationToken cursor)
     {
         Span<byte> bytes = stackalloc byte[TokenSize];
         _ = cursor.ClusterId.TryWriteBytes(bytes);
@@ -36,7 +37,7 @@ internal sealed class ClusterPageTokens
         return Base64Url.EncodeToString(bytes);
     }
 
-    internal ClusterContinuation? Decode(string token)
+    internal ContinuationToken? Decode(string token)
     {
         Span<byte> bytes = stackalloc byte[TokenSize];
         if (token.Length != Base64Url.GetEncodedLength(TokenSize) || !Base64Url.TryDecodeFromChars(token, bytes, out var length) || length != TokenSize)
@@ -50,7 +51,7 @@ internal sealed class ClusterPageTokens
         var owner = new Guid(bytes.Slice(26, 16));
         var operation = new Guid(bytes.Slice(47, 16));
         var target = new Guid(bytes.Slice(63, 16));
-        var query = new ClusterPageQuery
+        var query = new PageQuery
         {
             RequireCatalogQuorum = bytes[25] != 0,
             OwnerGroupId = owner == Guid.Empty ? null : owner,
@@ -58,7 +59,7 @@ internal sealed class ClusterPageTokens
             OperationId = operation == Guid.Empty ? null : operation,
             TargetGroupId = target == Guid.Empty ? null : target,
         };
-        return new ClusterContinuation(
+        return new ContinuationToken(
             new Guid(bytes[..16]),
             BinaryPrimitives.ReadUInt64LittleEndian(bytes[16..]),
             bytes[24] switch

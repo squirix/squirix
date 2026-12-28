@@ -4,7 +4,7 @@ using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.TestKit.Diagnostics;
 using Squirix.Server.TestKit.IO;

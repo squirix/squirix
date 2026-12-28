@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster;
+using Squirix.Server.ClusterRuntime;
 using Squirix.Server.Core;
 using Squirix.Server.Serialization.Wire;
 using Squirix.Server.TestKit;

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 using Squirix.Server.Networking.Management;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -45,8 +46,8 @@ public sealed class ClusterHttpTests
     public async Task BindsContinuationToListener()
     {
         var tokens = new ClusterPageTokens();
-        var query = new ClusterPageQuery { RequireCatalogQuorum = true, OwnerGroupId = Guid.NewGuid() };
-        var cursor = new ClusterContinuation(Guid.NewGuid(), ulong.MaxValue, ClusterCollection.Ranges, query, 501);
+        var query = new PageQuery { RequireCatalogQuorum = true, OwnerGroupId = Guid.NewGuid() };
+        var cursor = new ContinuationToken(Guid.NewGuid(), ulong.MaxValue, ClusterCollection.Ranges, query, 501);
         var encoded = tokens.Encode(cursor);
         var decoded = tokens.Decode(encoded)!;
         _ = await Assert.That(decoded.Revision).IsEqualTo(cursor.Revision);
@@ -63,7 +64,7 @@ public sealed class ClusterHttpTests
     [Test]
     public async Task RequiresHttpsForCommands()
     {
-        var source = new SquirixServerOptions { AuthorizeClusterCommand = static (_, _, _, _) => ValueTask.FromResult(ClusterCommandGrant.Forbidden) };
+        var source = new SquirixServerOptions { AuthorizeClusterCommand = static (_, _, _, _) => ValueTask.FromResult(CommandGrant.Forbidden) };
         var target = new SquirixServerOptions();
         Configurator.CopyOptions(source, target);
         _ = await Assert.That(ReferenceEquals(source.AuthorizeClusterCommand, target.AuthorizeClusterCommand)).IsTrue();
@@ -132,7 +133,7 @@ public sealed class ClusterHttpTests
     [Test]
     public async Task RequiresHttps()
     {
-        var source = new SquirixServerOptions { EnableClusterEvents = true, AuthorizeClusterRead = static (_, _, _) => ValueTask.FromResult(ClusterReadAccess.Read) };
+        var source = new SquirixServerOptions { EnableClusterEvents = true, AuthorizeClusterRead = static (_, _, _) => ValueTask.FromResult(ReadAccess.Read) };
         var target = new SquirixServerOptions();
         Configurator.CopyOptions(source, target);
         _ = await Assert.That(target.EnableClusterEvents).IsTrue();

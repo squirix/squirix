@@ -1,5 +1,6 @@
 using System;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
@@ -7,7 +8,7 @@ internal sealed record RemoveNodeCommand(CatalogRemovalRequest Request, GenesisM
 {
     public Guid ClusterId => Request.ClusterId;
 
-    public ClusterCommandResult? Prepare(CatalogCheckpoint state, out CatalogLogCommand? command)
+    public CommandResult? Prepare(CatalogCheckpoint state, out CatalogLogCommand? command)
     {
         command = null;
         var refusal = state.PreviewRemoval(Request, Manifest, out _);
@@ -30,7 +31,7 @@ internal sealed record RemoveNodeCommand(CatalogRemovalRequest Request, GenesisM
         return null;
     }
 
-    internal ClusterCommandResult Evaluate(CatalogCheckpoint state)
+    internal CommandResult Evaluate(CatalogCheckpoint state)
     {
         if (Retained(state) is { } result)
             return result;
@@ -42,33 +43,33 @@ internal sealed record RemoveNodeCommand(CatalogRemovalRequest Request, GenesisM
         return Refuse(state, refusal);
     }
 
-    private static ClusterCommandResult Progress(CatalogCheckpoint state, CatalogRemoval removal, ulong? retired)
+    private static CommandResult Progress(CatalogCheckpoint state, CatalogRemoval removal, ulong? retired)
     {
-        var key = new OperationKey(state.ClusterId, ClusterOperationKind.NodeRemoval, removal.Request.OperationId, removal.Revision);
+        var key = new OperationKey(state.ClusterId, OperationKind.NodeRemoval, removal.Request.OperationId, removal.Revision);
         var operation = OperationProjection.Removal(state, in key, removal, retired, out var status);
-        return new ClusterCommandResult(operation) { RemovalStatus = status };
+        return new CommandResult(operation) { RemovalStatus = status };
     }
 
-    private static ClusterCommandResult Refuse(CatalogCheckpoint state, CatalogRemovalRequest.Refusal refusal)
+    private static CommandResult Refuse(CatalogCheckpoint state, CatalogRemovalRequest.Refusal refusal)
     {
         var code = refusal switch
         {
-            CatalogRemovalRequest.Refusal.InvalidIdentity => ClusterCommandCode.InvalidIdentity,
-            CatalogRemovalRequest.Refusal.CatalogNotReady => ClusterCommandCode.CatalogNotReady,
-            CatalogRemovalRequest.Refusal.PlacementBusy => ClusterCommandCode.PlacementBusy,
-            CatalogRemovalRequest.Refusal.InsufficientDataCapacity => ClusterCommandCode.InsufficientDataCapacity,
-            CatalogRemovalRequest.Refusal.NoMetadataReplacement => ClusterCommandCode.NoMetadataReplacement,
-            CatalogRemovalRequest.Refusal.ConflictingOperation => ClusterCommandCode.OperationConflict,
-            CatalogRemovalRequest.Refusal.RevisionChanged => ClusterCommandCode.RevisionChanged,
+            CatalogRemovalRequest.Refusal.InvalidIdentity => CommandCode.InvalidIdentity,
+            CatalogRemovalRequest.Refusal.CatalogNotReady => CommandCode.CatalogNotReady,
+            CatalogRemovalRequest.Refusal.PlacementBusy => CommandCode.PlacementBusy,
+            CatalogRemovalRequest.Refusal.InsufficientDataCapacity => CommandCode.InsufficientDataCapacity,
+            CatalogRemovalRequest.Refusal.NoMetadataReplacement => CommandCode.NoMetadataReplacement,
+            CatalogRemovalRequest.Refusal.ConflictingOperation => CommandCode.OperationConflict,
+            CatalogRemovalRequest.Refusal.RevisionChanged => CommandCode.RevisionChanged,
             _ => throw new ArgumentOutOfRangeException(nameof(refusal)),
         };
-        return new ClusterCommandResult(code, state.ClusterId, state.Revision)
+        return new CommandResult(code, state.ClusterId, state.Revision)
         {
             RemovalStatus = SquirixNodeRemovalStatus.Refused(refusal, state.Revision),
         };
     }
 
-    private ClusterCommandResult? Retained(CatalogCheckpoint state)
+    private CommandResult? Retained(CatalogCheckpoint state)
     {
         if (state.Ranges?.Metadata.Removal is { } active && active.Request == Request)
             return Progress(state, active, null);

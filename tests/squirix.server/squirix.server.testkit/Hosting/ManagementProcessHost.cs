@@ -3,6 +3,7 @@ using System.IO;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 
 namespace Squirix.Server.TestKit.Hosting;
 
@@ -13,12 +14,12 @@ internal static class ManagementProcessHost
         var path = Path.Join(Environment.GetEnvironmentVariable("SQUIRIX_TEST_ROOT"), "appsettings.json");
         var options = await Configurator.CreateHostingOptionsAsync(settingsPath: path, cancellationToken: token).ConfigureAwait(false);
         options.AuthorizeClusterRead = (_, bearer, _) => ValueTask.FromResult(
-            string.Equals(bearer, secret, StringComparison.Ordinal) ? ClusterReadAccess.Read : ClusterReadAccess.Unauthenticated);
+            string.Equals(bearer, secret, StringComparison.Ordinal) ? ReadAccess.Read : ReadAccess.Unauthenticated);
         var actor = Guid.NewGuid();
         options.AuthorizeClusterCommand = (_, kind, bearer, _) => ValueTask.FromResult(
             Allowed(kind) && string.Equals(bearer, secret, StringComparison.Ordinal)
-                ? ClusterCommandGrant.Administer(actor)
-                : ClusterCommandGrant.Forbidden);
+                ? CommandGrant.Administer(actor)
+                : CommandGrant.Forbidden);
         var server = await SquirixServer.StartAsync(options, token).ConfigureAwait(false);
         await using var lifetime = server.ConfigureAwait(false);
         while (true)
@@ -43,6 +44,6 @@ internal static class ManagementProcessHost
         await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, server.ApplicationStopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
-    private static bool Allowed(ClusterCommandKind kind) => kind is ClusterCommandKind.ApplyPlacement or ClusterCommandKind.TransferLeadership or
-        ClusterCommandKind.MoveReplica or ClusterCommandKind.RemoveNode or ClusterCommandKind.EnrollPlacementHost or ClusterCommandKind.DeclareGroup or ClusterCommandKind.Expand;
+    private static bool Allowed(CommandKind kind) => kind is CommandKind.ApplyPlacement or CommandKind.TransferLeadership or
+        CommandKind.MoveReplica or CommandKind.RemoveNode or CommandKind.EnrollPlacementHost or CommandKind.DeclareGroup or CommandKind.Expand;
 }

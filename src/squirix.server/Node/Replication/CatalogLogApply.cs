@@ -1,7 +1,7 @@
 using System;
 using System.IO;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Replication;

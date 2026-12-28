@@ -5,7 +5,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Hosting;
@@ -25,14 +26,14 @@ public sealed class SquirixServer : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(handle);
         _handle = handle;
-        Cluster = new ClusterManagement(handle);
+        Cluster = new Cluster(handle);
     }
 
     /// <summary>Gets the signal raised when the host receives a shutdown request.</summary>
     public CancellationToken ApplicationStopping => _handle.ApplicationStopping;
 
     /// <summary>Gets the cluster management facade owned by this running server.</summary>
-    public ClusterManagement Cluster { get; }
+    public Cluster Cluster { get; }
 
     /// <summary>Gets the bound HTTP or HTTPS address of the management listener.</summary>
     public Uri ManagementUri => _handle.ManagementUri;

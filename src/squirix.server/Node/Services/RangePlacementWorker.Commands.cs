@@ -1,13 +1,14 @@
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
 internal sealed partial class RangePlacementWorker
 {
-    internal static (ClusterCommandResult Result, bool Matches) EvaluatePlacement(CatalogCheckpoint applied, RangeCatalogCommand update, ulong index)
+    internal static (CommandResult Result, bool Matches) EvaluatePlacement(CatalogCheckpoint applied, RangeCatalogCommand update, ulong index)
     {
         // Legacy boolean edits report a matching value. Only the stamped entry can prove which writer changed it.
         bool matches;
@@ -26,29 +27,29 @@ internal sealed partial class RangePlacementWorker
         }
 
         if (changed)
-            return (new ClusterCommandResult(ClusterCommandCode.Applied, applied.ClusterId, applied.Revision, index), true);
+            return (new CommandResult(CommandCode.Applied, applied.ClusterId, applied.Revision, index), true);
 
-        var code = applied.Revision == index ? ClusterCommandCode.ChangeRefused : ClusterCommandCode.Unknown;
-        return (new ClusterCommandResult(code, applied.ClusterId, applied.Revision), matches);
+        var code = applied.Revision == index ? CommandCode.ChangeRefused : CommandCode.Unknown;
+        return (new CommandResult(code, applied.ClusterId, applied.Revision), matches);
     }
 
-    internal Task<ClusterCommandResult> SubmitRemovalAsync(CatalogRemovalRequest request, CancellationToken token) =>
+    internal Task<CommandResult> SubmitRemovalAsync(CatalogRemovalRequest request, CancellationToken token) =>
         SubmitAsync(new RemoveNodeCommand(request, _catalog.Manifest), token);
 
-    internal async Task<ClusterCommandResult> SubmitAsync(ICatalogEdit edit, CancellationToken token)
+    internal async Task<CommandResult> SubmitAsync(ICatalogEdit edit, CancellationToken token)
     {
         var cluster = _catalog.Manifest.ClusterId;
         if (edit.ClusterId != cluster)
-            return new ClusterCommandResult(ClusterCommandCode.ClusterIdMismatch, cluster);
+            return new CommandResult(CommandCode.ClusterIdMismatch, cluster);
         if (_catalog.Current?.Ranges is not { Revision: > 0 })
-            return new ClusterCommandResult(ClusterCommandCode.CatalogNotReady, cluster);
+            return new CommandResult(CommandCode.CatalogNotReady, cluster);
 
         var dispatched = false;
         try
         {
             using var lease = edit is RebalanceCommand ? await _evaluations.Gate.LockAsync(token).ConfigureAwait(false) : default;
             if (await ConfirmCatalogAsync(token).ConfigureAwait(false) is not { } read)
-                return new ClusterCommandResult(ClusterCommandCode.NotCatalogLeader, cluster);
+                return new CommandResult(CommandCode.NotCatalogLeader, cluster);
 
             if (edit.Prepare(read.State, out var command) is { } result)
                 return result;
@@ -71,11 +72,11 @@ internal sealed partial class RangePlacementWorker
         catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded or FrameStatus.Aborted)
         {
             token.ThrowIfCancellationRequested();
-            return new ClusterCommandResult(dispatched ? ClusterCommandCode.Unknown : ClusterCommandCode.QuorumUnavailable, cluster);
+            return new CommandResult(dispatched ? CommandCode.Unknown : CommandCode.QuorumUnavailable, cluster);
         }
     }
 
-    private static async Task<(ClusterCommandResult Result, bool Matches)> CommitPlacementAsync(
+    private static async Task<(CommandResult Result, bool Matches)> CommitPlacementAsync(
         ReplicaGroupCommitter leader,
         CatalogCheckpoint state,
         RangeCatalogCommand update,

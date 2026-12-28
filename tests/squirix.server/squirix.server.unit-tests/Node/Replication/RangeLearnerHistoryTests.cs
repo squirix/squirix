@@ -2,8 +2,9 @@ using System;
 using System.Collections.Immutable;
 using System.IO;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
@@ -106,7 +107,7 @@ public sealed class RangeLearnerHistoryTests
         var proven = groups.RecordLearnerProof(new CatalogLearnerProof(first.GroupId, next.OperationId, 3, 4), membership, 11);
         _ = await Assert.That(proven.FindPlacement(first.GroupId)!.EffectiveVoters.Contains("e", StringComparer.Ordinal)).IsFalse();
         var caughtUp = Move(state, next).Prepare(restored with { Groups = proven, Revision = 11 }, out _);
-        _ = await Assert.That(caughtUp?.Outcome).IsEqualTo(ClusterCommandOutcome.Accepted);
+        _ = await Assert.That(caughtUp?.Outcome).IsEqualTo(CommandOutcome.Accepted);
         var assignment = proven.FindPlacement(first.GroupId)!.Learner!;
         var record = await VerifyQuorumAsync(assignment, placement.StorageId);
         var final = proven.RecordLearnerPromotion(new CatalogLearnerPromotion(first.GroupId, next.OperationId, record.Index, record.Term), membership, 12);
@@ -153,12 +154,12 @@ public sealed class RangeLearnerHistoryTests
         _ = await Assert.That(move.Prepare(state, out var proposal)).IsNull();
         _ = await Assert.That(proposal!.Range).IsEqualTo(command);
         var collision = Move(state, learner with { OperationId = state.Groups!.Placements[0].Plan.OperationId });
-        _ = await Assert.That(collision.Prepare(state, out _)?.Code).IsEqualTo(ClusterCommandCode.OperationConflict);
+        _ = await Assert.That(collision.Prepare(state, out _)?.Code).IsEqualTo(CommandCode.OperationConflict);
         var stale = Move(state, learner, Guid.NewGuid());
-        _ = await Assert.That(stale.Prepare(state, out _)?.Code).IsEqualTo(ClusterCommandCode.InvalidAdmission);
+        _ = await Assert.That(stale.Prepare(state, out _)?.Code).IsEqualTo(CommandCode.InvalidAdmission);
         var recovered = ReplayAssignment(state, command);
         var accepted = GroupCommands.Evaluate(recovered, proposal);
-        _ = await Assert.That(accepted.Outcome).IsEqualTo(ClusterCommandOutcome.Accepted);
+        _ = await Assert.That(accepted.Outcome).IsEqualTo(CommandOutcome.Accepted);
         _ = await Assert.That(accepted.Operation?.TerminalRevision).IsNull();
         _ = await Assert.That(move.Prepare(recovered, out _)?.Operation?.OperationRef).IsEqualTo(accepted.Operation!.OperationRef);
         return recovered;
@@ -168,11 +169,11 @@ public sealed class RangeLearnerHistoryTests
     {
         var prior = Move(state, first).Prepare(recovered, out var replay);
         _ = await Assert.That(replay).IsNull();
-        _ = await Assert.That(prior?.Outcome).IsEqualTo(ClusterCommandOutcome.Completed);
+        _ = await Assert.That(prior?.Outcome).IsEqualTo(CommandOutcome.Completed);
         _ = await Assert.That(prior?.Operation?.TerminalRevision).IsEqualTo(9UL);
         _ = await Assert.That(Move(state, next).Prepare(recovered, out _)?.Operation?.TerminalRevision).IsEqualTo(12UL);
         var changed = Move(state, first, Guid.NewGuid());
-        _ = await Assert.That(changed.Prepare(recovered, out _)?.Code).IsEqualTo(ClusterCommandCode.OperationConflict);
+        _ = await Assert.That(changed.Prepare(recovered, out _)?.Code).IsEqualTo(CommandCode.OperationConflict);
     }
 
     private static MoveReplicaCommand Move(CatalogCheckpoint state, CatalogLearnerPlan plan, Guid? admission = null)
@@ -186,8 +187,8 @@ public sealed class RangeLearnerHistoryTests
             GroupId = plan.GroupId,
             OperationId = plan.OperationId,
             AdmissionId = admission ?? candidate.OperationId,
-            Target = new ClusterNodeReference { NodeId = plan.CandidateNodeId, Incarnation = candidate.Node.Incarnation },
-            ReplacedVoter = new ClusterNodeReference { NodeId = plan.ReplacedNodeId, Incarnation = replaced.Node.Incarnation },
+            Target = new NodeReference { NodeId = plan.CandidateNodeId, Incarnation = candidate.Node.Incarnation },
+            ReplacedVoter = new NodeReference { NodeId = plan.ReplacedNodeId, Incarnation = replaced.Node.Incarnation },
         };
         return new MoveReplicaCommand(request);
     }

@@ -5,9 +5,9 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Hosting;
@@ -152,7 +152,7 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
 
     private static ReplicaGroupCommitter? Authorized(ServerApplication host, string group) => host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group);
 
-    private static ClusterJoinOptions Join(CatalogNodeIdentity node, ServerPeer[] peers) => new()
+    private static JoinOptions Join(CatalogNodeIdentity node, ServerPeer[] peers) => new()
     {
         PeerAddress = node.PeerAddress,
         NativeAddress = node.NativeAddress,

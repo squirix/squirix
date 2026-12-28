@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire;
-using Squirix.Server.Cluster;
+using Squirix.Server.ClusterRuntime;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Runtime.Contracts;

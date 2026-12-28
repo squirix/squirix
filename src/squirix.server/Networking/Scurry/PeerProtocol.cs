@@ -1,5 +1,5 @@
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster;
+using Squirix.Server.ClusterRuntime;
 
 namespace Squirix.Server.Networking.Scurry;
 

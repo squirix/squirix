@@ -4,10 +4,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -143,7 +144,7 @@ internal static class CatalogTestHost
         string? path,
         string directory,
         CancellationToken cancellationToken,
-        (ClusterJoinOptions? Settings, Guid Cluster)? joining = null,
+        (JoinOptions? Settings, Guid Cluster)? joining = null,
         (Uri? Resp, MetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services) configuration = default) =>
         VoterHost.StartDataVoterAsync(
             identity,
@@ -338,10 +339,10 @@ internal static class CatalogTestHost
             (ClusterNode Node, ServerPeer[] Peers, int Replicas, int? RestoredPort) members,
             (string? Path, string Directory) paths,
             CancellationToken cancellationToken,
-            (ClusterJoinOptions? Settings, Guid Cluster)? joining = null,
+            (JoinOptions? Settings, Guid Cluster)? joining = null,
             (Uri? Resp, MetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
                 configuration = default,
-            (MtlsOptions? ChildTls, ClusterReadAuthorizer? AuthorizeReads, bool Events) security = default)
+            (MtlsOptions? ChildTls, ReadAuthorizer? AuthorizeReads, bool Events) security = default)
         {
             var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = members.Replicas };
             var mtls = security.ChildTls;
@@ -410,7 +411,7 @@ internal static class CatalogTestHost
             string? path,
             string directory,
             CancellationToken cancellationToken,
-            (ClusterJoinOptions? Settings, Guid Cluster)? joining = null,
+            (JoinOptions? Settings, Guid Cluster)? joining = null,
             (Uri? Resp, MetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
                 configuration = default) => StartBoundVoterAsync(
             identity,

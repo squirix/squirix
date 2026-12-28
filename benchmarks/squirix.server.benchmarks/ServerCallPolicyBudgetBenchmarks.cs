@@ -3,7 +3,7 @@ using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
-using Squirix.Server.Cluster;
+using Squirix.Server.ClusterRuntime;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Utils;
 

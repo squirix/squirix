@@ -1,6 +1,7 @@
 using System;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 using Squirix.Server.Node.Services;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
@@ -17,15 +18,15 @@ public sealed class ClusterJsonTests
     public async Task ManagementNumbersRoundTripAsStrings()
     {
         const string nodeId = "rack/+?%#\u00e9";
-        var view = new ClusterTopology
+        var view = new Topology
         {
-            Members = [new ClusterMember { NodeId = nodeId }],
+            Members = [new Member { NodeId = nodeId }],
             CatalogRevision = ulong.MaxValue,
             ReplicaCount = 3,
             DataGroups = [],
-            Ranges = [new ClusterRange(new RangeRoute(Guid.Empty, 1UL << 63, (UInt128)1 << 64, Guid.Empty, ulong.MaxValue))],
+            Ranges = [new KeyRange(new RangeRoute(Guid.Empty, 1UL << 63, (UInt128)1 << 64, Guid.Empty, ulong.MaxValue))],
         };
-        var json = JsonSerializer.Serialize(view, ClusterJsonContext.Default.ClusterTopology);
+        var json = JsonSerializer.Serialize(view, ClusterJsonContext.Default.Topology);
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
         _ = await Assert.That(root.GetProperty("members")[0].GetProperty("nodeId").GetString()).IsEqualTo(nodeId);

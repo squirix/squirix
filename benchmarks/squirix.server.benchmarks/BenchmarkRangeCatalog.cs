@@ -1,8 +1,8 @@
 using System;
 using System.Globalization;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.TestKit;
 

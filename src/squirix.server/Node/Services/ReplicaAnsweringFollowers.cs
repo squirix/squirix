@@ -1,7 +1,7 @@
 using System;
 using System.Threading;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Services;

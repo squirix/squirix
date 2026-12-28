@@ -1,6 +1,6 @@
 using System;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.TestKit.Logging;
 
 namespace Squirix.Server.UnitTests.Support;

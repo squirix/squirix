@@ -3,7 +3,7 @@ namespace Squirix.Server.UnitTests.Architecture;
 /// <summary>Canonical namespace roots for types compiled into <see cref="Server" />.</summary>
 internal static class ServerArchitectureNamespaces
 {
-    internal const string Cluster = Root + ".Cluster";
+    internal const string Cluster = Root + ".ClusterRuntime";
 
     internal const string Node = Root + ".Node";
 

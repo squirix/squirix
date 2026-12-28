@@ -5,7 +5,8 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
@@ -26,8 +27,8 @@ public sealed class ClusterGenesisTests
         var a = Member("a", 1);
         var b = Member("b", 2);
         var c = Member("c", 3);
-        var bytes = ClusterGenesis.CreateManifest(Options([c, a, b]));
-        var reordered = ClusterGenesis.CreateManifest(Options([b, c, a]));
+        var bytes = Genesis.CreateManifest(Options([c, a, b]));
+        var reordered = Genesis.CreateManifest(Options([b, c, a]));
         _ = await Assert.That(bytes.AsSpan().SequenceEqual(reordered)).IsTrue();
         using var settings = new TempDirectory("public-genesis");
         var path = Path.Join(settings, "genesis.json");
@@ -50,7 +51,7 @@ public sealed class ClusterGenesisTests
         var a = Member("a", 1);
         var b = Member("b", 2);
         var c = Member("c", 3);
-        var bytes = ClusterGenesis.CreateManifest(Options([a, b, c], groups));
+        var bytes = Genesis.CreateManifest(Options([a, b, c], groups));
         var manifest = JsonSerializer.Deserialize(bytes, CatalogGenesisJsonContext.Default.GenesisManifest)!.Canonicalize();
         var plans = RangeGroupAdmission.Initial(manifest);
         _ = await Assert.That(plans.Length).IsEqualTo(groups);
@@ -67,7 +68,7 @@ public sealed class ClusterGenesisTests
     public async Task CatalogLimitExceedsFoundingCapacity()
     {
         var members = ImmutableArray.Create(Member("a", 1), Member("b", 2), Member("c", 3));
-        var bytes = ClusterGenesis.CreateManifest(Options(members));
+        var bytes = Genesis.CreateManifest(Options(members));
         var manifest = JsonSerializer.Deserialize(bytes, CatalogGenesisJsonContext.Default.GenesisManifest)!;
         var plans = RangeGroupAllocation.CreatePlans(manifest with { InitialGroups = 256 }, 256);
         _ = await Assert.That(plans.Length).IsEqualTo(256);
@@ -87,7 +88,7 @@ public sealed class ClusterGenesisTests
     public async Task ManualControlsAreIndependent(bool transfers, bool evaluations)
     {
         var options = Options([Member("a", 1), Member("b", 2), Member("c", 3)], transfers: transfers, evaluations: evaluations);
-        var bytes = ClusterGenesis.CreateManifest(options);
+        var bytes = Genesis.CreateManifest(options);
         using var document = JsonDocument.Parse(bytes);
         var root = document.RootElement;
         _ = await Assert.That(root.TryGetProperty("EnableLeadershipTransfers", out _)).IsEqualTo(transfers);
@@ -102,7 +103,7 @@ public sealed class ClusterGenesisTests
     public async Task DataMemberHasNoMetadataVote()
     {
         var options = Options([Member("a", 1), Member("b", 2), Member("c", 3), Member("d", 4, false)], 1, 4);
-        var manifest = JsonSerializer.Deserialize(ClusterGenesis.CreateManifest(options), CatalogGenesisJsonContext.Default.GenesisManifest)!;
+        var manifest = JsonSerializer.Deserialize(Genesis.CreateManifest(options), CatalogGenesisJsonContext.Default.GenesisManifest)!;
         _ = await Assert.That(manifest.Voters.Length).IsEqualTo(3);
         _ = await Assert.That(manifest.DataMembers[0].NodeId).IsEqualTo("d");
         _ = await Assert.That(RangeGroupAdmission.Initial(manifest)[0].Voters.Length).IsEqualTo(4);
@@ -125,10 +126,10 @@ public sealed class ClusterGenesisTests
         Reject(Options([a, b, c], 257));
     }
 
-    private static void Reject(ClusterGenesisOptions options) =>
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(options, static value => _ = ClusterGenesis.CreateManifest(value));
+    private static void Reject(GenesisOptions options) =>
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(options, static value => _ = Genesis.CreateManifest(value));
 
-    private static ClusterGenesisOptions Options(ImmutableArray<GenesisMember> nodes, int groups = 8, int replicas = 3, bool transfers = false, bool evaluations = false) => new()
+    private static GenesisOptions Options(ImmutableArray<GenesisMember> nodes, int groups = 8, int replicas = 3, bool transfers = false, bool evaluations = false) => new()
     {
         ClusterId = new Guid(1234, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
         ReplicaCount = replicas,

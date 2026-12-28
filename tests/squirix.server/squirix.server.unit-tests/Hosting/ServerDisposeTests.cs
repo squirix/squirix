@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Hosting;
@@ -25,15 +26,15 @@ public sealed class ServerDisposeTests
     public async Task ManagementFollowsServerLifetime(CancellationToken token)
     {
         var handle = await StartHandleAsync(new ShutdownProbe(), null);
-        var cluster = new ClusterManagement(handle);
+        var cluster = new Clustering.Cluster(handle);
         await using (handle)
         {
             _ = await Assert.That(cluster.Capabilities.SupportsPaging).IsFalse();
-            var page = await cluster.GetNodesAsync(new ClusterPageQuery(), token);
-            _ = await Assert.That(page.Status).IsEqualTo(ClusterReadStatus.DynamicClusterDisabled);
+            var page = await cluster.GetNodesAsync(new PageQuery(), token);
+            _ = await Assert.That(page.Status).IsEqualTo(ReadStatus.DynamicClusterDisabled);
             _ = await Assert.That(page.IsSuccess).IsFalse();
             var result = await cluster.GetTopologyAsync(cancellationToken: token);
-            _ = await Assert.That(result.Status).IsEqualTo(ClusterReadStatus.DynamicClusterDisabled);
+            _ = await Assert.That(result.Status).IsEqualTo(ReadStatus.DynamicClusterDisabled);
             _ = await Assert.That(result.Topology).IsNull();
             _ = await NodeAsyncAssert.ThrowsAsync<OperationCanceledException>(
                 cluster.GetTopologyAsync(cancellationToken: new CancellationToken(true)),

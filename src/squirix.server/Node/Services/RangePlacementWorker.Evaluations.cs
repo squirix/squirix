@@ -2,7 +2,8 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Threading;
 
 namespace Squirix.Server.Node.Services;
@@ -17,7 +18,7 @@ internal sealed partial class RangePlacementWorker
 
         internal AsyncLock Gate { get; } = new();
 
-        internal async Task<ClusterCommandResult> ClaimAsync(
+        internal async Task<CommandResult> ClaimAsync(
             RangePlacementWorker worker,
             RebalanceCommand edit,
             ReplicaGroupCommitter leader,
@@ -36,7 +37,7 @@ internal sealed partial class RangePlacementWorker
                     _started = worker._clock.GetTimestamp();
                 }
 
-                return edit.Resolve(state) ?? GroupCommands.Refuse(state, ClusterCommandCode.ChangeRefused);
+                return edit.Resolve(state) ?? GroupCommands.Refuse(state, CommandCode.ChangeRefused);
             }
             catch (Exception error) when (!token.IsCancellationRequested && Uncertain(error))
             {
@@ -53,7 +54,7 @@ internal sealed partial class RangePlacementWorker
                 // The next leader reconciles the claim after confirming the committed prefix.
             }
 
-            return new ClusterCommandResult(ClusterCommandCode.Unknown, edit.ClusterId);
+            return new CommandResult(CommandCode.Unknown, edit.ClusterId);
         }
 
         internal async Task ReconcileAsync(RangePlacementWorker worker, CancellationToken token)

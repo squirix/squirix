@@ -1,5 +1,6 @@
 using System;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
@@ -11,11 +12,11 @@ internal static class ClusterCatalogEvents
         if (state.Revision <= previous)
             return;
 
-        log.Publish(new ClusterObservation(ClusterEventKind.CatalogChanged, state.Revision));
+        log.Publish(new ClusterObservation(EventKind.CatalogChanged, state.Revision));
         if (state.Membership is { } membership && membership.Revision > previous)
             PublishMembers(log, previous, membership);
         if (state.MetadataVoting is { } voting && voting.Index > previous)
-            log.Publish(new ClusterObservation(ClusterEventKind.VotersChanged, voting.Index, Term: voting.Term));
+            log.Publish(new ClusterObservation(EventKind.VotersChanged, voting.Index, Term: voting.Term));
 
         foreach (var assignment in state.MetadataLearners)
             PublishLearner(log, previous, null, assignment);
@@ -35,7 +36,7 @@ internal static class ClusterCatalogEvents
         foreach (var member in membership.Admissions)
         {
             if (member.Revision > previous)
-                log.Publish(new ClusterObservation(ClusterEventKind.MemberAdmitted, member.Revision, NodeId: member.Node.NodeId, OperationId: member.OperationId));
+                log.Publish(new ClusterObservation(EventKind.MemberAdmitted, member.Revision, NodeId: member.Node.NodeId, OperationId: member.OperationId));
         }
 
         foreach (var retired in membership.Retirements)
@@ -43,7 +44,7 @@ internal static class ClusterCatalogEvents
             if (retired.Revision > previous)
             {
                 var request = retired.Removal.Request;
-                log.Publish(new ClusterObservation(ClusterEventKind.MemberRetired, retired.Revision, NodeId: request.NodeId, OperationId: request.OperationId));
+                log.Publish(new ClusterObservation(EventKind.MemberRetired, retired.Revision, NodeId: request.NodeId, OperationId: request.OperationId));
             }
         }
     }
@@ -52,9 +53,9 @@ internal static class ClusterCatalogEvents
     {
         var id = group.Plan.GroupId;
         if (group.DeclaringRevision > previous)
-            log.Publish(new ClusterObservation(ClusterEventKind.GroupDeclared, group.DeclaringRevision, id, OperationId: group.Plan.OperationId));
+            log.Publish(new ClusterObservation(EventKind.GroupDeclared, group.DeclaringRevision, id, OperationId: group.Plan.OperationId));
         if (group.ReadyRevision > previous)
-            log.Publish(new ClusterObservation(ClusterEventKind.GroupReady, group.ReadyRevision, id, OperationId: group.Plan.OperationId));
+            log.Publish(new ClusterObservation(EventKind.GroupReady, group.ReadyRevision, id, OperationId: group.Plan.OperationId));
 
         foreach (var assignment in group.PriorLearners)
             PublishLearner(log, previous, id, assignment);
@@ -68,27 +69,27 @@ internal static class ClusterCatalogEvents
         var node = learner.Plan.CandidateNodeId;
         var operation = learner.Plan.OperationId;
         if (learner.Revision > previous)
-            log.Publish(new ClusterObservation(ClusterEventKind.LearnerAssigned, learner.Revision, id, node, operation));
+            log.Publish(new ClusterObservation(EventKind.LearnerAssigned, learner.Revision, id, node, operation));
         if (learner.ProofRevision > previous)
-            log.Publish(new ClusterObservation(ClusterEventKind.OperationProgress, learner.ProofRevision, id, node, operation));
+            log.Publish(new ClusterObservation(EventKind.OperationProgress, learner.ProofRevision, id, node, operation));
         if (learner.PromotionRevision > previous)
-            log.Publish(new ClusterObservation(ClusterEventKind.VotersChanged, learner.PromotionRevision, id, node, operation));
+            log.Publish(new ClusterObservation(EventKind.VotersChanged, learner.PromotionRevision, id, node, operation));
     }
 
     private static void PublishRanges(ClusterEventLog log, ulong previous, RangeCatalogMetadata metadata)
     {
         if (metadata.Policy.Revision > previous)
-            log.Publish(new ClusterObservation(ClusterEventKind.PolicyChanged, metadata.Policy.Revision));
+            log.Publish(new ClusterObservation(EventKind.PolicyChanged, metadata.Policy.Revision));
         if (metadata.Removal is { } removal && removal.Revision > previous)
-            log.Publish(new ClusterObservation(ClusterEventKind.OperationProgress, removal.Revision, NodeId: removal.Request.NodeId, OperationId: removal.Request.OperationId));
+            log.Publish(new ClusterObservation(EventKind.OperationProgress, removal.Revision, NodeId: removal.Request.NodeId, OperationId: removal.Request.OperationId));
         if (metadata.Expansion is { } expansion && Math.Max(expansion.Accepted, expansion.Completed) > previous)
-            log.Publish(new ClusterObservation(ClusterEventKind.OperationProgress, Math.Max(expansion.Accepted, expansion.Completed), expansion.Target, OperationId: expansion.Plan));
+            log.Publish(new ClusterObservation(EventKind.OperationProgress, Math.Max(expansion.Accepted, expansion.Completed), expansion.Target, OperationId: expansion.Plan));
 
         var queue = metadata.Placement;
         if (queue.AcceptedAt > previous)
-            log.Publish(new ClusterObservation(ClusterEventKind.OperationProgress, queue.AcceptedAt, OperationId: queue.Pending?.Id));
+            log.Publish(new ClusterObservation(EventKind.OperationProgress, queue.AcceptedAt, OperationId: queue.Pending?.Id));
         if (queue.CompletedAt > previous)
-            log.Publish(new ClusterObservation(ClusterEventKind.OperationProgress, queue.CompletedAt, OperationId: queue.Completed?.Id));
+            log.Publish(new ClusterObservation(EventKind.OperationProgress, queue.CompletedAt, OperationId: queue.Completed?.Id));
 
         foreach (var decision in metadata.Decisions)
             PublishDecision(log, previous, decision);
@@ -100,15 +101,15 @@ internal static class ClusterCatalogEvents
         var parent = change.Parents[0];
         var progress = Math.Max(decision.Released, Math.Max(decision.Reservation, decision.Decision));
         if (progress > previous)
-            log.Publish(new ClusterObservation(ClusterEventKind.OperationProgress, progress, parent.Owner, OperationId: change.Attempt, RangeId: parent.Id));
+            log.Publish(new ClusterObservation(EventKind.OperationProgress, progress, parent.Owner, OperationId: change.Attempt, RangeId: parent.Id));
         if (decision.Published <= previous)
             return;
 
         var kind = (change.Parents.Length, change.Successors.Length) switch
         {
-            (1, 2) => ClusterEventKind.RangeSplit,
-            (2, 1) => ClusterEventKind.RangeMerged,
-            _ => ClusterEventKind.OwnershipPublished,
+            (1, 2) => EventKind.RangeSplit,
+            (2, 1) => EventKind.RangeMerged,
+            _ => EventKind.OwnershipPublished,
         };
         var target = change.Successors[0];
         log.Publish(new ClusterObservation(kind, decision.Published, target.Owner, OperationId: change.Attempt, RangeId: target.Id, Term: decision.PublicationTerm));

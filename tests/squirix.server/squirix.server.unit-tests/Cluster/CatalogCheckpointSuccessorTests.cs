@@ -1,6 +1,6 @@
 using System;
 using System.IO;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using Squirix.Transport.Wire;

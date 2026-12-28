@@ -1,9 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Node.Hosting;
 
 namespace Squirix.Server.Node.Services;
@@ -48,7 +49,7 @@ internal sealed class ClusterEventSource
 
     internal string? Capture(ClusterCollection collection) => collection == ClusterCollection.Snapshot ? Log.Capture() : null;
 
-    internal ClusterEvent Project(ClusterEventLog.Entry? entry) => new(Log, _catalog.LocalNodeId, entry, _clock);
+    internal ChangeEvent Project(ClusterEventLog.Entry? entry) => new(Log, _catalog.LocalNodeId, entry, _clock);
 
     internal IDisposable Subscribe(CancellationToken token)
     {
@@ -86,9 +87,9 @@ internal sealed class ClusterEventSource
                 continue;
             if (!_registry.TryGetState(id, out var election))
                 continue;
-            if (_next.Count >= ClusterCapabilities.ProjectionLimit)
+            if (_next.Count >= Capabilities.ProjectionLimit)
             {
-                log?.Publish(new ClusterObservation(ClusterEventKind.ResyncRequired, _revision));
+                log?.Publish(new ClusterObservation(EventKind.ResyncRequired, _revision));
                 break;
             }
 
@@ -98,7 +99,7 @@ internal sealed class ClusterEventSource
         foreach (var group in _leaders.Keys)
         {
             if (!_next.ContainsKey(group))
-                log?.Publish(new ClusterObservation(ClusterEventKind.LeadershipChanged, _revision, group == Guid.Empty ? null : group));
+                log?.Publish(new ClusterObservation(EventKind.LeadershipChanged, _revision, group == Guid.Empty ? null : group));
         }
 
         (_leaders, _next) = (_next, _leaders);
@@ -110,7 +111,7 @@ internal sealed class ClusterEventSource
         var contact = election.ObserveStatus().HasMajorityContact;
         _next[group] = (route, contact);
         if (!_leaders.TryGetValue(group, out var before) || before != (route, contact))
-            log?.Publish(new ClusterObservation(ClusterEventKind.LeadershipChanged, _revision, group == Guid.Empty ? null : group, Term: route.Term));
+            log?.Publish(new ClusterObservation(EventKind.LeadershipChanged, _revision, group == Guid.Empty ? null : group, Term: route.Term));
     }
 
     private sealed class Subscription : IDisposable

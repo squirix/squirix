@@ -1,5 +1,6 @@
 using System;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
@@ -12,11 +13,11 @@ internal sealed record PlacementEdit(
     Guid AdmissionId = default,
     RangePlacementBudgetHost? Host = null) : ICatalogEdit
 {
-    ClusterCommandResult? ICatalogEdit.Prepare(CatalogCheckpoint state, out CatalogLogCommand? command)
+    CommandResult? ICatalogEdit.Prepare(CatalogCheckpoint state, out CatalogLogCommand? command)
     {
         var code = Prepare(state, out var update);
-        command = code == ClusterCommandCode.Applied ? GroupCommands.Range(state, update!) : null;
-        return command == null ? new ClusterCommandResult(code, state.ClusterId, state.Revision) : null;
+        command = code == CommandCode.Applied ? GroupCommands.Range(state, update!) : null;
+        return command == null ? new CommandResult(code, state.ClusterId, state.Revision) : null;
     }
 
     internal static PlacementEdit From(ApplyPlacementRequest request)
@@ -64,44 +65,44 @@ internal sealed record PlacementEdit(
         return new PlacementEdit(request.ClusterId, request.ExpectedCatalogRevision, AdmissionId: request.AdmissionId, Host: host);
     }
 
-    internal ClusterCommandCode Prepare(CatalogCheckpoint state, out RangeCatalogCommand? update)
+    internal CommandCode Prepare(CatalogCheckpoint state, out RangeCatalogCommand? update)
     {
         update = null;
         if (state.ClusterId != ClusterId)
-            return ClusterCommandCode.ClusterIdMismatch;
+            return CommandCode.ClusterIdMismatch;
         if (state.Revision != Revision)
-            return ClusterCommandCode.RevisionChanged;
+            return CommandCode.RevisionChanged;
         if (state.Ranges is not { Revision: > 0 } ranges)
-            return ClusterCommandCode.CatalogNotReady;
+            return CommandCode.CatalogNotReady;
         if (Host != null)
             return Enroll(state, Host, out update);
 
         var current = ranges.Metadata.Policy;
         if ((Policy?.Revision ?? PolicyRevision) != current.Revision)
-            return ClusterCommandCode.PolicyRevisionChanged;
+            return CommandCode.PolicyRevisionChanged;
 
         var desired = Policy ?? current with { Paused = Paused!.Value };
         if (!desired.ValidSettings)
-            return ClusterCommandCode.InvalidPolicy;
+            return CommandCode.InvalidPolicy;
 
         update = new RangeCatalogCommand(RangeCatalogAction.Policy, Revision, Policy: desired);
-        return current == desired ? ClusterCommandCode.Unchanged : ClusterCommandCode.Applied;
+        return current == desired ? CommandCode.Unchanged : CommandCode.Applied;
     }
 
-    private ClusterCommandCode Enroll(CatalogCheckpoint state, RangePlacementBudgetHost host, out RangeCatalogCommand? update)
+    private CommandCode Enroll(CatalogCheckpoint state, RangePlacementBudgetHost host, out RangeCatalogCommand? update)
     {
         update = null;
         if (AdmissionId == Guid.Empty || string.IsNullOrWhiteSpace(host.NodeId) || state.Membership?.FindAdmission(host.NodeId) is not { } admission ||
             admission.Node.Incarnation != host.Incarnation || admission.OperationId != AdmissionId)
-            return ClusterCommandCode.InvalidAdmission;
+            return CommandCode.InvalidAdmission;
         if (state.Ranges?.Metadata.Budget is not { } budget || Revision == ulong.MaxValue)
-            return ClusterCommandCode.InvalidBudget;
+            return CommandCode.InvalidBudget;
         if (PlacementHost.Find(budget, host.NodeId) != null)
-            return ClusterCommandCode.AlreadyEnrolled;
+            return CommandCode.AlreadyEnrolled;
         if (budget.Enroll(state, host, Revision + 1) == null)
-            return ClusterCommandCode.InvalidBudget;
+            return CommandCode.InvalidBudget;
 
         update = new RangeCatalogCommand(RangeCatalogAction.EnrollHost, Revision, Host: host);
-        return ClusterCommandCode.Applied;
+        return CommandCode.Applied;
     }
 }

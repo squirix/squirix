@@ -1,4 +1,4 @@
-using Squirix.Server.Cluster;
+using Squirix.Server.ClusterRuntime;
 using Squirix.Server.TestKit.Logging;
 
 namespace Squirix.Server.UnitTests.Support;

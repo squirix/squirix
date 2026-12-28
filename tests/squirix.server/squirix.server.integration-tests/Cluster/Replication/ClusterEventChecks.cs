@@ -7,6 +7,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
@@ -19,7 +20,7 @@ internal sealed class ClusterEventChecks
     private static readonly TimeSpan WatchTimeout = TimeSpan.FromSeconds(5);
     private readonly Func<Uri, string, string?, HttpStatusCode, CancellationToken, Task<JsonElement>> _get;
     private readonly HttpClient _client;
-    private readonly ClusterReadAuthorizer _authorize;
+    private readonly ReadAuthorizer _authorize;
     private readonly TaskCompletionSource _blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _limitedChecks;
@@ -28,7 +29,7 @@ internal sealed class ClusterEventChecks
     internal ClusterEventChecks(
         HttpClient client,
         Func<Uri, string, string?, HttpStatusCode, CancellationToken, Task<JsonElement>> get,
-        ClusterReadAuthorizer authorize)
+        ReadAuthorizer authorize)
     {
         _authorize = authorize;
         _client = client;
@@ -37,17 +38,17 @@ internal sealed class ClusterEventChecks
 
     internal static async Task VerifyWatchShutdownAsync(SquirixServer server, ClusterEventSource events, CancellationToken token)
     {
-        var query = new ClusterWatchQuery { Cursor = events.Log.Capture() };
+        var query = new WatchQuery { Cursor = events.Log.Capture() };
         await using var reader = server.Cluster.WatchAsync(query, token).GetAsyncEnumerator(token);
         var pending = ConsumeAsync(reader);
         await server.DisposeAsync();
         _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(pending, WatchTimeout, TimeProvider.System, token);
     }
 
-    internal async ValueTask<ClusterReadAccess> AuthorizeAsync(Guid clusterId, string bearer, CancellationToken token)
+    internal async ValueTask<ReadAccess> AuthorizeAsync(Guid clusterId, string bearer, CancellationToken token)
     {
         if (bearer.Equals("limited", StringComparison.Ordinal))
-            return Interlocked.Increment(ref _limitedChecks) == 1 ? ClusterReadAccess.Read : ClusterReadAccess.Unauthenticated;
+            return Interlocked.Increment(ref _limitedChecks) == 1 ? ReadAccess.Read : ReadAccess.Unauthenticated;
         if (!bearer.Equals("slow", StringComparison.Ordinal))
             return await _authorize(clusterId, bearer, token);
 
@@ -57,7 +58,7 @@ internal sealed class ClusterEventChecks
             await _resume.Task.WaitAsync(token);
         }
 
-        return ClusterReadAccess.Read;
+        return ReadAccess.Read;
     }
 
     internal async Task VerifyEventsAsync(SquirixServer a, SquirixServer b, ClusterEventSource events, CancellationToken token)
@@ -84,20 +85,20 @@ internal sealed class ClusterEventChecks
         _ = await _get(uri, path, "reader", HttpStatusCode.Gone, token);
     }
 
-    private static async Task ConsumeAsync(IAsyncEnumerator<ClusterEvent> reader)
+    private static async Task ConsumeAsync(IAsyncEnumerator<ChangeEvent> reader)
     {
         while (await reader.MoveNextAsync())
         {
-            if (reader.Current.Kind == ClusterEventKind.ResyncRequired)
+            if (reader.Current.Kind == EventKind.ResyncRequired)
                 throw new InvalidOperationException("The live reader lost its position during shutdown.");
         }
     }
 
-    private static async Task VerifyWatchLimitAsync(ClusterManagement cluster, ClusterEventLog log, CancellationToken token)
+    private static async Task VerifyWatchLimitAsync(Clustering.Cluster cluster, ClusterEventLog log, CancellationToken token)
     {
-        var query = new ClusterWatchQuery { Cursor = log.Capture() };
-        log.Publish(new ClusterObservation(ClusterEventKind.PolicyChanged, 101));
-        var readers = new List<IAsyncEnumerator<ClusterEvent>>();
+        var query = new WatchQuery { Cursor = log.Capture() };
+        log.Publish(new ClusterObservation(EventKind.PolicyChanged, 101));
+        var readers = new List<IAsyncEnumerator<ChangeEvent>>();
         try
         {
             for (var i = 0; i < 32; i++)
@@ -110,10 +111,10 @@ internal sealed class ClusterEventChecks
             await using var excess = cluster.WatchAsync(query, token).GetAsyncEnumerator(token);
             _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, bool>(excess.MoveNextAsync(), WatchTimeout, TimeProvider.System, token);
             for (var i = 0; i <= ClusterEventLog.Capacity; i++)
-                log.Publish(new ClusterObservation(ClusterEventKind.CatalogChanged, 102));
+                log.Publish(new ClusterObservation(EventKind.CatalogChanged, 102));
 
             _ = await Assert.That(await readers[0].MoveNextAsync()).IsTrue();
-            _ = await Assert.That(readers[0].Current.Kind).IsEqualTo(ClusterEventKind.ResyncRequired);
+            _ = await Assert.That(readers[0].Current.Kind).IsEqualTo(EventKind.ResyncRequired);
             _ = await Assert.That(readers[0].Current.Cursor).IsNull();
             _ = await Assert.That(await readers[0].MoveNextAsync()).IsFalse();
         }
@@ -124,7 +125,7 @@ internal sealed class ClusterEventChecks
         }
 
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
-        await using var waiting = cluster.WatchAsync(new ClusterWatchQuery { Cursor = log.Capture() }, cancel.Token).GetAsyncEnumerator(cancel.Token);
+        await using var waiting = cluster.WatchAsync(new WatchQuery { Cursor = log.Capture() }, cancel.Token).GetAsyncEnumerator(cancel.Token);
         var move = waiting.MoveNextAsync();
         await cancel.CancelAsync();
         _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException, bool>(move, WatchTimeout, TimeProvider.System, token);
@@ -136,14 +137,14 @@ internal sealed class ClusterEventChecks
         _ = await Assert.That(slow.StatusCode).IsEqualTo(HttpStatusCode.OK);
         try
         {
-            log.Publish(new ClusterObservation(ClusterEventKind.CatalogChanged, 1));
+            log.Publish(new ClusterObservation(EventKind.CatalogChanged, 1));
             await _blocked.Task.WaitAsync(WatchTimeout, TimeProvider.System, token);
             for (var i = 0; i < ClusterEventLog.Capacity; i++)
-                log.Publish(new ClusterObservation(ClusterEventKind.CatalogChanged, 2));
+                log.Publish(new ClusterObservation(EventKind.CatalogChanged, 2));
 
             using var live = await OpenAsync(uri, "events", "reader", log.Capture(), token);
             _ = await Assert.That(live.StatusCode).IsEqualTo(HttpStatusCode.OK);
-            log.Publish(new ClusterObservation(ClusterEventKind.GroupReady, 3));
+            log.Publish(new ClusterObservation(EventKind.GroupReady, 3));
             using var lines = new StreamReader(await live.Content.ReadAsStreamAsync(token));
             _ = await lines.ReadLineAsync(token);
             _ = await lines.ReadLineAsync(token);
@@ -199,13 +200,13 @@ internal sealed class ClusterEventChecks
         using var limited = await OpenAsync(uri, "events", "limited", log.Capture(), token);
         _ = await Assert.That(limited.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var cursor = log.Capture();
-        var query = new ClusterWatchQuery { Cursor = cursor };
+        var query = new WatchQuery { Cursor = cursor };
         await using var reader = server.Cluster.WatchAsync(query, token).GetAsyncEnumerator(token);
         var move = reader.MoveNextAsync();
-        log.Publish(new ClusterObservation(ClusterEventKind.PolicyChanged, ulong.MaxValue));
+        log.Publish(new ClusterObservation(EventKind.PolicyChanged, ulong.MaxValue));
         _ = await Assert.That(await move).IsTrue();
         var item = reader.Current;
-        _ = await Assert.That(item.Kind).IsEqualTo(ClusterEventKind.PolicyChanged);
+        _ = await Assert.That(item.Kind).IsEqualTo(EventKind.PolicyChanged);
         _ = await Assert.That(item.ReportingNodeId).IsEqualTo("n1");
         _ = await Assert.That(await limited.Content.ReadAsStringAsync(token)).IsEqualTo(": connected\n\n");
         using var response = await OpenAsync(uri, "events", "reader", cursor, token);

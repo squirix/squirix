@@ -1,7 +1,7 @@
 using System;
 using Squirix.Server.Adapters.Wire;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit.Replication;
 

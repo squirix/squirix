@@ -2,9 +2,9 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Services;

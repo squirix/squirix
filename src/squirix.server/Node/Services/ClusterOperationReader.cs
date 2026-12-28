@@ -3,14 +3,15 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using System.Threading;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
 /// <summary>Traverses immutable evidence in catalog order. Only selected records are materialized.</summary>
 internal static class ClusterOperationReader
 {
-    internal static bool ValidFilters(ClusterPageQuery query, ClusterCollection collection)
+    internal static bool ValidFilters(PageQuery query, ClusterCollection collection)
     {
         var kind = query.OperationKind;
         var empty = kind == null && query.OperationId == null && query.TargetGroupId == null;
@@ -19,15 +20,15 @@ internal static class ClusterOperationReader
 
         var validKind = kind == null || OperationKey.Code(kind) != 0;
         return validKind && (query.OperationId == null || (query.OperationId != Guid.Empty && kind != null)) &&
-               (query.TargetGroupId == null || (query.TargetGroupId != Guid.Empty && (kind == null || kind == ClusterOperationKind.Expansion)));
+               (query.TargetGroupId == null || (query.TargetGroupId != Guid.Empty && (kind == null || kind == OperationKind.Expansion)));
     }
 
-    internal static ClusterReadView Read(CatalogCheckpoint state, ClusterPageQuery query, CancellationToken token)
+    internal static ClusterReadView Read(CatalogCheckpoint state, PageQuery query, CancellationToken token)
     {
-        var items = ImmutableArray.CreateBuilder<ClusterOperation>();
+        var items = ImmutableArray.CreateBuilder<Operation>();
         var position = 0;
         var start = query.Continuation?.Position ?? 0;
-        ClusterContinuation? next = null;
+        ContinuationToken? next = null;
         foreach (var entry in Enumerate(state))
         {
             token.ThrowIfCancellationRequested();
@@ -36,11 +37,11 @@ internal static class ClusterOperationReader
                 continue;
 
             if (query.OperationKey != null)
-                return new ClusterReadView(ClusterReadStatus.Success, state) { Operation = Project(state, in entry, token) };
+                return new ClusterReadView(ReadStatus.Success, state) { Operation = Project(state, in entry, token) };
 
             if (items.Count == query.Limit)
             {
-                next = new ClusterContinuation(state.ClusterId, state.Revision, ClusterCollection.Operations, query, index);
+                next = new ContinuationToken(state.ClusterId, state.Revision, ClusterCollection.Operations, query, index);
                 break;
             }
 
@@ -48,8 +49,8 @@ internal static class ClusterOperationReader
         }
 
         return query.OperationKey != null
-            ? new ClusterReadView(ClusterReadStatus.OperationUnknown, state)
-            : new ClusterReadView(ClusterReadStatus.Success, state) { Operations = items.ToImmutable(), Continuation = next };
+            ? new ClusterReadView(ReadStatus.OperationUnknown, state)
+            : new ClusterReadView(ReadStatus.Success, state) { Operations = items.ToImmutable(), Continuation = next };
     }
 
     private static IEnumerable<Entry> ManualOperations(RangeCatalogMetadata? metadata)
@@ -57,13 +58,13 @@ internal static class ClusterOperationReader
         if (metadata is { Evaluations.IsDefault: false })
         {
             foreach (var evaluation in metadata.Evaluations)
-                yield return new Entry(ClusterOperationKind.PlacementEvaluation, evaluation.OperationId, evaluation.Accepted, evaluation);
+                yield return new Entry(OperationKind.PlacementEvaluation, evaluation.OperationId, evaluation.Accepted, evaluation);
         }
 
         if (metadata is { Transfers.IsDefault: false })
         {
             foreach (var receipt in metadata.Transfers)
-                yield return new Entry(ClusterOperationKind.LeadershipTransfer, receipt.Plan.Manual!.OperationId, receipt.Accepted, receipt);
+                yield return new Entry(OperationKind.LeadershipTransfer, receipt.Plan.Manual!.OperationId, receipt.Accepted, receipt);
         }
     }
 
@@ -74,32 +75,32 @@ internal static class ClusterOperationReader
             yield return entry;
 
         if (metadata?.Removal is { } removal)
-            yield return new Entry(ClusterOperationKind.NodeRemoval, removal.Request.OperationId, removal.Revision, removal);
+            yield return new Entry(OperationKind.NodeRemoval, removal.Request.OperationId, removal.Revision, removal);
         if (metadata?.Expansion is { } expansion)
-            yield return new Entry(ClusterOperationKind.Expansion, expansion.Plan, expansion.Accepted, expansion);
+            yield return new Entry(OperationKind.Expansion, expansion.Plan, expansion.Accepted, expansion);
         if (metadata?.Placement.Pending is { } pending)
-            yield return new Entry(ClusterOperationKind.Placement, pending.Id, metadata.Placement.AcceptedAt, pending);
+            yield return new Entry(OperationKind.Placement, pending.Id, metadata.Placement.AcceptedAt, pending);
         if (metadata?.Placement.Completed is { } completed)
-            yield return new Entry(ClusterOperationKind.Placement, completed.Id, metadata.Placement.CompletedAcceptedAt, completed, metadata.Placement.CompletedAt);
+            yield return new Entry(OperationKind.Placement, completed.Id, metadata.Placement.CompletedAcceptedAt, completed, metadata.Placement.CompletedAt);
 
         foreach (var group in state.Groups?.Placements ?? [])
         {
-            yield return new Entry(ClusterOperationKind.GroupDeclaration, group.Plan.OperationId, group.DeclaringRevision, group);
+            yield return new Entry(OperationKind.GroupDeclaration, group.Plan.OperationId, group.DeclaringRevision, group);
             if (group.Learner is { } learner)
-                yield return new Entry(ClusterOperationKind.ReplicaMove, learner.Plan.OperationId, learner.Revision, learner);
+                yield return new Entry(OperationKind.ReplicaMove, learner.Plan.OperationId, learner.Revision, learner);
             foreach (var prior in group.PriorLearners)
-                yield return new Entry(ClusterOperationKind.ReplicaMove, prior.Plan.OperationId, prior.Revision, prior);
+                yield return new Entry(OperationKind.ReplicaMove, prior.Plan.OperationId, prior.Revision, prior);
         }
 
         foreach (var learner in state.MetadataLearners)
-            yield return new Entry(ClusterOperationKind.MetadataReplacement, learner.Plan.OperationId, learner.Revision, learner);
+            yield return new Entry(OperationKind.MetadataReplacement, learner.Plan.OperationId, learner.Revision, learner);
         foreach (var item in state.Membership!.Retirements)
-            yield return new Entry(ClusterOperationKind.NodeRemoval, item.Removal.Request.OperationId, item.Removal.Revision, item.Removal, item.Revision);
+            yield return new Entry(OperationKind.NodeRemoval, item.Removal.Request.OperationId, item.Removal.Revision, item.Removal, item.Revision);
         foreach (var decision in metadata?.Decisions ?? [])
-            yield return new Entry(ClusterOperationKind.RangeChange, decision.Change.Attempt, decision.Reservation, decision);
+            yield return new Entry(OperationKind.RangeChange, decision.Change.Attempt, decision.Reservation, decision);
     }
 
-    private static bool Matches(in Entry entry, ClusterPageQuery query)
+    private static bool Matches(in Entry entry, PageQuery query)
     {
         if (query.OperationKey is { } key)
             return key.Kind == entry.Kind && key.Id == entry.Id && key.Accepted == entry.Accepted;
@@ -109,7 +110,7 @@ internal static class ClusterOperationReader
                (query.TargetGroupId == null || (entry.Record is RangeExpansion expansion && expansion.Target == query.TargetGroupId));
     }
 
-    private static ClusterOperation Project(CatalogCheckpoint state, in Entry entry, CancellationToken token)
+    private static Operation Project(CatalogCheckpoint state, in Entry entry, CancellationToken token)
     {
         var key = new OperationKey(state.ClusterId, entry.Kind, entry.Id, entry.Accepted);
         return entry.Record switch
@@ -127,5 +128,5 @@ internal static class ClusterOperationReader
     }
 
     [StructLayout(LayoutKind.Auto)]
-    private readonly record struct Entry(ClusterOperationKind Kind, Guid Id, ulong Accepted, object Record, ulong? Terminal = null);
+    private readonly record struct Entry(OperationKind Kind, Guid Id, ulong Accepted, object Record, ulong? Terminal = null);
 }

@@ -1,6 +1,6 @@
 using System;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Replication;
 
 namespace Squirix.Server.TestKit.Replication;
 

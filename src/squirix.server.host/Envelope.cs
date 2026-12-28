@@ -1,3 +1,5 @@
+using Squirix.Server.Clustering;
+
 namespace Squirix.Server.Host;
 
 internal sealed record Envelope(long Memory, long Disk, long Cpu, long Network, long Flush)

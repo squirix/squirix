@@ -1,4 +1,5 @@
 using System;
+using Squirix.Server.Clustering;
 
 namespace Squirix.Server.Node.Services;
 
@@ -11,7 +12,7 @@ namespace Squirix.Server.Node.Services;
 /// <param name="RangeId">Affected range when known.</param>
 /// <param name="Term">Term reported by the source, if applicable.</param>
 internal sealed record ClusterObservation(
-    ClusterEventKind Kind,
+    EventKind Kind,
     ulong? CatalogRevision,
     Guid? GroupId = null,
     string? NodeId = null,

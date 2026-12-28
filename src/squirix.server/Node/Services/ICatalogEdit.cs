@@ -1,5 +1,6 @@
 using System;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
@@ -7,5 +8,5 @@ internal interface ICatalogEdit
 {
     Guid ClusterId { get; }
 
-    ClusterCommandResult? Prepare(CatalogCheckpoint state, out CatalogLogCommand? command);
+    CommandResult? Prepare(CatalogCheckpoint state, out CatalogLogCommand? command);
 }

@@ -7,7 +7,8 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -15,10 +16,11 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
+using static Squirix.Testing.ServerHosting.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -79,10 +81,10 @@ public sealed partial class CatalogSnapshotHostingTests
 
     private static void Configure(TestServiceCollection services)
     {
-        _ = services.AddSingleton<ClusterCommandAuthorizer>(static (_, kind, bearer, _) => ValueTask.FromResult(
-            kind == ClusterCommandKind.TransferLeadership && string.Equals(bearer, "transfer", StringComparison.Ordinal)
-                ? ClusterCommandGrant.Administer(Id(720))
-                : ClusterCommandGrant.Forbidden));
+        _ = services.AddSingleton<CommandAuthorizer>(static (_, kind, bearer, _) => ValueTask.FromResult(
+            kind == CommandKind.TransferLeadership && string.Equals(bearer, "transfer", StringComparison.Ordinal)
+                ? CommandGrant.Administer(Id(720))
+                : CommandGrant.Forbidden));
     }
 
     private static async Task<CatalogCheckpoint> EnableElectionsAsync(ReplicaGroupCommitter metadata, CancellationToken token)
@@ -155,12 +157,12 @@ public sealed partial class CatalogSnapshotHostingTests
             ClusterId = (await server.ReadPlacementAsync(token)).ClusterId,
             GroupId = plan.Group,
             OperationId = plan.Manual!.OperationId,
-            Target = new ClusterNodeReference { NodeId = plan.Target, Incarnation = plan.Manual.TargetIncarnation },
+            Target = new NodeReference { NodeId = plan.Target, Incarnation = plan.Manual.TargetIncarnation },
             ExpectedTerm = plan.LeaderTerm,
             ExpectedVotingConfigurationIndex = plan.Manual.Configuration,
         };
         var embedded = await server.Cluster.TransferLeadershipAsync(request, token);
-        _ = await Assert.That(embedded.Code).IsEqualTo(ClusterCommandCode.Completed);
+        _ = await Assert.That(embedded.Code).IsEqualTo(CommandCode.Completed);
         _ = await Assert.That(embedded.Operation!.AcceptedRevision).IsEqualTo(receipt.Accepted);
         _ = await Assert.That(embedded.Operation.TerminalRevision).IsEqualTo(receipt.Completed);
         var body = JsonSerializer.Serialize(request, ClusterCommandJson.Default.TransferLeadershipRequest);

@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 using Squirix.Server.Node.Services;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -25,17 +26,17 @@ internal static class ClusterReadChecks
         _ = await Assert.That(local.MetadataGroup).IsNull();
         _ = await Assert.That(local.DataGroups.IsEmpty).IsTrue();
         _ = await Assert.That(local.Ranges.IsEmpty).IsTrue();
-        var confirmed = await cluster.GetTopologyAsync(new ClusterTopologyQuery { RequireCatalogQuorum = true }, token);
-        _ = await Assert.That(confirmed.Status).IsEqualTo(ClusterReadStatus.CatalogNotReady);
+        var confirmed = await cluster.GetTopologyAsync(new TopologyQuery { RequireCatalogQuorum = true }, token);
+        _ = await Assert.That(confirmed.Status).IsEqualTo(ReadStatus.CatalogNotReady);
         _ = await Assert.That(confirmed.Topology).IsNull();
     }
 
-    internal static async Task VerifyReadTenureAsync(ReplicaGroupCommitter metadata, ClusterTopologyResult leader, ClusterTopologyResult follower, CancellationToken token)
+    internal static async Task VerifyReadTenureAsync(ReplicaGroupCommitter metadata, TopologyResult leader, TopologyResult follower, CancellationToken token)
     {
-        _ = await Assert.That(follower.Status).IsEqualTo(ClusterReadStatus.NotCatalogLeader);
+        _ = await Assert.That(follower.Status).IsEqualTo(ReadStatus.NotCatalogLeader);
         _ = await Assert.That(follower.IsSuccess).IsFalse();
         _ = await Assert.That(follower.Topology).IsNull();
-        _ = await Assert.That(leader.Status).IsEqualTo(ClusterReadStatus.Success);
+        _ = await Assert.That(leader.Status).IsEqualTo(ReadStatus.Success);
         var tenure = metadata.Tenure!;
         await metadata.ConfirmReadAsync(token);
         using var replacement = new ReplicaLeaderTenure(tenure.Term, new ReplicaDriverLease());

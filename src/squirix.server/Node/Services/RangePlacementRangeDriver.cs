@@ -1,7 +1,7 @@
 using System;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Runtime.Contracts;
-using static Squirix.Server.Cluster.Dynamic.RangePlacementProgress;
+using static Squirix.Server.ClusterRuntime.Dynamic.RangePlacementProgress;
 
 namespace Squirix.Server.Node.Services;
 

@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Squirix.Server.Clustering;
 
 namespace Squirix.Server.Node.Services;
 

@@ -5,8 +5,9 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
@@ -78,7 +79,7 @@ public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
 
             var join = cold
                 ? null
-                : new ClusterJoinOptions
+                : new JoinOptions
                 {
                     PeerAddress = applicant.PeerAddress,
                     NativeAddress = applicant.NativeAddress,

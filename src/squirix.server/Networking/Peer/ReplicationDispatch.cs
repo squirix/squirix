@@ -3,7 +3,7 @@ using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire.Replication;
-using Squirix.Server.Cluster;
+using Squirix.Server.ClusterRuntime;
 
 namespace Squirix.Server.Networking.Peer;
 

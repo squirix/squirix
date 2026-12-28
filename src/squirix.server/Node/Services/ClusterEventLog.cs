@@ -4,6 +4,7 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 
 namespace Squirix.Server.Node.Services;
 
@@ -96,7 +97,7 @@ internal sealed class ClusterEventLog
                 return ReadStatus.CaughtUp;
 
             var next = _entries[sequence % Capacity]!;
-            if (next.Observation.Kind == ClusterEventKind.ResyncRequired)
+            if (next.Observation.Kind == EventKind.ResyncRequired)
                 return ReadStatus.ResyncRequired;
 
             entry = next;

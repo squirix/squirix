@@ -2,8 +2,9 @@ using System;
 using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Storage.Replication;
@@ -14,7 +15,7 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Projects a single checkpoint without consulting remote members or exposing mutable runtime state.</summary>
 internal static partial class ClusterTopologyReader
 {
-    internal static async Task<ClusterTopology> ReadAsync(
+    internal static async Task<Topology> ReadAsync(
         CatalogHostState catalog,
         CatalogCheckpoint? state,
         bool confirmed,
@@ -22,7 +23,7 @@ internal static partial class ClusterTopologyReader
         TimeProvider clock,
         CancellationToken token)
     {
-        var nodes = ImmutableArray.CreateBuilder<ClusterMember>();
+        var nodes = ImmutableArray.CreateBuilder<Member>();
         var groups = ImmutableArray.CreateBuilder<ReplicaGroup>();
         ReplicaGroup? metadata = null;
         if (state?.Membership is { } members)
@@ -43,7 +44,7 @@ internal static partial class ClusterTopologyReader
 
         nodes.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.NodeId, right.NodeId));
         groups.Sort(static (left, right) => Nullable.Compare(left.GroupId, right.GroupId));
-        return new ClusterTopology
+        return new Topology
         {
             ClusterId = catalog.Manifest.ClusterId,
             ReportingNodeId = catalog.LocalNodeId,
@@ -60,22 +61,22 @@ internal static partial class ClusterTopologyReader
         };
     }
 
-    internal static ImmutableArray<ClusterRange> ReadRanges(ImmutableArray<RangeRoute> routes, CancellationToken token)
+    internal static ImmutableArray<KeyRange> ReadRanges(ImmutableArray<RangeRoute> routes, CancellationToken token)
     {
         if (routes.IsDefaultOrEmpty)
             return [];
 
-        var ranges = ImmutableArray.CreateBuilder<ClusterRange>(routes.Length);
+        var ranges = ImmutableArray.CreateBuilder<KeyRange>(routes.Length);
         foreach (var route in routes)
         {
             token.ThrowIfCancellationRequested();
-            ranges.Add(new ClusterRange(in route));
+            ranges.Add(new KeyRange(in route));
         }
 
         return ranges.MoveToImmutable();
     }
 
-    internal static ClusterMember ReadMember(CatalogAdmission member, string? removing) => new()
+    internal static Member ReadMember(CatalogAdmission member, string? removing) => new()
     {
         NodeId = member.Node.NodeId,
         Incarnation = member.Node.Incarnation,
@@ -83,7 +84,7 @@ internal static partial class ClusterTopologyReader
         IsDraining = string.Equals(member.Node.NodeId, removing, StringComparison.Ordinal),
     };
 
-    private static void AddNodes(ImmutableArray<ClusterMember>.Builder nodes, CatalogCheckpoint state, CatalogMembership members, CancellationToken token)
+    private static void AddNodes(ImmutableArray<Member>.Builder nodes, CatalogCheckpoint state, CatalogMembership members, CancellationToken token)
     {
         var removing = state.Ranges?.Metadata.Removal?.Request.NodeId;
         foreach (var member in members.Admissions)

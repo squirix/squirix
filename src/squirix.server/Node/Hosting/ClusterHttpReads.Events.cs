@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 using Squirix.Server.Node.Services;
 using Response = Squirix.Server.Networking.Management.NativeManagementEndpoint.Response;
 
@@ -32,9 +33,9 @@ internal sealed partial class ClusterHttpReads
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(FrameTimeout);
             var access = await AuthorizeAsync(bearer, deadline.Token).ConfigureAwait(false);
-            if (access == ClusterReadAccess.Unauthenticated)
+            if (access == ReadAccess.Unauthenticated)
                 return ClusterHttpResponse.Error("401 Unauthorized", "authenticationRequired");
-            if (access is not (ClusterReadAccess.Read or ClusterReadAccess.ReadWithAddresses))
+            if (access is not (ReadAccess.Read or ReadAccess.ReadWithAddresses))
                 return ClusterHttpResponse.Error("403 Forbidden", "forbidden");
 
             var request = ClusterHttpQuery.ParseEvents(query, lastId, out var cluster);
@@ -62,10 +63,10 @@ internal sealed partial class ClusterHttpReads
         }
     }
 
-    private static ReadOnlyMemory<byte> Frame(ClusterEvent item)
+    private static ReadOnlyMemory<byte> Frame(ChangeEvent item)
     {
         var name = JsonNamingPolicy.CamelCase.ConvertName(Enum.GetName(item.Kind)!);
-        var data = JsonSerializer.Serialize(item, ClusterJsonContext.Default.ClusterEvent);
+        var data = JsonSerializer.Serialize(item, ClusterJsonContext.Default.ChangeEvent);
         return Encoding.UTF8.GetBytes($"id: {item.Cursor}\nevent: {name}\ndata: {data}\n\n");
     }
 
@@ -111,7 +112,7 @@ internal sealed partial class ClusterHttpReads
                 await WaitAsync(log, cursor, lifetime.Token).ConfigureAwait(false);
                 lifetime.CancelAfter(FrameTimeout);
                 var access = await AuthorizeAsync(bearer, lifetime.Token).ConfigureAwait(false);
-                if (access is not (ClusterReadAccess.Read or ClusterReadAccess.ReadWithAddresses))
+                if (access is not (ReadAccess.Read or ReadAccess.ReadWithAddresses))
                     return;
 
                 var status = log.ReadNext(cursor, out var entry);

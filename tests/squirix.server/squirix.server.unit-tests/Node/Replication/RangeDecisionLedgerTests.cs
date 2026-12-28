@@ -2,8 +2,9 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -33,7 +34,7 @@ public sealed class RangeDecisionLedgerTests
     public async Task OversizedViewRequiresPages()
     {
         var state = Create();
-        var routes = new RangeRoute[ClusterCapabilities.ProjectionLimit - 6];
+        var routes = new RangeRoute[Capabilities.ProjectionLimit - 6];
         var start = 0UL;
         for (var i = 0; i < routes.Length; i++)
         {
@@ -48,10 +49,10 @@ public sealed class RangeDecisionLedgerTests
         var larger = full with { Ranges = full.Ranges with { Routes = [.. routes, Right] } };
         _ = await Assert.That(ClusterTopologyReader.ExceedsLimit(full, ClusterCollection.Topology)).IsFalse();
         _ = await Assert.That(ClusterTopologyReader.ExceedsLimit(larger, ClusterCollection.Topology)).IsTrue();
-        var page = ClusterTopologyReader.ReadIntervals(larger, new ClusterPageQuery { Limit = 500 }, default);
+        var page = ClusterTopologyReader.ReadIntervals(larger, new PageQuery { Limit = 500 }, default);
         _ = await Assert.That(page.Ranges!.Count).IsEqualTo(500);
         _ = await Assert.That(page.Continuation).IsNotNull();
-        var invalid = new ClusterPageQuery { Limit = 501 };
+        var invalid = new PageQuery { Limit = 501 };
         _ = await Assert.That(ClusterTopologyReader.IsValidPage(invalid, ClusterCollection.Ranges, state.ClusterId)).IsFalse();
     }
 
@@ -66,9 +67,9 @@ public sealed class RangeDecisionLedgerTests
         Reject(aborted, Commit(15, Transfer));
         Reject(aborted, new RangeCatalogCommand(RangeCatalogAction.Reserve, 15, Split));
         var released = Apply(aborted, new RangeCatalogCommand(RangeCatalogAction.Release, 15, Transfer, Decision: 15, Cleanup: new HandoffLogPosition(102, 4)));
-        var history = new ClusterPageQuery { OperationKind = ClusterOperationKind.RangeChange, OperationId = Transfer.Attempt };
+        var history = new PageQuery { OperationKind = OperationKind.RangeChange, OperationId = Transfer.Attempt };
         var operation = ClusterOperationReader.Read(released, history, default).Operations![0];
-        _ = await Assert.That(operation.Status).IsEqualTo(ClusterOperationStatus.Rejected);
+        _ = await Assert.That(operation.Status).IsEqualTo(OperationState.Rejected);
         _ = await Assert.That(operation.Reason).IsEqualTo("Aborted");
         _ = await Assert.That(operation.TerminalRevision).IsEqualTo(16UL);
         Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 16, Transfer));
@@ -111,7 +112,7 @@ public sealed class RangeDecisionLedgerTests
         _ = await Assert.That(fenced.Ranges!.Routes.Length).IsEqualTo(1);
         var split = Apply(fenced, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, Split, Decision: 15, Applied: new HandoffLogPosition(102, 4)));
         await VerifySnapshotAsync(split, RangeTransitionStage.Published);
-        await ClusterEventLogTests.VerifyPublicationAsync(fenced, split, ClusterEventKind.RangeSplit);
+        await ClusterEventLogTests.VerifyPublicationAsync(fenced, split, EventKind.RangeSplit);
         _ = await Assert.That(split.Ranges!.Routes.AsSpan().SequenceEqual(Split.Successors.AsSpan())).IsTrue();
         var released = Apply(split, new RangeCatalogCommand(RangeCatalogAction.Release, 16, Split, Decision: 15, Cleanup: new HandoffLogPosition(103, 4)));
         await VerifySnapshotAsync(released, null);
@@ -128,7 +129,7 @@ public sealed class RangeDecisionLedgerTests
         _ = await Assert.That(committed.Ranges!.Routes.Length).IsEqualTo(2);
         var merged = Apply(committed, new RangeCatalogCommand(RangeCatalogAction.Publish, 19, merge, Decision: 19, Applied: new HandoffLogPosition(105, 4)));
         await VerifySnapshotAsync(merged, RangeTransitionStage.Published);
-        await ClusterEventLogTests.VerifyPublicationAsync(committed, merged, ClusterEventKind.RangeMerged);
+        await ClusterEventLogTests.VerifyPublicationAsync(committed, merged, EventKind.RangeMerged);
         await VerifyRangePageAsync(split, merged);
         _ = await Assert.That(merged.Ranges!.Routes.Length).IsEqualTo(1);
         _ = await Assert.That(merged.Ranges.Routes[0]).IsEqualTo(successor);
@@ -267,7 +268,7 @@ public sealed class RangeDecisionLedgerTests
         Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, next with { Through = cursor }));
         _ = await Assert.That(Snapshot(active).ActiveRangeChanges[0].IsPartial).IsTrue();
         _ = await Assert.That(Snapshot(released).ActiveRangeChanges.IsEmpty).IsTrue();
-        var page = new ClusterRangesResult(ClusterTopologyReader.ReadIntervals(released, new ClusterPageQuery(), default), false);
+        var page = new RangesResult(ClusterTopologyReader.ReadIntervals(released, new PageQuery(), default), false);
         _ = await Assert.That(page.HasRangeOverlays).IsTrue();
         _ = await Assert.That(page.RangeMapRevision).IsEqualTo(released.Ranges!.Revision);
         _ = await Assert.That(Snapshot(released).PartialTransfers[0].TargetGroupId).IsEqualTo(Target);
@@ -392,24 +393,24 @@ public sealed class RangeDecisionLedgerTests
         new CatalogGroupProof(group, operation, 2, 2, 1),
         revision + 1);
 
-    private static ClusterSnapshot Snapshot(CatalogCheckpoint state)
+    private static Snapshot Snapshot(CatalogCheckpoint state)
     {
-        var topology = new ClusterTopology
+        var topology = new Topology
         {
             CatalogRevision = state.Revision,
             Ranges = ClusterTopologyReader.ReadRanges(state.Ranges!.Routes, default),
         };
-        return new ClusterSnapshot(topology, state, string.Empty, default);
+        return new Snapshot(topology, state, string.Empty, default);
     }
 
     private static async Task VerifyRangePageAsync(CatalogCheckpoint split, CatalogCheckpoint merged)
     {
-        var first = ClusterTopologyReader.ReadIntervals(split, new ClusterPageQuery { Limit = 1, OwnerGroupId = Source }, default);
-        var next = new ClusterPageQuery { Continuation = first.Continuation, OwnerGroupId = Source };
+        var first = ClusterTopologyReader.ReadIntervals(split, new PageQuery { Limit = 1, OwnerGroupId = Source }, default);
+        var next = new PageQuery { Continuation = first.Continuation, OwnerGroupId = Source };
         _ = await Assert.That(first.Ranges![0].RangeId).IsEqualTo(Left.Id);
         _ = await Assert.That(ClusterTopologyReader.IsValidPage(next, ClusterCollection.Ranges, split.ClusterId)).IsTrue();
         _ = await Assert.That(ClusterTopologyReader.IsValidPage(next, ClusterCollection.Ranges, Id(500))).IsFalse();
-        var changed = new ClusterPageQuery { Continuation = first.Continuation, OwnerGroupId = Target };
+        var changed = new PageQuery { Continuation = first.Continuation, OwnerGroupId = Target };
         _ = await Assert.That(ClusterTopologyReader.IsValidPage(changed, ClusterCollection.Ranges, split.ClusterId)).IsFalse();
         _ = await Assert.That(ClusterTopologyReader.MatchesRevision(merged, next)).IsFalse();
         _ = await Assert.That(ClusterTopologyReader.MatchesRevision(split, next)).IsTrue();

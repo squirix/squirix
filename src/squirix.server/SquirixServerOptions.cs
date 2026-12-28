@@ -2,9 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Observability.Metrics;
 
@@ -32,12 +33,12 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets the independent authorizer for HTTPS cluster commands. Null disables remote writes.</summary>
     /// <remarks>Requires a dynamic cluster and an HTTPS management listener. Only programmatic configuration is supported.</remarks>
     [JsonIgnore]
-    public ClusterCommandAuthorizer? AuthorizeClusterCommand { get; set; }
+    public CommandAuthorizer? AuthorizeClusterCommand { get; set; }
 
     /// <summary>Gets or sets the per-request authorizer that enables HTTPS cluster reads. Null disables these routes.</summary>
     /// <remarks>Requires a dynamic cluster and an HTTPS management listener. Only programmatic configuration is supported.</remarks>
     [JsonIgnore]
-    public ClusterReadAuthorizer? AuthorizeClusterRead { get; set; }
+    public ReadAuthorizer? AuthorizeClusterRead { get; set; }
 
     /// <summary>Gets or sets a value indicating whether the HTTPS listener serves cluster events. Disabled by default.</summary>
     /// <remarks>Requires <see cref="AuthorizeClusterRead"/>. Access is checked on connection and before each event or heartbeat.</remarks>
@@ -71,7 +72,7 @@ public sealed class SquirixServerOptions
     public string? GenesisManifestPath { get; set; }
 
     /// <summary>Gets or sets settings for joining an existing dynamic cluster. Fresh candidates require a cluster UUID and reachable seed.</summary>
-    public ClusterJoinOptions? Join { get; set; }
+    public JoinOptions? Join { get; set; }
 
     /// <summary>Gets or sets the node journal options, including journal group commit.</summary>
     /// <remarks>Must not be <see langword="null" />. Requires persistence for group commit. Changes apply on the next host start.</remarks>

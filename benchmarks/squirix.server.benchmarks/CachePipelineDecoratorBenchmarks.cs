@@ -6,7 +6,7 @@ using System.Threading.Tasks.Sources;
 using BenchmarkDotNet.Attributes;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster;
+using Squirix.Server.ClusterRuntime;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;

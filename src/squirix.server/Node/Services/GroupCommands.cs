@@ -1,5 +1,6 @@
 using System;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
@@ -30,7 +31,7 @@ internal static class GroupCommands
             ? Range(state, new RangeCatalogCommand(RangeCatalogAction.Expand, state.Revision, Group: target))
             : null;
 
-    internal static ClusterCommandResult Evaluate(CatalogCheckpoint state, CatalogLogCommand command)
+    internal static CommandResult Evaluate(CatalogCheckpoint state, CatalogLogCommand command)
     {
         var result = command switch
         {
@@ -39,18 +40,18 @@ internal static class GroupCommands
             { Range: { Action: RangeCatalogAction.Expand } expansion } => Expansion(state, expansion.Group),
             _ => throw new ArgumentOutOfRangeException(nameof(command)),
         };
-        return result ?? Refuse(state, ClusterCommandCode.ChangeRefused);
+        return result ?? Refuse(state, CommandCode.ChangeRefused);
     }
 
-    internal static ClusterCommandResult? Declaration(CatalogCheckpoint state, CatalogGroupPlan plan)
+    internal static CommandResult? Declaration(CatalogCheckpoint state, CatalogGroupPlan plan)
     {
         if (state.Groups?.FindPlacement(plan.GroupId) is not { } group)
             return ConflictIfUsed(state, plan.OperationId);
         if (!group.Plan.Matches(plan))
-            return Refuse(state, ClusterCommandCode.OperationConflict);
+            return Refuse(state, CommandCode.OperationConflict);
 
-        var key = new OperationKey(state.ClusterId, ClusterOperationKind.GroupDeclaration, plan.OperationId, group.DeclaringRevision);
-        return new ClusterCommandResult(OperationProjection.Declaration(state, in key, group));
+        var key = new OperationKey(state.ClusterId, OperationKind.GroupDeclaration, plan.OperationId, group.DeclaringRevision);
+        return new CommandResult(OperationProjection.Declaration(state, in key, group));
     }
 
     internal static CatalogLearnerAssignment? FindAssignment(CatalogGroupPlacement group, CatalogLearnerPlan plan)
@@ -67,28 +68,28 @@ internal static class GroupCommands
         return null;
     }
 
-    internal static ClusterCommandResult? Assignment(CatalogCheckpoint state, CatalogLearnerPlan plan)
+    internal static CommandResult? Assignment(CatalogCheckpoint state, CatalogLearnerPlan plan)
     {
         if (state.Groups?.FindPlacement(plan.GroupId) is not { } group || FindAssignment(group, plan) is not { } learner)
             return ConflictIfUsed(state, plan.OperationId);
 
-        var key = new OperationKey(state.ClusterId, ClusterOperationKind.ReplicaMove, plan.OperationId, learner.Revision);
-        return new ClusterCommandResult(OperationProjection.Assignment(state, in key, learner));
+        var key = new OperationKey(state.ClusterId, OperationKind.ReplicaMove, plan.OperationId, learner.Revision);
+        return new CommandResult(OperationProjection.Assignment(state, in key, learner));
     }
 
-    internal static ClusterCommandResult? Expansion(CatalogCheckpoint state, Guid target)
+    internal static CommandResult? Expansion(CatalogCheckpoint state, Guid target)
     {
         if (state.Ranges!.Metadata.Expansion is not { } expansion)
             return null;
         if (expansion.Target != target)
-            return Refuse(state, ClusterCommandCode.OperationConflict);
+            return Refuse(state, CommandCode.OperationConflict);
 
-        var key = new OperationKey(state.ClusterId, ClusterOperationKind.Expansion, expansion.Plan, expansion.Accepted);
-        return new ClusterCommandResult(OperationProjection.Expansion(state, in key, expansion));
+        var key = new OperationKey(state.ClusterId, OperationKind.Expansion, expansion.Plan, expansion.Accepted);
+        return new CommandResult(OperationProjection.Expansion(state, in key, expansion));
     }
 
-    internal static ClusterCommandResult Refuse(CatalogCheckpoint state, ClusterCommandCode code) => new(code, state.ClusterId, state.Revision);
+    internal static CommandResult Refuse(CatalogCheckpoint state, CommandCode code) => new(code, state.ClusterId, state.Revision);
 
-    private static ClusterCommandResult? ConflictIfUsed(CatalogCheckpoint state, Guid operation) =>
-        state.Groups?.HasOperation(operation) == true ? Refuse(state, ClusterCommandCode.OperationConflict) : null;
+    private static CommandResult? ConflictIfUsed(CatalogCheckpoint state, Guid operation) =>
+        state.Groups?.HasOperation(operation) == true ? Refuse(state, CommandCode.OperationConflict) : null;
 }

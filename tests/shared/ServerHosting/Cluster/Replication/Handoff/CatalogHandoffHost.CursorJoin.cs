@@ -3,9 +3,9 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -45,7 +45,7 @@ internal static partial class CatalogHandoffHost
                 await control.StartAllAsync(token);
                 var catalog = hosts[0].App.Services.Require<CatalogHostState>();
                 await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(35), TimeProvider.System, token);
-                var settings = new ClusterJoinOptions
+                var settings = new JoinOptions
                 {
                     PeerAddress = applicant.PeerAddress,
                     NativeAddress = applicant.NativeAddress,

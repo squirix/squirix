@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Runtime.InteropServices;
+using Squirix.Server.Clustering;
 
 namespace Squirix.Server.Node.Services;
 
@@ -11,35 +12,35 @@ namespace Squirix.Server.Node.Services;
 /// <param name="Id">Domain identifier.</param>
 /// <param name="Accepted">Index of the original decision.</param>
 [StructLayout(LayoutKind.Auto)]
-internal readonly record struct OperationKey(Guid ClusterId, ClusterOperationKind Kind, Guid Id, ulong Accepted)
+internal readonly record struct OperationKey(Guid ClusterId, OperationKind Kind, Guid Id, ulong Accepted)
 {
     private const int Size = 41;
 
-    internal static byte Code(ClusterOperationKind? kind) => kind switch
+    internal static byte Code(OperationKind? kind) => kind switch
     {
-        ClusterOperationKind.GroupDeclaration => 1,
-        ClusterOperationKind.ReplicaMove => 2,
-        ClusterOperationKind.MetadataReplacement => 3,
-        ClusterOperationKind.Expansion => 4,
-        ClusterOperationKind.NodeRemoval => 5,
-        ClusterOperationKind.Placement => 6,
-        ClusterOperationKind.RangeChange => 7,
-        ClusterOperationKind.LeadershipTransfer => 8,
-        ClusterOperationKind.PlacementEvaluation => 9,
+        OperationKind.GroupDeclaration => 1,
+        OperationKind.ReplicaMove => 2,
+        OperationKind.MetadataReplacement => 3,
+        OperationKind.Expansion => 4,
+        OperationKind.NodeRemoval => 5,
+        OperationKind.Placement => 6,
+        OperationKind.RangeChange => 7,
+        OperationKind.LeadershipTransfer => 8,
+        OperationKind.PlacementEvaluation => 9,
         _ => 0,
     };
 
-    internal static ClusterOperationKind? KindFromByte(byte code) => code switch
+    internal static OperationKind? KindFromByte(byte code) => code switch
     {
-        1 => ClusterOperationKind.GroupDeclaration,
-        2 => ClusterOperationKind.ReplicaMove,
-        3 => ClusterOperationKind.MetadataReplacement,
-        4 => ClusterOperationKind.Expansion,
-        5 => ClusterOperationKind.NodeRemoval,
-        6 => ClusterOperationKind.Placement,
-        7 => ClusterOperationKind.RangeChange,
-        8 => ClusterOperationKind.LeadershipTransfer,
-        9 => ClusterOperationKind.PlacementEvaluation,
+        1 => OperationKind.GroupDeclaration,
+        2 => OperationKind.ReplicaMove,
+        3 => OperationKind.MetadataReplacement,
+        4 => OperationKind.Expansion,
+        5 => OperationKind.NodeRemoval,
+        6 => OperationKind.Placement,
+        7 => OperationKind.RangeChange,
+        8 => OperationKind.LeadershipTransfer,
+        9 => OperationKind.PlacementEvaluation,
         _ => null,
     };
 

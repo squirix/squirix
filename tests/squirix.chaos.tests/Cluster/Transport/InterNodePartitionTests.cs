@@ -3,7 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.ChaosTests.Cluster.Replication;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster;
+using Squirix.Server.ClusterRuntime;
 using Squirix.Server.Core;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;

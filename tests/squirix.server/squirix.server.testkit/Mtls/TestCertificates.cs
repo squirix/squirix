@@ -3,7 +3,7 @@ using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.TestKit.Mtls;

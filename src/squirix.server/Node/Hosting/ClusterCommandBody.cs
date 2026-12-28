@@ -1,7 +1,8 @@
 using System;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Utils;
 
@@ -11,22 +12,22 @@ internal static class ClusterCommandBody
 {
     private static readonly ClusterCommandJson Json = ClusterCommandJson.Default;
 
-    internal static (ClusterCommandKind Kind, string Method) Route(string path) => path switch
+    internal static (CommandKind Kind, string Method) Route(string path) => path switch
     {
-        "/cluster/v1/groups" => (ClusterCommandKind.DeclareGroup, "POST"),
-        "/cluster/v1/placement/host" => (ClusterCommandKind.EnrollPlacementHost, "PUT"),
-        "/cluster/v1/placement/evaluations" => (ClusterCommandKind.Rebalance, "POST"),
-        "/cluster/v1/placement" => (ClusterCommandKind.ApplyPlacement, "PUT"),
-        "/cluster/v1/placement/pause" => (ClusterCommandKind.PauseRebalancing, "POST"),
-        "/cluster/v1/placement/resume" => (ClusterCommandKind.ResumeRebalancing, "POST"),
-        "/cluster/v1/replica-assignments" => (ClusterCommandKind.MoveReplica, "POST"),
-        "/cluster/v1/expansions" => (ClusterCommandKind.Expand, "POST"),
-        "/cluster/v1/leadership-transfers" => (ClusterCommandKind.TransferLeadership, "POST"),
-        "/cluster/v1/removals" => (ClusterCommandKind.RemoveNode, "POST"),
-        _ => (ClusterCommandKind.None, string.Empty),
+        "/cluster/v1/groups" => (CommandKind.DeclareGroup, "POST"),
+        "/cluster/v1/placement/host" => (CommandKind.EnrollPlacementHost, "PUT"),
+        "/cluster/v1/placement/evaluations" => (CommandKind.Rebalance, "POST"),
+        "/cluster/v1/placement" => (CommandKind.ApplyPlacement, "PUT"),
+        "/cluster/v1/placement/pause" => (CommandKind.PauseRebalancing, "POST"),
+        "/cluster/v1/placement/resume" => (CommandKind.ResumeRebalancing, "POST"),
+        "/cluster/v1/replica-assignments" => (CommandKind.MoveReplica, "POST"),
+        "/cluster/v1/expansions" => (CommandKind.Expand, "POST"),
+        "/cluster/v1/leadership-transfers" => (CommandKind.TransferLeadership, "POST"),
+        "/cluster/v1/removals" => (CommandKind.RemoveNode, "POST"),
+        _ => (CommandKind.None, string.Empty),
     };
 
-    internal static ICatalogEdit Parse(ClusterCommandKind kind, ReadOnlySpan<byte> body, GenesisManifest manifest)
+    internal static ICatalogEdit Parse(CommandKind kind, ReadOnlySpan<byte> body, GenesisManifest manifest)
     {
         var edit = Decode(kind, body, manifest);
         return edit.ClusterId == Guid.Empty ? throw new JsonException() : edit;
@@ -44,18 +45,18 @@ internal static class ClusterCommandBody
         _ => edit.ClusterId,
     };
 
-    private static ICatalogEdit Decode(ClusterCommandKind kind, ReadOnlySpan<byte> body, GenesisManifest manifest) => kind switch
+    private static ICatalogEdit Decode(CommandKind kind, ReadOnlySpan<byte> body, GenesisManifest manifest) => kind switch
     {
-        ClusterCommandKind.DeclareGroup => new DeclareGroupCommand(Read(body, Json.DeclareGroupRequest)),
-        ClusterCommandKind.MoveReplica => new MoveReplicaCommand(Read(body, Json.MoveReplicaRequest)),
-        ClusterCommandKind.Expand => new ExpandCommand(Read(body, Json.ExpandRequest)),
-        ClusterCommandKind.ApplyPlacement => PlacementEdit.From(Read(body, Json.ApplyPlacementRequest)),
-        ClusterCommandKind.EnrollPlacementHost => PlacementEdit.From(Read(body, Json.EnrollPlacementHostRequest)),
-        ClusterCommandKind.PauseRebalancing => Pause(Read(body, Json.PauseRebalancingRequest)),
-        ClusterCommandKind.ResumeRebalancing => Resume(Read(body, Json.ResumeRebalancingRequest)),
-        ClusterCommandKind.Rebalance => new RebalanceCommand(Read(body, Json.RebalanceRequest)),
-        ClusterCommandKind.TransferLeadership => new TransferLeadershipCommand(Read(body, Json.TransferLeadershipRequest)),
-        ClusterCommandKind.RemoveNode => Removal(Read(body, Json.RemoveNodeRequest), manifest),
+        CommandKind.DeclareGroup => new DeclareGroupCommand(Read(body, Json.DeclareGroupRequest)),
+        CommandKind.MoveReplica => new MoveReplicaCommand(Read(body, Json.MoveReplicaRequest)),
+        CommandKind.Expand => new ExpandCommand(Read(body, Json.ExpandRequest)),
+        CommandKind.ApplyPlacement => PlacementEdit.From(Read(body, Json.ApplyPlacementRequest)),
+        CommandKind.EnrollPlacementHost => PlacementEdit.From(Read(body, Json.EnrollPlacementHostRequest)),
+        CommandKind.PauseRebalancing => Pause(Read(body, Json.PauseRebalancingRequest)),
+        CommandKind.ResumeRebalancing => Resume(Read(body, Json.ResumeRebalancingRequest)),
+        CommandKind.Rebalance => new RebalanceCommand(Read(body, Json.RebalanceRequest)),
+        CommandKind.TransferLeadership => new TransferLeadershipCommand(Read(body, Json.TransferLeadershipRequest)),
+        CommandKind.RemoveNode => Removal(Read(body, Json.RemoveNodeRequest), manifest),
         _ => throw new JsonException(),
     };
 

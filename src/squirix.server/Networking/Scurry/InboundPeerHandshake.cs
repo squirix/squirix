@@ -3,7 +3,7 @@ using System.Net;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.ClusterRuntime.Transport;
 
 namespace Squirix.Server.Networking.Scurry;
 

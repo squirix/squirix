@@ -3,7 +3,8 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Services;
 
 namespace Squirix.Server.Node.Hosting;
@@ -17,7 +18,7 @@ internal sealed class ClusterHttpQuery
 
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
-    private ClusterHttpQuery(string resource, ClusterCollection collection, ClusterPageQuery query, string? nodeId, Guid? incarnation)
+    private ClusterHttpQuery(string resource, ClusterCollection collection, PageQuery query, string? nodeId, Guid? incarnation)
     {
         Resource = resource;
         Collection = collection;
@@ -30,7 +31,7 @@ internal sealed class ClusterHttpQuery
 
     internal ClusterCollection Collection { get; }
 
-    internal ClusterPageQuery Query { get; }
+    internal PageQuery Query { get; }
 
     internal string? NodeId { get; }
 
@@ -46,7 +47,7 @@ internal sealed class ClusterHttpQuery
         return slash < 0 || Routes.Contains(path) ? path : path[..slash];
     }
 
-    internal static ClusterWatchQuery? ParseEvents(string? raw, string? lastId, out Guid? cluster)
+    internal static WatchQuery? ParseEvents(string? raw, string? lastId, out Guid? cluster)
     {
         cluster = null;
         var fields = ParseFields(raw);
@@ -58,7 +59,7 @@ internal sealed class ClusterHttpQuery
             return null;
 
         cursor ??= lastId;
-        return string.IsNullOrEmpty(cursor) ? null : new ClusterWatchQuery { Cursor = cursor };
+        return string.IsNullOrEmpty(cursor) ? null : new WatchQuery { Cursor = cursor };
     }
 
     internal static ClusterHttpQuery? Parse(string path, string? raw, ClusterPageTokens tokens)
@@ -105,7 +106,7 @@ internal sealed class ClusterHttpQuery
         _ => ClusterCollection.Details,
     };
 
-    private static ClusterPageQuery? Options(
+    private static PageQuery? Options(
         Dictionary<string, string> fields,
         bool page,
         bool confirmed,
@@ -127,7 +128,7 @@ internal sealed class ClusterHttpQuery
             revision = parsed;
         }
 
-        ClusterContinuation? cursor = null;
+        ContinuationToken? cursor = null;
         if (page && fields.Remove("continuation", out var token))
         {
             cursor = tokens.Decode(token);
@@ -135,7 +136,7 @@ internal sealed class ClusterHttpQuery
                 return null;
         }
 
-        var query = new ClusterPageQuery
+        var query = new PageQuery
         {
             ExpectedClusterId = cluster,
             RequireCatalogQuorum = confirmed,
@@ -151,7 +152,7 @@ internal sealed class ClusterHttpQuery
     private static ClusterHttpQuery? ParseOperations(string path, Dictionary<string, string> fields, bool confirmed, Guid? cluster, ClusterPageTokens tokens)
     {
         var single = path.StartsWith("operations/", StringComparison.Ordinal);
-        ClusterOperationKind? kind = null;
+        OperationKind? kind = null;
         Guid? id = null;
         Guid? target = null;
         if (single)
@@ -168,7 +169,7 @@ internal sealed class ClusterHttpQuery
         if (page == null)
             return null;
 
-        var query = new ClusterPageQuery
+        var query = new PageQuery
         {
             ExpectedClusterId = cluster,
             RequireCatalogQuorum = confirmed,
@@ -183,13 +184,13 @@ internal sealed class ClusterHttpQuery
         return new ClusterHttpQuery(path, CollectionFor(path), query, null, null);
     }
 
-    private static bool TryKind(Dictionary<string, string> fields, out ClusterOperationKind? kind)
+    private static bool TryKind(Dictionary<string, string> fields, out OperationKind? kind)
     {
         kind = null;
         if (!fields.Remove("kind", out var value))
             return true;
 
-        if (!Enum.TryParse<ClusterOperationKind>(value, true, out var parsed) || !string.Equals(Enum.GetName(parsed), value, StringComparison.OrdinalIgnoreCase))
+        if (!Enum.TryParse<OperationKind>(value, true, out var parsed) || !string.Equals(Enum.GetName(parsed), value, StringComparison.OrdinalIgnoreCase))
             return false;
 
         kind = parsed;

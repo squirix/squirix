@@ -3,10 +3,10 @@ using System.Collections.Immutable;
 using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Storage.Replication;
-using static Squirix.Server.Cluster.Dynamic.RangeReplicaRelocationState;
+using static Squirix.Server.ClusterRuntime.Dynamic.RangeReplicaRelocationState;
 
 namespace Squirix.Server.Node.Services;
 

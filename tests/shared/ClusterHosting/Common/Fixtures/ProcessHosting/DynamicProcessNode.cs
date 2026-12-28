@@ -139,7 +139,7 @@ internal sealed class DynamicProcessNode : IDisposable
     private void ConfigureHandoffLogging(ProcessStartInfo start)
     {
         start.Environment["Logging__Console__FormatterName"] = "simple";
-        start.Environment["Logging__Console__LogLevel__Squirix.Server.Cluster.Handoff"] = "Debug";
+        start.Environment["Logging__Console__LogLevel__Squirix.Server.ClusterRuntime.Handoff"] = "Debug";
         if (ObserveResp)
         {
             start.Environment["Logging__Console__LogLevel__Squirix.Server.Adapters.Endpoint.NativeTlsListener"] = "Debug";

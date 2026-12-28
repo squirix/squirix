@@ -1,8 +1,9 @@
 using System;
 using System.Security.Cryptography.X509Certificates;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.MemoryPressure;
@@ -20,7 +21,7 @@ internal sealed class CompositionArgs
 
     internal GenesisManifest? DynamicGenesis { get; set; }
 
-    internal ClusterJoinOptions? DynamicJoin { get; set; }
+    internal JoinOptions? DynamicJoin { get; set; }
 
     internal CatalogJoinReceipt? DynamicJoinReceipt { get; set; }
 
@@ -31,9 +32,9 @@ internal sealed class CompositionArgs
     /// <summary>Gets or sets a value indicating whether the closed replication peer service is mapped for foundation tests.</summary>
     internal bool FoundationOnly { get; set; }
 
-    internal ClusterCommandAuthorizer? AuthorizeClusterCommand { get; set; }
+    internal CommandAuthorizer? AuthorizeClusterCommand { get; set; }
 
-    internal ClusterReadAuthorizer? AuthorizeClusterRead { get; set; }
+    internal ReadAuthorizer? AuthorizeClusterRead { get; set; }
 
     internal bool EnableClusterEvents { get; set; }
 

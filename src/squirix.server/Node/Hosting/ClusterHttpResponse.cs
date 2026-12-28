@@ -5,7 +5,8 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Threading;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Services;
 using Response = Squirix.Server.Networking.Management.NativeManagementEndpoint.Response;
 
@@ -21,12 +22,12 @@ internal static class ClusterHttpResponse
         CatalogHostState catalog,
         ClusterHttpQuery request,
         ClusterReadView view,
-        ClusterReadAccess access,
+        ReadAccess access,
         ClusterPageTokens tokens,
-        ClusterCapabilities capabilities,
+        Capabilities capabilities,
         CancellationToken token)
     {
-        if (view.Status != ClusterReadStatus.Success)
+        if (view.Status != ReadStatus.Success)
             return Refusal(view);
 
         var state = view.Checkpoint;
@@ -36,7 +37,7 @@ internal static class ClusterHttpResponse
         if (request.Incarnation is { } expected && admission?.Node.Incarnation != expected)
             return Error("409 Conflict", "incarnationMismatch");
 
-        if (string.Equals(request.Resource, "placement", StringComparison.Ordinal) && state?.Ranges?.Metadata.Budget?.Hosts.Length > ClusterCapabilities.ProjectionLimit)
+        if (string.Equals(request.Resource, "placement", StringComparison.Ordinal) && state?.Ranges?.Metadata.Budget?.Hosts.Length > Capabilities.ProjectionLimit)
             return Error("422 Unprocessable Content", "projectionTooLarge", state.Revision);
 
         try
@@ -46,7 +47,7 @@ internal static class ClusterHttpResponse
             WriteEnvelope(writer, catalog, view, request.Query.RequireCatalogQuorum, capabilities);
             if (view.Continuation != null)
                 writer.WriteString("continuation", tokens.Encode(view.Continuation));
-            if (access == ClusterReadAccess.ReadWithAddresses && string.Equals(request.Resource, "node", StringComparison.Ordinal) && admission != null)
+            if (access == ReadAccess.ReadWithAddresses && string.Equals(request.Resource, "node", StringComparison.Ordinal) && admission != null)
                 WriteAddresses(writer, admission.Node);
 
             writer.WritePropertyName("data");
@@ -101,14 +102,14 @@ internal static class ClusterHttpResponse
 
     private static Response Refusal(ClusterReadView view) => view.Status switch
     {
-        ClusterReadStatus.OperationUnknown => Error("404 Not Found", "resourceUnknown", view.Checkpoint?.Revision),
-        ClusterReadStatus.ClusterIdMismatch => Error("409 Conflict", "clusterMismatch"),
-        ClusterReadStatus.NotCatalogLeader => Error("409 Conflict", "notCatalogLeader"),
-        ClusterReadStatus.RevisionChanged => Error("409 Conflict", "revisionChanged", view.Checkpoint?.Revision),
-        ClusterReadStatus.ProjectionTooLarge => Error("422 Unprocessable Content", "projectionTooLarge", view.Checkpoint?.Revision),
-        ClusterReadStatus.CatalogNotReady => Error("503 Service Unavailable", "catalogNotReady"),
-        ClusterReadStatus.QuorumUnavailable => Error("503 Service Unavailable", "quorumUnavailable"),
-        ClusterReadStatus.DynamicClusterDisabled => Error("409 Conflict", "incompatibleMode"),
+        ReadStatus.OperationUnknown => Error("404 Not Found", "resourceUnknown", view.Checkpoint?.Revision),
+        ReadStatus.ClusterIdMismatch => Error("409 Conflict", "clusterMismatch"),
+        ReadStatus.NotCatalogLeader => Error("409 Conflict", "notCatalogLeader"),
+        ReadStatus.RevisionChanged => Error("409 Conflict", "revisionChanged", view.Checkpoint?.Revision),
+        ReadStatus.ProjectionTooLarge => Error("422 Unprocessable Content", "projectionTooLarge", view.Checkpoint?.Revision),
+        ReadStatus.CatalogNotReady => Error("503 Service Unavailable", "catalogNotReady"),
+        ReadStatus.QuorumUnavailable => Error("503 Service Unavailable", "quorumUnavailable"),
+        ReadStatus.DynamicClusterDisabled => Error("409 Conflict", "incompatibleMode"),
         _ => Error("400 Bad Request", "invalidRequest"),
     };
 
@@ -121,7 +122,7 @@ internal static class ClusterHttpResponse
         writer.WriteEndObject();
     }
 
-    private static void WriteEnvelope(Utf8JsonWriter writer, CatalogHostState catalog, ClusterReadView view, bool confirmed, ClusterCapabilities capabilities)
+    private static void WriteEnvelope(Utf8JsonWriter writer, CatalogHostState catalog, ClusterReadView view, bool confirmed, Capabilities capabilities)
     {
         var state = view.Checkpoint;
         var map = state?.Ranges;
@@ -139,7 +140,7 @@ internal static class ClusterHttpResponse
         writer.WriteString("rangeRevision", map is { Revision: > 0 } ? map.Revision.ToString(CultureInfo.InvariantCulture) : null);
         writer.WriteBoolean("hasRangeOverlays", map?.Metadata.Overlays.IsEmpty == false);
         writer.WritePropertyName("capabilities");
-        JsonSerializer.Serialize(writer, capabilities, Json.ClusterCapabilities);
+        JsonSerializer.Serialize(writer, capabilities, Json.Capabilities);
         writer.WriteStartObject("coverage");
         writer.WriteString("catalog", consistency);
         WriteCoverage(writer, view);
@@ -186,37 +187,37 @@ internal static class ClusterHttpResponse
         }
     }
 
-    private static bool WriteData(Utf8JsonWriter writer, ClusterHttpQuery request, ClusterReadView view, CatalogAdmission? admission, ClusterCapabilities capabilities, CancellationToken token)
+    private static bool WriteData(Utf8JsonWriter writer, ClusterHttpQuery request, ClusterReadView view, CatalogAdmission? admission, Capabilities capabilities, CancellationToken token)
     {
         var state = view.Checkpoint;
         switch (request.Resource)
         {
             case "operations":
-                WriteItems(writer, view.Operations!, Json.ClusterOperation, token);
+                WriteItems(writer, view.Operations!, Json.Operation, token);
                 break;
             case var _ when request.Collection == ClusterCollection.Operation:
-                JsonSerializer.Serialize(writer, view.Operation!, Json.ClusterOperation);
+                JsonSerializer.Serialize(writer, view.Operation!, Json.Operation);
                 break;
             case "topology":
-                JsonSerializer.Serialize(writer, view.Topology!, Json.ClusterTopology);
+                JsonSerializer.Serialize(writer, view.Topology!, Json.Topology);
                 break;
             case "snapshot":
-                JsonSerializer.Serialize(writer, new ClusterSnapshot(view.Topology!, state, view.EventCursor!, token), Json.ClusterSnapshot);
+                JsonSerializer.Serialize(writer, new Snapshot(view.Topology!, state, view.EventCursor!, token), Json.Snapshot);
                 break;
             case "nodes":
-                WriteItems(writer, view.Members!, Json.ClusterMember, token);
+                WriteItems(writer, view.Members!, Json.Member, token);
                 break;
             case "groups":
                 WriteItems(writer, view.Groups!, Json.ReplicaGroup, token);
                 break;
             case "ranges":
-                WriteItems(writer, view.Ranges!, Json.ClusterRange, token);
+                WriteItems(writer, view.Ranges!, Json.KeyRange, token);
                 break;
             case "node":
-                JsonSerializer.Serialize(writer, ClusterTopologyReader.ReadMember(admission!, state?.Ranges?.Metadata.Removal?.Request.NodeId), Json.ClusterMember);
+                JsonSerializer.Serialize(writer, ClusterTopologyReader.ReadMember(admission!, state?.Ranges?.Metadata.Removal?.Request.NodeId), Json.Member);
                 break;
             case "capabilities":
-                JsonSerializer.Serialize(writer, capabilities, Json.ClusterCapabilities);
+                JsonSerializer.Serialize(writer, capabilities, Json.Capabilities);
                 break;
             case "placement":
             case "placement/host":

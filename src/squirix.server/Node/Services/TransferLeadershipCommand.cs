@@ -1,5 +1,6 @@
 using System;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
@@ -7,20 +8,20 @@ internal sealed record TransferLeadershipCommand(TransferLeadershipRequest Reque
 {
     public Guid ClusterId => Request.ClusterId;
 
-    public ClusterCommandResult? Prepare(CatalogCheckpoint state, out CatalogLogCommand? command)
+    public CommandResult? Prepare(CatalogCheckpoint state, out CatalogLogCommand? command)
     {
         command = null;
         var target = Request.Target;
         if (target == null || !CatalogNodeIdentity.IsValidNodeId(target.NodeId) || target.Incarnation == Guid.Empty ||
             Request.OperationId == Guid.Empty || Request.GroupId == Guid.Empty || Request.ExpectedTerm is 0 or ulong.MaxValue || Request.ExpectedVotingConfigurationIndex == 0)
-            return GroupCommands.Refuse(state, ClusterCommandCode.InvalidRequest);
+            return GroupCommands.Refuse(state, CommandCode.InvalidRequest);
 
         var metadata = state.Ranges!.Metadata;
         return metadata switch
         {
-            { Transfers.IsDefault: true } => GroupCommands.Refuse(state, ClusterCommandCode.CapabilityUnavailable),
+            { Transfers.IsDefault: true } => GroupCommands.Refuse(state, CommandCode.CapabilityUnavailable),
             _ when Resolve(state) is { } retained => retained,
-            { Placement.Pending: not null } or { Removal: not null } or { Expansion.Completed: 0 } => GroupCommands.Refuse(state, ClusterCommandCode.PlacementBusy),
+            { Placement.Pending: not null } or { Removal: not null } or { Expansion.Completed: 0 } => GroupCommands.Refuse(state, CommandCode.PlacementBusy),
             _ => CheckTarget(state, target),
         };
     }
@@ -65,18 +66,18 @@ internal sealed record TransferLeadershipCommand(TransferLeadershipRequest Reque
         }
     }
 
-    internal static ClusterOperation Project(CatalogCheckpoint state, LeadershipReceipt receipt)
+    internal static Operation Project(CatalogCheckpoint state, LeadershipReceipt receipt)
     {
         var plan = receipt.Plan;
         var binding = plan.Manual!;
-        var key = new OperationKey(state.ClusterId, ClusterOperationKind.LeadershipTransfer, binding.OperationId, receipt.Accepted);
+        var key = new OperationKey(state.ClusterId, OperationKind.LeadershipTransfer, binding.OperationId, receipt.Accepted);
         var status = receipt.Outcome?.Result switch
         {
-            null => ClusterOperationStatus.Accepted,
-            RangeLeadershipResult.Elected => ClusterOperationStatus.Completed,
-            _ => ClusterOperationStatus.Rejected,
+            null => OperationState.Accepted,
+            RangeLeadershipResult.Elected => OperationState.Completed,
+            _ => OperationState.Rejected,
         };
-        return new ClusterOperation(in key, state.Revision, status, receipt.Outcome is { } outcome ? Enum.GetName(outcome.Result)! : "Pending")
+        return new Operation(in key, state.Revision, status, receipt.Outcome is { } outcome ? Enum.GetName(outcome.Result)! : "Pending")
         {
             GroupId = plan.Group,
             NodeId = plan.Target,
@@ -89,7 +90,7 @@ internal sealed record TransferLeadershipCommand(TransferLeadershipRequest Reque
         };
     }
 
-    internal ClusterCommandResult? Resolve(CatalogCheckpoint state)
+    internal CommandResult? Resolve(CatalogCheckpoint state)
     {
         foreach (var receipt in state.Ranges!.Metadata.Transfers)
         {
@@ -101,20 +102,20 @@ internal sealed record TransferLeadershipCommand(TransferLeadershipRequest Reque
             var matches = plan.Group == Request.GroupId && plan.LeaderTerm == Request.ExpectedTerm && binding.Configuration == Request.ExpectedVotingConfigurationIndex &&
                           binding.TargetIncarnation == Request.Target.Incarnation && string.Equals(plan.Target, Request.Target.NodeId, StringComparison.Ordinal);
             return matches
-                ? new ClusterCommandResult(Project(state, receipt))
-                : GroupCommands.Refuse(state, ClusterCommandCode.OperationConflict);
+                ? new CommandResult(Project(state, receipt))
+                : GroupCommands.Refuse(state, CommandCode.OperationConflict);
         }
 
         return null;
     }
 
-    private ClusterCommandResult? CheckTarget(CatalogCheckpoint state, ClusterNodeReference target) =>
+    private CommandResult? CheckTarget(CatalogCheckpoint state, NodeReference target) =>
         state.Membership?.FindNode(target.NodeId)?.Incarnation != target.Incarnation
-            ? GroupCommands.Refuse(state, ClusterCommandCode.InvalidAdmission)
+            ? GroupCommands.Refuse(state, CommandCode.InvalidAdmission)
             : CheckConfiguration(state);
 
-    private ClusterCommandResult? CheckConfiguration(CatalogCheckpoint state) =>
+    private CommandResult? CheckConfiguration(CatalogCheckpoint state) =>
         state.Ranges!.Metadata.Transfers.Length >= LeadershipReceipt.Limit || RangeDecisionLedger.Configuration(state, Request.GroupId) != Request.ExpectedVotingConfigurationIndex
-            ? GroupCommands.Refuse(state, ClusterCommandCode.ChangeRefused)
+            ? GroupCommands.Refuse(state, CommandCode.ChangeRefused)
             : null;
 }

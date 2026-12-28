@@ -1,5 +1,6 @@
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 using Squirix.Server.Node.Services;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -17,22 +18,22 @@ public sealed partial class ClusterManagementTests
         var original = await leader.ReadPlacementAsync(token);
         var request = Settings(original, 2345);
         var refused = await follower.Cluster.ApplyPlacementAsync(request, token);
-        _ = await Assert.That(refused.Code).IsEqualTo(ClusterCommandCode.NotCatalogLeader);
+        _ = await Assert.That(refused.Code).IsEqualTo(CommandCode.NotCatalogLeader);
         var invalid = await cluster.ApplyPlacementAsync(Settings(original, 0), token);
-        _ = await Assert.That(invalid.Code).IsEqualTo(ClusterCommandCode.InvalidPolicy);
+        _ = await Assert.That(invalid.Code).IsEqualTo(CommandCode.InvalidPolicy);
         var race = await Task.WhenAll(cluster.ApplyPlacementAsync(request, token), cluster.ApplyPlacementAsync(request, token));
         var (winner, loser) = race[0].IsSuccess ? (race[0], race[1]) : (race[1], race[0]);
-        _ = await Assert.That(winner.Code).IsEqualTo(ClusterCommandCode.Applied);
-        _ = await Assert.That(loser.Outcome).IsEqualTo(ClusterCommandOutcome.Rejected);
+        _ = await Assert.That(winner.Code).IsEqualTo(CommandCode.Applied);
+        _ = await Assert.That(loser.Outcome).IsEqualTo(CommandOutcome.Rejected);
         _ = await Assert.That(loser.ChangeRevision).IsNull();
         var current = await leader.ReadPlacementAsync(token);
         _ = await Assert.That(winner.ChangeRevision).IsEqualTo(current.PolicyRevision);
         await VerifyReplayAsync(events, snapshot.Snapshot!.EventCursor, current.PolicyRevision);
         _ = await Assert.That(current.Low).IsEqualTo(request.LowThresholdBasisPoints);
         var stale = await cluster.ApplyPlacementAsync(request, token);
-        _ = await Assert.That(stale.Code).IsEqualTo(ClusterCommandCode.RevisionChanged);
+        _ = await Assert.That(stale.Code).IsEqualTo(CommandCode.RevisionChanged);
         var unchanged = await cluster.ApplyPlacementAsync(Settings(current, current.Low), token);
-        _ = await Assert.That(unchanged.Code).IsEqualTo(ClusterCommandCode.Unchanged);
+        _ = await Assert.That(unchanged.Code).IsEqualTo(CommandCode.Unchanged);
         _ = await Assert.That(unchanged.ChangeRevision).IsNull();
         _ = await Assert.That(unchanged.CatalogRevision).IsEqualTo(current.CatalogRevision);
         var competing = await Task.WhenAll(cluster.ApplyPlacementAsync(Settings(current, 3210), token), cluster.ApplyPlacementAsync(Settings(current, 3456), token));
@@ -50,7 +51,7 @@ public sealed partial class ClusterManagementTests
         var log = events.Log;
         while (log.ReadNext(cursor, out var item) == ClusterEventLog.ReadStatus.Available)
         {
-            if (item!.Observation.Kind == ClusterEventKind.PolicyChanged && item.Observation.CatalogRevision == revision)
+            if (item!.Observation.Kind == EventKind.PolicyChanged && item.Observation.CatalogRevision == revision)
                 matching++;
 
             cursor = item.Cursor;
@@ -69,7 +70,7 @@ public sealed partial class ClusterManagementTests
             ExpectedPolicyRevision = current.PolicyRevision,
         };
         var paused = await leader.Cluster.PauseRebalancingAsync(pause, token);
-        _ = await Assert.That(paused.Code).IsEqualTo(ClusterCommandCode.Applied);
+        _ = await Assert.That(paused.Code).IsEqualTo(CommandCode.Applied);
         var policy = await leader.ReadPlacementAsync(token);
         _ = await Assert.That(policy.Paused).IsTrue();
         _ = await Assert.That(policy.ObserveOnly).IsTrue();
@@ -81,7 +82,7 @@ public sealed partial class ClusterManagementTests
             ExpectedPolicyRevision = policy.PolicyRevision,
         };
         var resumed = await leader.Cluster.ResumeRebalancingAsync(resume, token);
-        _ = await Assert.That(resumed.Code).IsEqualTo(ClusterCommandCode.Applied);
+        _ = await Assert.That(resumed.Code).IsEqualTo(CommandCode.Applied);
         var final = await leader.ReadPlacementAsync(token);
         _ = await Assert.That(final.Paused).IsFalse();
         _ = await Assert.That(final.ObserveOnly).IsTrue();

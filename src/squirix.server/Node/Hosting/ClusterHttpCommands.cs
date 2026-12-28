@@ -4,6 +4,7 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
 using Squirix.Server.Networking.Management;
@@ -20,13 +21,13 @@ internal sealed class ClusterHttpCommands
         "ClusterCommand",
         "Cluster {ClusterId} command {Command} actor {ActorId} target {TargetId} correlation {CorrelationId} operation {OperationRef} decision {Decision} outcome {Outcome} code {Code}");
 
-    private readonly ClusterCommandAuthorizer _authorize;
+    private readonly CommandAuthorizer _authorize;
     private readonly CatalogHostState _catalog;
     private readonly IServerLogger<ClusterHttpCommands> _logger;
     private readonly RangePlacementWorker _worker;
     private int _active;
 
-    private ClusterHttpCommands(ClusterCommandAuthorizer authorize, CatalogHostState catalog, RangePlacementWorker worker, IServerLogger<ClusterHttpCommands> logger)
+    private ClusterHttpCommands(CommandAuthorizer authorize, CatalogHostState catalog, RangePlacementWorker worker, IServerLogger<ClusterHttpCommands> logger)
     {
         _authorize = authorize;
         _catalog = catalog;
@@ -36,7 +37,7 @@ internal sealed class ClusterHttpCommands
 
     internal static Func<NativeClusterCommand, Stream, CancellationToken, ValueTask<Response>>? Create(IServiceProvider services, Uri origin)
     {
-        if (services.Find<ClusterCommandAuthorizer>() is not { } authorize)
+        if (services.Find<CommandAuthorizer>() is not { } authorize)
             return null;
         if (!string.Equals(origin.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
             throw new InvalidOperationException("Cluster commands require an HTTPS management listener.");
@@ -67,7 +68,7 @@ internal sealed class ClusterHttpCommands
         var path = query < 0 ? request.Path : request.Path[..query];
         var (kind, method) = ClusterCommandBody.Route(path);
         var correlation = Guid.NewGuid();
-        if (kind == ClusterCommandKind.None)
+        if (kind == CommandKind.None)
             return Unsupported(path, correlation);
         if (!string.Equals(method, request.Method, StringComparison.Ordinal))
             return ClusterCommandResponse.Error(405, correlation) with { Allow = method };
@@ -97,7 +98,7 @@ internal sealed class ClusterHttpCommands
     private async Task<Response> ExecuteAsync(
         NativeClusterCommand request,
         Stream stream,
-        ClusterCommandKind kind,
+        CommandKind kind,
         Guid correlation,
         Attempt audit,
         CancellationToken token)
@@ -118,7 +119,7 @@ internal sealed class ClusterHttpCommands
             await request.ReadBodyAsync(stream, body.AsMemory(0, length), token).ConfigureAwait(false);
             var grant = await AuthorizeAsync(kind, request.Bearer, token).ConfigureAwait(false);
             if (grant?.ActorId is not { } actor)
-                return audit.Reject(ReferenceEquals(grant, ClusterCommandGrant.Unauthenticated) ? 401 : 403, correlation);
+                return audit.Reject(ReferenceEquals(grant, CommandGrant.Unauthenticated) ? 401 : 403, correlation);
 
             audit.Actor = actor;
             audit.Decision = "authorized";
@@ -135,7 +136,7 @@ internal sealed class ClusterHttpCommands
 
         audit.Target = ClusterCommandBody.Target(edit);
         token.ThrowIfCancellationRequested();
-        audit.Outcome = ClusterCommandOutcome.Unknown;
+        audit.Outcome = CommandOutcome.Unknown;
         var result = await _worker.SubmitAsync(edit, token).ConfigureAwait(false);
         audit.Outcome = result.Outcome;
         audit.Operation = result.Operation?.OperationRef;
@@ -143,7 +144,7 @@ internal sealed class ClusterHttpCommands
         return ClusterCommandResponse.Create(result, correlation);
     }
 
-    private async ValueTask<ClusterCommandGrant?> AuthorizeAsync(ClusterCommandKind kind, string bearer, CancellationToken token)
+    private async ValueTask<CommandGrant?> AuthorizeAsync(CommandKind kind, string bearer, CancellationToken token)
     {
         try
         {
@@ -157,7 +158,7 @@ internal sealed class ClusterHttpCommands
             if (_logger.IsEnabled(ServerLogLevel.Warning))
                 AuthorizationFailure.Write(_logger, ServerLogLevel.Warning, null, ValueTuple.Create(error.GetType().Name));
 
-            return ClusterCommandGrant.Forbidden;
+            return CommandGrant.Forbidden;
         }
     }
 
@@ -171,7 +172,7 @@ internal sealed class ClusterHttpCommands
 
         internal string Decision { get; set; } = "denied";
 
-        internal ClusterCommandOutcome Outcome { get; set; } = ClusterCommandOutcome.Rejected;
+        internal CommandOutcome Outcome { get; set; } = CommandOutcome.Rejected;
 
         internal string? Code { get; set; }
 

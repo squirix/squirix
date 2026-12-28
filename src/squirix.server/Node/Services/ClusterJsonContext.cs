@@ -1,5 +1,6 @@
 using System;
 using System.Text.Json.Serialization;
+using Squirix.Server.Clustering;
 
 namespace Squirix.Server.Node.Services;
 
@@ -10,14 +11,14 @@ namespace Squirix.Server.Node.Services;
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true,
     Converters = [typeof(DecimalStringConverter<ulong>), typeof(DecimalStringConverter<long>), typeof(DecimalStringConverter<UInt128>)])]
-[JsonSerializable(typeof(ClusterEvent))]
-[JsonSerializable(typeof(ClusterOperation))]
-[JsonSerializable(typeof(ClusterTopology))]
-[JsonSerializable(typeof(ClusterSnapshot))]
-[JsonSerializable(typeof(ClusterRange))]
-[JsonSerializable(typeof(ClusterMember))]
+[JsonSerializable(typeof(ChangeEvent))]
+[JsonSerializable(typeof(Operation))]
+[JsonSerializable(typeof(Topology))]
+[JsonSerializable(typeof(Snapshot))]
+[JsonSerializable(typeof(KeyRange))]
+[JsonSerializable(typeof(Member))]
 [JsonSerializable(typeof(ReplicaGroup))]
-[JsonSerializable(typeof(ClusterCapabilities))]
+[JsonSerializable(typeof(Capabilities))]
 [JsonSerializable(typeof(PlacementSnapshot))]
 [JsonSerializable(typeof(PlacementHostBudget))]
 internal sealed partial class ClusterJsonContext : JsonSerializerContext;

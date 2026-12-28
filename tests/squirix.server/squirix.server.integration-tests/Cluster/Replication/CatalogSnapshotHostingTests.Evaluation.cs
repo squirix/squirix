@@ -3,7 +3,8 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -11,10 +12,11 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
+using static Squirix.Testing.ServerHosting.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -55,7 +57,7 @@ public sealed partial class CatalogSnapshotHostingTests
                 ExpectedPolicyRevision = state.Ranges!.Metadata.Policy.Revision,
             };
             var accepted = await owner.Cluster.RebalanceAsync(request, token);
-            _ = await Assert.That(accepted.Code).IsEqualTo(ClusterCommandCode.Accepted);
+            _ = await Assert.That(accepted.Code).IsEqualTo(CommandCode.Accepted);
             await leader.StopAsync(token);
             var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(root, "c"), token);
             await using var c = new SquirixServer.ApplicationHandle(third);
@@ -69,7 +71,7 @@ public sealed partial class CatalogSnapshotHostingTests
         }
     }
 
-    private static async Task VerifyInterruptedAsync(ServerApplication successor, SquirixServer server, RebalanceRequest request, ClusterOperation accepted, CancellationToken token)
+    private static async Task VerifyInterruptedAsync(ServerApplication successor, SquirixServer server, RebalanceRequest request, Operation accepted, CancellationToken token)
     {
         var catalog = successor.Services.Require<CatalogHostState>();
         await catalog.WaitUntilAsync(
@@ -78,7 +80,7 @@ public sealed partial class CatalogSnapshotHostingTests
             TimeProvider.System,
             token);
         var retry = await server.Cluster.RebalanceAsync(request, token);
-        _ = await Assert.That(retry.Code).IsEqualTo(ClusterCommandCode.Unknown);
+        _ = await Assert.That(retry.Code).IsEqualTo(CommandCode.Unknown);
         _ = await Assert.That(retry.Operation!.OperationRef).IsEqualTo(accepted.OperationRef);
         _ = await Assert.That(retry.Operation.TerminalRevision).IsNotNull();
         _ = await Assert.That(catalog.Current!.Ranges!.Metadata.Placement.Pending).IsNull();

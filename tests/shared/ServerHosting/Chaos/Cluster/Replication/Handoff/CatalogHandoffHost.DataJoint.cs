@@ -5,10 +5,10 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -162,12 +162,12 @@ internal static partial class CatalogHandoffHost
                 var node = network.Nodes[index];
                 var voter = network.Voters[index];
                 var initial = storage.Manifest != null;
-                ClusterJoinOptions? settings = null;
+                JoinOptions? settings = null;
                 if (index == 3 && initial)
                 {
                     var catalog = hosts[0].App.Services.Require<CatalogHostState>();
                     await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(35), TimeProvider.System, token);
-                    settings = new ClusterJoinOptions
+                    settings = new JoinOptions
                     {
                         PeerAddress = voter.PeerAddress,
                         NativeAddress = voter.NativeAddress,

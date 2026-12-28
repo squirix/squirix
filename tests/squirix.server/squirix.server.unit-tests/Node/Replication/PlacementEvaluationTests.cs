@@ -3,8 +3,9 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
@@ -56,7 +57,7 @@ public sealed class PlacementEvaluationTests
         var (original, genesis) = PlacementSetup.Create();
         var state = Enable(original);
         var edit = Request(state);
-        _ = await Assert.That(edit.Prepare(original, out _)!.Code).IsEqualTo(ClusterCommandCode.CapabilityUnavailable);
+        _ = await Assert.That(edit.Prepare(original, out _)!.Code).IsEqualTo(CommandCode.CapabilityUnavailable);
         _ = await Assert.That(edit.Prepare(state, out var first)).IsNull();
         _ = await Assert.That(edit.Prepare(state, out var second)).IsNull();
         var pending = Replay(state, genesis, first!.Evaluation!, 2);
@@ -64,16 +65,16 @@ public sealed class PlacementEvaluationTests
         var claim = duplicate.Ranges!.Metadata.PendingEvaluation!;
         _ = await Assert.That(claim.Attempt).IsEqualTo(first.Evaluation!.Attempt);
         _ = await Assert.That(duplicate.Ranges.Metadata.Evaluations.Length).IsEqualTo(1);
-        _ = await Assert.That(Request(duplicate).Prepare(duplicate, out _)!.Code).IsEqualTo(ClusterCommandCode.PlacementBusy);
+        _ = await Assert.That(Request(duplicate).Prepare(duplicate, out _)!.Code).IsEqualTo(CommandCode.PlacementBusy);
         var accepted = edit.Prepare(duplicate, out _)!.Operation!;
         _ = await Assert.That(accepted.AcceptedRevision).IsEqualTo(pending.Revision);
         var conflict = Request(duplicate, edit.Request.OperationId);
-        _ = await Assert.That(conflict.Prepare(duplicate, out _)!.Code).IsEqualTo(ClusterCommandCode.OperationConflict);
+        _ = await Assert.That(conflict.Prepare(duplicate, out _)!.Code).IsEqualTo(CommandCode.OperationConflict);
 
         var lost = Replay(duplicate, genesis, claim with { Result = EvaluationResult.Unknown }, 3);
         var late = Replay(lost, genesis, Proposal(claim), 2);
         var retry = edit.Prepare(late, out _)!;
-        _ = await Assert.That(retry.Code).IsEqualTo(ClusterCommandCode.Unknown);
+        _ = await Assert.That(retry.Code).IsEqualTo(CommandCode.Unknown);
         _ = await Assert.That(retry.Operation!.OperationRef).IsEqualTo(accepted.OperationRef);
         _ = await Assert.That(retry.Operation.TerminalRevision).IsEqualTo(lost.Revision);
         _ = await Assert.That(late.Ranges!.Metadata.Placement.Pending).IsNull();
@@ -96,7 +97,7 @@ public sealed class PlacementEvaluationTests
         var operation = edit.Resolve(proposed)!.Operation!;
         _ = await Assert.That(operation.Stage).IsEqualTo("Proposed");
         _ = await Assert.That(operation.TerminalRevision).IsEqualTo(proposed.Revision);
-        var query = new ClusterPageQuery { OperationKey = OperationKey.Decode(operation.PlacementOperationRef) };
+        var query = new PageQuery { OperationKey = OperationKey.Decode(operation.PlacementOperationRef) };
         var action = ClusterOperationReader.Read(proposed, query, CancellationToken.None).Operation!;
         _ = await Assert.That(action.OperationId).IsEqualTo(decision.Plan!.Id);
         _ = await Assert.That(action.AcceptedRevision).IsEqualTo(proposed.Revision);
@@ -144,7 +145,7 @@ public sealed class PlacementEvaluationTests
         }
 
         var restored = PlacementSetup.Restore(state);
-        _ = await Assert.That(Request(restored).Prepare(restored, out _)!.Code).IsEqualTo(ClusterCommandCode.ChangeRefused);
+        _ = await Assert.That(Request(restored).Prepare(restored, out _)!.Code).IsEqualTo(CommandCode.ChangeRefused);
         var retry = first.Prepare(restored, out _)!;
         _ = await Assert.That(retry.Operation!.Stage).IsEqualTo("NoAction");
         _ = await Assert.That(retry.Operation.PlacementOperationRef).IsNull();

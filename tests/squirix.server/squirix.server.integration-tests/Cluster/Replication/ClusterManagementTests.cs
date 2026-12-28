@@ -3,19 +3,21 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Composition;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
+using static Squirix.Testing.ServerHosting.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -63,7 +65,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
             await VerifyLocalAsync(left, manifest.Voters[0].Incarnation, token);
             await VerifyHttpAsync(a, b, token);
             await checks.VerifyEventsAsync(a, b, firstHandle.Placement().Events, token);
-            var query = new ClusterTopologyQuery { ExpectedClusterId = manifest.ClusterId, RequireCatalogQuorum = true };
+            var query = new TopologyQuery { ExpectedClusterId = manifest.ClusterId, RequireCatalogQuorum = true };
             var one = await left.GetTopologyAsync(query, token);
             var two = await right.GetTopologyAsync(query, token);
             var (leader, follower) = one.IsSuccess ? (one, two) : (two, one);
@@ -83,13 +85,13 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         }
     }
 
-    private static ClusterTopology RequireTopology(ClusterTopologyResult result) =>
+    private static Topology RequireTopology(TopologyResult result) =>
         result.IsSuccess ? result.Topology : throw new InvalidOperationException($"Topology read failed with {result.Status}.");
 
-    private static async Task VerifyLocalAsync(ClusterManagement cluster, Guid incarnation, CancellationToken token)
+    private static async Task VerifyLocalAsync(Clustering.Cluster cluster, Guid incarnation, CancellationToken token)
     {
-        var mismatch = await cluster.GetTopologyAsync(new ClusterTopologyQuery { ExpectedClusterId = Id(502) }, token);
-        _ = await Assert.That(mismatch.Status).IsEqualTo(ClusterReadStatus.ClusterIdMismatch);
+        var mismatch = await cluster.GetTopologyAsync(new TopologyQuery { ExpectedClusterId = Id(502) }, token);
+        _ = await Assert.That(mismatch.Status).IsEqualTo(ReadStatus.ClusterIdMismatch);
         _ = await Assert.That(mismatch.Topology).IsNull();
         var local = await cluster.GetTopologyAsync(cancellationToken: token);
         var topology = RequireTopology(local);
@@ -98,10 +100,10 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         _ = await Assert.That(topology.ReportingNodeIncarnation).IsEqualTo(incarnation);
     }
 
-    private static async Task VerifyIsolationAsync(ClusterManagement cluster, ClusterTopologyQuery query, CancellationToken token)
+    private static async Task VerifyIsolationAsync(Clustering.Cluster cluster, TopologyQuery query, CancellationToken token)
     {
         var confirmed = await cluster.GetTopologyAsync(query, token);
-        _ = await Assert.That(confirmed.Status is ClusterReadStatus.QuorumUnavailable or ClusterReadStatus.NotCatalogLeader).IsTrue();
+        _ = await Assert.That(confirmed.Status is ReadStatus.QuorumUnavailable or ReadStatus.NotCatalogLeader).IsTrue();
         _ = await Assert.That(confirmed.Topology).IsNull();
         var snapshot = await cluster.GetSnapshotAsync(cancellationToken: token);
         if (!snapshot.IsSuccess)
@@ -110,23 +112,23 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         _ = await Assert.That(snapshot.Snapshot.Topology.IsCatalogConfirmed).IsFalse();
         _ = await Assert.That(snapshot.Snapshot.Placement).IsNotNull();
         var local = await cluster.GetTopologyAsync(cancellationToken: token);
-        _ = await Assert.That(local.Status).IsEqualTo(ClusterReadStatus.Success);
+        _ = await Assert.That(local.Status).IsEqualTo(ReadStatus.Success);
         var topology = RequireTopology(local);
         _ = await Assert.That(topology.IsCatalogConfirmed).IsFalse();
         _ = await Assert.That(topology.Members.Length).IsEqualTo(3);
         _ = await Assert.That(topology.Ranges.Length).IsEqualTo(3);
     }
 
-    private static async Task VerifyPagesAsync(ClusterManagement cluster, CancellationToken token)
+    private static async Task VerifyPagesAsync(Clustering.Cluster cluster, CancellationToken token)
     {
         _ = await Assert.That(cluster.Capabilities.SupportsPaging).IsTrue();
-        var first = await cluster.GetRangesAsync(new ClusterPageQuery { Limit = 1 }, token);
+        var first = await cluster.GetRangesAsync(new PageQuery { Limit = 1 }, token);
         if (!first.IsSuccess)
             throw new InvalidOperationException($"Range page failed with {first.Status}.");
 
         _ = await Assert.That(first.Ranges.Count).IsEqualTo(1);
         _ = await Assert.That(first.Continuation).IsNotNull();
-        var next = new ClusterPageQuery { Continuation = first.Continuation };
+        var next = new PageQuery { Continuation = first.Continuation };
         var rest = await cluster.GetRangesAsync(next, token);
         if (!rest.IsSuccess)
             throw new InvalidOperationException($"Range continuation failed with {rest.Status}.");
@@ -137,12 +139,12 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         _ = await Assert.That(rest.Ranges[1].EndExclusive).IsEqualTo((UInt128)1 << 64);
         _ = await Assert.That(rest.Continuation).IsNull();
         var invalid = await cluster.GetNodesAsync(next, token);
-        _ = await Assert.That(invalid.Status).IsEqualTo(ClusterReadStatus.InvalidPage);
+        _ = await Assert.That(invalid.Status).IsEqualTo(ReadStatus.InvalidPage);
         _ = await Assert.That(invalid.Members).IsNull();
-        var stale = await cluster.GetRangesAsync(new ClusterPageQuery { ExpectedCatalogRevision = 0 }, token);
-        _ = await Assert.That(stale.Status).IsEqualTo(ClusterReadStatus.RevisionChanged);
+        var stale = await cluster.GetRangesAsync(new PageQuery { ExpectedCatalogRevision = 0 }, token);
+        _ = await Assert.That(stale.Status).IsEqualTo(ReadStatus.RevisionChanged);
         _ = await Assert.That(stale.Ranges).IsNull();
-        var query = new ClusterPageQuery { ExpectedCatalogRevision = first.CatalogRevision, RequireCatalogQuorum = true, Limit = 500 };
+        var query = new PageQuery { ExpectedCatalogRevision = first.CatalogRevision, RequireCatalogQuorum = true, Limit = 500 };
         var nodes = await cluster.GetNodesAsync(query, token);
         var groups = await cluster.GetGroupsAsync(query, token);
         if (!nodes.IsSuccess || !groups.IsSuccess)
@@ -155,15 +157,15 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         _ = await Assert.That(groups.Continuation).IsNull();
     }
 
-    private static async Task VerifySnapshotAsync(ClusterManagement leader, ClusterManagement follower, CatalogCheckpoint checkpoint, CancellationToken token)
+    private static async Task VerifySnapshotAsync(Clustering.Cluster leader, Clustering.Cluster follower, CatalogCheckpoint checkpoint, CancellationToken token)
     {
-        var query = new ClusterSnapshotQuery { ExpectedClusterId = checkpoint.ClusterId, RequireCatalogQuorum = true };
+        var query = new SnapshotQuery { ExpectedClusterId = checkpoint.ClusterId, RequireCatalogQuorum = true };
         var refused = await follower.GetSnapshotAsync(query, token);
-        _ = await Assert.That(refused.Status).IsEqualTo(ClusterReadStatus.NotCatalogLeader);
+        _ = await Assert.That(refused.Status).IsEqualTo(ReadStatus.NotCatalogLeader);
         _ = await Assert.That(refused.IsSuccess).IsFalse();
         _ = await Assert.That(refused.Snapshot).IsNull();
         var result = await leader.GetSnapshotAsync(query, token);
-        _ = await Assert.That(result.Status).IsEqualTo(ClusterReadStatus.Success);
+        _ = await Assert.That(result.Status).IsEqualTo(ReadStatus.Success);
         if (!result.IsSuccess)
             throw new InvalidOperationException($"Confirmed snapshot read failed with {result.Status}.");
 
@@ -178,7 +180,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         _ = await Assert.That(snapshot.PartialTransfers.IsEmpty).IsTrue();
     }
 
-    private static async Task VerifyViewAsync(ClusterTopology view, CatalogCheckpoint checkpoint)
+    private static async Task VerifyViewAsync(Topology view, CatalogCheckpoint checkpoint)
     {
         _ = await Assert.That(view.IsCatalogConfirmed).IsTrue();
         _ = await Assert.That(view.ClusterId).IsEqualTo(checkpoint.ClusterId);

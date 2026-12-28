@@ -2,7 +2,8 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
@@ -13,7 +14,7 @@ internal sealed partial class RangePlacementWorker
         private readonly Lock _cooldownLock = new();
         private (ulong Term, ulong Completed, long Observed) _cooldown;
 
-        internal async Task<ClusterCommandResult> TransferAsync(
+        internal async Task<CommandResult> TransferAsync(
             RangePlacementWorker worker,
             TransferLeadershipCommand edit,
             CatalogCheckpoint state,
@@ -22,7 +23,7 @@ internal sealed partial class RangePlacementWorker
         {
             var queue = state.Ranges!.Metadata.Placement;
             if (leader.Tenure is not { Authorized: true } tenure || CoolingDown(worker._clock, in queue, tenure.Term))
-                return GroupCommands.Refuse(state, ClusterCommandCode.PlacementBusy);
+                return GroupCommands.Refuse(state, CommandCode.PlacementBusy);
 
             var dispatched = false;
             try
@@ -30,7 +31,7 @@ internal sealed partial class RangePlacementWorker
                 var samples = await worker._exchange.CollectAsync(state, tenure.Term, token).ConfigureAwait(false);
                 if (samples == null || TransferLeadershipCommand.PlanTransfer(state, edit.Request, samples, worker._clock) is not { } plan ||
                     !await worker._peers.CheckLeadershipAsync(state, plan, token).ConfigureAwait(false))
-                    return GroupCommands.Refuse(state, ClusterCommandCode.ChangeRefused);
+                    return GroupCommands.Refuse(state, CommandCode.ChangeRefused);
 
                 var fence = new RangePlacementFence(tenure, state, worker._clock, RangePlacementFence.OldestSample(samples));
                 var command = new CatalogLogCommand(
@@ -45,12 +46,12 @@ internal sealed partial class RangePlacementWorker
                     Intent: new RangePlacementIntentCommand(state.Revision, plan, AfterCooldown: queue.CompletedAt));
                 dispatched = true;
                 var (applied, _) = await leader.CommitStampedCatalogAsync(command, fence, token).ConfigureAwait(false);
-                return edit.Resolve(applied) ?? GroupCommands.Refuse(applied, ClusterCommandCode.ChangeRefused);
+                return edit.Resolve(applied) ?? GroupCommands.Refuse(applied, CommandCode.ChangeRefused);
             }
             catch (Exception error) when (!token.IsCancellationRequested && Uncertain(error))
             {
                 if (!dispatched)
-                    return GroupCommands.Refuse(state, ClusterCommandCode.QuorumUnavailable);
+                    return GroupCommands.Refuse(state, CommandCode.QuorumUnavailable);
             }
 
             try
@@ -63,7 +64,7 @@ internal sealed partial class RangePlacementWorker
                 // A failed barrier cannot turn a possibly committed operation into a refusal.
             }
 
-            return GroupCommands.Refuse(state, ClusterCommandCode.Unknown);
+            return GroupCommands.Refuse(state, CommandCode.Unknown);
         }
 
         internal bool CoolingDown(TimeProvider clock, in RangePlacementQueue queue, ulong term)

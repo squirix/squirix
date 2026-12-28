@@ -1,33 +1,34 @@
 using System.Collections.Generic;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
 internal sealed class ClusterReadView
 {
-    internal ClusterReadView(ClusterReadStatus status, CatalogCheckpoint? checkpoint = null)
+    internal ClusterReadView(ReadStatus status, CatalogCheckpoint? checkpoint = null)
     {
         Status = status;
         Checkpoint = checkpoint;
     }
 
-    internal ClusterReadStatus Status { get; }
+    internal ReadStatus Status { get; }
 
     internal CatalogCheckpoint? Checkpoint { get; }
 
     internal string? EventCursor { get; init; }
 
-    internal ClusterTopology? Topology { get; init; }
+    internal Topology? Topology { get; init; }
 
-    internal ClusterContinuation? Continuation { get; init; }
+    internal ContinuationToken? Continuation { get; init; }
 
-    internal IReadOnlyList<ClusterMember>? Members { get; init; }
+    internal IReadOnlyList<Member>? Members { get; init; }
 
     internal IReadOnlyList<ReplicaGroup>? Groups { get; init; }
 
-    internal IReadOnlyList<ClusterRange>? Ranges { get; init; }
+    internal IReadOnlyList<KeyRange>? Ranges { get; init; }
 
-    internal ClusterOperation? Operation { get; init; }
+    internal Operation? Operation { get; init; }
 
-    internal IReadOnlyList<ClusterOperation>? Operations { get; init; }
+    internal IReadOnlyList<Operation>? Operations { get; init; }
 }

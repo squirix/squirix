@@ -4,7 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Errors;
 using Squirix.Server.Logging;
 using Squirix.Server.Runtime.Contracts;
@@ -15,7 +15,7 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Reports confirmed range transitions without exposing keys or namespace names.</summary>
 internal sealed class RangeHandoffEvents
 {
-    internal const string Category = "Squirix.Server.Cluster.Handoff";
+    internal const string Category = "Squirix.Server.ClusterRuntime.Handoff";
 
     private static readonly LogEvent InvalidExport = new(4104, "InvalidRangeExport", "Invalid range export from {Source} to {Target} for attempt {Attempt}");
 

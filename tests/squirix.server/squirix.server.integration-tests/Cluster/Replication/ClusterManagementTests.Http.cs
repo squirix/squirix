@@ -6,10 +6,11 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 using Squirix.Server.Node.Services;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
+using static Squirix.Testing.ServerHosting.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -19,7 +20,7 @@ public sealed partial class ClusterManagementTests
     private readonly TaskCompletionSource _resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _waiting;
 
-    private ValueTask<ClusterReadAccess> AuthorizeAsync(Guid clusterId, string bearerToken, CancellationToken token)
+    private ValueTask<ReadAccess> AuthorizeAsync(Guid clusterId, string bearerToken, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (string.Equals(bearerToken, "wait", StringComparison.Ordinal))
@@ -27,13 +28,13 @@ public sealed partial class ClusterManagementTests
 
         var grant = bearerToken switch
         {
-            "reader" => ClusterReadAccess.Read,
-            "operator" => ClusterReadAccess.ReadWithAddresses,
-            "expired" => ClusterReadAccess.Unauthenticated,
+            "reader" => ReadAccess.Read,
+            "operator" => ReadAccess.ReadWithAddresses,
+            "expired" => ReadAccess.Unauthenticated,
             "unavailable" => throw new InvalidOperationException("private authorization failure"),
-            _ => ClusterReadAccess.Forbidden,
+            _ => ReadAccess.Forbidden,
         };
-        return ValueTask.FromResult(clusterId == Id(501) ? grant : ClusterReadAccess.Forbidden);
+        return ValueTask.FromResult(clusterId == Id(501) ? grant : ReadAccess.Forbidden);
     }
 
     private async Task<JsonElement> GetAsync(Uri origin, string path, string? bearer, HttpStatusCode expected, CancellationToken token)
@@ -82,12 +83,12 @@ public sealed partial class ClusterManagementTests
         const string path = "operations?kind=groupDeclaration";
         var uri = enabled.ManagementUri;
         var cluster = enabled.Cluster;
-        var page = await cluster.GetOperationsAsync(new ClusterPageQuery { OperationKind = ClusterOperationKind.GroupDeclaration, Limit = 1 }, token);
+        var page = await cluster.GetOperationsAsync(new PageQuery { OperationKind = OperationKind.GroupDeclaration, Limit = 1 }, token);
         if (!page.IsSuccess)
             throw new InvalidOperationException($"History read failed with {page.Status}.");
 
         var first = page.Operations[0];
-        var detail = await cluster.GetOperationAsync(new ClusterOperationQuery { OperationRef = first.OperationRef }, token);
+        var detail = await cluster.GetOperationAsync(new OperationQuery { OperationRef = first.OperationRef }, token);
         _ = await Assert.That(detail.Operation?.GroupId).IsEqualTo(first.GroupId);
         var list = await GetAsync(uri, path + "&limit=1", "reader", HttpStatusCode.OK, token);
         _ = await Assert.That(list.GetProperty("data")[0].GetProperty("operationRef").GetString()).IsEqualTo(first.OperationRef);
@@ -103,12 +104,12 @@ public sealed partial class ClusterManagementTests
         await VerifyUnknownAsync(enabled, first, token);
     }
 
-    private async Task VerifyUnknownAsync(SquirixServer enabled, ClusterOperation first, CancellationToken token)
+    private async Task VerifyUnknownAsync(SquirixServer enabled, Operation first, CancellationToken token)
     {
         var uri = enabled.ManagementUri;
-        var reference = new OperationKey(first.ClusterId, ClusterOperationKind.NodeRemoval, Id(999), 1).Encode();
-        var unknown = await enabled.Cluster.GetOperationAsync(new ClusterOperationQuery { OperationRef = reference }, token);
-        _ = await Assert.That(unknown.Status).IsEqualTo(ClusterReadStatus.OperationUnknown);
+        var reference = new OperationKey(first.ClusterId, OperationKind.NodeRemoval, Id(999), 1).Encode();
+        var unknown = await enabled.Cluster.GetOperationAsync(new OperationQuery { OperationRef = reference }, token);
+        _ = await Assert.That(unknown.Status).IsEqualTo(ReadStatus.OperationUnknown);
         _ = await Assert.That(unknown.Operation).IsNull();
         var missing = await GetAsync(uri, $"operations/{reference}", "reader", HttpStatusCode.NotFound, token);
         _ = await Assert.That(missing.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("resourceUnknown");
@@ -116,13 +117,13 @@ public sealed partial class ClusterManagementTests
         _ = await GetAsync(uri, $"operations?operationId={first.OperationId:D}", "reader", HttpStatusCode.BadRequest, token);
         var other = new OperationKey(Id(502), first.Kind, first.OperationId, first.AcceptedRevision).Encode();
         _ = await GetAsync(uri, $"operations/{other}", "reader", HttpStatusCode.Conflict, token);
-        var stale = new ClusterOperationQuery { OperationRef = first.OperationRef, ExpectedCatalogRevision = 0 };
-        _ = await Assert.That((await enabled.Cluster.GetOperationAsync(stale, token)).Status).IsEqualTo(ClusterReadStatus.RevisionChanged);
+        var stale = new OperationQuery { OperationRef = first.OperationRef, ExpectedCatalogRevision = 0 };
+        _ = await Assert.That((await enabled.Cluster.GetOperationAsync(stale, token)).Status).IsEqualTo(ReadStatus.RevisionChanged);
     }
 
     private async Task VerifyConsistencyAsync(SquirixServer enabled, CancellationToken token)
     {
-        var query = new ClusterTopologyQuery { RequireCatalogQuorum = true };
+        var query = new TopologyQuery { RequireCatalogQuorum = true };
         var embedded = await enabled.Cluster.GetTopologyAsync(query, token);
         var expected = embedded.IsSuccess ? HttpStatusCode.OK : HttpStatusCode.Conflict;
         var response = await GetAsync(enabled.ManagementUri, "topology?consistency=confirmed", "reader", expected, token);
@@ -133,7 +134,7 @@ public sealed partial class ClusterManagementTests
         }
         else
         {
-            _ = await Assert.That(embedded.Status).IsEqualTo(ClusterReadStatus.NotCatalogLeader);
+            _ = await Assert.That(embedded.Status).IsEqualTo(ReadStatus.NotCatalogLeader);
             _ = await Assert.That(response.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("notCatalogLeader");
         }
 
@@ -161,16 +162,16 @@ public sealed partial class ClusterManagementTests
         _ = await GetAsync(uri, "nodes", "reader", HttpStatusCode.OK, token);
     }
 
-    private async ValueTask<ClusterReadAccess> WaitForAdmissionAsync(CancellationToken token)
+    private async ValueTask<ReadAccess> WaitForAdmissionAsync(CancellationToken token)
     {
         if (Interlocked.Increment(ref _waiting) == 8)
             _ = _admitted.TrySetResult();
 
         await _resume.Task.WaitAsync(token);
-        return ClusterReadAccess.Read;
+        return ReadAccess.Read;
     }
 
-    private async Task VerifyHttpMapAsync(Uri uri, ClusterTopology embedded, CancellationToken token)
+    private async Task VerifyHttpMapAsync(Uri uri, Topology embedded, CancellationToken token)
     {
         var snapshot = await GetAsync(uri, "snapshot", "reader", HttpStatusCode.OK, token);
         _ = await Assert.That(snapshot.GetProperty("eventCursor").GetString()).IsNotNullOrEmpty();

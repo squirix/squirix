@@ -14,7 +14,7 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class DynamicHandoffProgressTests
 {
     private const string Identity = "11111111111111111111111111111111 22222222222222222222222222222222 33333333333333333333333333333333";
-    private const string Marker = "Debug: Squirix.Server.Cluster.Handoff[4102] RangeHandoffSample ";
+    private const string Marker = "Debug: Squirix.Server.ClusterRuntime.Handoff[4102] RangeHandoffSample ";
 
     /// <summary>Rejects unsupported phases and invalid planning limits.</summary>
     /// <param name="phase">The phase label.</param>

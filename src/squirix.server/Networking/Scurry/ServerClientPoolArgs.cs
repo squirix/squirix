@@ -1,7 +1,7 @@
 using System;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Transport;
 
 namespace Squirix.Server.Networking.Scurry;
 

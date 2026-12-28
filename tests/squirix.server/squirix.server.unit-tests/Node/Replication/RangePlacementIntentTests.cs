@@ -1,8 +1,9 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
@@ -88,18 +89,18 @@ public sealed partial class RangePlacementIntentTests
     {
         var (state, genesis) = PlacementSetup.Create();
         var accepted = PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, Move));
-        var query = new ClusterPageQuery { OperationKind = ClusterOperationKind.Placement };
+        var query = new PageQuery { OperationKind = OperationKind.Placement };
         var pending = ClusterOperationReader.Read(accepted, query, default).Operations![0];
-        var lookup = new ClusterPageQuery { OperationKey = OperationKey.Decode(pending.OperationRef) };
+        var lookup = new PageQuery { OperationKey = OperationKey.Decode(pending.OperationRef) };
         var timeout = new RangeLeadershipOutcome(RangeLeadershipResult.TimedOut, "alpha", 2, 1);
         var command = new RangePlacementIntentCommand(accepted.Revision, Move, true, Leadership: timeout);
         var closed = PlacementSetup.Restore(PlacementSetup.Replay(accepted, genesis, command));
         var outcome = ClusterOperationReader.Read(closed, lookup, default).Operation!;
-        _ = await Assert.That(outcome.Status).IsEqualTo(ClusterOperationStatus.Unknown);
+        _ = await Assert.That(outcome.Status).IsEqualTo(OperationState.Unknown);
         _ = await Assert.That(outcome.Stage).IsEqualTo("TimedOut");
         var elected = PlacementSetup.Replay(accepted, genesis, command with { Leadership = Winner });
         var success = ClusterOperationReader.Read(elected, lookup, default).Operation!;
-        _ = await Assert.That(success.Status).IsEqualTo(ClusterOperationStatus.Completed);
+        _ = await Assert.That(success.Status).IsEqualTo(OperationState.Completed);
         _ = await Assert.That(success.WinnerNodeId).IsEqualTo(Winner.Winner);
     }
 

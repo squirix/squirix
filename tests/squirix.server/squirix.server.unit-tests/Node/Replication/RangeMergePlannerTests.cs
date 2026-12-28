@@ -1,14 +1,14 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.Cluster.Dynamic.RangeMergePlanner;
+using static Squirix.Server.ClusterRuntime.Dynamic.RangeMergePlanner;
 
 namespace Squirix.Server.UnitTests.Node.Replication;
 

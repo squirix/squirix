@@ -3,7 +3,8 @@ using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Services;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -21,30 +22,30 @@ public sealed class ClusterEventLogTests
     {
         var log = new ClusterEventLog(Guid.NewGuid(), Guid.NewGuid(), TimeProvider.System);
         var initial = log.Capture();
-        _ = await Assert.That(log.ReadNext(initial, out _)).IsEqualTo(ReadStatus.CaughtUp);
+        _ = await Assert.That(log.ReadNext(initial, out _)).IsEqualTo(ClusterEventLog.ReadStatus.CaughtUp);
         for (ulong revision = 1; revision <= Capacity; revision++)
-            log.Publish(new ClusterObservation(ClusterEventKind.CatalogChanged, revision));
+            log.Publish(new ClusterObservation(EventKind.CatalogChanged, revision));
 
-        _ = await Assert.That(log.ReadNext(initial, out var first)).IsEqualTo(ReadStatus.Available);
+        _ = await Assert.That(log.ReadNext(initial, out var first)).IsEqualTo(ClusterEventLog.ReadStatus.Available);
         _ = await Assert.That(first!.Observation.CatalogRevision).IsEqualTo(1UL);
-        _ = await Assert.That(log.ReadNext(initial, out var duplicate)).IsEqualTo(ReadStatus.Available);
+        _ = await Assert.That(log.ReadNext(initial, out var duplicate)).IsEqualTo(ClusterEventLog.ReadStatus.Available);
         _ = await Assert.That(duplicate).IsEqualTo(first);
-        log.Publish(new ClusterObservation(ClusterEventKind.PolicyChanged, Capacity + 1));
-        _ = await Assert.That(log.ReadNext(initial, out var missing)).IsEqualTo(ReadStatus.ResyncRequired);
+        log.Publish(new ClusterObservation(EventKind.PolicyChanged, Capacity + 1));
+        _ = await Assert.That(log.ReadNext(initial, out var missing)).IsEqualTo(ClusterEventLog.ReadStatus.ResyncRequired);
         _ = await Assert.That(missing).IsNull();
 
         var cursor = first.Cursor;
         for (ulong revision = 2; revision <= Capacity + 1; revision++)
         {
-            _ = await Assert.That(log.ReadNext(cursor, out var next)).IsEqualTo(ReadStatus.Available);
+            _ = await Assert.That(log.ReadNext(cursor, out var next)).IsEqualTo(ClusterEventLog.ReadStatus.Available);
             _ = await Assert.That(next!.Observation.CatalogRevision).IsEqualTo(revision);
             cursor = next.Cursor;
         }
 
         _ = await Assert.That(cursor).IsEqualTo(log.Capture());
-        _ = await Assert.That(log.ReadNext(cursor, out _)).IsEqualTo(ReadStatus.CaughtUp);
-        log.Publish(new ClusterObservation(ClusterEventKind.ResyncRequired, null));
-        _ = await Assert.That(log.ReadNext(cursor, out _)).IsEqualTo(ReadStatus.ResyncRequired);
+        _ = await Assert.That(log.ReadNext(cursor, out _)).IsEqualTo(ClusterEventLog.ReadStatus.CaughtUp);
+        log.Publish(new ClusterObservation(EventKind.ResyncRequired, null));
+        _ = await Assert.That(log.ReadNext(cursor, out _)).IsEqualTo(ClusterEventLog.ReadStatus.ResyncRequired);
     }
 
     /// <summary>A cursor cannot move to another process, cluster or volume, or skip ahead.</summary>
@@ -59,12 +60,12 @@ public sealed class ClusterEventLogTests
             new ClusterEventLog(Guid.NewGuid(), log.Incarnation, TimeProvider.System),
             new ClusterEventLog(log.ClusterId, Guid.NewGuid(), TimeProvider.System),
         })
-            _ = await Assert.That(other.ReadNext(cursor, out _)).IsEqualTo(ReadStatus.ResyncRequired);
+            _ = await Assert.That(other.ReadNext(cursor, out _)).IsEqualTo(ClusterEventLog.ReadStatus.ResyncRequired);
 
-        _ = await Assert.That(log.ReadNext(cursor[..^1], out _)).IsEqualTo(ReadStatus.InvalidCursor);
+        _ = await Assert.That(log.ReadNext(cursor[..^1], out _)).IsEqualTo(ClusterEventLog.ReadStatus.InvalidCursor);
         var bytes = Base64Url.DecodeFromChars(cursor);
         BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(49), ulong.MaxValue);
-        _ = await Assert.That(log.ReadNext(Base64Url.EncodeToString(bytes), out _)).IsEqualTo(ReadStatus.InvalidCursor);
+        _ = await Assert.That(log.ReadNext(Base64Url.EncodeToString(bytes), out _)).IsEqualTo(ClusterEventLog.ReadStatus.InvalidCursor);
     }
 
     /// <summary>A publication before or after waiter registration wakes every reader at that cursor.</summary>
@@ -79,13 +80,13 @@ public sealed class ClusterEventLogTests
         var second = log.WaitForChangeAsync(cursor, token);
         _ = await Assert.That(first.IsCompleted).IsFalse();
         _ = await Assert.That(second.IsCompleted).IsFalse();
-        log.Publish(new ClusterObservation(ClusterEventKind.CatalogChanged, 1));
+        log.Publish(new ClusterObservation(EventKind.CatalogChanged, 1));
         await Task.WhenAll(first, second, log.WaitForChangeAsync(cursor, token));
-        _ = await Assert.That(log.ReadNext(cursor, out var item)).IsEqualTo(ReadStatus.Available);
+        _ = await Assert.That(log.ReadNext(cursor, out var item)).IsEqualTo(ClusterEventLog.ReadStatus.Available);
         _ = await Assert.That(item!.Observation.CatalogRevision).IsEqualTo(1UL);
     }
 
-    internal static async Task VerifyPublicationAsync(CatalogCheckpoint committed, CatalogCheckpoint published, ClusterEventKind kind)
+    internal static async Task VerifyPublicationAsync(CatalogCheckpoint committed, CatalogCheckpoint published, EventKind kind)
     {
         var log = new ClusterEventLog(committed.ClusterId, Guid.NewGuid(), TimeProvider.System);
         var cursor = log.Capture();
@@ -98,7 +99,7 @@ public sealed class ClusterEventLogTests
 
         ClusterCatalogEvents.Publish(log, committed.Revision, published);
         _ = await Assert.That(log.ReadNext(cursor, out var catalog)).IsEqualTo(ClusterEventLog.ReadStatus.Available);
-        _ = await Assert.That(catalog!.Observation.Kind).IsEqualTo(ClusterEventKind.CatalogChanged);
+        _ = await Assert.That(catalog!.Observation.Kind).IsEqualTo(EventKind.CatalogChanged);
         _ = await Assert.That(log.ReadNext(catalog.Cursor, out var change)).IsEqualTo(ClusterEventLog.ReadStatus.Available);
         _ = await Assert.That(change!.Observation.Kind).IsEqualTo(kind);
         _ = await Assert.That(change.Observation.CatalogRevision).IsEqualTo(published.Revision);

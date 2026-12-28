@@ -3,7 +3,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using static Squirix.Server.Runtime.Contracts.HandoffFields;

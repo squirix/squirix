@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Clustering;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Services;
@@ -15,17 +16,17 @@ internal sealed partial class ClusterHttpReads
     private static readonly LogEvent AuthorizationFailure = new(3048, nameof(AuthorizeAsync), "Cluster read authorization failed ({ExceptionType})");
     private static readonly LogEvent ReadOutcome = new(3049, nameof(ReadAsync), "Cluster read {Resource} returned {Status}");
     private readonly IServerLogger<ClusterHttpReads> _logger;
-    private readonly ClusterReadAuthorizer _authorize;
-    private readonly ClusterCapabilities _capabilities;
+    private readonly ReadAuthorizer _authorize;
+    private readonly Capabilities _capabilities;
     private readonly CatalogHostState _catalog;
     private readonly ClusterPageTokens _tokens = new();
     private readonly RangePlacementWorker _worker;
     private int _active;
 
-    private ClusterHttpReads(ClusterReadAuthorizer authorize, CatalogHostState catalog, RangePlacementWorker worker, IServerLogger<ClusterHttpReads> logger, bool readOnly, bool events)
+    private ClusterHttpReads(ReadAuthorizer authorize, CatalogHostState catalog, RangePlacementWorker worker, IServerLogger<ClusterHttpReads> logger, bool readOnly, bool events)
     {
         _logger = logger;
-        _capabilities = new ClusterCapabilities(true, readOnly, events, worker.SupportsLeadershipTransfer, worker.SupportsRebalance);
+        _capabilities = new Capabilities(true, readOnly, events, worker.SupportsLeadershipTransfer, worker.SupportsRebalance);
         _authorize = authorize;
         _catalog = catalog;
         _worker = worker;
@@ -33,7 +34,7 @@ internal sealed partial class ClusterHttpReads
 
     internal static ClusterHttpReads? Create(IServiceProvider services, Uri origin, bool events = false)
     {
-        if (services.Find<ClusterReadAuthorizer>() is not { } authorize)
+        if (services.Find<ReadAuthorizer>() is not { } authorize)
             return events ? throw new InvalidOperationException("Cluster events require a cluster read authorizer.") : null;
 
         if (!string.Equals(origin.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
@@ -44,7 +45,7 @@ internal sealed partial class ClusterHttpReads
             if (service is RangePlacementWorker worker)
             {
                 var logger = services.Require<IServerLoggerFactory>().CreateLogger<ClusterHttpReads>();
-                return new ClusterHttpReads(authorize, services.Require<CatalogHostState>(), worker, logger, services.Find<ClusterCommandAuthorizer>() == null, events);
+                return new ClusterHttpReads(authorize, services.Require<CatalogHostState>(), worker, logger, services.Find<CommandAuthorizer>() == null, events);
             }
         }
 
@@ -78,10 +79,10 @@ internal sealed partial class ClusterHttpReads
                 return ClusterHttpResponse.Error("429 Too Many Requests", "overloaded");
 
             var access = await AuthorizeAsync(bearer, token).ConfigureAwait(false);
-            if (access == ClusterReadAccess.Unauthenticated)
+            if (access == ReadAccess.Unauthenticated)
                 return ClusterHttpResponse.Error("401 Unauthorized", "authenticationRequired");
 
-            if (access is not (ClusterReadAccess.Read or ClusterReadAccess.ReadWithAddresses))
+            if (access is not (ReadAccess.Read or ReadAccess.ReadWithAddresses))
                 return ClusterHttpResponse.Error("403 Forbidden", "forbidden");
 
             var request = ClusterHttpQuery.Parse(path, query, _tokens);
@@ -95,7 +96,7 @@ internal sealed partial class ClusterHttpReads
         }
     }
 
-    private async ValueTask<ClusterReadAccess> AuthorizeAsync(string bearer, CancellationToken token)
+    private async ValueTask<ReadAccess> AuthorizeAsync(string bearer, CancellationToken token)
     {
         try
         {
@@ -109,11 +110,11 @@ internal sealed partial class ClusterHttpReads
             if (_logger.IsEnabled(ServerLogLevel.Warning))
                 AuthorizationFailure.Write(_logger, ServerLogLevel.Warning, null, ValueTuple.Create(error.GetType().Name));
 
-            return ClusterReadAccess.Forbidden;
+            return ReadAccess.Forbidden;
         }
     }
 
-    private async Task<Response> DispatchAsync(ClusterHttpQuery request, ClusterReadAccess access, CancellationToken token)
+    private async Task<Response> DispatchAsync(ClusterHttpQuery request, ReadAccess access, CancellationToken token)
     {
         var query = request.Query;
         var page = request.Collection is ClusterCollection.Topology or ClusterCollection.Snapshot ? null : query;

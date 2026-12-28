@@ -5,9 +5,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -53,7 +54,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         var path = Path.Join(root, "genesis.json");
         var operation = new MetadataReplacementOptions { OperationId = Guid.NewGuid(), CandidateNodeId = "n4", ReplacedNodeId = "n3" };
         var faults = new ReplicaNetworkFaults();
-        var join = new ClusterJoinOptions
+        var join = new JoinOptions
         {
             PeerAddress = candidate.PeerAddress,
             NativeAddress = candidate.NativeAddress,
@@ -158,8 +159,8 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
                     _ = await Assert.That((value.Found, value.Value?.StringValue)).IsEqualTo((true, "catalog-ready"));
                     return true;
                 }
-                catch (ServerCallException error) when (error.StatusCode == FrameStatus.Unavailable &&
-                    string.Equals(error.Message, "cluster_route_unavailable", StringComparison.Ordinal))
+                catch (ServerCallException error) when (IsNoLeader(error) || (error.StatusCode == FrameStatus.Unavailable &&
+                    string.Equals(error.Message, "cluster_route_unavailable", StringComparison.Ordinal)))
                 {
                     return false;
                 }

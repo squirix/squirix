@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.Text.Json;
+using Squirix.Server.Clustering;
 using Squirix.Server.Node.Services;
 using Response = Squirix.Server.Networking.Management.NativeManagementEndpoint.Response;
 
@@ -22,7 +23,7 @@ internal static class ClusterCommandResponse
     };
 
 #pragma warning disable MA0045 // The writer targets bounded memory, not a stream.
-    internal static Response Create(ClusterCommandResult result, Guid correlation)
+    internal static Response Create(CommandResult result, Guid correlation)
     {
         var status = Status(result.Code);
         var code = Code(result.Code);
@@ -43,7 +44,7 @@ internal static class ClusterCommandResponse
             writer.WriteString("operationRef", operation.OperationRef);
             writer.WriteString("groupId", (operation.GroupId ?? operation.TargetGroupId)?.ToString("D"));
             writer.WritePropertyName("operation");
-            JsonSerializer.Serialize(writer, operation, ClusterJsonContext.Default.ClusterOperation);
+            JsonSerializer.Serialize(writer, operation, ClusterJsonContext.Default.Operation);
         }
 
         if (result.RemovalStatus is { } removal)
@@ -64,36 +65,36 @@ internal static class ClusterCommandResponse
 
         writer.WriteEndObject();
         writer.Flush();
-        var location = result.Outcome == ClusterCommandOutcome.Accepted ? "/cluster/v1/operations/" + result.Operation!.OperationRef : null;
+        var location = result.Outcome == CommandOutcome.Accepted ? "/cluster/v1/operations/" + result.Operation!.OperationRef : null;
         return new Response(status, "application/json; charset=utf-8", buffer.Body, true, location);
     }
 #pragma warning restore MA0045
 
-    private static string Code(ClusterCommandCode code) => code switch
+    private static string Code(CommandCode code) => code switch
     {
-        ClusterCommandCode.ClusterIdMismatch => "clusterMismatch",
-        ClusterCommandCode.InvalidIdentity => "incarnationMismatch",
-        ClusterCommandCode.OperationConflict => "conflictingOperation",
-        ClusterCommandCode.Unknown => "outcomeUnknown",
+        CommandCode.ClusterIdMismatch => "clusterMismatch",
+        CommandCode.InvalidIdentity => "incarnationMismatch",
+        CommandCode.OperationConflict => "conflictingOperation",
+        CommandCode.Unknown => "outcomeUnknown",
         _ => JsonNamingPolicy.CamelCase.ConvertName(Enum.GetName(code)!),
     };
 
-    private static string Retry(ClusterCommandResult result) => result.Code switch
+    private static string Retry(CommandResult result) => result.Code switch
     {
-        ClusterCommandCode.Unknown or ClusterCommandCode.Accepted or ClusterCommandCode.Blocked => "readStatus",
-        ClusterCommandCode.RevisionChanged or ClusterCommandCode.PolicyRevisionChanged or ClusterCommandCode.NotCatalogLeader => "refresh",
-        ClusterCommandCode.CatalogNotReady or ClusterCommandCode.QuorumUnavailable or ClusterCommandCode.PlacementBusy => "backoff",
+        CommandCode.Unknown or CommandCode.Accepted or CommandCode.Blocked => "readStatus",
+        CommandCode.RevisionChanged or CommandCode.PolicyRevisionChanged or CommandCode.NotCatalogLeader => "refresh",
+        CommandCode.CatalogNotReady or CommandCode.QuorumUnavailable or CommandCode.PlacementBusy => "backoff",
         _ => "none",
     };
 
-    private static string Status(ClusterCommandCode code) => code switch
+    private static string Status(CommandCode code) => code switch
     {
-        ClusterCommandCode.Applied or ClusterCommandCode.Unchanged or ClusterCommandCode.Completed => "200 OK",
-        ClusterCommandCode.Accepted or ClusterCommandCode.Blocked => "202 Accepted",
-        ClusterCommandCode.InvalidRequest => "400 Bad Request",
-        ClusterCommandCode.Unknown or ClusterCommandCode.CatalogNotReady or ClusterCommandCode.QuorumUnavailable => "503 Service Unavailable",
-        ClusterCommandCode.InvalidBudget or ClusterCommandCode.InvalidPolicy or ClusterCommandCode.InsufficientDataCapacity or
-            ClusterCommandCode.NoMetadataReplacement or ClusterCommandCode.ChangeRefused => "422 Unprocessable Content",
+        CommandCode.Applied or CommandCode.Unchanged or CommandCode.Completed => "200 OK",
+        CommandCode.Accepted or CommandCode.Blocked => "202 Accepted",
+        CommandCode.InvalidRequest => "400 Bad Request",
+        CommandCode.Unknown or CommandCode.CatalogNotReady or CommandCode.QuorumUnavailable => "503 Service Unavailable",
+        CommandCode.InvalidBudget or CommandCode.InvalidPolicy or CommandCode.InsufficientDataCapacity or
+            CommandCode.NoMetadataReplacement or CommandCode.ChangeRefused => "422 Unprocessable Content",
         _ => "409 Conflict",
     };
 }

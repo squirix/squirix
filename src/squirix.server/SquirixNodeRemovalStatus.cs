@@ -1,4 +1,4 @@
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server;
 

@@ -17,8 +17,7 @@
   <DisallowedAssembly From="ExternalPackageSmoke" To="Squirix.Server.TestKit" />
   <DisallowedAssembly From="ExternalPackageSmoke" To="Squirix.ProtocolModel" />
 
-  <!-- Third-party consumers see the exported bootstrap facade (root Squirix.Server
-       namespace) only; server implementation namespaces are out of scope. -->
-  <Disallowed From="/^Squirix\.ExternalPackageSmoke(?:\.|$)/" To="/^Squirix\.Server\..+$/" />
+  <!-- Consumers may reference the exported bootstrap and clustering APIs only. -->
+  <Disallowed From="/^Squirix\.ExternalPackageSmoke(?:\.|$)/" To="/^Squirix\.Server\.(?!Clustering$).+$/" />
 
 </NsDepCopConfig>

@@ -2,8 +2,9 @@ using System;
 using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Node.Hosting;
 
 namespace Squirix.Server.Node.Services;
@@ -23,12 +24,12 @@ internal static partial class ClusterTopologyReader
             records += metadata.Budget?.Hosts.Length ?? 0;
         }
 
-        return records > ClusterCapabilities.ProjectionLimit;
+        return records > Capabilities.ProjectionLimit;
     }
 
-    internal static bool IsValidPage(ClusterPageQuery query, ClusterCollection collection, Guid clusterId)
+    internal static bool IsValidPage(PageQuery query, ClusterCollection collection, Guid clusterId)
     {
-        if (query.Limit is < 1 or > ClusterCapabilities.PageLimit || !ClusterOperationReader.ValidFilters(query, collection))
+        if (query.Limit is < 1 or > Capabilities.PageLimit || !ClusterOperationReader.ValidFilters(query, collection))
             return false;
 
         if (query.OwnerGroupId is { } owner && (collection != ClusterCollection.Ranges || owner == Guid.Empty))
@@ -45,16 +46,16 @@ internal static partial class ClusterTopologyReader
         CatalogHostState catalog,
         CatalogCheckpoint? state,
         ClusterCollection collection,
-        ClusterPageQuery query,
+        PageQuery query,
         ReplicaGroupRegistry registry,
         TimeProvider clock,
         CancellationToken token)
     {
         if (!MatchesRevision(state, query))
-            return Task.FromResult(new ClusterReadView(ClusterReadStatus.RevisionChanged, state));
+            return Task.FromResult(new ClusterReadView(ReadStatus.RevisionChanged, state));
 
         if (state?.Membership == null)
-            return Task.FromResult(new ClusterReadView(ClusterReadStatus.CatalogNotReady));
+            return Task.FromResult(new ClusterReadView(ReadStatus.CatalogNotReady));
 
         if (collection is ClusterCollection.Operations or ClusterCollection.Operation)
             return Task.FromResult(ClusterOperationReader.Read(state, query, token));
@@ -66,7 +67,7 @@ internal static partial class ClusterTopologyReader
             return Task.FromResult(ReadIntervals(state, query, token));
 
         if (collection == ClusterCollection.Details)
-            return Task.FromResult(new ClusterReadView(ClusterReadStatus.Success, state));
+            return Task.FromResult(new ClusterReadView(ReadStatus.Success, state));
 
         var samples = new Samples(registry, clock, catalog, state);
         return collection == ClusterCollection.Group
@@ -74,18 +75,18 @@ internal static partial class ClusterTopologyReader
             : ReadGroupsAsync(state, query, samples, catalog.Manifest, token);
     }
 
-    internal static bool MatchesRevision(CatalogCheckpoint? state, ClusterPageQuery query)
+    internal static bool MatchesRevision(CatalogCheckpoint? state, PageQuery query)
     {
         var required = query.ExpectedCatalogRevision ?? query.Continuation?.Revision;
         return required == null || required == state?.Revision;
     }
 
-    internal static ClusterReadView ReadIntervals(CatalogCheckpoint state, ClusterPageQuery query, CancellationToken token)
+    internal static ClusterReadView ReadIntervals(CatalogCheckpoint state, PageQuery query, CancellationToken token)
     {
         if (state.Ranges is not { Revision: > 0 } map)
-            return new ClusterReadView(ClusterReadStatus.CatalogNotReady);
+            return new ClusterReadView(ReadStatus.CatalogNotReady);
 
-        var result = ImmutableArray.CreateBuilder<ClusterRange>(query.Limit);
+        var result = ImmutableArray.CreateBuilder<KeyRange>(query.Limit);
         var index = query.Continuation?.Position ?? 0;
         for (; index < map.Routes.Length; index++)
         {
@@ -97,20 +98,20 @@ internal static partial class ClusterTopologyReader
             if (result.Count == query.Limit)
                 break;
 
-            result.Add(new ClusterRange(in route));
+            result.Add(new KeyRange(in route));
         }
 
-        return new ClusterReadView(ClusterReadStatus.Success, state)
+        return new ClusterReadView(ReadStatus.Success, state)
         {
             Ranges = result.ToImmutable(),
-            Continuation = index < map.Routes.Length ? new ClusterContinuation(state.ClusterId, state.Revision, ClusterCollection.Ranges, query, index) : null,
+            Continuation = index < map.Routes.Length ? new ContinuationToken(state.ClusterId, state.Revision, ClusterCollection.Ranges, query, index) : null,
         };
     }
 
-    private static ClusterReadView ReadMembers(CatalogCheckpoint state, ClusterPageQuery query, CancellationToken token)
+    private static ClusterReadView ReadMembers(CatalogCheckpoint state, PageQuery query, CancellationToken token)
     {
         var members = state.Membership!;
-        var result = ImmutableArray.CreateBuilder<ClusterMember>(query.Limit);
+        var result = ImmutableArray.CreateBuilder<Member>(query.Limit);
         var index = query.Continuation?.Position ?? 0;
         for (; index < members.Admissions.Length; index++)
         {
@@ -125,10 +126,10 @@ internal static partial class ClusterTopologyReader
             result.Add(ReadMember(member, state.Ranges?.Metadata.Removal?.Request.NodeId));
         }
 
-        return new ClusterReadView(ClusterReadStatus.Success, state)
+        return new ClusterReadView(ReadStatus.Success, state)
         {
             Members = result.ToImmutable(),
-            Continuation = index < members.Admissions.Length ? new ClusterContinuation(state.ClusterId, state.Revision, ClusterCollection.Nodes, query, index) : null,
+            Continuation = index < members.Admissions.Length ? new ContinuationToken(state.ClusterId, state.Revision, ClusterCollection.Nodes, query, index) : null,
         };
     }
 
@@ -141,15 +142,15 @@ internal static partial class ClusterTopologyReader
     {
         var placement = groupId is { } id ? state.Groups?.FindPlacement(id) : null;
         if (groupId is { } requested && (placement == null || RangeGroupLifecycle.IsRetired(state, requested)))
-            return new ClusterReadView(ClusterReadStatus.Success, state) { Groups = [] };
+            return new ClusterReadView(ReadStatus.Success, state) { Groups = [] };
 
         var group = await samples.ReadGroupAsync(placement, manifest, token).ConfigureAwait(false);
-        return new ClusterReadView(ClusterReadStatus.Success, state) { Groups = [group] };
+        return new ClusterReadView(ReadStatus.Success, state) { Groups = [group] };
     }
 
     private static async Task<ClusterReadView> ReadGroupsAsync(
         CatalogCheckpoint state,
-        ClusterPageQuery query,
+        PageQuery query,
         Samples samples,
         GenesisManifest manifest,
         CancellationToken token)
@@ -170,10 +171,10 @@ internal static partial class ClusterTopologyReader
             result.Add(await samples.ReadGroupAsync(group, manifest, token).ConfigureAwait(false));
         }
 
-        return new ClusterReadView(ClusterReadStatus.Success, state)
+        return new ClusterReadView(ReadStatus.Success, state)
         {
             Groups = result.ToImmutable(),
-            Continuation = index <= groups.Length ? new ClusterContinuation(state.ClusterId, state.Revision, ClusterCollection.Groups, query, index) : null,
+            Continuation = index <= groups.Length ? new ContinuationToken(state.ClusterId, state.Revision, ClusterCollection.Groups, query, index) : null,
         };
     }
 }

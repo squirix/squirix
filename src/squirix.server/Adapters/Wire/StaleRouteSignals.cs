@@ -1,8 +1,8 @@
 using System;
 using System.Globalization;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Replication;
 
 namespace Squirix.Server.Adapters.Wire;
 

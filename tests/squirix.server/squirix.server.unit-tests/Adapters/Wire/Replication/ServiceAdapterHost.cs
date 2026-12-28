@@ -2,8 +2,8 @@ using System;
 using System.Security.Cryptography.X509Certificates;
 using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.UnitTests.Support;
 
 namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;

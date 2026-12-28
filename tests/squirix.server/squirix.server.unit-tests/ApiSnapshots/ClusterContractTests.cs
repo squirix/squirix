@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Testing;
@@ -33,22 +34,22 @@ public sealed class ClusterContractTests
             "/cluster/v1/placement/evaluations",
         ];
         var actual = new HashSet<string>(StringComparer.Ordinal);
-        var permissions = new HashSet<ClusterCommandKind>();
+        var permissions = new HashSet<CommandKind>();
         foreach (var route in routes)
         {
             var (kind, method) = ClusterCommandBody.Route(route);
-            _ = await Assert.That(kind).IsNotEqualTo(ClusterCommandKind.None);
+            _ = await Assert.That(kind).IsNotEqualTo(CommandKind.None);
             _ = await Assert.That(permissions.Add(kind)).IsTrue();
             _ = actual.Add($"{method} {route} {kind:G} {kind:D}");
         }
 
-        _ = await Assert.That(permissions.Count).IsEqualTo(Enum.GetValues<ClusterCommandKind>().Length - 1);
+        _ = await Assert.That(permissions.Count).IsEqualTo(Enum.GetValues<CommandKind>().Length - 1);
         var cluster = new Guid([0x33, 0x22, 0x11, 0, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
         var operation = new Guid([0xcc, 0xdd, 0xee, 0xff, 0xaa, 0xbb, 0x88, 0x99, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0]);
         var tokens = new ClusterPageTokens();
-        foreach (var kind in Enum.GetValues<ClusterOperationKind>())
+        foreach (var kind in Enum.GetValues<OperationKind>())
         {
-            if (kind == ClusterOperationKind.None)
+            if (kind == OperationKind.None)
                 continue;
 
             var key = new OperationKey(cluster, kind, operation, 0x0102030405060708UL);

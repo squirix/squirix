@@ -3,7 +3,7 @@ using System.Buffers.Binary;
 using System.IO;
 using System.Text.Unicode;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.Utils;

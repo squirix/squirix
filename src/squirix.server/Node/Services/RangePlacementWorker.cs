@@ -3,8 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Utils;
@@ -205,30 +206,30 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         ClusterCollection collection,
         Guid? expectedClusterId,
         bool confirmed,
-        ClusterPageQuery? page,
+        PageQuery? page,
         CancellationToken token)
     {
         if (expectedClusterId is { } expected && expected != _catalog.Manifest.ClusterId)
-            return new ClusterReadView(ClusterReadStatus.ClusterIdMismatch);
+            return new ClusterReadView(ReadStatus.ClusterIdMismatch);
 
         if (collection == ClusterCollection.Operation && page?.OperationKey == null)
-            return new ClusterReadView(ClusterReadStatus.InvalidOperationReference);
+            return new ClusterReadView(ReadStatus.InvalidOperationReference);
         if (page?.OperationKey is { } key && key.ClusterId != _catalog.Manifest.ClusterId)
-            return new ClusterReadView(ClusterReadStatus.ClusterIdMismatch);
+            return new ClusterReadView(ReadStatus.ClusterIdMismatch);
 
         if (page != null && !ClusterTopologyReader.IsValidPage(page, collection, _catalog.Manifest.ClusterId))
-            return new ClusterReadView(ClusterReadStatus.InvalidPage);
+            return new ClusterReadView(ReadStatus.InvalidPage);
 
         var cursor = Events.Capture(collection);
         var current = _catalog.Current;
         if (confirmed)
         {
             if (current?.Ranges is not { Revision: > 0 })
-                return new ClusterReadView(ClusterReadStatus.CatalogNotReady);
+                return new ClusterReadView(ReadStatus.CatalogNotReady);
 
             var read = await ConfirmCatalogAsync(token).ConfigureAwait(false);
             if (read == null)
-                return new ClusterReadView(ClusterReadStatus.NotCatalogLeader);
+                return new ClusterReadView(ReadStatus.NotCatalogLeader);
 
             current = read.Value.State;
         }
@@ -237,10 +238,10 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
             return await ClusterTopologyReader.ReadPageAsync(_catalog, current, collection, page, _registry, _clock, token).ConfigureAwait(false);
 
         if (ClusterTopologyReader.ExceedsLimit(current, collection))
-            return new ClusterReadView(ClusterReadStatus.ProjectionTooLarge, current);
+            return new ClusterReadView(ReadStatus.ProjectionTooLarge, current);
 
         var topology = await ClusterTopologyReader.ReadAsync(_catalog, current, confirmed, _registry, _clock, token).ConfigureAwait(false);
-        return new ClusterReadView(ClusterReadStatus.Success, current) { Topology = topology, EventCursor = cursor };
+        return new ClusterReadView(ReadStatus.Success, current) { Topology = topology, EventCursor = cursor };
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
