@@ -3,8 +3,11 @@ using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
-internal static class EvaluationDecision
+internal sealed class EvaluationDecision
 {
+    private int _attempts;
+    private int _windows;
+
     internal static PlacementEvaluation From(
         CatalogCheckpoint state,
         PlacementEvaluation claim,
@@ -36,5 +39,26 @@ internal static class EvaluationDecision
         return proposal?.Intent?.Intent is { } plan && RangePlacementAdmission.Check(state, plan, samples, clock) == RangePlacementAdmission.Veto.None
             ? claim with { Result = EvaluationResult.Proposed, Plan = plan with { EvaluationId = claim.OperationId } }
             : claim with { Result = EvaluationResult.AdmissionVeto };
+    }
+
+    internal PlacementEvaluation Observe(
+        CatalogCheckpoint state,
+        PlacementEvaluation claim,
+        RangeAdaptivePlanner.Report report,
+        RangeObservation[]? samples,
+        TimeProvider clock)
+    {
+        var decision = From(state, claim, report, samples, clock);
+
+        // Publishing a complete window at the claim revision can take two telemetry ticks.
+        _attempts++;
+        return decision.Result switch
+        {
+            _ when _attempts >= RangePlacementHistory.ColdWindows + 2 => decision,
+            EvaluationResult.Missing when _windows == 0 && _attempts <= 2 => claim,
+            EvaluationResult.Waiting => claim,
+            EvaluationResult.NoAction when ++_windows < RangePlacementHistory.ColdWindows => claim,
+            _ => decision,
+        };
     }
 }

@@ -49,7 +49,7 @@ internal sealed class RangeAdaptivePlanner
                 var history = _history.For(route.Id);
                 if (history.Hot == 3)
                     cut.Hot(in route, history.Noise);
-                if (history.Cold == 12 && i > 0 && _history.For(routes[i - 1].Id).Cold == 12)
+                if (history.Cold == RangePlacementHistory.ColdWindows && i > 0 && _history.For(routes[i - 1].Id).Cold == RangePlacementHistory.ColdWindows)
                     cut.Cold(in routes[i - 1], in route);
             }
 

@@ -52,19 +52,13 @@ internal static class ClusterCommandBody
         CommandKind.Expand => new ExpandCommand(Read(body, Json.ExpandRequest)),
         CommandKind.ApplyPlacement => PlacementEdit.From(Read(body, Json.ApplyPlacementRequest)),
         CommandKind.EnrollPlacementHost => PlacementEdit.From(Read(body, Json.EnrollPlacementHostRequest)),
-        CommandKind.PauseRebalancing => Pause(Read(body, Json.PauseRebalancingRequest)),
-        CommandKind.ResumeRebalancing => Resume(Read(body, Json.ResumeRebalancingRequest)),
+        CommandKind.PauseRebalancing => PlacementEdit.From(Read(body, Json.RebalancingRequest), true),
+        CommandKind.ResumeRebalancing => PlacementEdit.From(Read(body, Json.RebalancingRequest), false),
         CommandKind.Rebalance => new RebalanceCommand(Read(body, Json.RebalanceRequest)),
         CommandKind.TransferLeadership => new TransferLeadershipCommand(Read(body, Json.TransferLeadershipRequest)),
         CommandKind.RemoveNode => Removal(Read(body, Json.RemoveNodeRequest), manifest),
         _ => throw new JsonException(),
     };
-
-    private static PlacementEdit Pause(PauseRebalancingRequest request) =>
-        new(request.ClusterId, request.ExpectedCatalogRevision, PolicyRevision: request.ExpectedPolicyRevision, Paused: true);
-
-    private static PlacementEdit Resume(ResumeRebalancingRequest request) =>
-        new(request.ClusterId, request.ExpectedCatalogRevision, PolicyRevision: request.ExpectedPolicyRevision, Paused: false);
 
     private static RemoveNodeCommand Removal(RemoveNodeRequest request, GenesisManifest manifest) =>
         new(new CatalogRemovalRequest(request.ClusterId, request.OperationId, request.NodeId, request.Incarnation), manifest);

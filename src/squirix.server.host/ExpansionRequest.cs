@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -113,25 +115,32 @@ internal sealed record ExpansionRequest(
 
     private async Task<bool> ApplyAsync(SquirixServer server, CancellationToken token)
     {
-        var host = await server.ReadPlacementHostAsync(Candidate, token).ConfigureAwait(false);
+        var cluster = server.Cluster;
+        var host = await cluster.GetPlacementHostAsync(Candidate, token).ConfigureAwait(false);
         if (host.ClusterId != ClusterId || host.Incarnation != Incarnation || host.AdmissionId != AdmissionId)
             throw new InvalidDataException("Expansion request does not match the admitted disk.");
 
-        var policy = await server.ReadPlacementAsync(token).ConfigureAwait(false);
+        var policy = await cluster.GetPlacementAsync(token).ConfigureAwait(false);
         ValidatePolicy(policy);
         ValidateBudget(host);
-        if (policy.ExpansionTarget != null)
-            return await ResumeAsync(server, policy, host, token).ConfigureAwait(false);
+        if (host.CatalogRevision != policy.CatalogRevision)
+            return false;
 
-        if (!host.Enrolled)
+        if (!host.Enrolled && policy.ExpansionTarget == null)
         {
-            SetBudget(host);
-            if (!await server.TryEnrollPlacementHostAsync(host, token).ConfigureAwait(false))
-                return false;
+            _ = await cluster.EnrollPlacementHostAsync(Enrollment(host), token).ConfigureAwait(false);
+            return false;
         }
 
-        if (await server.DeclareGroupAsync(ClusterId, OperationId, Candidate, Voters, token).ConfigureAwait(false) is not { } target)
+        var members = await MembersAsync(cluster, policy.CatalogRevision, token).ConfigureAwait(false);
+        if (members == null || Declaration(members) is not { } declaration)
             return false;
+
+        var group = await cluster.DeclareGroupAsync(declaration, token).ConfigureAwait(false);
+        if (group.Operation?.GroupId is not { } target || !group.IsSuccess)
+            return false;
+        if (policy.ExpansionTarget != null)
+            return await ResumeAsync(cluster, policy, members, target, token).ConfigureAwait(false);
 
         // Only opt a pristine catalog into split and transfer. Never undo a subsequent operator pause.
         if (policy.ObserveOnly)
@@ -140,46 +149,112 @@ internal sealed record ExpansionRequest(
             policy.Replica = Replacement != null;
             policy.Split = true;
             policy.Transfer = true;
-            _ = await server.TryApplyPlacementAsync(policy, token).ConfigureAwait(false);
+            _ = await cluster.ApplyPlacementAsync(policy.ToRequest(), token).ConfigureAwait(false);
             return false;
         }
 
         if (!policy.Split || !policy.Transfer || (Replacement != null && !policy.Replica))
             throw new InvalidDataException("The current policy disables split or transfer.");
-        var accepted = await server.TryExpandAsync(policy, target, token).ConfigureAwait(false);
-        return accepted && Replacement == null;
+        var expand = new ExpandRequest
+        {
+            ClusterId = ClusterId,
+            ExpectedCatalogRevision = policy.CatalogRevision,
+            ExpectedPolicyRevision = policy.PolicyRevision,
+            TargetGroupId = target,
+        };
+        var accepted = await cluster.ExpandAsync(expand, token).ConfigureAwait(false);
+        return accepted.IsSuccess && Replacement == null;
     }
 
-    private async Task<bool> ResumeAsync(SquirixServer server, PlacementPolicy policy, PlacementHost host, CancellationToken token)
+    private DeclareGroupRequest? Declaration(Dictionary<string, NodeReference> members)
     {
-        if (policy.ExpansionOperation != OperationId ||
-            await server.DeclareGroupAsync(ClusterId, OperationId, Candidate, Voters, token).ConfigureAwait(false) != policy.ExpansionTarget)
-            throw new InvalidDataException("Another expansion owns this catalog.");
-        if (Replacement == null)
-            return true;
-        var ready = policy.ExpansionCompleted && host.CatalogRevision == policy.CatalogRevision;
-        return ready switch
+        var voters = ImmutableArray.CreateBuilder<NodeReference>(Voters.Length);
+        foreach (var voter in Voters)
         {
-            false => false,
-            _ when policy.ObserveOnly || !policy.Replica => throw new InvalidDataException("Replica changes are disabled."),
-            _ => await server.TryAssignReplicaAsync(host, Replacement.OperationId, Replacement.GroupId, Replacement.ReplacedNodeId, token).ConfigureAwait(false),
+            if (!members.TryGetValue(voter, out var member))
+                return null;
+            voters.Add(member);
+        }
+
+        return new DeclareGroupRequest
+        {
+            ClusterId = ClusterId,
+            OperationId = OperationId,
+            PreferredLeaderId = Candidate,
+            Voters = voters.MoveToImmutable(),
         };
     }
 
-    private void SetBudget(PlacementHost host)
+    private async Task<Dictionary<string, NodeReference>?> MembersAsync(Cluster cluster, ulong revision, CancellationToken token)
     {
-        host.Host = Host;
-        host.Domain = Domain;
-        host.ReplicaLimit = ReplicaLimit;
-        host.LeaderLimit = LeaderLimit;
-        Capacity.CopyTo(host.Capacity);
-        Reserved.CopyTo(host.Reserved);
-        PerReplica.CopyTo(host.PerReplica);
-        host.DiskBytesPerSecond = DiskBytesPerSecond;
-        host.ReservedDiskBytesPerSecond = ReservedDiskBytesPerSecond;
-        host.ControlP99Ticks = ControlP99Ticks;
-        host.ControlRequestsPerSecond = ControlRequestsPerSecond;
+        var members = new Dictionary<string, NodeReference>(StringComparer.Ordinal);
+        ContinuationToken? cursor = null;
+        do
+        {
+            var query = new PageQuery { ExpectedClusterId = ClusterId, ExpectedCatalogRevision = revision, Confirmed = true, Continuation = cursor };
+            var page = await cluster.GetNodesAsync(query, token).ConfigureAwait(false);
+            if (!page.IsSuccess)
+                return null;
+
+            foreach (var member in page.Members)
+                members.Add(member.NodeId, new NodeReference { NodeId = member.NodeId, Incarnation = member.Incarnation });
+
+            cursor = page.Continuation;
+        }
+        while (cursor != null);
+
+        return members;
     }
+
+    private async Task<bool> ResumeAsync(Cluster cluster, PlacementPolicy policy, Dictionary<string, NodeReference> members, Guid target, CancellationToken token)
+    {
+        if (target != policy.ExpansionTarget)
+            throw new InvalidDataException("Another expansion owns this catalog.");
+        if (Replacement == null)
+            return true;
+        if (!policy.ExpansionCompleted)
+            return false;
+        if (policy.ObserveOnly || !policy.Replica)
+            throw new InvalidDataException("Replica changes are disabled.");
+        if (!members.TryGetValue(Replacement.ReplacedNodeId, out var replaced))
+            return false;
+
+        var move = new MoveReplicaRequest
+        {
+            ClusterId = ClusterId,
+            OperationId = Replacement.OperationId,
+            ExpectedCatalogRevision = policy.CatalogRevision,
+            GroupId = Replacement.GroupId,
+            AdmissionId = AdmissionId,
+            Target = new NodeReference { NodeId = Candidate, Incarnation = Incarnation },
+            ReplacedVoter = replaced,
+        };
+        var result = await cluster.MoveReplicaAsync(move, token).ConfigureAwait(false);
+        return result.IsSuccess;
+    }
+
+    private EnrollPlacementHostRequest Enrollment(PlacementHost host) => new()
+    {
+        ClusterId = ClusterId,
+        ExpectedCatalogRevision = host.CatalogRevision,
+        NodeId = Candidate,
+        Incarnation = Incarnation,
+        AdmissionId = AdmissionId,
+        HostId = Host,
+        FailureDomain = Domain,
+        MaxReplicas = ReplicaLimit,
+        MaxPreferredLeaders = LeaderLimit,
+        Capacity = Capacity.ToBudget(),
+        ReservedResources = Reserved.ToBudget(),
+        ReplicaDemand = PerReplica.ToBudget(),
+        ForegroundBudget = new ForegroundBudget
+        {
+            BaselineP99LatencyTicks = ControlP99Ticks,
+            BaselineRequestsPerSecond = ControlRequestsPerSecond,
+            DiskWriteBytesPerSecond = DiskBytesPerSecond,
+            ReservedDiskWriteBytesPerSecond = ReservedDiskBytesPerSecond,
+        },
+    };
 
     private void ValidateBudget(PlacementHost host)
     {
@@ -193,6 +268,8 @@ internal sealed record ExpansionRequest(
 
     private void ValidatePolicy(PlacementPolicy policy)
     {
+        if (policy.ExpansionTarget != null && policy.ExpansionOperation != OperationId)
+            throw new InvalidDataException("Another expansion owns this catalog.");
         if (policy.ClusterId != ClusterId || policy.Paused || policy.ExpansionBlocked)
             throw new InvalidDataException("Foreign, paused or blocked expansion.");
         if (policy.ObserveOnly && policy.PolicyRevision != 1)

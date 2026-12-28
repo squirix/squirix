@@ -1,12 +1,9 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Clustering;
-using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Hosting;
@@ -92,98 +89,6 @@ public sealed class SquirixServer : IAsyncDisposable
         return new SquirixServer(handle);
     }
 
-    /// <summary>Declares an empty data group through the current catalog leader. This does not move keys or grant serving authority.</summary>
-    /// <param name="clusterId">The intended cluster identity.</param>
-    /// <param name="operationId">A stable, nonempty identity. Retry an uncertain result with the same identity and plan.</param>
-    /// <param name="preferredLeader">An initial voter preferred for the first election.</param>
-    /// <param name="voters">Distinct enrolled node identities matching the cluster replication factor.</param>
-    /// <param name="cancellationToken">Cancels the wait for confirmation.</param>
-    /// <returns>The committed group identity, or null for a conflicting, retired or inadmissible plan.</returns>
-    public Task<Guid?> DeclareGroupAsync(Guid clusterId, Guid operationId, string preferredLeader, IReadOnlyList<string> voters, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(preferredLeader);
-        ArgumentNullException.ThrowIfNull(voters);
-        return ObservePlacementAsync(_handle.Placement(), worker => worker.DeclareGroupAsync(clusterId, operationId, preferredLeader, voters, cancellationToken));
-    }
-
-    /// <summary>Requests evacuation of one admitted volume. Repeat with the same identity to read committed progress.</summary>
-    /// <param name="clusterId">Expected cluster.</param>
-    /// <param name="operationId">Stable request ID.</param>
-    /// <param name="nodeId">Member to remove.</param>
-    /// <param name="incarnation">Expected volume identity.</param>
-    /// <param name="cancellationToken">Cancels the wait without rolling back a committed request.</param>
-    /// <returns>Current progress, a refusal, or the original retirement result.</returns>
-    public Task<SquirixNodeRemovalStatus> RemoveNodeAsync(Guid clusterId, Guid operationId, string nodeId, Guid incarnation, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
-        var request = new CatalogRemovalRequest(clusterId, operationId, nodeId, incarnation);
-        return ObservePlacementAsync(_handle.Placement(), worker => worker.BeginRemovalAsync(request, cancellationToken));
-    }
-
-    /// <summary>Reads placement controls on the local catalog leader through a fresh quorum barrier.</summary>
-    /// <param name="cancellationToken">Cancels the read.</param>
-    /// <returns>A detached policy for the host administrator to inspect or edit.</returns>
-    /// <exception cref="InvalidOperationException">The host is not an active range catalog leader.</exception>
-    public Task<PlacementPolicy> ReadPlacementAsync(CancellationToken cancellationToken = default) =>
-        ObservePlacementAsync(_handle.Placement(), worker => worker.ReadPolicyAsync(cancellationToken));
-
-    /// <summary>Reads an admitted node and its placement budget through a fresh catalog quorum barrier.</summary>
-    /// <param name="nodeId">The authenticated identifier of a node admitted after bootstrap.</param>
-    /// <param name="cancellationToken">Cancels the read.</param>
-    /// <returns>The recorded budget or a blank enrollment bound to this admission and catalog revision.</returns>
-    /// <exception cref="InvalidOperationException">The host is not the catalog leader or the node has no join admission.</exception>
-    public Task<PlacementHost> ReadPlacementHostAsync(string nodeId, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
-        return ObservePlacementAsync(_handle.Placement(), worker => worker.ReadHostAsync(nodeId, cancellationToken));
-    }
-
-    /// <summary>Applies an in-process administrative edit if the observed catalog revision is still current.</summary>
-    /// <param name="policy">An edited snapshot from <see cref="ReadPlacementAsync" />.</param>
-    /// <param name="cancellationToken">Cancels the wait. Read back the policy after an ambiguous outcome.</param>
-    /// <returns>True when the requested policy is confirmed. Invalid or conflicting edits return false.</returns>
-    public Task<bool> TryApplyPlacementAsync(PlacementPolicy policy, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(policy);
-        return ObservePlacementAsync(_handle.Placement(), worker => worker.ApplyPolicyAsync(policy, cancellationToken));
-    }
-
-    /// <summary>Assigns an enrolled host as a nonvoting learner. Promotion requires catch-up and joint consensus.</summary>
-    /// <param name="candidate">A fresh host snapshot from the catalog leader.</param>
-    /// <param name="operationId">Stable identity of this request across retries.</param>
-    /// <param name="groupId">The data group to reconfigure.</param>
-    /// <param name="replacedNodeId">The current voter to replace after catch-up.</param>
-    /// <param name="cancellationToken">Cancels the wait without rolling back committed work.</param>
-    /// <returns>True for a confirmed assignment, including an identical retry. This does not confirm promotion.</returns>
-    public Task<bool> TryAssignReplicaAsync(PlacementHost candidate, Guid operationId, Guid groupId, string replacedNodeId, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(candidate);
-        ArgumentException.ThrowIfNullOrWhiteSpace(replacedNodeId);
-        var plan = new CatalogLearnerPlan(operationId, groupId, candidate.NodeId, replacedNodeId);
-        return ObservePlacementAsync(_handle.Placement(), worker => worker.AssignReplicaAsync(candidate, plan, cancellationToken));
-    }
-
-    /// <summary>Approves a joined host for placement without assigning any replicas or changing the voter set.</summary>
-    /// <param name="host">An enrollment from <see cref="ReadPlacementHostAsync" /> with operator-supplied capacity and foreground measurements.</param>
-    /// <param name="cancellationToken">Cancels the wait. Read the host again after an ambiguous outcome.</param>
-    /// <returns>True when the exact budget is confirmed. Invalid, stale or repeated enrollments return false.</returns>
-    public Task<bool> TryEnrollPlacementHostAsync(PlacementHost host, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(host);
-        return ObservePlacementAsync(_handle.Placement(), worker => worker.EnrollHostAsync(host, cancellationToken));
-    }
-
-    /// <summary>Requests one equal-share expansion from the original map to a ready, empty data group.</summary>
-    /// <param name="snapshot">A quorum-confirmed snapshot. Local policy edits must be applied and read back separately.</param>
-    /// <param name="target">The group identity returned by <see cref="DeclareGroupAsync" />.</param>
-    /// <param name="cancellationToken">Cancels the wait for acceptance. Retry with the same target after an uncertain result.</param>
-    /// <returns>True when the expansion was accepted, including a retry. Check the placement snapshot for completion.</returns>
-    public Task<bool> TryExpandAsync(PlacementPolicy snapshot, Guid target, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(snapshot);
-        return ObservePlacementAsync(_handle.Placement(), worker => worker.ExpandAsync(snapshot, target, cancellationToken));
-    }
-
     /// <summary>
     /// Stops the server and logs stop failures. If workers exceed the 30-second shutdown budget, this call returns
     /// and storage stays open until the workers exit. Journal draining has its own timeout.
@@ -200,18 +105,6 @@ public sealed class SquirixServer : IAsyncDisposable
         var options = await Configurator.LoadOrCreateDefaultAsync(cancellationToken).ConfigureAwait(false);
         configure?.Invoke(options);
         return await StartAsync(options, cancellationToken).ConfigureAwait(false);
-    }
-
-    private static async Task<T> ObservePlacementAsync<T>(RangePlacementWorker placement, Func<RangePlacementWorker, Task<T>> operation)
-    {
-        try
-        {
-            return await operation(placement).ConfigureAwait(false);
-        }
-        catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded or FrameStatus.Aborted)
-        {
-            throw new InvalidOperationException("Placement outcome is uncertain. Read the current catalog before retrying.", error);
-        }
     }
 
     [ThreadSafe]

@@ -89,6 +89,25 @@ public sealed class PlacementPolicy
     /// <summary>Gets or sets a value indicating whether to transfer ranges.</summary>
     public bool Transfer { get; set; }
 
+    /// <summary>Creates a request using the edited settings and the original catalog and policy revisions.</summary>
+    /// <returns>The policy change to submit through <see cref="Cluster.ApplyPlacementAsync"/>.</returns>
+    public ApplyPlacementRequest ToRequest() => new()
+    {
+        ClusterId = ClusterId,
+        ExpectedCatalogRevision = CatalogRevision,
+        ExpectedPolicyRevision = PolicyRevision,
+        MaxConcurrentTransfers = Concurrency,
+        LowThresholdBasisPoints = Low,
+        HighThresholdBasisPoints = High,
+        IsPaused = Paused,
+        IsObserveOnly = ObserveOnly,
+        AllowsLeaderTransfers = Leader,
+        AllowsReplicaMoves = Replica,
+        AllowsRangeTransfers = Transfer,
+        AllowsRangeSplits = Split,
+        AllowsRangeMerges = Merge,
+    };
+
     internal RangeCatalogCommand? Update(CatalogCheckpoint current)
     {
         var next = new RangeCatalogPolicy(1, PolicyRevision, ObserveOnly, Paused, Low, High, Concurrency)

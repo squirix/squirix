@@ -2,6 +2,7 @@ using System;
 using System.Threading.Tasks;
 using Squirix.Server.Clustering;
 using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.Errors;
 using Squirix.Server.Node.Services;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -13,6 +14,20 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 /// <summary>Checks command ownership across competing edits and checkpoint replay.</summary>
 public sealed class PlacementCommandTests
 {
+    /// <summary>Only definite refusals can report a lost leader. An uncertain append must be reconciled.</summary>
+    [Test]
+    public async Task SeparatesUnknownAppendFromLeaderLoss()
+    {
+        var unknown = ServerOpContract.CommitOutcomeUnknown();
+        _ = await Assert.That(ClusterCommandSubmission.Failure(unknown, true)).IsEqualTo(CommandCode.Unknown);
+        _ = await Assert.That(ClusterCommandSubmission.Failure(StaleTermFailure.Create(null, 0), false)).IsEqualTo(CommandCode.NotCatalogLeader);
+        _ = await Assert.That(ClusterCommandSubmission.Failure(StaleOwnerFailure.Create("n2", "n1"), true)).IsEqualTo(CommandCode.NotCatalogLeader);
+        var unavailable = ServerOpContract.ReadQuorumUnconfirmed();
+        _ = await Assert.That(ClusterCommandSubmission.Failure(unavailable, false)).IsEqualTo(CommandCode.QuorumUnavailable);
+        _ = await Assert.That(ClusterCommandSubmission.Failure(unavailable, true)).IsEqualTo(CommandCode.Unknown);
+        _ = await Assert.That(ClusterCommandSubmission.Failure(new OperationCanceledException(), true)).IsNull();
+    }
+
     /// <summary>Equality after a competing edit cannot identify a writer, even if both preflights passed.</summary>
     [Test]
     public async Task PolicyAttributionUsesTheStampedRevision()

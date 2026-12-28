@@ -3,6 +3,7 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 using Squirix.Server.Errors;
 
 namespace Squirix.Server.Host;
@@ -71,7 +72,11 @@ internal sealed record RemovalRequest(Guid ClusterId, Guid OperationId, string N
     {
         try
         {
-            return await server.RemoveNodeAsync(ClusterId, OperationId, NodeId, Incarnation, token).ConfigureAwait(false);
+            var request = new RemoveNodeRequest { ClusterId = ClusterId, OperationId = OperationId, NodeId = NodeId, Incarnation = Incarnation };
+            var result = await server.Cluster.RemoveNodeAsync(request, token).ConfigureAwait(false);
+            return result.Code == CommandCode.ClusterIdMismatch
+                ? throw new InvalidDataException("Removal request targets a different cluster.")
+                : result.RemovalStatus;
         }
         catch (InvalidOperationException) when (!token.IsCancellationRequested)
         {

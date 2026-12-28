@@ -33,6 +33,6 @@ public enum CommandKind
     /// <summary>POST /cluster/v1/leadership-transfers. Requests an election with a preferred data voter.</summary>
     TransferLeadership = 9,
 
-    /// <summary>POST /cluster/v1/placement/evaluations. Requests one planner pass.</summary>
+    /// <summary>POST /cluster/v1/placement/evaluations. Requests one placement evaluation.</summary>
     Rebalance = 10,
 }

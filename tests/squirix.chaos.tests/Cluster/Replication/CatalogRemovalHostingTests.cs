@@ -103,8 +103,9 @@ public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(result.Outcome).IsEqualTo(CommandOutcome.Accepted);
         _ = await Assert.That(result.Operation?.Stage).IsEqualTo("Data");
         _ = await Assert.That(result.RemovalStatus?.RemainingGroups).IsEqualTo(2);
-        var legacy = await server.RemoveNodeAsync(input.ClusterId, input.OperationId, input.NodeId, input.Incarnation, token);
-        _ = await Assert.That(legacy.RemainingGroups).IsEqualTo(2);
+        var retry = await cluster.RemoveNodeAsync(input, token);
+        _ = await Assert.That(retry.Operation!.OperationRef).IsEqualTo(result.Operation!.OperationRef);
+        _ = await Assert.That(retry.RemovalStatus?.RemainingGroups).IsEqualTo(2);
         await observer.WaitUntilAsync(static view => view.Current?.Groups?.Placements[0].Learner != null, ProgressTimeout, TimeProvider.System, token);
         var removal = observer.Current!.Ranges!.Metadata.Removal!;
         _ = await Assert.That(removal.Request).IsEqualTo(request);

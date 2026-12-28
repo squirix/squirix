@@ -114,15 +114,15 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
         GenesisManifest manifest,
         CancellationToken token)
     {
-        var current = await leader.ReadPlacementAsync(token);
+        var current = await leader.Cluster.GetPlacementAsync(token);
         await VerifyTransferAsync(leader, manifest, remote, token);
-        var request = new PauseRebalancingRequest
+        var request = new RebalancingRequest
         {
             ClusterId = current.ClusterId,
             ExpectedCatalogRevision = current.CatalogRevision,
             ExpectedPolicyRevision = current.PolicyRevision,
         };
-        var body = JsonSerializer.Serialize(request, ClusterCommandJson.Default.PauseRebalancingRequest);
+        var body = JsonSerializer.Serialize(request, ClusterCommandJson.Default.RebalancingRequest);
         var uri = leader.ManagementUri;
         string? revision;
         if (remote)
@@ -144,7 +144,7 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
             revision = result.ChangeRevision?.ToString(CultureInfo.InvariantCulture);
         }
 
-        var after = await leader.ReadPlacementAsync(token);
+        var after = await leader.Cluster.GetPlacementAsync(token);
         _ = await Assert.That(revision).IsEqualTo(after.PolicyRevision.ToString(CultureInfo.InvariantCulture));
         _ = await Assert.That(after.Paused).IsTrue();
         await VerifyRebalanceAsync(leader, remote, token);
@@ -157,7 +157,7 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
     private async Task VerifyRebalanceAsync(SquirixServer leader, bool remote, CancellationToken token)
     {
         const string path = "placement/evaluations";
-        var policy = await leader.ReadPlacementAsync(token);
+        var policy = await leader.Cluster.GetPlacementAsync(token);
         var request = new RebalanceRequest
         {
             ClusterId = policy.ClusterId,

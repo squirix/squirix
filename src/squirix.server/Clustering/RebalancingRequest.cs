@@ -2,8 +2,8 @@ using System;
 
 namespace Squirix.Server.Clustering;
 
-/// <summary>Resumes new placement work without changing any other policy settings.</summary>
-public sealed class ResumeRebalancingRequest
+/// <summary>Preconditions for pausing or resuming placement without changing other settings.</summary>
+public sealed class RebalancingRequest
 {
     /// <summary>Gets the expected cluster identifier.</summary>
     public required Guid ClusterId { get; init; }

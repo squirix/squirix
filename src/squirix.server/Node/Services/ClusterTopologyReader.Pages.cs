@@ -54,6 +54,9 @@ internal static partial class ClusterTopologyReader
         if (!MatchesRevision(state, query))
             return Task.FromResult(new ClusterReadView(ReadStatus.RevisionChanged, state));
 
+        if (collection == ClusterCollection.Capabilities)
+            return Task.FromResult(new ClusterReadView(ReadStatus.Success, state));
+
         if (state?.Membership == null)
             return Task.FromResult(new ClusterReadView(ReadStatus.CatalogNotReady));
 

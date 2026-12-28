@@ -77,6 +77,8 @@ public sealed class ManualLeadershipTests
         _ = await Assert.That(close!.Operation).IsEqualTo(CatalogOperation.TransferLeadership);
         var closed = PlacementSetup.Restore(PlacementSetup.Replay(pending, genesis, close.Intent!));
         pending.ValidateSuccessor(closed);
+        await ClusterEventLogTests.AssertProgressAsync(pending, plan.Manual!.OperationId);
+        await ClusterEventLogTests.AssertProgressAsync(closed, plan.Manual.OperationId);
         var replacement = PlacementSetup.Replay(closed, genesis, new RangePlacementIntentCommand(closed.Revision, Move, AfterCooldown: closed.Revision));
         var restored = PlacementSetup.Restore(PlacementSetup.Replay(replacement, genesis, new RangePlacementIntentCommand(replacement.Revision, Move, true, Leadership: Winner)));
         _ = await Assert.That(restored.Ranges!.Metadata.Placement.Completed).IsEqualTo(Move);

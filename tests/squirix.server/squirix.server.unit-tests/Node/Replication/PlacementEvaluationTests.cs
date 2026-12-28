@@ -72,6 +72,8 @@ public sealed class PlacementEvaluationTests
         _ = await Assert.That(conflict.Prepare(duplicate, out _)!.Code).IsEqualTo(CommandCode.OperationConflict);
 
         var lost = Replay(duplicate, genesis, claim with { Result = EvaluationResult.Unknown }, 3);
+        await ClusterEventLogTests.AssertProgressAsync(pending, claim.OperationId);
+        await ClusterEventLogTests.AssertProgressAsync(lost, claim.OperationId);
         var late = Replay(lost, genesis, Proposal(claim), 2);
         var retry = edit.Prepare(late, out _)!;
         _ = await Assert.That(retry.Code).IsEqualTo(CommandCode.Unknown);

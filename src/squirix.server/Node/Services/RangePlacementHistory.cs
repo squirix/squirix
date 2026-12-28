@@ -8,6 +8,7 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Single coordinator's consecutive, distinct sampling windows. Never persists local timestamps.</summary>
 internal sealed class RangePlacementHistory
 {
+    internal const int ColdWindows = 12;
     internal const int HorizonSeconds = 120;
     private readonly Dictionary<Guid, Streak> _ranges = [];
     private readonly Dictionary<string, long> _sequences = [with(StringComparer.Ordinal)];
@@ -277,7 +278,7 @@ internal sealed class RangePlacementHistory
 
         internal int Previous { get; init; }
 
-        internal Streak Next(bool hot, bool cold, int pressure) => new(hot ? Math.Min(3, Hot + 1) : 0, cold ? Math.Min(12, Cold + 1) : 0, NoiseBand(hot, pressure))
+        internal Streak Next(bool hot, bool cold, int pressure) => new(hot ? Math.Min(3, Hot + 1) : 0, cold ? Math.Min(ColdWindows, Cold + 1) : 0, NoiseBand(hot, pressure))
         {
             Penultimate = Previous,
             Previous = pressure,

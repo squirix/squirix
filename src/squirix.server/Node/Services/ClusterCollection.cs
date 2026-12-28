@@ -28,4 +28,7 @@ internal enum ClusterCollection
 
     /// <summary>Active and retained operations.</summary>
     Operations = 8,
+
+    /// <summary>Supported operations, including before bootstrap.</summary>
+    Capabilities = 9,
 }

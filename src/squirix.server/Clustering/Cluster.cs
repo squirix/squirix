@@ -25,6 +25,8 @@ public sealed partial class Cluster
         ? new(true, transfers: worker.SupportsLeadershipTransfer, evaluations: worker.SupportsRebalance)
         : new(false);
 
+    internal RangePlacementWorker Placement => _handle.Placement();
+
     /// <summary>Evacuates one volume. Only a matching retirement proves permanent exclusion.</summary>
     /// <param name="request">The original cluster, operation, node and volume identity, including on retries.</param>
     /// <param name="cancellationToken">Cancels the wait. Reconcile with a confirmed operation read after possible dispatch.</param>

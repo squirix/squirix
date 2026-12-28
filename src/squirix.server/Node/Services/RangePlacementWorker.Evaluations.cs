@@ -12,6 +12,7 @@ internal sealed partial class RangePlacementWorker
 {
     private sealed class EvaluationCoordinator
     {
+        private EvaluationDecision _decision = new();
         private PlacementEvaluation? _owned;
         private long _started;
         private ReplicaLeaderTenure? _tenure;
@@ -32,6 +33,7 @@ internal sealed partial class RangePlacementWorker
                 var claim = state.Ranges!.Metadata.PendingEvaluation;
                 if (claim != null && claim.Accepted == index && claim.Attempt == command.Evaluation!.Attempt && tenure?.Term == claim.Term)
                 {
+                    _decision = new EvaluationDecision();
                     _owned = claim;
                     _tenure = tenure;
                     _started = worker._clock.GetTimestamp();
@@ -76,6 +78,13 @@ internal sealed partial class RangePlacementWorker
                 var (decision, fence) = result == EvaluationResult.Pending
                     ? await EvaluateAsync(worker, read.State, claim, tenure, lifetime.Token).ConfigureAwait(false)
                     : (claim with { Result = result }, null);
+                if (decision.Result == EvaluationResult.Pending)
+                {
+                    _owned = claim;
+                    _tenure = tenure;
+                    return;
+                }
+
                 var command = RebalanceCommand.Entry(read.State, decision);
                 _ = await read.Leader.CommitCatalogAsync(command, fence, lifetime.Token).ConfigureAwait(false);
             }
@@ -88,7 +97,7 @@ internal sealed partial class RangePlacementWorker
         private static bool Uncertain(Exception error) => CatalogHandoffWorker.Retryable(error) ||
             error is TimeoutException or OperationCanceledException or ServerCallException { StatusCode: FrameStatus.DeadlineExceeded or FrameStatus.Aborted };
 
-        private static async Task<(PlacementEvaluation Decision, RangePlacementFence? Fence)> EvaluateAsync(
+        private async Task<(PlacementEvaluation Decision, RangePlacementFence? Fence)> EvaluateAsync(
             RangePlacementWorker worker,
             CatalogCheckpoint state,
             PlacementEvaluation claim,
@@ -102,7 +111,7 @@ internal sealed partial class RangePlacementWorker
 
             var report = worker._planner.Observe(state, tenure.Term, samples ?? [], true);
             _ = worker._exchange.Reservations.Observe(state, tenure.Term, samples);
-            var decision = EvaluationDecision.From(state, claim, report, samples, worker._clock);
+            var decision = _decision.Observe(state, claim, report, samples, worker._clock);
             if (samples is not { Length: > 0 })
                 return (decision, null);
 

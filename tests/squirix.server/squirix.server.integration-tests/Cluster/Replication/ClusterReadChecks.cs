@@ -40,6 +40,9 @@ internal static class ClusterReadChecks
         _ = await Assert.That(unavailable.Snapshot).IsNull();
     }
 
+    internal static Topology RequireTopology(TopologyResult result) =>
+        result.IsSuccess ? result.Topology : throw new InvalidOperationException($"Topology read failed with {result.Status}.");
+
     internal static ConfirmedTopology RequireTopology(ConfirmedTopologyResult result) =>
         result.IsSuccess ? result.Topology : throw new InvalidOperationException($"Confirmed topology read failed with {result.Status}.");
 

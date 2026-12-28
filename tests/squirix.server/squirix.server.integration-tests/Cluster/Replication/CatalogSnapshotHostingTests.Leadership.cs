@@ -154,7 +154,7 @@ public sealed partial class CatalogSnapshotHostingTests
         var plan = receipt.Plan;
         var request = new TransferLeadershipRequest
         {
-            ClusterId = (await server.ReadPlacementAsync(token)).ClusterId,
+            ClusterId = (await server.Cluster.GetPlacementAsync(token)).ClusterId,
             GroupId = plan.Group,
             OperationId = plan.Manual!.OperationId,
             Target = new NodeReference { NodeId = plan.Target, Incarnation = plan.Manual.TargetIncarnation },

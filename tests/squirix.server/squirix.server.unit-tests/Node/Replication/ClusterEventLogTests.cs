@@ -86,6 +86,24 @@ public sealed class ClusterEventLogTests
         _ = await Assert.That(item!.Observation.CatalogRevision).IsEqualTo(1UL);
     }
 
+    internal static async Task AssertProgressAsync(CatalogCheckpoint state, Guid operation)
+    {
+        var log = new ClusterEventLog(Guid.NewGuid(), Guid.NewGuid(), TimeProvider.System);
+        var cursor = log.Capture();
+        ClusterCatalogEvents.Publish(log, state.Revision - 1, state);
+        var matches = 0;
+        while (log.ReadNext(cursor, out var item) == ClusterEventLog.ReadStatus.Available)
+        {
+            var observation = item!.Observation;
+            if (observation.Kind == EventKind.OperationProgress && observation.OperationId == operation && observation.CatalogRevision == state.Revision)
+                matches++;
+
+            cursor = item.Cursor;
+        }
+
+        _ = await Assert.That(matches).IsEqualTo(1);
+    }
+
     internal static async Task VerifyPublicationAsync(CatalogCheckpoint committed, CatalogCheckpoint published, EventKind kind)
     {
         var log = new ClusterEventLog(committed.ClusterId, Guid.NewGuid(), TimeProvider.System);

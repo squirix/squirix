@@ -50,6 +50,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
             await using var firstHandle = new SquirixServer.ApplicationHandle(first);
             await using var a = new SquirixServer(firstHandle);
             await ClusterReadChecks.VerifyStartupAsync(a, token);
+            await VerifyDiscoveryAsync(a.ManagementUri, token);
             var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token);
             await using var secondHandle = new SquirixServer.ApplicationHandle(second);
             await using var b = new SquirixServer(secondHandle);
@@ -84,9 +85,6 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         }
     }
 
-    private static Topology RequireTopology(TopologyResult result) =>
-        result.IsSuccess ? result.Topology : throw new InvalidOperationException($"Topology read failed with {result.Status}.");
-
     private static async Task VerifyLocalAsync(Clustering.Cluster cluster, Guid incarnation, CancellationToken token)
     {
         var mismatch = await cluster.GetTopologyAsync(Id(502), token);
@@ -96,7 +94,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         _ = await Assert.That(refused.Status).IsEqualTo(ReadStatus.ClusterIdMismatch);
         _ = await Assert.That(refused.Topology).IsNull();
         var local = await cluster.GetTopologyAsync(cancellationToken: token);
-        var topology = RequireTopology(local);
+        var topology = ClusterReadChecks.RequireTopology(local);
         _ = await Assert.That(topology.ReportingNodeId).IsEqualTo("n1");
         _ = await Assert.That(topology.ReportingNodeIncarnation).IsEqualTo(incarnation);
     }
@@ -117,7 +115,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         _ = await Assert.That(snapshot.Snapshot.Placement).IsNotNull();
         var local = await cluster.GetTopologyAsync(cancellationToken: token);
         _ = await Assert.That(local.Status).IsEqualTo(ReadStatus.Success);
-        var topology = RequireTopology(local);
+        var topology = ClusterReadChecks.RequireTopology(local);
         _ = await Assert.That(topology.Members.Length).IsEqualTo(3);
         _ = await Assert.That(topology.Ranges.Length).IsEqualTo(3);
     }

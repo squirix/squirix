@@ -54,6 +54,14 @@ public sealed partial class ClusterManagementTests
         return document.RootElement.Clone();
     }
 
+    private async Task VerifyDiscoveryAsync(Uri uri, CancellationToken token)
+    {
+        var discovery = await GetAsync(uri, "capabilities", "reader", HttpStatusCode.OK, token);
+        _ = await Assert.That(discovery.GetProperty("consistency").GetString()).IsEqualTo("uninitialized");
+        _ = await Assert.That(discovery.GetProperty("data").GetProperty("supportsTopology").GetBoolean()).IsTrue();
+        _ = await GetAsync(uri, $"capabilities?clusterId={Id(502):D}", "reader", HttpStatusCode.Conflict, token);
+    }
+
     private async Task VerifyHttpAsync(SquirixServer enabled, SquirixServer disabled, CancellationToken token)
     {
         var uri = enabled.ManagementUri;
@@ -71,7 +79,7 @@ public sealed partial class ClusterManagementTests
         _ = await Assert.That(node.TryGetProperty("addresses", out _)).IsFalse();
         var privileged = await GetAsync(uri, "node?nodeId=n1", "operator", HttpStatusCode.OK, token);
         _ = await Assert.That(privileged.GetProperty("addresses").GetProperty("peer").GetString()).IsNotNull();
-        var embedded = RequireTopology(await enabled.Cluster.GetTopologyAsync(cancellationToken: token));
+        var embedded = ClusterReadChecks.RequireTopology(await enabled.Cluster.GetTopologyAsync(cancellationToken: token));
         await VerifyHttpMapAsync(uri, embedded, token);
         await VerifyConsistencyAsync(enabled, token);
         await VerifyOperationsAsync(enabled, token);
@@ -195,6 +203,8 @@ public sealed partial class ClusterManagementTests
         _ = await GetAsync(uri, "groups/metadata", "reader", HttpStatusCode.OK, token);
         _ = await GetAsync(uri, "placement/host?nodeId=n1", "reader", HttpStatusCode.OK, token);
         _ = await GetAsync(uri, "placement", "reader", HttpStatusCode.OK, token);
-        _ = await GetAsync(uri, "capabilities", "reader", HttpStatusCode.OK, token);
+        var discovery = await GetAsync(uri, "capabilities", "reader", HttpStatusCode.OK, token);
+        _ = await Assert.That(discovery.TryGetProperty("capabilities", out _)).IsFalse();
+        _ = await Assert.That(discovery.GetProperty("data").GetProperty("supportsTopology").GetBoolean()).IsTrue();
     }
 }

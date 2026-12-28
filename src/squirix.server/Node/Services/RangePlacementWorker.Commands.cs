@@ -1,6 +1,6 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Networking.Scurry;
 using Squirix.Server.Clustering;
 using Squirix.Server.ClusterRuntime.Dynamic;
 
@@ -69,10 +69,10 @@ internal sealed partial class RangePlacementWorker
                 _ => GroupCommands.Evaluate(applied, command!),
             };
         }
-        catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded or FrameStatus.Aborted)
+        catch (Exception error) when (ClusterCommandSubmission.Failure(error, dispatched) is { } code)
         {
             token.ThrowIfCancellationRequested();
-            return new CommandResult(dispatched ? CommandCode.Unknown : CommandCode.QuorumUnavailable, cluster);
+            return new CommandResult(code, cluster);
         }
     }
 

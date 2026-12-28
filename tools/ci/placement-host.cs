@@ -8,6 +8,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server;
+using Squirix.Server.Clustering;
 
 if (args is not ["run", "--settings", var settings, "--metrics"] || !File.Exists(settings))
     throw new InvalidDataException("Expected run --settings PATH --metrics with an existing settings file.");
@@ -63,7 +64,7 @@ static async Task<bool> ConfirmAsync(SquirixServer server, string mode, Cancella
     var observe = string.Equals(mode, "observe", StringComparison.Ordinal);
     try
     {
-        var policy = await server.ReadPlacementAsync(token).ConfigureAwait(false);
+        var policy = await server.Cluster.GetPlacementAsync(token).ConfigureAwait(false);
         if (policy.PendingOperation != null)
             return false;
 
@@ -79,7 +80,7 @@ static async Task<bool> ConfirmAsync(SquirixServer server, string mode, Cancella
         policy.Transfer = true;
         policy.Split = true;
         policy.Merge = true;
-        _ = await server.TryApplyPlacementAsync(policy, token).ConfigureAwait(false);
+        _ = await server.Cluster.ApplyPlacementAsync(policy.ToRequest(), token).ConfigureAwait(false);
 
         // A new quorum read must confirm the edit even if the call returned success.
         return false;

@@ -85,6 +85,20 @@ internal static class ClusterCatalogEvents
         if (metadata.Expansion is { } expansion && Math.Max(expansion.Accepted, expansion.Completed) > previous)
             log.Publish(new ClusterObservation(EventKind.OperationProgress, Math.Max(expansion.Accepted, expansion.Completed), expansion.Target, OperationId: expansion.Plan));
 
+        foreach (var evaluation in metadata.Evaluations.AsSpan())
+        {
+            var revision = Math.Max(evaluation.Accepted, evaluation.Completed);
+            if (revision > previous)
+                log.Publish(new ClusterObservation(EventKind.OperationProgress, revision, OperationId: evaluation.OperationId));
+        }
+
+        foreach (var transfer in metadata.Transfers.AsSpan())
+        {
+            var revision = Math.Max(transfer.Accepted, transfer.Completed);
+            if (revision > previous)
+                log.Publish(new ClusterObservation(EventKind.OperationProgress, revision, transfer.Plan.Group, OperationId: transfer.Plan.Manual!.OperationId));
+        }
+
         var queue = metadata.Placement;
         if (queue.AcceptedAt > previous)
             log.Publish(new ClusterObservation(EventKind.OperationProgress, queue.AcceptedAt, OperationId: queue.Pending?.Id));

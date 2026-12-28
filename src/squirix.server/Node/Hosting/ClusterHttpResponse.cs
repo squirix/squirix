@@ -44,7 +44,7 @@ internal static class ClusterHttpResponse
         {
             var buffer = new ClusterResponseBuffer();
             using var writer = new Utf8JsonWriter(buffer);
-            WriteEnvelope(writer, catalog, view, request.Query.Confirmed, capabilities);
+            WriteEnvelope(writer, catalog, view, request, capabilities);
             if (view.Continuation != null)
                 writer.WriteString("continuation", tokens.Encode(view.Continuation));
             if (access == ReadAccess.ReadWithAddresses && string.Equals(request.Resource, "node", StringComparison.Ordinal) && admission != null)
@@ -122,11 +122,11 @@ internal static class ClusterHttpResponse
         writer.WriteEndObject();
     }
 
-    private static void WriteEnvelope(Utf8JsonWriter writer, CatalogHostState catalog, ClusterReadView view, bool confirmed, Capabilities capabilities)
+    private static void WriteEnvelope(Utf8JsonWriter writer, CatalogHostState catalog, ClusterReadView view, ClusterHttpQuery request, Capabilities capabilities)
     {
         var state = view.Checkpoint;
         var map = state?.Ranges;
-        var consistency = confirmed ? "confirmed" : "local";
+        var consistency = request.Query.Confirmed ? "confirmed" : "local";
         if (state?.Membership == null)
             consistency = "uninitialized";
         writer.WriteStartObject();
@@ -139,8 +139,12 @@ internal static class ClusterHttpResponse
         writer.WriteString("catalogRevision", state?.Membership == null ? null : state.Revision.ToString(CultureInfo.InvariantCulture));
         writer.WriteString("rangeRevision", map is { Revision: > 0 } ? map.Revision.ToString(CultureInfo.InvariantCulture) : null);
         writer.WriteBoolean("hasRangeOverlays", map?.Metadata.Overlays.IsEmpty == false);
-        writer.WritePropertyName("capabilities");
-        JsonSerializer.Serialize(writer, capabilities, Json.Capabilities);
+        if (request.Collection != ClusterCollection.Capabilities)
+        {
+            writer.WritePropertyName("capabilities");
+            JsonSerializer.Serialize(writer, capabilities, Json.Capabilities);
+        }
+
         writer.WriteStartObject("coverage");
         writer.WriteString("catalog", consistency);
         WriteCoverage(writer, view);

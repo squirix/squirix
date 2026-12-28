@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Clustering;
 using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.ClusterRuntime.Replication;
@@ -86,24 +87,6 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         return matches;
     }
 
-    internal async Task<bool> AssignReplicaAsync(PlacementHost candidate, CatalogLearnerPlan plan, CancellationToken token)
-    {
-        var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
-        if (!candidate.Enrolled || candidate.ClusterId != state.ClusterId || state.Membership?.FindAdmission(plan.CandidateNodeId) is not { } admitted ||
-            admitted.OperationId != candidate.AdmissionId || admitted.Node.Incarnation != candidate.Incarnation)
-            return false;
-
-        if (state.Groups?.FindPlacement(plan.GroupId) is not { } placement)
-            return false;
-        if (GroupCommands.FindAssignment(placement, plan) != null)
-            return true;
-        if (GroupCommands.Assign(state, plan, candidate.CatalogRevision) is not { } command)
-            return false;
-
-        var result = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
-        return result.Groups?.FindPlacement(plan.GroupId)?.Learner?.Plan == plan;
-    }
-
     internal async Task<SquirixNodeRemovalStatus> BeginRemovalAsync(CatalogRemovalRequest request, CancellationToken token)
     {
         var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
@@ -144,16 +127,6 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         }
 
         return state.Groups?.FindPlan(plan.GroupId)?.Matches(plan) == true && !RangeGroupLifecycle.IsDraining(state, plan.GroupId) ? plan.GroupId : null;
-    }
-
-    internal async Task<bool> EnrollHostAsync(PlacementHost edit, CancellationToken token)
-    {
-        var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
-        if (edit.Update(state) is not { } update)
-            return false;
-
-        var (_, matches) = await CommitPlacementAsync(leader, state, update, token).ConfigureAwait(false);
-        return matches;
     }
 
     internal async Task<bool> ExpandAsync(PlacementPolicy snapshot, Guid target, CancellationToken token)
@@ -316,7 +289,16 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
     {
         if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } tenure } leader)
         {
-            await leader.ConfirmReadAsync(token).ConfigureAwait(false);
+            try
+            {
+                await leader.ConfirmReadAsync(token).ConfigureAwait(false);
+            }
+            catch (ServerCallException error) when (StaleTermClassifier.IsStaleRoute(error))
+            {
+                token.ThrowIfCancellationRequested();
+                return null;
+            }
+
             if (leader.Applier.Catalog?.Current is { Ranges.Revision: > 0 } current && tenure.ConfirmsRead(Term(), leader.Tenure))
                 return (current, leader);
         }

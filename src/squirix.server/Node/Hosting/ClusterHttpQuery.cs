@@ -89,12 +89,13 @@ internal sealed class ClusterHttpQuery
         if (collection == ClusterCollection.Group && !TryGroup(path, out group))
             return null;
 
-        var query = Options(fields, page, confirmed, cluster, owner, group, tokens);
+        var query = Options(fields, page, confirmed, cluster, (owner, group), tokens);
         return query == null ? null : new ClusterHttpQuery(path, collection, query, nodeId, incarnation);
     }
 
     private static ClusterCollection CollectionFor(string path) => path switch
     {
+        "capabilities" => ClusterCollection.Capabilities,
         "topology" => ClusterCollection.Topology,
         "snapshot" => ClusterCollection.Snapshot,
         "nodes" => ClusterCollection.Nodes,
@@ -111,9 +112,9 @@ internal sealed class ClusterHttpQuery
         bool page,
         bool confirmed,
         Guid? cluster,
-        Guid? owner,
-        Guid? group,
-        ClusterPageTokens tokens)
+        (Guid? Owner, Guid? Group) scope,
+        ClusterPageTokens tokens,
+        (OperationKind? Kind, Guid? Id, Guid? Target, OperationKey? Key) operation = default)
     {
         var limit = 100;
         if (page && fields.Remove("limit", out var size) && !int.TryParse(size, NumberStyles.None, CultureInfo.InvariantCulture, out limit))
@@ -141,8 +142,12 @@ internal sealed class ClusterHttpQuery
             ExpectedClusterId = cluster,
             Confirmed = confirmed,
             ExpectedCatalogRevision = revision,
-            OwnerGroupId = owner,
-            GroupId = group,
+            OwnerGroupId = scope.Owner,
+            GroupId = scope.Group,
+            OperationKind = operation.Kind,
+            OperationId = operation.Id,
+            TargetGroupId = operation.Target,
+            OperationKey = operation.Key,
             Limit = limit,
             Continuation = cursor,
         };
@@ -165,23 +170,9 @@ internal sealed class ClusterHttpQuery
             return null;
         }
 
-        var page = Options(fields, true, confirmed, cluster, null, null, tokens);
-        if (page == null)
-            return null;
-
-        var query = new PageQuery
-        {
-            ExpectedClusterId = cluster,
-            Confirmed = confirmed,
-            ExpectedCatalogRevision = page.ExpectedCatalogRevision,
-            Limit = page.Limit,
-            Continuation = page.Continuation,
-            OperationKind = kind,
-            OperationId = id,
-            TargetGroupId = target,
-            OperationKey = single ? OperationKey.Decode(path["operations/".Length..]) : null,
-        };
-        return new ClusterHttpQuery(path, CollectionFor(path), query, null, null);
+        var key = single ? OperationKey.Decode(path["operations/".Length..]) : null;
+        var query = Options(fields, true, confirmed, cluster, default, tokens, (kind, id, target, key));
+        return query == null ? null : new ClusterHttpQuery(path, CollectionFor(path), query, null, null);
     }
 
     private static bool TryKind(Dictionary<string, string> fields, out OperationKind? kind)
