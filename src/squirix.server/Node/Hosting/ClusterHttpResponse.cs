@@ -44,7 +44,7 @@ internal static class ClusterHttpResponse
         {
             var buffer = new ClusterResponseBuffer();
             using var writer = new Utf8JsonWriter(buffer);
-            WriteEnvelope(writer, catalog, view, request.Query.RequireCatalogQuorum, capabilities);
+            WriteEnvelope(writer, catalog, view, request.Query.Confirmed, capabilities);
             if (view.Continuation != null)
                 writer.WriteString("continuation", tokens.Encode(view.Continuation));
             if (access == ReadAccess.ReadWithAddresses && string.Equals(request.Resource, "node", StringComparison.Ordinal) && admission != null)

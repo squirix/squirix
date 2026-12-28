@@ -183,7 +183,7 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
             _ = await Assert.That(race[1].Operation!.OperationRef).IsEqualTo(reference);
         }
 
-        var query = new OperationQuery { OperationRef = reference, RequireCatalogQuorum = true };
+        var query = new OperationQuery { OperationRef = reference, Confirmed = true };
         await (leader, query).WaitUntilValueAsync(
             static async (s, ct) => (await s.leader.Cluster.GetOperationAsync(s.query, ct)).Operation?.TerminalRevision != null,
             TimeSpan.FromSeconds(20),

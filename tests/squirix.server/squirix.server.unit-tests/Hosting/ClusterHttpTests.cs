@@ -46,7 +46,7 @@ public sealed class ClusterHttpTests
     public async Task BindsContinuationToListener()
     {
         var tokens = new ClusterPageTokens();
-        var query = new PageQuery { RequireCatalogQuorum = true, OwnerGroupId = Guid.NewGuid() };
+        var query = new PageQuery { Confirmed = true, OwnerGroupId = Guid.NewGuid() };
         var cursor = new ContinuationToken(Guid.NewGuid(), ulong.MaxValue, ClusterCollection.Ranges, query, 501);
         var encoded = tokens.Encode(cursor);
         var decoded = tokens.Decode(encoded)!;

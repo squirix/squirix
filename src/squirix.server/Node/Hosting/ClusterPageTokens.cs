@@ -53,7 +53,7 @@ internal sealed class ClusterPageTokens
         var target = new Guid(bytes.Slice(63, 16));
         var query = new PageQuery
         {
-            RequireCatalogQuorum = bytes[25] != 0,
+            Confirmed = bytes[25] != 0,
             OwnerGroupId = owner == Guid.Empty ? null : owner,
             OperationKind = OperationKey.KindFromByte(bytes[46]),
             OperationId = operation == Guid.Empty ? null : operation,

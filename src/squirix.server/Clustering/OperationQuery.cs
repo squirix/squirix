@@ -15,5 +15,5 @@ public sealed class OperationQuery
     public ulong? ExpectedCatalogRevision { get; init; }
 
     /// <summary>Gets a value indicating whether to require a fresh catalog quorum barrier.</summary>
-    public bool RequireCatalogQuorum { get; init; }
+    public bool Confirmed { get; init; }
 }

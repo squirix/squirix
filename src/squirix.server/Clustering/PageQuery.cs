@@ -13,7 +13,7 @@ public sealed class PageQuery
     public ulong? ExpectedCatalogRevision { get; init; }
 
     /// <summary>Gets a value indicating whether to confirm the catalog through a fresh quorum barrier.</summary>
-    public bool RequireCatalogQuorum { get; init; }
+    public bool Confirmed { get; init; }
 
     /// <summary>Gets the maximum number of items, from 1 through 500.</summary>
     public int Limit { get; init; } = 100;

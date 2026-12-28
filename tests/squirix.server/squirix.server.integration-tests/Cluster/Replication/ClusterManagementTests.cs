@@ -147,7 +147,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         var stale = await cluster.GetRangesAsync(new PageQuery { ExpectedCatalogRevision = 0 }, token);
         _ = await Assert.That(stale.Status).IsEqualTo(ReadStatus.RevisionChanged);
         _ = await Assert.That(stale.Ranges).IsNull();
-        var query = new PageQuery { ExpectedCatalogRevision = first.CatalogRevision, RequireCatalogQuorum = true, Limit = 500 };
+        var query = new PageQuery { ExpectedCatalogRevision = first.CatalogRevision, Confirmed = true, Limit = 500 };
         var nodes = await cluster.GetNodesAsync(query, token);
         var groups = await cluster.GetGroupsAsync(query, token);
         if (!nodes.IsSuccess || !groups.IsSuccess)

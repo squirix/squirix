@@ -139,7 +139,7 @@ internal sealed class ClusterHttpQuery
         var query = new PageQuery
         {
             ExpectedClusterId = cluster,
-            RequireCatalogQuorum = confirmed,
+            Confirmed = confirmed,
             ExpectedCatalogRevision = revision,
             OwnerGroupId = owner,
             GroupId = group,
@@ -172,7 +172,7 @@ internal sealed class ClusterHttpQuery
         var query = new PageQuery
         {
             ExpectedClusterId = cluster,
-            RequireCatalogQuorum = confirmed,
+            Confirmed = confirmed,
             ExpectedCatalogRevision = page.ExpectedCatalogRevision,
             Limit = page.Limit,
             Continuation = page.Continuation,

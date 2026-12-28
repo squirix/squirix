@@ -120,7 +120,7 @@ internal sealed partial class ClusterHttpReads
         var page = request.Collection is ClusterCollection.Topology or ClusterCollection.Snapshot ? null : query;
         try
         {
-            var view = await _worker.ReadViewAsync(request.Collection, query.ExpectedClusterId, query.RequireCatalogQuorum, page, token).ConfigureAwait(false);
+            var view = await _worker.ReadViewAsync(request.Collection, query.ExpectedClusterId, query.Confirmed, page, token).ConfigureAwait(false);
             return ClusterHttpResponse.Create(_catalog, request, view, access, _tokens, _capabilities, token);
         }
         catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded or FrameStatus.Aborted)

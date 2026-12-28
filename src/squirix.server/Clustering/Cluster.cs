@@ -50,7 +50,7 @@ public sealed partial class Cluster
         {
             ExpectedClusterId = query.ExpectedClusterId,
             ExpectedCatalogRevision = query.ExpectedCatalogRevision,
-            RequireCatalogQuorum = query.RequireCatalogQuorum,
+            Confirmed = query.Confirmed,
             OperationKey = OperationKey.Decode(query.OperationRef),
         };
         return _handle.ReadPageAsync(ClusterCollection.Operation, page, static (view, confirmed) => new OperationResult(view, confirmed), cancellationToken);

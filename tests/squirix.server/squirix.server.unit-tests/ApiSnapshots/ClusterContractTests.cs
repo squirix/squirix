@@ -57,7 +57,7 @@ public sealed class ClusterContractTests
             _ = actual.Add($"REF {kind:G} {reference}");
             var lookup = ClusterHttpQuery.Parse("operations/" + reference, "consistency=confirmed", tokens);
             _ = await Assert.That(lookup!.Query.OperationKey).IsEqualTo(key);
-            _ = await Assert.That(lookup.Query.RequireCatalogQuorum).IsTrue();
+            _ = await Assert.That(lookup.Query.Confirmed).IsTrue();
         }
 
         var path = PathKit.Combine(AppContext.BaseDirectory, "ApiSnapshots", "ClusterManagement.golden.txt");

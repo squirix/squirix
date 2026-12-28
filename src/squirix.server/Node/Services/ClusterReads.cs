@@ -15,8 +15,8 @@ internal static class ClusterReads
         Func<ClusterReadView, bool, T> project,
         CancellationToken token)
     {
-        var view = await handle.ReadViewAsync(collection, query.ExpectedClusterId, query.RequireCatalogQuorum, query, token).ConfigureAwait(false);
-        return project(view, query.RequireCatalogQuorum);
+        var view = await handle.ReadViewAsync(collection, query.ExpectedClusterId, query.Confirmed, query, token).ConfigureAwait(false);
+        return project(view, query.Confirmed);
     }
 
     internal static async Task<ClusterReadView> ReadViewAsync(

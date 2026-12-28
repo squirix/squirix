@@ -12,7 +12,7 @@ public sealed class ContinuationToken
         Revision = revision;
         Collection = collection;
         OwnerGroupId = query.OwnerGroupId;
-        Confirmed = query.RequireCatalogQuorum;
+        Confirmed = query.Confirmed;
         Position = position;
         OperationKind = query.OperationKind;
         OperationId = query.OperationId;

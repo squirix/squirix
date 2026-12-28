@@ -38,7 +38,7 @@ internal static partial class ClusterTopologyReader
         var cursor = query.Continuation;
         return cursor == null || (cursor.ClusterId == clusterId && cursor.Collection == collection && cursor.OwnerGroupId == query.OwnerGroupId &&
                                   cursor.OperationKind == query.OperationKind && cursor.OperationId == query.OperationId && cursor.TargetGroupId == query.TargetGroupId &&
-                                  cursor.Confirmed == query.RequireCatalogQuorum && cursor.Position > 0 &&
+                                  cursor.Confirmed == query.Confirmed && cursor.Position > 0 &&
                                   (query.ExpectedCatalogRevision == null || query.ExpectedCatalogRevision == cursor.Revision));
     }
 

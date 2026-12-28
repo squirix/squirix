@@ -26,7 +26,7 @@ internal static class ClusterManagementExample
             var query = new PageQuery
             {
                 ExpectedClusterId = clusterId,
-                RequireCatalogQuorum = true,
+                Confirmed = true,
                 Limit = 100,
                 Continuation = next,
             };
@@ -61,7 +61,7 @@ internal static class ClusterManagementExample
         {
             ExpectedClusterId = operation.ClusterId,
             OperationRef = operation.OperationRef,
-            RequireCatalogQuorum = true,
+            Confirmed = true,
         };
         return server.Cluster.GetOperationAsync(query, token);
     }
