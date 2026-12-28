@@ -532,7 +532,8 @@ internal static class ServerHostingComposition
                 sp.Require<ReplicaGroupRegistry>(),
                 sp.Require<RangeObservationExchange>(),
                 sp.Require<RangeAdaptivePlanner>(),
-                sp.Require<ReplicaGroupCommitters>()));
+                sp.Require<ReplicaGroupCommitters>(),
+                sp.Require<CatalogHandoffPeerClient>()));
             _ = services.Own(static sp =>
             {
                 var payloads = sp.Require<PayloadStore>();

@@ -6,6 +6,9 @@ namespace Squirix.Server;
 /// <summary>Immutable inputs for one new dynamic cluster. Reuse the same manifest across the founding hosts.</summary>
 public sealed class ClusterGenesisOptions
 {
+    /// <summary>Gets a value indicating whether this new cluster supports durable manual leadership transfers. All nodes must support this format.</summary>
+    public bool EnableLeadershipTransfers { get; init; }
+
     /// <summary>Gets the persistent cluster identifier.</summary>
     public required Guid ClusterId { get; init; }
 

@@ -41,4 +41,7 @@ internal enum CatalogOperation
 
     /// <summary>Fence an evacuated node after final voter configurations are committed.</summary>
     FinishRemoval = 15,
+
+    /// <summary>Bind or close a manual election request.</summary>
+    TransferLeadership = 16,
 }

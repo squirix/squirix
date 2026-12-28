@@ -37,7 +37,7 @@ internal sealed record CatalogRemoval(CatalogRemovalRequest Request, ulong Revis
     {
         CatalogOperation.AssignLearner or CatalogOperation.AssignMetadataLearner =>
             NextAssignment(state) is { } next && next.Operation == command.Operation && next.Learner == command.Learner,
-        CatalogOperation.DeclareGroup or CatalogOperation.PlacementIntent or CatalogOperation.BeginRemoval => false,
+        CatalogOperation.DeclareGroup or CatalogOperation.PlacementIntent or CatalogOperation.TransferLeadership or CatalogOperation.BeginRemoval => false,
         CatalogOperation.Range => command.Range!.Action switch
         {
             RangeCatalogAction.AssignReplica or RangeCatalogAction.Expand or RangeCatalogAction.Drain or RangeCatalogAction.Retire => false,

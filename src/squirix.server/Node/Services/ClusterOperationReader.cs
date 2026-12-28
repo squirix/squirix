@@ -55,6 +55,12 @@ internal static class ClusterOperationReader
     private static IEnumerable<Entry> Enumerate(CatalogCheckpoint state)
     {
         var metadata = state.Ranges?.Metadata;
+        if (metadata is { Transfers.IsDefault: false })
+        {
+            foreach (var receipt in metadata.Transfers)
+                yield return new Entry(ClusterOperationKind.LeadershipTransfer, receipt.Plan.Manual!.OperationId, receipt.Accepted, receipt);
+        }
+
         if (metadata?.Removal is { } removal)
             yield return new Entry(ClusterOperationKind.NodeRemoval, removal.Request.OperationId, removal.Revision, removal);
         if (metadata?.Expansion is { } expansion)
@@ -98,6 +104,7 @@ internal static class ClusterOperationReader
         {
             CatalogGroupPlacement group => OperationProjection.Declaration(state, in key, group),
             CatalogLearnerAssignment learner => OperationProjection.Assignment(state, in key, learner),
+            LeadershipReceipt receipt => TransferLeadershipCommand.Project(state, receipt),
             CatalogRemoval removal => OperationProjection.Removal(state, in key, removal, entry.Terminal, out _),
             RangeExpansion expansion => OperationProjection.Expansion(state, in key, expansion),
             RangePlacementIntent plan => OperationProjection.Placement(state, in key, plan, entry.Terminal),

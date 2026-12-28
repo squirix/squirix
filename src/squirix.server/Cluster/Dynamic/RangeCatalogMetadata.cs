@@ -48,11 +48,16 @@ internal sealed record RangeCatalogMetadata(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal CatalogRemoval? Removal { get; init; }
 
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal ImmutableArray<LeadershipReceipt> Transfers { get; init; }
+
     internal void Validate(CatalogCheckpoint checkpoint, Dictionary<Guid, RangeRoute> active)
     {
         Budget?.Validate();
         Removal?.Validate(checkpoint);
         Placement.Validate(checkpoint, Policy);
+        LeadershipReceipt.Validate(checkpoint);
         Expansion?.Validate(checkpoint);
         NamespaceQuota?.Validate();
         if (!Policy.ValidSettings || Policy.Revision == 0 || Policy.Revision > checkpoint.Revision || Retired.IsDefault || Overlays.IsDefault || Capacity.IsDefault)

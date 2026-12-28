@@ -29,4 +29,7 @@ public enum ClusterCommandKind
 
     /// <summary>POST /cluster/v1/removals.</summary>
     RemoveNode = 8,
+
+    /// <summary>Requests a normal election with a preferred data voter.</summary>
+    TransferLeadership = 9,
 }

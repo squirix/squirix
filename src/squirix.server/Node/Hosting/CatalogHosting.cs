@@ -242,14 +242,15 @@ internal static class CatalogHosting
 
         if (manifest.Version == GenesisManifest.RangeVersion)
         {
-            _ = services.RunService(sp => new RangeRelocationWorker(
+            _ = services.Own(sp => new CatalogHandoffPeerClient(
+                localNodeId,
+                sp.Require<IGroupLeaderTable>(),
+                sp.Require<IServerClientPool>(),
+                sp.Require<IRangeHandoffHandler>(),
+                sp.Require<TimeProvider>()));
+            _ = services.RunService(static sp => new RangeRelocationWorker(
                 sp.Require<ReplicaGroupCommitters>(),
-                new CatalogHandoffPeerClient(
-                    localNodeId,
-                    sp.Require<IGroupLeaderTable>(),
-                    sp.Require<IServerClientPool>(),
-                    sp.Require<IRangeHandoffHandler>(),
-                    sp.Require<TimeProvider>()),
+                sp.Require<CatalogHandoffPeerClient>(),
                 sp.Require<CatalogLearnerProofObserver>(),
                 sp.Require<TimeProvider>()));
         }

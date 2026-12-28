@@ -3,6 +3,7 @@ F:Squirix.Server.ClusterCommandCode::Accepted
 F:Squirix.Server.ClusterCommandCode::AlreadyEnrolled
 F:Squirix.Server.ClusterCommandCode::Applied
 F:Squirix.Server.ClusterCommandCode::Blocked
+F:Squirix.Server.ClusterCommandCode::CapabilityUnavailable
 F:Squirix.Server.ClusterCommandCode::CatalogNotReady
 F:Squirix.Server.ClusterCommandCode::ChangeRefused
 F:Squirix.Server.ClusterCommandCode::ClusterIdMismatch
@@ -32,6 +33,7 @@ F:Squirix.Server.ClusterCommandKind::None
 F:Squirix.Server.ClusterCommandKind::PauseRebalancing
 F:Squirix.Server.ClusterCommandKind::RemoveNode
 F:Squirix.Server.ClusterCommandKind::ResumeRebalancing
+F:Squirix.Server.ClusterCommandKind::TransferLeadership
 F:Squirix.Server.ClusterCommandOutcome::Accepted
 F:Squirix.Server.ClusterCommandOutcome::Completed
 F:Squirix.Server.ClusterCommandOutcome::Rejected
@@ -52,6 +54,7 @@ F:Squirix.Server.ClusterEventKind::ResyncRequired
 F:Squirix.Server.ClusterEventKind::VotersChanged
 F:Squirix.Server.ClusterOperationKind::Expansion
 F:Squirix.Server.ClusterOperationKind::GroupDeclaration
+F:Squirix.Server.ClusterOperationKind::LeadershipTransfer
 F:Squirix.Server.ClusterOperationKind::MetadataReplacement
 F:Squirix.Server.ClusterOperationKind::NodeRemoval
 F:Squirix.Server.ClusterOperationKind::None
@@ -124,6 +127,7 @@ M:Squirix.Server.ClusterManagement::MoveReplicaAsync(Squirix.Server.MoveReplicaR
 M:Squirix.Server.ClusterManagement::PauseRebalancingAsync(Squirix.Server.PauseRebalancingRequest,System.Threading.CancellationToken)
 M:Squirix.Server.ClusterManagement::RemoveNodeAsync(Squirix.Server.RemoveNodeRequest,System.Threading.CancellationToken)
 M:Squirix.Server.ClusterManagement::ResumeRebalancingAsync(Squirix.Server.ResumeRebalancingRequest,System.Threading.CancellationToken)
+M:Squirix.Server.ClusterManagement::TransferLeadershipAsync(Squirix.Server.TransferLeadershipRequest,System.Threading.CancellationToken)
 M:Squirix.Server.ClusterManagement::WatchAsync(Squirix.Server.ClusterWatchQuery,System.Threading.CancellationToken)
 M:Squirix.Server.ClusterNodeReference::.ctor()
 M:Squirix.Server.ClusterOperationQuery::.ctor()
@@ -207,6 +211,7 @@ M:Squirix.Server.SquirixServerPeerOptions::.ctor()
 M:Squirix.Server.Storage.Journaling.Abstractions.JournalPostEnqueueFaultException::.ctor()
 M:Squirix.Server.Storage.Journaling.Abstractions.JournalPostEnqueueFaultException::.ctor(System.String)
 M:Squirix.Server.Storage.Journaling.Abstractions.JournalPostEnqueueFaultException::.ctor(System.String,System.Exception)
+M:Squirix.Server.TransferLeadershipRequest::.ctor()
 M:Squirix.Transport.Wire.RpcOperationIdentity::New()
 P:Squirix.Server.ApplyPlacementRequest::AllowsLeaderTransfers:System.Boolean.get
 P:Squirix.Server.ApplyPlacementRequest::AllowsLeaderTransfers:System.Boolean.set
@@ -239,6 +244,7 @@ P:Squirix.Server.ClusterCapabilities::MaxProjectionSize:System.Int32.get
 P:Squirix.Server.ClusterCapabilities::SupportsCatalogQuorum:System.Boolean.get
 P:Squirix.Server.ClusterCapabilities::SupportsEvents:System.Boolean.get
 P:Squirix.Server.ClusterCapabilities::SupportsGroupChanges:System.Boolean.get
+P:Squirix.Server.ClusterCapabilities::SupportsLeadershipTransfer:System.Boolean.get
 P:Squirix.Server.ClusterCapabilities::SupportsNodeRemoval:System.Boolean.get
 P:Squirix.Server.ClusterCapabilities::SupportsOperationHistory:System.Boolean.get
 P:Squirix.Server.ClusterCapabilities::SupportsPaging:System.Boolean.get
@@ -274,6 +280,8 @@ P:Squirix.Server.ClusterExpansion::OperationId:System.Guid.get
 P:Squirix.Server.ClusterExpansion::TargetGroupId:System.Guid.get
 P:Squirix.Server.ClusterGenesisOptions::ClusterId:System.Guid.get
 P:Squirix.Server.ClusterGenesisOptions::ClusterId:System.Guid.set
+P:Squirix.Server.ClusterGenesisOptions::EnableLeadershipTransfers:System.Boolean.get
+P:Squirix.Server.ClusterGenesisOptions::EnableLeadershipTransfers:System.Boolean.set
 P:Squirix.Server.ClusterGenesisOptions::InitialGroupCount:System.Int32.get
 P:Squirix.Server.ClusterGenesisOptions::InitialGroupCount:System.Int32.set
 P:Squirix.Server.ClusterGenesisOptions::MaxDataGroups:System.Int32.get
@@ -332,6 +340,7 @@ P:Squirix.Server.ClusterOperation::Status:Squirix.Server.ClusterOperationStatus.
 P:Squirix.Server.ClusterOperation::TargetGroupId:System.Nullable<System.Guid>.get
 P:Squirix.Server.ClusterOperation::TerminalRevision:System.Nullable<System.UInt64>.get
 P:Squirix.Server.ClusterOperation::VoterIds:System.Collections.Immutable.ImmutableArray<System.String>.get
+P:Squirix.Server.ClusterOperation::VotingConfigurationIndex:System.Nullable<System.UInt64>.get
 P:Squirix.Server.ClusterOperation::WinnerNodeId:System.String.get
 P:Squirix.Server.ClusterOperationQuery::ExpectedCatalogRevision:System.Nullable<System.UInt64>.get
 P:Squirix.Server.ClusterOperationQuery::ExpectedCatalogRevision:System.Nullable<System.UInt64>.set
@@ -803,6 +812,18 @@ P:Squirix.Server.SquirixServerPeerOptions::NodeId:System.String.get
 P:Squirix.Server.SquirixServerPeerOptions::NodeId:System.String.set
 P:Squirix.Server.SquirixServerPeerOptions::Uri:System.Uri.get
 P:Squirix.Server.SquirixServerPeerOptions::Uri:System.Uri.set
+P:Squirix.Server.TransferLeadershipRequest::ClusterId:System.Guid.get
+P:Squirix.Server.TransferLeadershipRequest::ClusterId:System.Guid.set
+P:Squirix.Server.TransferLeadershipRequest::ExpectedTerm:System.UInt64.get
+P:Squirix.Server.TransferLeadershipRequest::ExpectedTerm:System.UInt64.set
+P:Squirix.Server.TransferLeadershipRequest::ExpectedVotingConfigurationIndex:System.UInt64.get
+P:Squirix.Server.TransferLeadershipRequest::ExpectedVotingConfigurationIndex:System.UInt64.set
+P:Squirix.Server.TransferLeadershipRequest::GroupId:System.Guid.get
+P:Squirix.Server.TransferLeadershipRequest::GroupId:System.Guid.set
+P:Squirix.Server.TransferLeadershipRequest::OperationId:System.Guid.get
+P:Squirix.Server.TransferLeadershipRequest::OperationId:System.Guid.set
+P:Squirix.Server.TransferLeadershipRequest::Target:Squirix.Server.ClusterNodeReference.get
+P:Squirix.Server.TransferLeadershipRequest::Target:Squirix.Server.ClusterNodeReference.set
 T:Squirix.Server.ApplyPlacementRequest
 T:Squirix.Server.ClusterCapabilities
 T:Squirix.Server.ClusterCommandAuthorizer
@@ -887,4 +908,5 @@ T:Squirix.Server.SquirixServerJournalOptions
 T:Squirix.Server.SquirixServerOptions
 T:Squirix.Server.SquirixServerPeerOptions
 T:Squirix.Server.Storage.Journaling.Abstractions.JournalPostEnqueueFaultException
+T:Squirix.Server.TransferLeadershipRequest
 T:Squirix.Transport.Wire.RpcOperationIdentity

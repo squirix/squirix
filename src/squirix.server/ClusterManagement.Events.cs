@@ -21,28 +21,28 @@ public sealed partial class ClusterManagement
         var events = _handle.Placement().Events;
         return string.IsNullOrEmpty(query.Cursor) || events.Log.ReadNext(query.Cursor, out _) == ClusterEventLog.ReadStatus.InvalidCursor
             ? throw new ArgumentException("Invalid cluster event cursor.", nameof(query))
-            : WatchCoreAsync(events, query.Cursor, cancellationToken);
-    }
+            : WatchCoreAsync(query.Cursor, cancellationToken);
 
-    private async IAsyncEnumerable<ClusterEvent> WatchCoreAsync(ClusterEventSource events, string cursor, [EnumeratorCancellation] CancellationToken cancellationToken)
-    {
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _handle.ApplicationStopping);
-        using var subscription = events.Subscribe(lifetime.Token);
-        while (true)
+        async IAsyncEnumerable<ClusterEvent> WatchCoreAsync(string cursor, [EnumeratorCancellation] CancellationToken token)
         {
-            lifetime.Token.ThrowIfCancellationRequested();
-            var status = events.Log.ReadNext(cursor, out var entry);
-            if (status == ClusterEventLog.ReadStatus.CaughtUp)
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _handle.ApplicationStopping);
+            using var subscription = events.Subscribe(lifetime.Token);
+            while (true)
             {
-                await events.Log.WaitForChangeAsync(cursor, lifetime.Token).ConfigureAwait(false);
-                continue;
+                lifetime.Token.ThrowIfCancellationRequested();
+                var status = events.Log.ReadNext(cursor, out var entry);
+                if (status == ClusterEventLog.ReadStatus.CaughtUp)
+                {
+                    await events.Log.WaitForChangeAsync(cursor, lifetime.Token).ConfigureAwait(false);
+                    continue;
+                }
+
+                yield return events.Project(entry);
+                if (entry == null)
+                    yield break;
+
+                cursor = entry.Cursor;
             }
-
-            yield return events.Project(entry);
-            if (entry == null)
-                yield break;
-
-            cursor = entry.Cursor;
         }
     }
 }

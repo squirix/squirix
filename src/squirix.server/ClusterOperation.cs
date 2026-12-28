@@ -96,4 +96,7 @@ public sealed class ClusterOperation
 
     /// <summary>Gets the recorded handoff attempt, if applicable.</summary>
     public RangeTransition? RangeChange { get; internal init; }
+
+    /// <summary>Gets the voting configuration bound to a leadership transfer.</summary>
+    public ulong? VotingConfigurationIndex { get; internal init; }
 }

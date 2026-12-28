@@ -26,4 +26,7 @@ public enum ClusterOperationKind
 
     /// <summary>One range change attempt within a plan.</summary>
     RangeChange = 7,
+
+    /// <summary>A manual request to transfer data group leadership.</summary>
+    LeadershipTransfer = 8,
 }

@@ -52,6 +52,9 @@ internal sealed partial class RangePlacementWorker
             if (edit.Prepare(read.State, out var command) is { } result)
                 return result;
 
+            if (edit is TransferLeadershipCommand transfer)
+                return await _transfers.TransferAsync(this, transfer, read.State, read.Leader, token).ConfigureAwait(false);
+
             dispatched = true;
             var (applied, index) = await read.Leader.CommitStampedCatalogAsync(command!, null, token).ConfigureAwait(false);
             return command switch

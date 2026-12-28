@@ -18,7 +18,7 @@ public sealed partial class ClusterManagement
     }
 
     /// <summary>Gets the embedded features supported by this server mode.</summary>
-    public ClusterCapabilities Capabilities => new(_handle.FindPlacement() != null);
+    public ClusterCapabilities Capabilities => _handle.FindPlacement() is { } worker ? new(true, transfers: worker.SupportsLeadershipTransfer) : new(false);
 
     /// <summary>Evacuates one volume. Only a matching retirement proves permanent exclusion.</summary>
     /// <param name="request">The original cluster, operation, node and volume identity, including on retries.</param>

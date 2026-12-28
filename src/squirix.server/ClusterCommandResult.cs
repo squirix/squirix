@@ -28,14 +28,20 @@ public sealed class ClusterCommandResult
         Code = operation.Status switch
         {
             ClusterOperationStatus.Completed => ClusterCommandCode.Completed,
+            ClusterOperationStatus.Rejected => ClusterCommandCode.ChangeRefused,
             ClusterOperationStatus.Blocked => ClusterCommandCode.Blocked,
             ClusterOperationStatus.Accepted => ClusterCommandCode.Accepted,
             _ => throw new ArgumentOutOfRangeException(nameof(operation)),
         };
-        Outcome = Code == ClusterCommandCode.Completed ? ClusterCommandOutcome.Completed : ClusterCommandOutcome.Accepted;
+        Outcome = Code switch
+        {
+            ClusterCommandCode.Completed => ClusterCommandOutcome.Completed,
+            ClusterCommandCode.ChangeRefused => ClusterCommandOutcome.Rejected,
+            _ => ClusterCommandOutcome.Accepted,
+        };
     }
 
-    /// <summary>Gets the retained operation, including its stable reference and affected group, for an accepted group or removal command.</summary>
+    /// <summary>Gets the retained operation, including its stable reference and affected group, when the catalog retained a decision.</summary>
     public ClusterOperation? Operation { get; }
 
     /// <summary>Gets removal progress or a preflight refusal when the catalog evaluated a removal request.</summary>

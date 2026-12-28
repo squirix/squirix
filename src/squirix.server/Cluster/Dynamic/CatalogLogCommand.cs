@@ -51,7 +51,7 @@ internal sealed record CatalogLogCommand(
     {
         CatalogOperation.BeginRemoval or CatalogOperation.FinishRemoval => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Removal?.IsValid(ClusterId) == true,
         CatalogOperation.Range => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Range?.HasShape() == true,
-        CatalogOperation.PlacementIntent => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Intent?.HasShape() == true,
+        CatalogOperation.PlacementIntent or CatalogOperation.TransferLeadership => ValidIntent(),
         CatalogOperation.Genesis => this is { GenesisDigest.Length: 64, Join: null, AuthenticatedNode: null } && HasNoPlacement(),
         CatalogOperation.Admit => this is { GenesisDigest: null, Join: not null, AuthenticatedNode.Length: > 0 } && HasNoPlacement(),
         CatalogOperation.DeclareGroup => HasNoAdmission() && this is { Plan: not null, Proof: null, Learner: null, LearnerProof: null, LearnerPromotion: null },
@@ -64,8 +64,11 @@ internal sealed record CatalogLogCommand(
         _ => false,
     };
 
+    private bool ValidIntent() => (Operation == CatalogOperation.TransferLeadership) == (Intent?.Intent?.Manual != null) &&
+        Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Intent?.HasShape() == true;
+
     private bool HasMatchingPayload() => (Operation == CatalogOperation.Range || Range == null) &&
-                                         (Operation == CatalogOperation.PlacementIntent || Intent == null) &&
+                                         (Operation is CatalogOperation.PlacementIntent or CatalogOperation.TransferLeadership || Intent == null) &&
                                          (Operation is CatalogOperation.BeginRemoval or CatalogOperation.FinishRemoval || Removal == null);
 
     private bool HasNoAdmission() => GenesisDigest == null && Join == null && AuthenticatedNode == null;

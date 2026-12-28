@@ -9,6 +9,28 @@ namespace Squirix.Server.Node.Services;
 
 internal sealed partial class CatalogHandoffPeerClient
 {
+    internal async Task<bool> CheckLeadershipAsync(CatalogCheckpoint state, RangePlacementIntent plan, CancellationToken token)
+    {
+        var request = new RangeLeadershipFrame
+        {
+            Cluster = state.ClusterId,
+            Intent = plan.Group,
+            Candidate = plan.Manual!.TargetIncarnation,
+            Probe = Guid.NewGuid(),
+            Revision = state.Revision,
+            Configuration = plan.Manual.Configuration,
+        };
+        var reply = await ContactControlAsync(plan.SourceNode, PeerOperation.RangeLeadership, request, RangeLeadershipFrame.Parser, LocalAsync, token).ConfigureAwait(false);
+        return reply != null && request.Matches(reply) && reply.ObservedTerm == plan.LeaderTerm;
+
+        Task<RangeLeadershipFrame?> LocalAsync(CancellationToken ct)
+        {
+            return _local is IRangeLeadershipHandler handler
+                ? handler.ExecuteLeadershipAsync(_self, request, ct)
+                : Task.FromResult<RangeLeadershipFrame?>(null);
+        }
+    }
+
     internal async Task<RangeLeadershipDriver.Observation?> ProbeLeadershipAsync(
         CatalogCheckpoint state,
         RangePlacementIntent intent,

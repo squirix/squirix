@@ -21,6 +21,7 @@ internal static class CatalogLogApply
             new RangeCatalogMetadata(new RangeCatalogPolicy(1, entry.LogIndex, true, false, 4000, 8000, 1), [], [], [])
             {
                 Budget = genesis.Manifest.PlacementBudget,
+                Transfers = genesis.Manifest.EnableLeadershipTransfers ? [] : default,
                 NamespaceQuota = RangeNamespaceQuota.From(genesis.Manifest),
             });
         return next with { Revision = entry.LogIndex, Ranges = ranges };
@@ -59,6 +60,7 @@ internal static class CatalogLogApply
             // index without publishing a partial map or interrupting subsequent replay.
             CatalogOperation.Range when command.Range is { Action: RangeCatalogAction.Initial } initial && !InitialGroupsReady(state, initial) => state,
             CatalogOperation.Range => RangeDecisionLedger.Apply(state, command.Range!, command.Index, command.Term),
+            CatalogOperation.TransferLeadership => ApplyTransfer(state, command),
             CatalogOperation.PlacementIntent => command.Intent!.Apply(state, command.Index),
             CatalogOperation.AssignLearner when state.Ranges?.Metadata.Placement.Pins(command.Learner!.GroupId) == true ||
                                                 RangeDecisionLedger.Uses(state, command.Learner!.GroupId) ||
@@ -183,5 +185,11 @@ internal static class CatalogLogApply
                     throw new InvalidDataException("Committed metadata voting omitted a retained voter.");
             }
         }
+    }
+
+    private static CatalogCheckpoint ApplyTransfer(CatalogCheckpoint state, CatalogLogCommand command)
+    {
+        var next = command.Intent!.Apply(state, command.Index);
+        return command.Intent.Complete || ReferenceEquals(state, next) || CatalogCheckpointStore.HasTransferCapacity(next) ? next : state;
     }
 }

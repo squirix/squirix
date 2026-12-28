@@ -24,6 +24,7 @@ internal readonly record struct OperationKey(Guid ClusterId, ClusterOperationKin
         ClusterOperationKind.NodeRemoval => 5,
         ClusterOperationKind.Placement => 6,
         ClusterOperationKind.RangeChange => 7,
+        ClusterOperationKind.LeadershipTransfer => 8,
         _ => 0,
     };
 
@@ -36,6 +37,7 @@ internal readonly record struct OperationKey(Guid ClusterId, ClusterOperationKin
         5 => ClusterOperationKind.NodeRemoval,
         6 => ClusterOperationKind.Placement,
         7 => ClusterOperationKind.RangeChange,
+        8 => ClusterOperationKind.LeadershipTransfer,
         _ => null,
     };
 

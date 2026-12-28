@@ -36,4 +36,14 @@ public sealed partial class ClusterManagement
         ArgumentNullException.ThrowIfNull(request);
         return SubmitAsync(new ExpandCommand(request), cancellationToken);
     }
+
+    /// <summary>Requests an election favoring a caught-up voter. Acceptance does not guarantee election.</summary>
+    /// <param name="request">The original request, including its identity on retries.</param>
+    /// <param name="cancellationToken">Stops waiting without revoking an accepted transfer.</param>
+    /// <returns>The recorded operation or the reason admission failed.</returns>
+    public Task<ClusterCommandResult> TransferLeadershipAsync(TransferLeadershipRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return SubmitAsync(new TransferLeadershipCommand(request), cancellationToken);
+    }
 }

@@ -37,6 +37,7 @@ public static class ClusterGenesis
         hosts.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.NodeId, right.NodeId));
         var manifest = new GenesisManifest(GenesisManifest.RangeVersion, options.ClusterId, voters.ToImmutable())
         {
+            EnableLeadershipTransfers = options.EnableLeadershipTransfers,
             DataMembers = members.ToImmutable(),
             InitialGroups = options.InitialGroupCount,
             NamespaceCapacity = options.NamespaceCapacity,

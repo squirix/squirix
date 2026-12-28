@@ -74,4 +74,7 @@ public enum ClusterCommandCode
 
     /// <summary>No admitted node can take over the metadata vote.</summary>
     NoMetadataReplacement = 23,
+
+    /// <summary>The cluster format does not support this command.</summary>
+    CapabilityUnavailable = 24,
 }

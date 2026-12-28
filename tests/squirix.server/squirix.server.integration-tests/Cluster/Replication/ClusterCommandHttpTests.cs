@@ -74,7 +74,7 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
         ClusterIdentity? identity = null;
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var owned = identity!;
-        var manifest = RangeHostingManifest.Create(Id(501), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
+        var manifest = RangeHostingManifest.Create(Id(501), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]) with { EnableLeadershipTransfers = true };
         using var root = new TempDirectory("management-view");
         var path = Path.Join(root, "genesis.json");
         try
@@ -113,6 +113,7 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
         CancellationToken token)
     {
         var current = await leader.ReadPlacementAsync(token);
+        await VerifyTransferAsync(leader, manifest, remote, token);
         var request = new PauseRebalancingRequest
         {
             ClusterId = current.ClusterId,
@@ -148,6 +149,31 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
             await DeclareAsync(uri, manifest, token);
 
         return (after.CatalogRevision, after.PolicyRevision);
+    }
+
+    private async Task VerifyTransferAsync(SquirixServer leader, GenesisManifest manifest, bool remote, CancellationToken token)
+    {
+        const string path = "leadership-transfers";
+        var request = new TransferLeadershipRequest
+        {
+            ClusterId = manifest.ClusterId,
+            GroupId = Id(933),
+            OperationId = Id(934),
+            Target = new ClusterNodeReference { NodeId = manifest.Voters[1].NodeId, Incarnation = manifest.Voters[1].Incarnation },
+            ExpectedTerm = 1,
+            ExpectedVotingConfigurationIndex = 1,
+        };
+        _ = await Assert.That(leader.Cluster.Capabilities.SupportsLeadershipTransfer).IsTrue();
+        var result = await leader.Cluster.TransferLeadershipAsync(request, token);
+        _ = await Assert.That(result.Code).IsEqualTo(ClusterCommandCode.ChangeRefused);
+        if (!remote)
+            return;
+
+        var body = JsonSerializer.Serialize(request, ClusterCommandJson.Default.TransferLeadershipRequest);
+        _ = await SendAsync(leader.ManagementUri, path, body, null, HttpStatusCode.Unauthorized, token);
+        _ = await SendAsync(leader.ManagementUri, path, body, "pause-only", HttpStatusCode.Forbidden, token);
+        var refused = await SendAsync(leader.ManagementUri, path, body, "admin-secret", HttpStatusCode.UnprocessableEntity, token);
+        _ = await Assert.That(refused.GetProperty("code").GetString()).IsEqualTo("changeRefused");
     }
 
     private async Task DeclareAsync(Uri uri, GenesisManifest manifest, CancellationToken token)

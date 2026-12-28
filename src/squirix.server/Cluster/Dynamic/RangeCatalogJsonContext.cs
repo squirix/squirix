@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 
 namespace Squirix.Server.Cluster.Dynamic;
@@ -8,5 +9,6 @@ namespace Squirix.Server.Cluster.Dynamic;
     RespectNullableAnnotations = true,
     RespectRequiredConstructorParameters = true,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
+[JsonSerializable(typeof(ImmutableArray<LeadershipReceipt>), TypeInfoPropertyName = "Transfers")]
 [JsonSerializable(typeof(RangeCatalogMetadata), TypeInfoPropertyName = "Metadata")]
 internal sealed partial class RangeCatalogJsonContext : JsonSerializerContext;

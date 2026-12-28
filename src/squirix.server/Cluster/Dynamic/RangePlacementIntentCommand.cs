@@ -47,7 +47,10 @@ internal sealed record RangePlacementIntentCommand(
             queue = queue with { Pending = Intent, AcceptedAt = index };
         }
 
-        return state with { Revision = index, Ranges = ranges with { Metadata = ranges.Metadata with { Placement = queue } } };
+        var metadata = ranges.Metadata with { Placement = queue };
+        return Intent.Manual != null && !LeadershipReceipt.TryRecord(state, Intent, index, Leadership, ref metadata)
+            ? state
+            : state with { Revision = index, Ranges = ranges with { Metadata = metadata } };
     }
 
     internal bool HasShape() => ExpectedRevision != 0 && Intent?.HasShape() == true && (!(Complete || AssignReplica) || AfterCooldown == 0) &&

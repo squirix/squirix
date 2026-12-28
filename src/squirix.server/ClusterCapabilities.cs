@@ -6,8 +6,9 @@ public sealed class ClusterCapabilities
     internal const int PageLimit = 500;
     internal const int ProjectionLimit = 4096;
 
-    internal ClusterCapabilities(bool enabled, bool readOnly = false, bool events = true)
+    internal ClusterCapabilities(bool enabled, bool readOnly = false, bool events = true, bool transfers = false)
     {
+        SupportsLeadershipTransfer = enabled && !readOnly && transfers;
         SupportsNodeRemoval = enabled && !readOnly;
         SupportsGroupChanges = enabled && !readOnly;
         SupportsPlacementChanges = enabled && !readOnly;
@@ -51,4 +52,7 @@ public sealed class ClusterCapabilities
 
     /// <summary>Gets the combined catalog record limit before a full view requires paging.</summary>
     public int MaxProjectionSize { get; } = ProjectionLimit;
+
+    /// <summary>Gets a value indicating whether manual data group elections can be requested.</summary>
+    public bool SupportsLeadershipTransfer { get; }
 }

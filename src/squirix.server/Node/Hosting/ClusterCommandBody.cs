@@ -20,6 +20,7 @@ internal static class ClusterCommandBody
         "/cluster/v1/placement/resume" => (ClusterCommandKind.ResumeRebalancing, "POST"),
         "/cluster/v1/replica-assignments" => (ClusterCommandKind.MoveReplica, "POST"),
         "/cluster/v1/expansions" => (ClusterCommandKind.Expand, "POST"),
+        "/cluster/v1/leadership-transfers" => (ClusterCommandKind.TransferLeadership, "POST"),
         "/cluster/v1/removals" => (ClusterCommandKind.RemoveNode, "POST"),
         _ => (ClusterCommandKind.None, string.Empty),
     };
@@ -35,6 +36,7 @@ internal static class ClusterCommandBody
         DeclareGroupCommand declaration => declaration.Request.OperationId,
         MoveReplicaCommand move => move.Request.GroupId,
         ExpandCommand expansion => expansion.Request.TargetGroupId,
+        TransferLeadershipCommand transfer => transfer.Request.GroupId,
         RemoveNodeCommand removal => removal.Request.Incarnation,
         PlacementEdit { Host: { } host } => host.Incarnation,
         _ => edit.ClusterId,
@@ -49,6 +51,7 @@ internal static class ClusterCommandBody
         ClusterCommandKind.EnrollPlacementHost => PlacementEdit.From(Read(body, Json.EnrollPlacementHostRequest)),
         ClusterCommandKind.PauseRebalancing => Pause(Read(body, Json.PauseRebalancingRequest)),
         ClusterCommandKind.ResumeRebalancing => Resume(Read(body, Json.ResumeRebalancingRequest)),
+        ClusterCommandKind.TransferLeadership => new TransferLeadershipCommand(Read(body, Json.TransferLeadershipRequest)),
         ClusterCommandKind.RemoveNode => Removal(Read(body, Json.RemoveNodeRequest), manifest),
         _ => throw new JsonException(),
     };

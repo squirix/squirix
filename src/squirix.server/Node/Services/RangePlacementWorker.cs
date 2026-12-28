@@ -14,6 +14,8 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Collects observations and proposes one eligible plan under the same metadata tenure.</summary>
 internal sealed partial class RangePlacementWorker : NodeWorkerBase
 {
+    private readonly LeadershipTransfers _transfers = new();
+    private readonly CatalogHandoffPeerClient _peers;
     private readonly CatalogHostState _catalog;
     private readonly TimeProvider _clock;
     private readonly ReplicaGroupCommitters _committers;
@@ -28,8 +30,10 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         ReplicaGroupRegistry registry,
         RangeObservationExchange exchange,
         RangeAdaptivePlanner planner,
-        ReplicaGroupCommitters committers)
+        ReplicaGroupCommitters committers,
+        CatalogHandoffPeerClient peers)
     {
+        _peers = peers;
         Events = new ClusterEventSource(catalog, registry, clock);
         _clock = clock;
         _catalog = catalog;
@@ -38,6 +42,8 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         _planner = planner;
         _committers = committers;
     }
+
+    internal bool SupportsLeadershipTransfer => _catalog.Manifest.EnableLeadershipTransfers;
 
     internal ClusterEventSource Events { get; }
 
@@ -173,6 +179,7 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
             return;
         }
 
+        _ = _transfers.CoolingDown(_clock, state.Ranges.Metadata.Placement, term);
         var samples = await _exchange.CollectAsync(state, term, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         var report = _planner.Observe(state, term, samples ?? [], true) with

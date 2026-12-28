@@ -18,10 +18,10 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 /// <summary>Replays placement log records and checkpoint replacement without granting authority.</summary>
 public sealed partial class RangePlacementIntentTests
 {
-    private static readonly Guid Group = Guid.NewGuid();
+    internal static readonly Guid Group = Guid.NewGuid();
     private static readonly Guid Range = Guid.NewGuid();
 
-    private static readonly RangePlacementIntent Move = new(
+    internal static readonly RangePlacementIntent Move = new(
         Guid.NewGuid(),
         1,
         4,
@@ -40,7 +40,7 @@ public sealed partial class RangePlacementIntentTests
         30,
         2);
 
-    private static readonly RangeLeadershipOutcome Winner = new(RangeLeadershipResult.Elected, "bravo", 3, 1);
+    internal static readonly RangeLeadershipOutcome Winner = new(RangeLeadershipResult.Elected, "bravo", 3, 1);
 
     /// <summary>Composite plans need permission for every step and defaults permit none.</summary>
     [Test]
@@ -267,7 +267,7 @@ public sealed partial class RangePlacementIntentTests
                 state.ClusterId,
                 state.Revision + 1,
                 2,
-                CatalogOperation.PlacementIntent,
+                command.Intent.Manual == null ? CatalogOperation.PlacementIntent : CatalogOperation.TransferLeadership,
                 null,
                 null,
                 null,

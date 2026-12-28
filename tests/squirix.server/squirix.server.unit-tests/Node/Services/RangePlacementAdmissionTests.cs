@@ -122,6 +122,34 @@ public sealed class RangePlacementAdmissionTests
         }
     }
 
+    /// <summary>Only a fresh cut with a caught-up preferred voter can admit a manual election.</summary>
+    [Test]
+    public async Task ManualElectionRequiresCaughtUpTarget()
+    {
+        var trace = new RangePlannerTrace.Trace(observeOnly: false, leader: true);
+        var state = Configure(trace.State, Control);
+        var ranges = state.Ranges!;
+        var metadata = ranges.Metadata with { Policy = trace.State.Ranges!.Metadata.Policy, Transfers = [] };
+        state = state with { Ranges = ranges with { Metadata = metadata } };
+        var group = RangePlannerTrace.Group;
+        var request = new TransferLeadershipRequest
+        {
+            ClusterId = state.ClusterId,
+            GroupId = group,
+            OperationId = Guid.NewGuid(),
+            Target = new ClusterNodeReference { NodeId = "b", Incarnation = state.Membership!.FindNode("b")!.Incarnation },
+            ExpectedTerm = 7,
+            ExpectedVotingConfigurationIndex = RangeDecisionLedger.Configuration(state, group),
+        };
+        var samples = trace.MemoryWindow();
+        var plan = TransferLeadershipCommand.PlanTransfer(state, request, samples, trace.Clock);
+        _ = await Assert.That(plan?.SourceNode).IsEqualTo("a");
+        _ = await Assert.That(plan!.Manual!.OperationId).IsEqualTo(request.OperationId);
+        var host = samples[1].Resources;
+        samples[1] = samples[1] with { Resources = host with { Groups = [host.Groups[0] with { LagEntries = 1 }] } };
+        _ = await Assert.That(TransferLeadershipCommand.PlanTransfer(state, request, samples, trace.Clock)).IsNull();
+    }
+
     private static (RangePlannerTrace.Trace Trace, CatalogCheckpoint State, RangePlacementIntent Intent, RangeObservation[] Samples) Candidate()
     {
         var trace = new RangePlannerTrace.Trace(observeOnly: false, spare: true);

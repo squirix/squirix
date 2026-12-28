@@ -57,6 +57,19 @@ internal sealed class CatalogCheckpointStore
 
     internal static CatalogCheckpoint DecodeRange(ReadOnlySpan<byte> bytes) => DecodeCore(bytes, true);
 
+    internal static bool HasTransferCapacity(CatalogCheckpoint checkpoint)
+    {
+        // Reserve both copies of the terminal observation, including escaped node identifiers.
+        try
+        {
+            return CheckpointWriter.EncodeState(checkpoint).Length <= MaximumStateBytes - HeaderSize - ChecksumSize - 4096;
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
     internal static CatalogCheckpoint DecodeSnapshot(GenesisManifest manifest, in GroupSnapshot snapshot, bool rangeFormat = false)
     {
         var checkpoint = DecodeCore(snapshot.CatalogImage.Span, rangeFormat);

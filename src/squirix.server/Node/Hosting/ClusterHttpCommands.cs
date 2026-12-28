@@ -55,7 +55,7 @@ internal sealed class ClusterHttpCommands
 
     private static Response Unsupported(string path, Guid correlation)
     {
-        if (path.Equals("/cluster/v1/leadership-transfers", StringComparison.Ordinal) || path.Equals("/cluster/v1/placement/evaluations", StringComparison.Ordinal))
+        if (path.Equals("/cluster/v1/placement/evaluations", StringComparison.Ordinal))
             return ClusterCommandResponse.Error(409, correlation);
 
         const string prefix = "/cluster/v1/";

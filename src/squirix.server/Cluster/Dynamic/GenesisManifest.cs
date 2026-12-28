@@ -20,6 +20,10 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
 
     [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool EnableLeadershipTransfers { get; init; }
+
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal ImmutableArray<CatalogNodeIdentity> DataMembers { get; init; }
 
     [JsonIgnore]
@@ -43,7 +47,7 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
     internal GenesisManifest Canonicalize()
     {
         if (Version is not (CurrentVersion or RangeVersion) || ClusterId == Guid.Empty ||
-            (Version == CurrentVersion && (PlacementBudget != null || InitialGroups != null || NamespaceCapacity != null)) ||
+            (Version == CurrentVersion && (EnableLeadershipTransfers || PlacementBudget != null || InitialGroups != null || NamespaceCapacity != null)) ||
             (Version == RangeVersion && (PlacementBudget == null || NamespaceCapacity is <= 0 || InitialGroups is < 1 or > 256)))
             throw new InvalidDataException("Cluster genesis version or identity is invalid.");
         if (Voters.IsDefault || Voters.Length != MetadataVoters)

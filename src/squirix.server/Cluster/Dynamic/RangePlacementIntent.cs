@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json.Serialization;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Cluster.Dynamic;
@@ -40,6 +41,12 @@ internal sealed record RangePlacementIntent(
     int CooldownSeconds,
     ulong LeaderTerm = 0)
 {
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal ManualLeadership? Manual { get; init; }
+
+    internal CatalogOperation Operation => Manual == null ? CatalogOperation.PlacementIntent : CatalogOperation.TransferLeadership;
+
     internal bool Eligible(CatalogCheckpoint state)
     {
         if (state.Ranges is not { Metadata.Budget: { } budget } ranges || ranges.Revision != MapRevision ||
@@ -65,7 +72,7 @@ internal sealed record RangePlacementIntent(
                  (Range == Guid.Empty && Kind is not (RangePlacementKind.Leader or RangePlacementKind.Replica)) || Target is not { Length: <= 128 } ||
                  SourceNode is not { Length: <= 128 } || Before < 0 || Peak < 0 || Settled < 0 || Milliseconds < 0 || ReplicatedBytes < 0 || CooldownSeconds is < 1 or > 86400 ||
                  Kind == RangePlacementKind.SplitAndMove != (Boundary != 0) || Kind is RangePlacementKind.Merge or RangePlacementKind.Colocate != (Neighbor != Guid.Empty) ||
-                 (Neighbor != Guid.Empty && Neighbor == Range)) && HasValidTarget();
+                 (Neighbor != Guid.Empty && Neighbor == Range)) && HasValidTarget() && Manual?.Valid(this) != false;
     }
 
     private static bool Ready(CatalogCheckpoint state, Guid group) => RangeDecisionLedger.Configuration(state, group) != 0 && !RangeDecisionLedger.Uses(state, group) &&
