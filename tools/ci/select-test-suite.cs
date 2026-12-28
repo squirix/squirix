@@ -33,7 +33,7 @@ var suites = new Dictionary<string, (string Project, string Filter, bool Https)>
     ["dynamic-chaos"] = ("tests/squirix.chaos.tests/Squirix.ChaosTests.csproj", "/*/*/*/*[Suite=Chaos]", true),
     ["dynamic-hosting"] = (
         "tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj",
-        "/*/*/(CatalogElectionHostingTests)|(CatalogHandoffElectionHostingTests)|(CatalogHandoffRecoveryHostingTests)|(CatalogHandoffTrafficHostingTests)|(CatalogHandoffRaceHostingTests)|(CatalogLearnerHostingTests)|(CatalogPreferredLeaderHostingTests)|(CatalogMetadataJointHostingTests)|(CatalogMetadataReplacementHostingTests)|(CatalogRespDiscoveryHostingTests)|(CatalogSnapshotHostingTests)|(CatalogSourceHandoffHostingTests)|(DynamicPartitionHostingTests)/*",
+        "/*/*/(CatalogElectionHostingTests)|(CatalogHandoffTrafficHostingTests)|(CatalogPreferredLeaderHostingTests)|(CatalogRespDiscoveryHostingTests)|(CatalogSnapshotHostingTests)|(DynamicPartitionHostingTests)/*",
         true),
     ["e2e-single-node"] = (e2e, "/*/Squirix.E2ETests.Cache.SingleNode*/*/*[Suite!=Stress]", true),
     ["e2e-multi-node"] = (e2e, "/*/(*)&(!Squirix.E2ETests.Cache.SingleNode*)&(!Squirix.E2ETests.Cache.MultiNode.Failover*)&(!Squirix.E2ETests.Smoke*)/(!DynamicProcessTests)/*[Suite!=Stress]", true),

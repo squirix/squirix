@@ -9,7 +9,6 @@ using System.Threading.Tasks;
 using Squirix.Client;
 using Squirix.PerformanceTests.Fixtures;
 using Squirix.PerformanceTests.Fixtures.ProcessHosting;
-using Squirix.PerformanceTests.Support;
 using Squirix.RegisterTestKit;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Mtls;

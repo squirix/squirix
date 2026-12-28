@@ -1,8 +1,8 @@
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.ChaosTests.Support;
+using Squirix.Server.IntegrationTests.Support;
 using TUnit.Core;
-using static Squirix.ChaosTests.Cluster.Replication.Handoff.CatalogHandoffHost;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.Handoff.CatalogHandoffHost;
 
 namespace Squirix.ChaosTests.Cluster.Replication;
 

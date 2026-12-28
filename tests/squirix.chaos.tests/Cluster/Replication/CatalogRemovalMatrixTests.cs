@@ -4,12 +4,13 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.ChaosTests.Support;
 using Squirix.Networking.Scurry;
 using Squirix.Server;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
+using Squirix.Server.IntegrationTests.Cluster.Replication;
+using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
@@ -21,7 +22,7 @@ using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.ChaosTests.Support.CatalogTestHost;
+using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 
 namespace Squirix.ChaosTests.Cluster.Replication;
 

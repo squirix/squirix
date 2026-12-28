@@ -14,7 +14,7 @@ using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.ChaosTests.Support.CatalogTestHost;
+using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 
 namespace Squirix.ChaosTests.Cluster.Replication;
 

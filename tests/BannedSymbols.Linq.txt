@@ -1,0 +1,2 @@
+N:System.Linq;Use explicit loops in test workloads and hosting fixtures.
+T:System.Linq.ImmutableArrayExtensions;Use explicit loops over immutable arrays.

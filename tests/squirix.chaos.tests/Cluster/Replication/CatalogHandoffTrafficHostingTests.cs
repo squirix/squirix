@@ -1,9 +1,9 @@
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.ChaosTests.Support;
+using Squirix.Server.IntegrationTests.Support;
 using TUnit.Core;
 using TUnit.Core.Enums;
-using static Squirix.ChaosTests.Cluster.Replication.Handoff.CatalogHandoffHost;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.Handoff.CatalogHandoffHost;
 
 namespace Squirix.ChaosTests.Cluster.Replication;
 
@@ -33,4 +33,96 @@ public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
     [Arguments(5)]
     [Timeout(60_000)]
     public Task SplitAndMergeFenceRegisters(int replicas, CancellationToken token) => TrafficScenarios.GeometryAsync(replicas, token);
+
+    /// <summary>Replay a lost batch reply on the elected leader without deleting either replacement value.</summary>
+    /// <param name="replicas">Number of voting replicas.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Explicit]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
+    [Arguments(3)]
+    [Arguments(5)]
+    [Timeout(90_000)]
+    public Task AtomicRetrySurvivesElection(int replicas, CancellationToken token) => TrafficScenarios.AtomicRetryAsync(replicas, token);
+
+    /// <summary>Check a SET outside the leader clock window, including a request forwarded by another voter.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Explicit]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
+    [Timeout(90_000)]
+    public Task ClockSkewRefusesSetBeforeAppend(CancellationToken token) => TrafficScenarios.WindowRefusalAsync(token);
+
+    /// <summary>Retirement survives snapshot recovery and a previously valid stamp cannot serve hits or misses.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Explicit]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
+    [Timeout(120_000)]
+    public Task CompactedRetirementRejectsStaleMirror(CancellationToken token) => TrafficScenarios.StaleMirrorAsync(token);
+
+    /// <summary>Activate two ranges on one target in reverse seal order and verify durable neighboring writes.</summary>
+    /// <param name="reverse">Swap the two sources.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Explicit]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
+    [Arguments(false)]
+    [Arguments(true)]
+    [Timeout(120_000)]
+    public Task DelayedActivationKeepsNeighborReceipts(bool reverse, CancellationToken token) => TrafficScenarios.NeighborReceiptsAsync(reverse, token);
+
+    /// <summary>Replace the catalog leader after deciding the merge and before publishing it.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Explicit]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
+    [Timeout(60_000)]
+    public Task MergeFenceSurvivesCatalogElection(CancellationToken token) => TrafficScenarios.GeometryElectionAsync(token);
+
+    /// <summary>Change the catalog leader after both writes and verify neighboring receipts through restart.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Explicit]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
+    [Timeout(120_000)]
+    public Task NeighborReceiptsSurviveCatalogElection(CancellationToken token) => TrafficScenarios.NeighborElectionAsync(token);
+
+    /// <summary>Rechecks authority for every queued batch operation.</summary>
+    /// <param name="demote">Whether to demote the current leader.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Explicit]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
+    [Arguments(false)]
+    [Arguments(true)]
+    [Timeout(40_000)]
+    public Task QueuedBatchRechecksEveryAuthority(bool demote, CancellationToken token) => TrafficScenarios.BatchAuthorityAsync(demote, token);
+
+    /// <summary>Move only the frozen member after the queued deletion loses its authority.</summary>
+    /// <param name="replicas">Voting replica count.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Explicit]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
+    [Arguments(3)]
+    [Arguments(5)]
+    [Timeout(90_000)]
+    public Task QueuedBatchSurvivesPartialMove(int replicas, CancellationToken token) => TrafficScenarios.PartialMoveAsync(replicas, token);
+
+    /// <summary>Elect a different metadata leader between the confirmed writes and the reservation.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Explicit]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
+    [Timeout(120_000)]
+    public Task ReservationFollowsCatalogElection(CancellationToken token) => TrafficScenarios.ElectionBeforeReserveAsync(token);
+
+    /// <summary>Refuse a scan on a data leader behind the catalog fence, then verify the complete page after catch-up.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Explicit]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
+    [Timeout(120_000)]
+    public Task RestoredScanRequiresCurrentCatalog(CancellationToken token) => TrafficScenarios.LaggingScanAsync(token);
 }

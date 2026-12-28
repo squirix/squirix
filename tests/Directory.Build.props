@@ -8,6 +8,11 @@
         <CustomAdditionalCompileInputs Include="$(MSBuildThisFileDirectory)config.nsdepcop"/>
     </ItemGroup>
 
+    <!-- The solution already bans Enumerable. Cover LINQ extensions on immutable arrays as well. -->
+    <ItemGroup Condition="'$(MSBuildProjectName)' == 'Squirix.ChaosTests' Or '$(MSBuildProjectName)' == 'Squirix.StressTests' Or '$(MSBuildProjectName)' == 'Squirix.PerformanceTests' Or '$(MSBuildProjectName)' == 'Squirix.Server.IntegrationTests'">
+        <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.Linq.txt" Visible="false"/>
+    </ItemGroup>
+
     <!-- Shared build settings for Squirix test executables (TUnit + MTP runner).
          Selected by project name so the testkit libraries (Squirix.TestKit /
          Squirix.Server.TestKit) stay ordinary libraries and are not turned into

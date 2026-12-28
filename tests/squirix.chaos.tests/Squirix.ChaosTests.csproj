@@ -1,5 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <ItemGroup>
+        <Compile Include="../shared/RegisterReplay/HistoryJsonContext.cs;../shared/RegisterReplay/RegisterEffects.cs" Link="Support/%(Filename)%(Extension)"/>
+        <Compile Include="../shared/ServerHosting/**/*.cs" Link="ServerHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
         <ProjectReference Include="../../src/squirix.protocol-model/Squirix.ProtocolModel.csproj"/>
         <PackageReference Include="JetBrains.Annotations"/>
         <PackageReference Include="StackExchange.Redis"/>

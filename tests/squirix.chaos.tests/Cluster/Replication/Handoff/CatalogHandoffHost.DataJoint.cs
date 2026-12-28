@@ -5,7 +5,6 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
@@ -20,10 +19,10 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using static Squirix.ChaosTests.Support.CatalogTestHost;
-using static Squirix.ChaosTests.Support.NodeIntegrationTestBase;
+using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
+using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.ChaosTests.Cluster.Replication.Handoff;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
@@ -108,10 +107,11 @@ internal static partial class CatalogHandoffHost
             var effects = 0;
             foreach (var entry in entries)
             {
-                if (!string.Equals(RangeMutationCodec.ReadData(in entry)?.OperationId, request.OperationId, StringComparison.Ordinal))
-                    continue;
-                _ = await Assert.That(entry.Term).IsEqualTo(leader.Term);
-                effects++;
+                if (string.Equals(RangeMutationCodec.ReadData(in entry)?.OperationId, request.OperationId, StringComparison.Ordinal))
+                {
+                    _ = await Assert.That(entry.Term).IsEqualTo(leader.Term);
+                    effects++;
+                }
             }
 
             _ = await Assert.That(effects).IsEqualTo(1);
