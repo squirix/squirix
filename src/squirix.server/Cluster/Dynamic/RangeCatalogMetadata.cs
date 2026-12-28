@@ -52,12 +52,21 @@ internal sealed record RangeCatalogMetadata(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal ImmutableArray<LeadershipReceipt> Transfers { get; init; }
 
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal ImmutableArray<PlacementEvaluation> Evaluations { get; init; }
+
+    internal PlacementEvaluation? PendingEvaluation => !Evaluations.IsDefaultOrEmpty && Evaluations[^1].Completed == 0 ? Evaluations[^1] : null;
+
+    internal byte Format => byte.CreateChecked((Transfers.IsDefault ? 1 : 2) + (Evaluations.IsDefault ? 0 : 2));
+
     internal void Validate(CatalogCheckpoint checkpoint, Dictionary<Guid, RangeRoute> active)
     {
         Budget?.Validate();
         Removal?.Validate(checkpoint);
         Placement.Validate(checkpoint, Policy);
         LeadershipReceipt.Validate(checkpoint);
+        PlacementEvaluation.Validate(checkpoint);
         Expansion?.Validate(checkpoint);
         NamespaceQuota?.Validate();
         if (!Policy.ValidSettings || Policy.Revision == 0 || Policy.Revision > checkpoint.Revision || Retired.IsDefault || Overlays.IsDefault || Capacity.IsDefault)

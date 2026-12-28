@@ -31,6 +31,7 @@ F:Squirix.Server.ClusterCommandKind::Expand
 F:Squirix.Server.ClusterCommandKind::MoveReplica
 F:Squirix.Server.ClusterCommandKind::None
 F:Squirix.Server.ClusterCommandKind::PauseRebalancing
+F:Squirix.Server.ClusterCommandKind::Rebalance
 F:Squirix.Server.ClusterCommandKind::RemoveNode
 F:Squirix.Server.ClusterCommandKind::ResumeRebalancing
 F:Squirix.Server.ClusterCommandKind::TransferLeadership
@@ -59,6 +60,7 @@ F:Squirix.Server.ClusterOperationKind::MetadataReplacement
 F:Squirix.Server.ClusterOperationKind::NodeRemoval
 F:Squirix.Server.ClusterOperationKind::None
 F:Squirix.Server.ClusterOperationKind::Placement
+F:Squirix.Server.ClusterOperationKind::PlacementEvaluation
 F:Squirix.Server.ClusterOperationKind::RangeChange
 F:Squirix.Server.ClusterOperationKind::ReplicaMove
 F:Squirix.Server.ClusterOperationStatus::Accepted
@@ -125,6 +127,7 @@ M:Squirix.Server.ClusterManagement::GetSnapshotAsync(Squirix.Server.ClusterSnaps
 M:Squirix.Server.ClusterManagement::GetTopologyAsync(Squirix.Server.ClusterTopologyQuery,System.Threading.CancellationToken)
 M:Squirix.Server.ClusterManagement::MoveReplicaAsync(Squirix.Server.MoveReplicaRequest,System.Threading.CancellationToken)
 M:Squirix.Server.ClusterManagement::PauseRebalancingAsync(Squirix.Server.PauseRebalancingRequest,System.Threading.CancellationToken)
+M:Squirix.Server.ClusterManagement::RebalanceAsync(Squirix.Server.RebalanceRequest,System.Threading.CancellationToken)
 M:Squirix.Server.ClusterManagement::RemoveNodeAsync(Squirix.Server.RemoveNodeRequest,System.Threading.CancellationToken)
 M:Squirix.Server.ClusterManagement::ResumeRebalancingAsync(Squirix.Server.ResumeRebalancingRequest,System.Threading.CancellationToken)
 M:Squirix.Server.ClusterManagement::TransferLeadershipAsync(Squirix.Server.TransferLeadershipRequest,System.Threading.CancellationToken)
@@ -184,6 +187,7 @@ M:Squirix.Server.GenesisResources::.ctor()
 M:Squirix.Server.MetadataReplacementOptions::.ctor()
 M:Squirix.Server.MoveReplicaRequest::.ctor()
 M:Squirix.Server.PauseRebalancingRequest::.ctor()
+M:Squirix.Server.RebalanceRequest::.ctor()
 M:Squirix.Server.RemoveNodeRequest::.ctor()
 M:Squirix.Server.ReplicaDoctor::BuildReportAsync(Squirix.Server.SquirixServerOptions,System.String,System.Threading.CancellationToken)
 M:Squirix.Server.ReplicaDoctorReport::.ctor(System.Boolean,System.Collections.Generic.IReadOnlyList<System.String>)
@@ -249,6 +253,7 @@ P:Squirix.Server.ClusterCapabilities::SupportsNodeRemoval:System.Boolean.get
 P:Squirix.Server.ClusterCapabilities::SupportsOperationHistory:System.Boolean.get
 P:Squirix.Server.ClusterCapabilities::SupportsPaging:System.Boolean.get
 P:Squirix.Server.ClusterCapabilities::SupportsPlacementChanges:System.Boolean.get
+P:Squirix.Server.ClusterCapabilities::SupportsRebalance:System.Boolean.get
 P:Squirix.Server.ClusterCapabilities::SupportsSnapshots:System.Boolean.get
 P:Squirix.Server.ClusterCapabilities::SupportsTopology:System.Boolean.get
 P:Squirix.Server.ClusterCommandGrant::Forbidden:Squirix.Server.ClusterCommandGrant.get
@@ -282,6 +287,8 @@ P:Squirix.Server.ClusterGenesisOptions::ClusterId:System.Guid.get
 P:Squirix.Server.ClusterGenesisOptions::ClusterId:System.Guid.set
 P:Squirix.Server.ClusterGenesisOptions::EnableLeadershipTransfers:System.Boolean.get
 P:Squirix.Server.ClusterGenesisOptions::EnableLeadershipTransfers:System.Boolean.set
+P:Squirix.Server.ClusterGenesisOptions::EnablePlacementEvaluations:System.Boolean.get
+P:Squirix.Server.ClusterGenesisOptions::EnablePlacementEvaluations:System.Boolean.set
 P:Squirix.Server.ClusterGenesisOptions::InitialGroupCount:System.Int32.get
 P:Squirix.Server.ClusterGenesisOptions::InitialGroupCount:System.Int32.set
 P:Squirix.Server.ClusterGenesisOptions::MaxDataGroups:System.Int32.get
@@ -329,6 +336,7 @@ P:Squirix.Server.ClusterOperation::NodeId:System.String.get
 P:Squirix.Server.ClusterOperation::OperationId:System.Guid.get
 P:Squirix.Server.ClusterOperation::OperationRef:System.String.get
 P:Squirix.Server.ClusterOperation::Placement:Squirix.Server.PlacementPlan.get
+P:Squirix.Server.ClusterOperation::PlacementOperationRef:System.String.get
 P:Squirix.Server.ClusterOperation::PreferredLeaderId:System.String.get
 P:Squirix.Server.ClusterOperation::RangeChange:Squirix.Server.RangeTransition.get
 P:Squirix.Server.ClusterOperation::Reason:System.String.get
@@ -679,6 +687,14 @@ P:Squirix.Server.RangeTransition::PublicationRevision:System.Nullable<System.UIn
 P:Squirix.Server.RangeTransition::ReservationRevision:System.UInt64.get
 P:Squirix.Server.RangeTransition::Stage:Squirix.Server.RangeTransitionStage.get
 P:Squirix.Server.RangeTransition::Successors:System.Collections.Immutable.ImmutableArray<Squirix.Server.ClusterRange>.get
+P:Squirix.Server.RebalanceRequest::ClusterId:System.Guid.get
+P:Squirix.Server.RebalanceRequest::ClusterId:System.Guid.set
+P:Squirix.Server.RebalanceRequest::ExpectedCatalogRevision:System.UInt64.get
+P:Squirix.Server.RebalanceRequest::ExpectedCatalogRevision:System.UInt64.set
+P:Squirix.Server.RebalanceRequest::ExpectedPolicyRevision:System.UInt64.get
+P:Squirix.Server.RebalanceRequest::ExpectedPolicyRevision:System.UInt64.set
+P:Squirix.Server.RebalanceRequest::OperationId:System.Guid.get
+P:Squirix.Server.RebalanceRequest::OperationId:System.Guid.set
 P:Squirix.Server.RemoveNodeRequest::ClusterId:System.Guid.get
 P:Squirix.Server.RemoveNodeRequest::ClusterId:System.Guid.set
 P:Squirix.Server.RemoveNodeRequest::Incarnation:System.Guid.get
@@ -892,6 +908,7 @@ T:Squirix.Server.PlacementResources
 T:Squirix.Server.PlacementSnapshot
 T:Squirix.Server.RangeTransition
 T:Squirix.Server.RangeTransitionStage
+T:Squirix.Server.RebalanceRequest
 T:Squirix.Server.RemoveNodeRequest
 T:Squirix.Server.ReplicaDoctor
 T:Squirix.Server.ReplicaDoctorReport

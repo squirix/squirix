@@ -74,7 +74,7 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
         ClusterIdentity? identity = null;
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var owned = identity!;
-        var manifest = RangeHostingManifest.Create(Id(501), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]) with { EnableLeadershipTransfers = true };
+        var manifest = RangeHostingManifest.Create(Id(501), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]) with { EnableLeadershipTransfers = true, EnablePlacementEvaluations = true };
         using var root = new TempDirectory("management-view");
         var path = Path.Join(root, "genesis.json");
         try
@@ -145,10 +145,58 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
         var after = await leader.ReadPlacementAsync(token);
         _ = await Assert.That(revision).IsEqualTo(after.PolicyRevision.ToString(CultureInfo.InvariantCulture));
         _ = await Assert.That(after.Paused).IsTrue();
+        await VerifyRebalanceAsync(leader, remote, token);
         if (remote)
             await DeclareAsync(uri, manifest, token);
 
         return (after.CatalogRevision, after.PolicyRevision);
+    }
+
+    private async Task VerifyRebalanceAsync(SquirixServer leader, bool remote, CancellationToken token)
+    {
+        const string path = "placement/evaluations";
+        var policy = await leader.ReadPlacementAsync(token);
+        var request = new RebalanceRequest
+        {
+            ClusterId = policy.ClusterId,
+            OperationId = Id(936),
+            ExpectedCatalogRevision = policy.CatalogRevision,
+            ExpectedPolicyRevision = policy.PolicyRevision,
+        };
+        _ = await Assert.That(leader.Cluster.Capabilities.SupportsRebalance).IsTrue();
+        var body = JsonSerializer.Serialize(request, ClusterCommandJson.Default.RebalanceRequest);
+        string reference;
+        if (remote)
+        {
+            _ = await SendAsync(leader.ManagementUri, path, body, null, HttpStatusCode.Unauthorized, token);
+            _ = await SendAsync(leader.ManagementUri, path, body, "pause-only", HttpStatusCode.Forbidden, token);
+            var result = await SendAsync(leader.ManagementUri, path, body, "admin-secret", HttpStatusCode.Accepted, token);
+            reference = result.GetProperty("operationRef").GetString()!;
+        }
+        else
+        {
+            var race = await Task.WhenAll(leader.Cluster.RebalanceAsync(request, token), leader.Cluster.RebalanceAsync(request, token));
+            _ = await Assert.That(race[0].Code).IsEqualTo(ClusterCommandCode.Accepted);
+            reference = race[0].Operation!.OperationRef;
+            _ = await Assert.That(race[1].Operation!.OperationRef).IsEqualTo(reference);
+        }
+
+        var query = new ClusterOperationQuery { OperationRef = reference, RequireCatalogQuorum = true };
+        await (leader, query).WaitUntilValueAsync(
+            static async (s, ct) => (await s.leader.Cluster.GetOperationAsync(s.query, ct)).Operation?.TerminalRevision != null,
+            TimeSpan.FromSeconds(20),
+            token);
+        var retry = await leader.Cluster.RebalanceAsync(request, token);
+        _ = await Assert.That(retry.Code).IsEqualTo(ClusterCommandCode.Blocked);
+        _ = await Assert.That(retry.Operation!.OperationRef).IsEqualTo(reference);
+        _ = await Assert.That(retry.Operation.Reason).IsEqualTo("Paused");
+        _ = await Assert.That(retry.Operation.Placement).IsNull();
+        if (remote)
+        {
+            var repeated = await SendAsync(leader.ManagementUri, path, body, "admin-secret", HttpStatusCode.Accepted, token);
+            _ = await Assert.That(repeated.GetProperty("operationRef").GetString()).IsEqualTo(reference);
+            _ = await Assert.That(repeated.GetProperty("operation").GetProperty("reason").GetString()).IsEqualTo("Paused");
+        }
     }
 
     private async Task VerifyTransferAsync(SquirixServer leader, GenesisManifest manifest, bool remote, CancellationToken token)

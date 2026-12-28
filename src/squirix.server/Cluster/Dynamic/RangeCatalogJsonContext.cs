@@ -10,5 +10,6 @@ namespace Squirix.Server.Cluster.Dynamic;
     RespectRequiredConstructorParameters = true,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(ImmutableArray<LeadershipReceipt>), TypeInfoPropertyName = "Transfers")]
+[JsonSerializable(typeof(ImmutableArray<PlacementEvaluation>), TypeInfoPropertyName = "Evaluations")]
 [JsonSerializable(typeof(RangeCatalogMetadata), TypeInfoPropertyName = "Metadata")]
 internal sealed partial class RangeCatalogJsonContext : JsonSerializerContext;

@@ -21,6 +21,7 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="Range">The version 2 range transition and expected catalog revision.</param>
 /// <param name="Intent">The version 2 placement queue transition.</param>
 /// <param name="Removal">A revision-bound node removal request.</param>
+/// <param name="Evaluation">The claim or decision for one manual planner pass.</param>
 [Immutable]
 internal sealed record CatalogLogCommand(
     int Version,
@@ -41,7 +42,9 @@ internal sealed record CatalogLogCommand(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     RangePlacementIntentCommand? Intent = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    CatalogRemovalIntent? Removal = null)
+    CatalogRemovalIntent? Removal = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    PlacementEvaluation? Evaluation = null)
 {
     internal const int CurrentVersion = 1;
     internal const string GroupId = "cluster-catalog";
@@ -50,6 +53,7 @@ internal sealed record CatalogLogCommand(
     internal bool HasShape() => HasMatchingPayload() && Operation switch
     {
         CatalogOperation.BeginRemoval or CatalogOperation.FinishRemoval => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Removal?.IsValid(ClusterId) == true,
+        CatalogOperation.EvaluatePlacement => ValidEvaluation(),
         CatalogOperation.Range => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Range?.HasShape() == true,
         CatalogOperation.PlacementIntent or CatalogOperation.TransferLeadership => ValidIntent(),
         CatalogOperation.Genesis => this is { GenesisDigest.Length: 64, Join: null, AuthenticatedNode: null } && HasNoPlacement(),
@@ -64,10 +68,14 @@ internal sealed record CatalogLogCommand(
         _ => false,
     };
 
-    private bool ValidIntent() => (Operation == CatalogOperation.TransferLeadership) == (Intent?.Intent?.Manual != null) &&
-        Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Intent?.HasShape() == true;
+    private bool ValidEvaluation() => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Evaluation?.ValidCommand() == true;
 
-    private bool HasMatchingPayload() => (Operation == CatalogOperation.Range || Range == null) &&
+    private bool ValidIntent() => (Operation == CatalogOperation.TransferLeadership) == (Intent?.Intent?.Manual != null) &&
+        Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Intent?.HasShape() == true &&
+        (Intent.Intent.EvaluationId == Guid.Empty || (Intent.Intent.Manual == null && (Intent.Complete || Intent.AssignReplica)));
+
+    private bool HasMatchingPayload() => (Operation == CatalogOperation.EvaluatePlacement || Evaluation == null) &&
+                                         (Operation == CatalogOperation.Range || Range == null) &&
                                          (Operation is CatalogOperation.PlacementIntent or CatalogOperation.TransferLeadership || Intent == null) &&
                                          (Operation is CatalogOperation.BeginRemoval or CatalogOperation.FinishRemoval || Removal == null);
 

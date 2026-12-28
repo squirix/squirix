@@ -21,6 +21,7 @@ internal static class CatalogLogApply
             new RangeCatalogMetadata(new RangeCatalogPolicy(1, entry.LogIndex, true, false, 4000, 8000, 1), [], [], [])
             {
                 Budget = genesis.Manifest.PlacementBudget,
+                Evaluations = genesis.Manifest.EnablePlacementEvaluations ? [] : default,
                 Transfers = genesis.Manifest.EnableLeadershipTransfers ? [] : default,
                 NamespaceQuota = RangeNamespaceQuota.From(genesis.Manifest),
             });
@@ -60,7 +61,7 @@ internal static class CatalogLogApply
             // index without publishing a partial map or interrupting subsequent replay.
             CatalogOperation.Range when command.Range is { Action: RangeCatalogAction.Initial } initial && !InitialGroupsReady(state, initial) => state,
             CatalogOperation.Range => RangeDecisionLedger.Apply(state, command.Range!, command.Index, command.Term),
-            CatalogOperation.TransferLeadership => ApplyTransfer(state, command),
+            CatalogOperation.TransferLeadership or CatalogOperation.EvaluatePlacement => ApplyManual(state, command),
             CatalogOperation.PlacementIntent => command.Intent!.Apply(state, command.Index),
             CatalogOperation.AssignLearner when state.Ranges?.Metadata.Placement.Pins(command.Learner!.GroupId) == true ||
                                                 RangeDecisionLedger.Uses(state, command.Learner!.GroupId) ||
@@ -187,9 +188,10 @@ internal static class CatalogLogApply
         }
     }
 
-    private static CatalogCheckpoint ApplyTransfer(CatalogCheckpoint state, CatalogLogCommand command)
+    private static CatalogCheckpoint ApplyManual(CatalogCheckpoint state, CatalogLogCommand command)
     {
-        var next = command.Intent!.Apply(state, command.Index);
-        return command.Intent.Complete || ReferenceEquals(state, next) || CatalogCheckpointStore.HasTransferCapacity(next) ? next : state;
+        var next = command.Evaluation?.Apply(state, command.Index, command.Term) ?? command.Intent!.Apply(state, command.Index);
+        var admission = command.Evaluation is { Accepted: 0 } || command.Intent is { Complete: false };
+        return !admission || ReferenceEquals(state, next) || CatalogCheckpointStore.HasManualCapacity(next) ? next : state;
     }
 }

@@ -6,8 +6,9 @@ public sealed class ClusterCapabilities
     internal const int PageLimit = 500;
     internal const int ProjectionLimit = 4096;
 
-    internal ClusterCapabilities(bool enabled, bool readOnly = false, bool events = true, bool transfers = false)
+    internal ClusterCapabilities(bool enabled, bool readOnly = false, bool events = true, bool transfers = false, bool evaluations = false)
     {
+        SupportsRebalance = enabled && !readOnly && evaluations;
         SupportsLeadershipTransfer = enabled && !readOnly && transfers;
         SupportsNodeRemoval = enabled && !readOnly;
         SupportsGroupChanges = enabled && !readOnly;
@@ -55,4 +56,7 @@ public sealed class ClusterCapabilities
 
     /// <summary>Gets a value indicating whether manual data group elections can be requested.</summary>
     public bool SupportsLeadershipTransfer { get; }
+
+    /// <summary>Gets a value indicating whether callers can request a single placement evaluation.</summary>
+    public bool SupportsRebalance { get; }
 }

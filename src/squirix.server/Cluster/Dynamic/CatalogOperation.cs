@@ -44,4 +44,7 @@ internal enum CatalogOperation
 
     /// <summary>Bind or close a manual election request.</summary>
     TransferLeadership = 16,
+
+    /// <summary>Claim or resolve one manual placement evaluation.</summary>
+    EvaluatePlacement = 17,
 }

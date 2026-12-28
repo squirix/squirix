@@ -45,6 +45,10 @@ internal sealed record RangePlacementIntent(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal ManualLeadership? Manual { get; init; }
 
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal Guid EvaluationId { get; init; }
+
     internal CatalogOperation Operation => Manual == null ? CatalogOperation.PlacementIntent : CatalogOperation.TransferLeadership;
 
     internal bool Eligible(CatalogCheckpoint state)

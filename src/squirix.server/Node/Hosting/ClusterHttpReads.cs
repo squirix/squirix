@@ -25,7 +25,7 @@ internal sealed partial class ClusterHttpReads
     private ClusterHttpReads(ClusterReadAuthorizer authorize, CatalogHostState catalog, RangePlacementWorker worker, IServerLogger<ClusterHttpReads> logger, bool readOnly, bool events)
     {
         _logger = logger;
-        _capabilities = new ClusterCapabilities(true, readOnly, events, worker.SupportsLeadershipTransfer);
+        _capabilities = new ClusterCapabilities(true, readOnly, events, worker.SupportsLeadershipTransfer, worker.SupportsRebalance);
         _authorize = authorize;
         _catalog = catalog;
         _worker = worker;

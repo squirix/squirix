@@ -38,6 +38,7 @@ public static class ClusterGenesis
         var manifest = new GenesisManifest(GenesisManifest.RangeVersion, options.ClusterId, voters.ToImmutable())
         {
             EnableLeadershipTransfers = options.EnableLeadershipTransfers,
+            EnablePlacementEvaluations = options.EnablePlacementEvaluations,
             DataMembers = members.ToImmutable(),
             InitialGroups = options.InitialGroupCount,
             NamespaceCapacity = options.NamespaceCapacity,

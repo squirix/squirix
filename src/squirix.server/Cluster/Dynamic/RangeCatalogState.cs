@@ -62,6 +62,7 @@ internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRou
         RangeCatalogBalances.ValidateSuccessor(Metadata.Capacity, next.Metadata.Capacity, previous);
         RangeExpansion.ValidateSuccessor(Metadata.Expansion, next.Metadata.Expansion, previous);
         Metadata.Placement.ValidateSuccessor(next.Metadata.Placement, previous);
+        PlacementEvaluation.ValidateSuccessor(Metadata.Evaluations, next.Metadata.Evaluations, previous);
         LeadershipReceipt.ValidateSuccessor(Metadata.Transfers, next.Metadata.Transfers, previous);
         ValidatePrefixes(next, previous, retired);
     }

@@ -46,11 +46,15 @@ internal sealed partial class RangePlacementWorker
         var dispatched = false;
         try
         {
+            using var lease = edit is RebalanceCommand ? await _evaluations.Gate.LockAsync(token).ConfigureAwait(false) : default;
             if (await ConfirmCatalogAsync(token).ConfigureAwait(false) is not { } read)
                 return new ClusterCommandResult(ClusterCommandCode.NotCatalogLeader, cluster);
 
             if (edit.Prepare(read.State, out var command) is { } result)
                 return result;
+
+            if (edit is RebalanceCommand evaluation)
+                return await _evaluations.ClaimAsync(this, evaluation, read.Leader, command!, token).ConfigureAwait(false);
 
             if (edit is TransferLeadershipCommand transfer)
                 return await _transfers.TransferAsync(this, transfer, read.State, read.Leader, token).ConfigureAwait(false);

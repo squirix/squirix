@@ -52,14 +52,26 @@ internal static class ClusterOperationReader
             : new ClusterReadView(ClusterReadStatus.Success, state) { Operations = items.ToImmutable(), Continuation = next };
     }
 
-    private static IEnumerable<Entry> Enumerate(CatalogCheckpoint state)
+    private static IEnumerable<Entry> ManualOperations(RangeCatalogMetadata? metadata)
     {
-        var metadata = state.Ranges?.Metadata;
+        if (metadata is { Evaluations.IsDefault: false })
+        {
+            foreach (var evaluation in metadata.Evaluations)
+                yield return new Entry(ClusterOperationKind.PlacementEvaluation, evaluation.OperationId, evaluation.Accepted, evaluation);
+        }
+
         if (metadata is { Transfers.IsDefault: false })
         {
             foreach (var receipt in metadata.Transfers)
                 yield return new Entry(ClusterOperationKind.LeadershipTransfer, receipt.Plan.Manual!.OperationId, receipt.Accepted, receipt);
         }
+    }
+
+    private static IEnumerable<Entry> Enumerate(CatalogCheckpoint state)
+    {
+        var metadata = state.Ranges?.Metadata;
+        foreach (var entry in ManualOperations(metadata))
+            yield return entry;
 
         if (metadata?.Removal is { } removal)
             yield return new Entry(ClusterOperationKind.NodeRemoval, removal.Request.OperationId, removal.Revision, removal);
@@ -104,6 +116,7 @@ internal static class ClusterOperationReader
         {
             CatalogGroupPlacement group => OperationProjection.Declaration(state, in key, group),
             CatalogLearnerAssignment learner => OperationProjection.Assignment(state, in key, learner),
+            PlacementEvaluation evaluation => RebalanceCommand.Project(state, evaluation),
             LeadershipReceipt receipt => TransferLeadershipCommand.Project(state, receipt),
             CatalogRemoval removal => OperationProjection.Removal(state, in key, removal, entry.Terminal, out _),
             RangeExpansion expansion => OperationProjection.Expansion(state, in key, expansion),

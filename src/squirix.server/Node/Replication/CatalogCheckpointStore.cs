@@ -57,12 +57,14 @@ internal sealed class CatalogCheckpointStore
 
     internal static CatalogCheckpoint DecodeRange(ReadOnlySpan<byte> bytes) => DecodeCore(bytes, true);
 
-    internal static bool HasTransferCapacity(CatalogCheckpoint checkpoint)
+    internal static bool HasManualCapacity(CatalogCheckpoint checkpoint)
     {
-        // Reserve both copies of the terminal observation, including escaped node identifiers.
+        // Reserve both the retained decision and the queued action, including escaped node identifiers.
+        var metadata = checkpoint.Ranges!.Metadata;
+        var reserve = (metadata.PendingEvaluation == null ? 0 : 8192) + (metadata.Placement.Pending?.Manual == null ? 0 : 4096);
         try
         {
-            return CheckpointWriter.EncodeState(checkpoint).Length <= MaximumStateBytes - HeaderSize - ChecksumSize - 4096;
+            return CheckpointWriter.EncodeState(checkpoint).Length <= MaximumStateBytes - HeaderSize - ChecksumSize - reserve;
         }
         catch (InvalidDataException)
         {

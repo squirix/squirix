@@ -99,4 +99,7 @@ public sealed class ClusterOperation
 
     /// <summary>Gets the voting configuration bound to a leadership transfer.</summary>
     public ulong? VotingConfigurationIndex { get; internal init; }
+
+    /// <summary>Gets the reference of the separate placement action proposed by this evaluation.</summary>
+    public string? PlacementOperationRef { get; internal init; }
 }

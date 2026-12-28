@@ -20,4 +20,5 @@ namespace Squirix.Server.Node.Services;
 [JsonSerializable(typeof(ExpandRequest))]
 [JsonSerializable(typeof(RemoveNodeRequest))]
 [JsonSerializable(typeof(TransferLeadershipRequest))]
+[JsonSerializable(typeof(RebalanceRequest))]
 internal sealed partial class ClusterCommandJson : JsonSerializerContext;

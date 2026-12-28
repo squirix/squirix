@@ -26,7 +26,7 @@ internal static class RangeCatalogCodec
         var bytes = GC.AllocateArray<byte>(int.CreateChecked(length));
         "SQR3"u8.CopyTo(bytes);
         bytes[4] = 1;
-        bytes[5] = byte.CreateChecked(state.Metadata.Transfers.IsDefault ? 1 : 2);
+        bytes[5] = state.Metadata.Format;
         BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(6), metadata.Length);
         var rest = bytes.AsSpan(Header);
         foreach (var route in state.Routes)
@@ -51,7 +51,7 @@ internal static class RangeCatalogCodec
 
     internal static RangeCatalogState Read(ReadOnlySpan<byte> bytes, int count, ulong revision, out int consumed)
     {
-        if (bytes.Length < Header || !bytes.StartsWith("SQR3"u8) || bytes[4] != 1 || bytes[5] is not (1 or 2) || count < 0 || count > (bytes.Length - Header + sizeof(ulong)) / Width)
+        if (bytes.Length < Header || !bytes.StartsWith("SQR3"u8) || bytes[4] != 1 || bytes[5] is < 1 or > 4 || count < 0 || count > (bytes.Length - Header + sizeof(ulong)) / Width)
             throw new InvalidDataException("Invalid range checkpoint header.");
 
         var length = BinaryPrimitives.ReadInt32BigEndian(bytes[6..]);
@@ -75,8 +75,8 @@ internal static class RangeCatalogCodec
         try
         {
             var metadata = JsonSerializer.Deserialize(rest[..length], RangeCatalogJsonContext.Default.Metadata) ?? ThrowMissingMetadata();
-            return metadata.Transfers.IsDefault != (bytes[5] == 1)
-                ? throw new InvalidDataException("Incompatible leadership transfer history.")
+            return metadata.Format != bytes[5]
+                ? throw new InvalidDataException("Incompatible manual operation history.")
                 : new RangeCatalogState(revision, routes.MoveToImmutable(), metadata);
         }
         catch (JsonException error)

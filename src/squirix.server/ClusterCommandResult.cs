@@ -27,6 +27,7 @@ public sealed class ClusterCommandResult
         CatalogRevision = operation.CatalogRevision;
         Code = operation.Status switch
         {
+            ClusterOperationStatus.Unknown => ClusterCommandCode.Unknown,
             ClusterOperationStatus.Completed => ClusterCommandCode.Completed,
             ClusterOperationStatus.Rejected => ClusterCommandCode.ChangeRefused,
             ClusterOperationStatus.Blocked => ClusterCommandCode.Blocked,
@@ -35,6 +36,7 @@ public sealed class ClusterCommandResult
         };
         Outcome = Code switch
         {
+            ClusterCommandCode.Unknown => ClusterCommandOutcome.Unknown,
             ClusterCommandCode.Completed => ClusterCommandOutcome.Completed,
             ClusterCommandCode.ChangeRefused => ClusterCommandOutcome.Rejected,
             _ => ClusterCommandOutcome.Accepted,

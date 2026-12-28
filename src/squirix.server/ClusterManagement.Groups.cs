@@ -14,7 +14,7 @@ public sealed partial class ClusterManagement
     public Task<ClusterCommandResult> DeclareGroupAsync(DeclareGroupRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return SubmitAsync(new DeclareGroupCommand(request), cancellationToken);
+        return _handle.SubmitAsync(new DeclareGroupCommand(request), cancellationToken);
     }
 
     /// <summary>Assigns a learner. Only a committed promotion completes the move.</summary>
@@ -24,7 +24,7 @@ public sealed partial class ClusterManagement
     public Task<ClusterCommandResult> MoveReplicaAsync(MoveReplicaRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return SubmitAsync(new MoveReplicaCommand(request), cancellationToken);
+        return _handle.SubmitAsync(new MoveReplicaCommand(request), cancellationToken);
     }
 
     /// <summary>Starts or observes the expansion for the requested target group.</summary>
@@ -34,7 +34,7 @@ public sealed partial class ClusterManagement
     public Task<ClusterCommandResult> ExpandAsync(ExpandRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return SubmitAsync(new ExpandCommand(request), cancellationToken);
+        return _handle.SubmitAsync(new ExpandCommand(request), cancellationToken);
     }
 
     /// <summary>Requests an election favoring a caught-up voter. Acceptance does not guarantee election.</summary>
@@ -44,6 +44,6 @@ public sealed partial class ClusterManagement
     public Task<ClusterCommandResult> TransferLeadershipAsync(TransferLeadershipRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return SubmitAsync(new TransferLeadershipCommand(request), cancellationToken);
+        return _handle.SubmitAsync(new TransferLeadershipCommand(request), cancellationToken);
     }
 }

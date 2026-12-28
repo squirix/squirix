@@ -14,6 +14,7 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Collects observations and proposes one eligible plan under the same metadata tenure.</summary>
 internal sealed partial class RangePlacementWorker : NodeWorkerBase
 {
+    private readonly EvaluationCoordinator _evaluations = new();
     private readonly LeadershipTransfers _transfers = new();
     private readonly CatalogHandoffPeerClient _peers;
     private readonly CatalogHostState _catalog;
@@ -42,6 +43,8 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         _planner = planner;
         _committers = committers;
     }
+
+    internal bool SupportsRebalance => _catalog.Manifest.EnablePlacementEvaluations;
 
     internal bool SupportsLeadershipTransfer => _catalog.Manifest.EnableLeadershipTransfers;
 
@@ -172,54 +175,14 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
 
     internal async Task ObserveAsync(CancellationToken token)
     {
-        var term = Term();
-        if (_catalog.Current is not { Ranges: { Revision: > 0, Metadata.Removal: null } } state || term == 0)
+        using var lease = await _evaluations.Gate.LockAsync(token).ConfigureAwait(false);
+        if (_catalog.Current?.Ranges?.Metadata.PendingEvaluation != null)
         {
-            Volatile.Write(ref _latest, null);
+            await _evaluations.ReconcileAsync(this, token).ConfigureAwait(false);
             return;
         }
 
-        _ = _transfers.CoolingDown(_clock, state.Ranges.Metadata.Placement, term);
-        var samples = await _exchange.CollectAsync(state, term, token).ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        var report = _planner.Observe(state, term, samples ?? [], true) with
-        {
-            OldestSample = OldestSample(samples),
-        };
-        if (Term() != term || _catalog.Current?.Revision != state.Revision)
-        {
-            Volatile.Write(ref _latest, null);
-            return;
-        }
-
-        Volatile.Write(ref _latest, report);
-        var withdrawal = _exchange.Reservations.Observe(state, term, samples);
-        if (samples == null || (withdrawal ?? Proposal(state, term, report)) is not { Intent: { } proposal } command)
-            return;
-
-        var veto = withdrawal == null ? RangePlacementAdmission.Check(state, proposal.Intent, samples, _clock) : RangePlacementAdmission.Veto.None;
-        if (veto != RangePlacementAdmission.Veto.None)
-        {
-            Volatile.Write(ref _latest, report with { Admission = veto });
-            return;
-        }
-
-        if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is not { Tenure: { Authorized: true } tenure } metadata || tenure.Term != term)
-            return;
-
-        var fence = new RangePlacementFence(tenure, state, _clock, report.OldestSample!.Value);
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, tenure.Token);
-        try
-        {
-            await metadata.ConfirmReadAsync(lifetime.Token).ConfigureAwait(false);
-            if (fence.Current(metadata.Tenure, metadata.Applier.Catalog?.Current))
-                _ = await metadata.CommitCatalogAsync(command, fence, lifetime.Token).ConfigureAwait(false);
-        }
-        catch (Exception error) when (!token.IsCancellationRequested && (CatalogHandoffWorker.Retryable(error) || error is TimeoutException or OperationCanceledException))
-        {
-            // An ambiguous append is reconciled from the committed queue, never resubmitted from this sample.
-            Volatile.Write(ref _latest, null);
-        }
+        await ObservePeriodicAsync(token).ConfigureAwait(false);
     }
 
     internal async Task<PlacementHost> ReadHostAsync(string nodeId, CancellationToken token)
@@ -290,7 +253,57 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         }
     }
 
-    private static long? OldestSample(RangeObservation[]? samples) => samples is { Length: > 0 } ? RangePlacementFence.OldestSample(samples) : null;
+    private async Task ObservePeriodicAsync(CancellationToken token)
+    {
+        var term = Term();
+        if (_catalog.Current is not { Ranges: { Revision: > 0, Metadata.Removal: null } } state || term == 0)
+        {
+            Volatile.Write(ref _latest, null);
+            return;
+        }
+
+        _ = _transfers.CoolingDown(_clock, state.Ranges.Metadata.Placement, term);
+        var samples = await _exchange.CollectAsync(state, term, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        var report = _planner.Observe(state, term, samples ?? [], true) with
+        {
+            OldestSample = RangePlacementFence.SampleTime(samples),
+        };
+        if (Term() != term || _catalog.Current?.Revision != state.Revision)
+        {
+            Volatile.Write(ref _latest, null);
+            return;
+        }
+
+        Volatile.Write(ref _latest, report);
+        var withdrawal = _exchange.Reservations.Observe(state, term, samples);
+        if (samples == null || (withdrawal ?? Proposal(state, term, report)) is not { Intent: { } proposal } command)
+            return;
+
+        var veto = withdrawal == null ? RangePlacementAdmission.Check(state, proposal.Intent, samples, _clock) : RangePlacementAdmission.Veto.None;
+        if (veto != RangePlacementAdmission.Veto.None)
+        {
+            Volatile.Write(ref _latest, report with { Admission = veto });
+            return;
+        }
+
+        if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is not { Tenure: { Authorized: true } tenure } metadata || tenure.Term != term)
+            return;
+
+        var fence = new RangePlacementFence(tenure, state, _clock, report.OldestSample!.Value);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, tenure.Token);
+        try
+        {
+            await metadata.ConfirmReadAsync(lifetime.Token).ConfigureAwait(false);
+            if (fence.Current(metadata.Tenure, metadata.Applier.Catalog?.Current))
+                _ = await metadata.CommitCatalogAsync(command, fence, lifetime.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (!token.IsCancellationRequested && (CatalogHandoffWorker.Retryable(error) || error is TimeoutException or OperationCanceledException))
+        {
+            // An ambiguous append is reconciled from the committed queue, never resubmitted from this sample.
+            Volatile.Write(ref _latest, null);
+        }
+    }
 
     private async Task<(CatalogCheckpoint State, ReplicaGroupCommitter Leader)> ReadCatalogAsync(CancellationToken token)
     {

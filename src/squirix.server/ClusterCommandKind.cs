@@ -32,4 +32,7 @@ public enum ClusterCommandKind
 
     /// <summary>Requests a normal election with a preferred data voter.</summary>
     TransferLeadership = 9,
+
+    /// <summary>Requests one placement evaluation.</summary>
+    Rebalance = 10,
 }

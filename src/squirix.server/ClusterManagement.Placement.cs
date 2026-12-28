@@ -14,7 +14,7 @@ public sealed partial class ClusterManagement
     public Task<ClusterCommandResult> ApplyPlacementAsync(ApplyPlacementRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return SubmitAsync(PlacementEdit.From(request), cancellationToken);
+        return _handle.SubmitAsync(PlacementEdit.From(request), cancellationToken);
     }
 
     /// <summary>Pauses new plans while preserving accepted work and all other policy settings.</summary>
@@ -25,7 +25,7 @@ public sealed partial class ClusterManagement
     {
         ArgumentNullException.ThrowIfNull(request);
         var edit = new PlacementEdit(request.ClusterId, request.ExpectedCatalogRevision, PolicyRevision: request.ExpectedPolicyRevision, Paused: true);
-        return SubmitAsync(edit, cancellationToken);
+        return _handle.SubmitAsync(edit, cancellationToken);
     }
 
     /// <summary>Resumes planning without changing observation mode or execution permissions.</summary>
@@ -36,7 +36,7 @@ public sealed partial class ClusterManagement
     {
         ArgumentNullException.ThrowIfNull(request);
         var edit = new PlacementEdit(request.ClusterId, request.ExpectedCatalogRevision, PolicyRevision: request.ExpectedPolicyRevision, Paused: false);
-        return SubmitAsync(edit, cancellationToken);
+        return _handle.SubmitAsync(edit, cancellationToken);
     }
 
     /// <summary>Registers a budget for one admitted volume without replacing any existing enrollment.</summary>
@@ -50,14 +50,16 @@ public sealed partial class ClusterManagement
         ArgumentNullException.ThrowIfNull(request.ReservedResources);
         ArgumentNullException.ThrowIfNull(request.ReplicaDemand);
         ArgumentNullException.ThrowIfNull(request.ForegroundBudget);
-        return SubmitAsync(PlacementEdit.From(request), cancellationToken);
+        return _handle.SubmitAsync(PlacementEdit.From(request), cancellationToken);
     }
 
-    private Task<ClusterCommandResult> SubmitAsync(ICatalogEdit edit, CancellationToken token)
+    /// <summary>Requests one planner pass. Poll the returned operation to observe the decision.</summary>
+    /// <param name="request">The original operation identity and expected revisions, including on retries.</param>
+    /// <param name="cancellationToken">Stops waiting without revoking an accepted evaluation.</param>
+    /// <returns>The recorded evaluation or the reason admission failed.</returns>
+    public Task<ClusterCommandResult> RebalanceAsync(RebalanceRequest request, CancellationToken cancellationToken = default)
     {
-        token.ThrowIfCancellationRequested();
-        return _handle.FindPlacement() is { } worker
-            ? worker.SubmitAsync(edit, token)
-            : Task.FromResult(new ClusterCommandResult(ClusterCommandCode.DynamicClusterDisabled));
+        ArgumentNullException.ThrowIfNull(request);
+        return _handle.SubmitAsync(new RebalanceCommand(request), cancellationToken);
     }
 }

@@ -29,4 +29,7 @@ public enum ClusterOperationKind
 
     /// <summary>A manual request to transfer data group leadership.</summary>
     LeadershipTransfer = 8,
+
+    /// <summary>A bounded evaluation of the placement policy.</summary>
+    PlacementEvaluation = 9,
 }

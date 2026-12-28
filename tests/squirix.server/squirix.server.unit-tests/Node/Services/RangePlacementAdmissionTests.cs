@@ -150,6 +150,40 @@ public sealed class RangePlacementAdmissionTests
         _ = await Assert.That(TransferLeadershipCommand.PlanTransfer(state, request, samples, trace.Clock)).IsNull();
     }
 
+    /// <summary>A claim invalidates previous samples and cannot inherit an old hot streak.</summary>
+    [Test]
+    public async Task EvaluationNeedsFreshEvidence()
+    {
+        var trace = new RangePlannerTrace.Trace(observeOnly: false, spare: true);
+        var original = Configure(trace.State, Control);
+        var ranges = original.Ranges!;
+        var state = original with { Ranges = ranges with { Metadata = ranges.Metadata with { Evaluations = [] } } };
+        var planner = new RangeAdaptivePlanner(trace.Clock);
+        _ = planner.Observe(state, 2, trace.MemoryWindow(), true);
+        var previous = trace.MemoryWindow();
+        _ = planner.Observe(state, 2, previous, true);
+        var request = new PlacementEvaluation(Guid.NewGuid(), Guid.NewGuid(), state.Revision, ranges.Metadata.Policy.Revision);
+        var pending = request.Apply(state, state.Revision + 1, 2);
+        var claim = pending.Ranges!.Metadata.PendingEvaluation!;
+        _ = await Assert.That(RangeObservationSet.Valid(pending, previous, trace.Clock)).IsFalse();
+        trace.State = pending;
+        var samples = trace.MemoryWindow();
+        var report = planner.Observe(pending, 2, samples, true);
+        var decision = EvaluationDecision.From(pending, claim, report, samples, trace.Clock);
+        _ = await Assert.That(decision.Result).IsEqualTo(EvaluationResult.NoAction);
+        var repeated = planner.Observe(pending, 2, samples, true);
+        _ = await Assert.That(EvaluationDecision.From(pending, claim, repeated, samples, trace.Clock).Result).IsEqualTo(EvaluationResult.Waiting);
+        _ = planner.Observe(pending, 2, trace.MemoryWindow(), true);
+        var hot = trace.MemoryWindow();
+        var eligible = planner.Observe(pending, 2, hot, true);
+        var proposal = EvaluationDecision.From(pending, claim, eligible, hot, trace.Clock);
+        _ = await Assert.That(proposal.Result).IsEqualTo(EvaluationResult.Proposed);
+        _ = await Assert.That(proposal.Plan!.EvaluationId).IsEqualTo(claim.OperationId);
+        trace.Clock.Advance(RangeSamplingPolicy.MaximumAge);
+        var stale = EvaluationDecision.From(pending, claim, eligible, hot, trace.Clock);
+        _ = await Assert.That(stale.Result).IsEqualTo(EvaluationResult.AdmissionVeto);
+    }
+
     private static (RangePlannerTrace.Trace Trace, CatalogCheckpoint State, RangePlacementIntent Intent, RangeObservation[] Samples) Candidate()
     {
         var trace = new RangePlannerTrace.Trace(observeOnly: false, spare: true);

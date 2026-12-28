@@ -83,6 +83,12 @@ internal static class RangePlacementProgress
 
     internal static bool Unused(RangeCatalogMetadata metadata, Guid plan)
     {
+        foreach (var evaluation in metadata.Evaluations.AsSpan())
+        {
+            if (evaluation.Plan?.Id == plan)
+                return false;
+        }
+
         foreach (var item in metadata.Decisions)
         {
             if (item.Change.Plan == plan)
