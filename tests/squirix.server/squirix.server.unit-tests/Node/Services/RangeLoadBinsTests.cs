@@ -8,7 +8,7 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
-/// <summary>AR38. Separate resource weights share stable, observed boundaries regardless of sample order.</summary>
+/// <summary>Separate resource weights share stable, observed boundaries regardless of sample order.</summary>
 public sealed class RangeLoadBinsTests
 {
     private static readonly UInt128 End = (UInt128)1 << 64;

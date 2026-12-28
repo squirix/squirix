@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <ItemGroup>
+        <Compile Include="../shared/ClusterHosting/Common/**/*.cs" Link="ClusterHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
+        <Compile Include="../shared/ClusterHosting/Timing/**/*.cs" Link="ClusterHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
+        <Compile Include="../shared/ClusterHosting/Recovery/**/*.cs" Link="ClusterHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
+        <Compile Include="../shared/RegisterReplay/HistoryJsonContext.cs;../shared/RegisterReplay/RegisterEffects.cs" Link="Support/%(Filename)%(Extension)"/>
         <ProjectReference Include="../../src/squirix/Squirix.csproj" Aliases="global,Sdk"/>
         <ProjectReference Include="../../src/squirix.server/Squirix.Server.csproj"/>
         <ProjectReference Include="../squirix.server/squirix.server.testkit/Squirix.Server.TestKit.csproj"/>

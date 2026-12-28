@@ -16,7 +16,7 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class RangeServingResponseTests
 {
-    /// <summary>AR07/26. Same voters, term, index and payload. The groups differ only by ID at the quorum boundary.</summary>
+    /// <summary>Same voters, term, index and payload. The groups differ only by ID at the quorum boundary.</summary>
     /// <param name="rf">The number of voters in each configuration.</param>
     /// <param name="joint">Whether the read requires both majorities.</param>
     /// <param name="token">Test cancellation.</param>

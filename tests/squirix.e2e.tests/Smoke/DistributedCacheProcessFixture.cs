@@ -3,7 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
-using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Testing.ClusterHosting.Fixtures.ProcessHosting;
 using TUnit.Core.Interfaces;
 
 namespace Squirix.E2ETests.Smoke;

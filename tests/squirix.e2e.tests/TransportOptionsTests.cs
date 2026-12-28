@@ -6,6 +6,7 @@ using Squirix.Client;
 using Squirix.E2ETests.Fixtures;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Testing.ClusterHosting.Fixtures;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;

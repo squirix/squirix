@@ -20,7 +20,7 @@ public static class LoopbackHttp
     /// Creates a <see cref="SocketsHttpHandler" /> that bypasses the system proxy for loopback management clients and HTTP rejection probes.
     /// On developer machines this expects a trusted ASP.NET Core HTTPS development certificate
     /// (<c language="csharp">dotnet dev-certs https --trust</c>). On Windows/macOS CI, interactive trust is unavailable;
-    /// set <c language="csharp">SQUIRIX_ALLOW_UNTRUSTED_DEV_HTTPS=1</c> (see <c language="csharp">tools/ci/ensure-dev-https-cert.sh</c>).
+    /// set <c language="csharp">SQUIRIX_ALLOW_UNTRUSTED_DEV_HTTPS=1</c> (see <c language="csharp">tools/ci/ensure-dev-https-cert.cs</c>).
     /// </summary>
     /// <returns>A handler suitable for loopback management clients and HTTP rejection probes.</returns>
     public static SocketsHttpHandler CreateHandler() => CreateHandler(false);

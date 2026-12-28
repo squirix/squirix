@@ -9,7 +9,7 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
-/// <summary>AR23–25, AR38. A detached window is usable only with complete, fresh counters for its policy.</summary>
+/// <summary>A detached window is usable only with complete, fresh counters for its policy.</summary>
 public sealed class RangeTelemetryTests
 {
     private static readonly Guid Group = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);

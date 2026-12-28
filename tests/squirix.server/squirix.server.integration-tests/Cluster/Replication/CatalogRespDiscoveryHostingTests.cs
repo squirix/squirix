@@ -8,7 +8,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
@@ -16,17 +15,20 @@ using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using StackExchange.Redis;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogPrefixBarrier;
-using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
+using static Squirix.Testing.ServerHosting.Cluster.Replication.CatalogPrefixBarrier;
+using static Squirix.Testing.ServerHosting.Support.CatalogTestHost;
 using TestClusterNode = Squirix.Server.TestKit.ClusterNode;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Verifies native range discovery and single-ingress RESP routing across a data election.</summary>
+[Category("CatalogHosting")]
 public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
 {
     private const string Refusal = "ERR Redis Cluster discovery is unavailable for range routing";

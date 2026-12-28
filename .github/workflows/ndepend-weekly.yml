@@ -118,6 +118,7 @@ jobs:
             -   name: Prepare NDepend Console Filter
                 run: |
                     filter_dir="$(mktemp -d)"
+                    dotnet publish tools/ci/ndepend-console.cs -c Release --self-contained false -o "$filter_dir/filter"
                     install -m 755 tools/ci/ndepend-console.sh "$filter_dir/dotnet"
                     ln -s "$(command -v dotnet)" "$filter_dir/dotnet-original"
                     echo "$filter_dir" >> "$GITHUB_PATH"

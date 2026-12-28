@@ -5,6 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY server/ /app/server/
 COPY client/ /app/client/
+COPY runner/ /app/runner/
 COPY start.sh /app/start.sh
 RUN chmod +x /app/start.sh
 ENTRYPOINT ["/app/start.sh"]

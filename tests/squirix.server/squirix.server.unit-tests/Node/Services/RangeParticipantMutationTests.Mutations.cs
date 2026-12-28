@@ -28,7 +28,7 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Verifies mutation authority, installation, and retry collection.</summary>
 public sealed partial class RangeParticipantMutationTests
 {
-    /// <summary>X04/X20. A well-formed record cannot cross an ownership epoch or mutate a frozen source interval.</summary>
+    /// <summary>A well-formed record cannot cross an ownership epoch or mutate a frozen source interval.</summary>
     /// <param name="frozen">Use the current generation after the fence instead of a different generation.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -65,7 +65,7 @@ public sealed partial class RangeParticipantMutationTests
         _ = await Assert.That(source.Capture(index - 1).IsEmpty).IsTrue();
     }
 
-    /// <summary>X20. A cold source replays the committed removal and its exact retry receipt before the final fence.</summary>
+    /// <summary>A cold source replays the committed removal and its exact retry receipt before the final fence.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task MutationBeforeFreezeRestoresExactReceipt(CancellationToken token)
@@ -113,7 +113,7 @@ public sealed partial class RangeParticipantMutationTests
         _ = await Assert.That(suffix[1].PayloadSpan.SequenceEqual(freeze.Encode())).IsTrue();
     }
 
-    /// <summary>X14. A frozen second member excludes the entire remove and cannot become an eviction victim.</summary>
+    /// <summary>A frozen second member excludes the entire remove and cannot become an eviction victim.</summary>
     [Test]
     public async Task RevalidateEveryMemberAtSerialization()
     {

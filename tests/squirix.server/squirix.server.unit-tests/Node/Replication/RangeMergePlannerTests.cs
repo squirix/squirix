@@ -12,7 +12,7 @@ using static Squirix.Server.Cluster.Dynamic.RangeMergePlanner;
 
 namespace Squirix.Server.UnitTests.Node.Replication;
 
-/// <summary>AR09/10/37. A transfer is independently durable. Only a fresh evaluation can reserve a merge.</summary>
+/// <summary>A transfer is independently durable. Only a fresh evaluation can reserve a merge.</summary>
 public sealed class RangeMergePlannerTests
 {
     private static readonly Guid A = Id(2);

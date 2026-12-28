@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using Squirix.Testing.ClusterHosting.Fixtures;
 
 namespace Squirix.E2ETests.Fixtures;
 

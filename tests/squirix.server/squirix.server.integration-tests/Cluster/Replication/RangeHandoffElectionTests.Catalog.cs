@@ -17,7 +17,7 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class RangeHandoffElectionTests
 {
-    /// <summary>X06/X07. Commit and abort race across a catalog election. The seal is recovered from another voter.</summary>
+    /// <summary>Commit and abort race across a catalog election. The seal is recovered from another voter.</summary>
     /// <param name="abort">Whether the abort wins.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -35,7 +35,7 @@ public sealed partial class RangeHandoffElectionTests
         await new CatalogElection(catalog, source, target, token).RunAsync(abort);
     }
 
-    /// <summary>X01. Two competing claims share one append request but have distinct WAL positions.</summary>
+    /// <summary>Two competing claims share one append request but have distinct WAL positions.</summary>
     /// <param name="reverse">Which target proposed first.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]

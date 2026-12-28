@@ -20,11 +20,14 @@ internal sealed partial class CacheCommands
         token.ThrowIfCancellationRequested();
         var budget = ServerDeadlineBudget.Start(new DateTime(frame.DeadlineUtcTicks, DateTimeKind.Utc), _clock).CappedAt(RpcAttemptTimeout.OperationDeadline);
         var left = budget.Remaining;
-        if (left <= TimeSpan.Zero || _authority == null)
+        if (Forwarding.Refusal(left, _authority) is { } refusal)
+        {
+            _ = _retry.Report("recipient", refusal, frame);
             return Forwarding.EncodeReply(in RetryRange);
+        }
 
         using var deadline = new TimedCancellation(left, _clock, token);
-        using var request = new RequestReader();
+        using var request = new RequestReader { ForwardDeadlineUtcTicks = frame.DeadlineUtcTicks };
         var input = new MemoryStream(frame.Command, false);
         await using var disposeInput = input.ConfigureAwait(false);
         if (await request.ReadAsync(input, deadline.Token).ConfigureAwait(false) != ParseStatus.Done || request.HasFollowingBytes || input.Position != input.Length)
@@ -84,9 +87,12 @@ internal sealed partial class CacheCommands
             _routes?.RespRequests?.Add(1);
         var resolved = await ranges.ResolveRangeAsync(keys, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        if (resolved is not { } route || route.Hint.Range == null || budget.Remaining <= TimeSpan.Zero ||
-            (forwarded != null && (route.Destination != null || forwarded.Hint != route.Hint)))
-            return RetryRange;
+        if (resolved is not { } route || route.Hint.Range == null)
+            return _retry.Report("resolve", "no-range", forwarded, resolved);
+        if (budget.Remaining <= TimeSpan.Zero)
+            return _retry.Report("resolve", "deadline-expired", forwarded, route);
+        if (forwarded != null && Forwarding.Rejection(forwarded, in route) is { } reason)
+            return _retry.Report("recipient", reason, forwarded, route);
 
         var operationId = forwarded?.OperationId ?? (Forwarding.IsMutation(operation) ? RpcOperationIdentity.New() : string.Empty);
         if (route.Destination is { } node)
@@ -100,7 +106,7 @@ internal sealed partial class CacheCommands
                 Command = ForwardCommand.EncodeCommand(request),
                 DeadlineUtcTicks = (_clock.GetUtcNow() + budget.Remaining).UtcTicks,
             };
-            return await Forwarding.SendAsync(ranges, node, frame, operation, token).ConfigureAwait(false);
+            return await Forwarding.SendAsync(_retry, ranges, node, frame, operation, token).ConfigureAwait(false);
         }
 
         call.DirectCall = new ClusterDirectCall { Operation = operation, Hint = route.Hint };
@@ -144,31 +150,54 @@ internal sealed partial class CacheCommands
             return keys;
         }
 
-        internal static async ValueTask<Response> SendAsync(IRespRangeAuthority ranges, string node, RespForwardFrame frame, BinaryOperation operation, CancellationToken token)
+        internal static string? Refusal(TimeSpan left, IRespRangeAuthority? authority) => left.Ticks switch
+        {
+            <= 0 => "deadline-expired",
+            _ when authority == null => "no-authority",
+            _ => null,
+        };
+
+        internal static string? Rejection(RespForwardFrame frame, in RespRangeRoute route) => route.Destination switch
+        {
+            not null => "not-local",
+            _ when frame.Hint != route.Hint => "hint-mismatch",
+            _ => null,
+        };
+
+        internal static async ValueTask<Response> SendAsync(
+            RetryLog retry,
+            IRespRangeAuthority ranges,
+            string node,
+            RespForwardFrame frame,
+            BinaryOperation operation,
+            CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             try
             {
                 var response = await ranges.ForwardAsync(node, frame, token).ConfigureAwait(false);
+                if (response.Payload.AsSpan().StartsWith("-TRYAGAIN "u8))
+                    _ = retry.Report("forward", "peer-reply", frame, destination: node);
+
                 return response.Payload.AsSpan().SequenceEqual("$-1\r\n"u8) ? default : Response.Encoded(response.Payload);
             }
             catch (ServerCallException error) when (error.StatusCode == FrameStatus.Unavailable && OwnerUnreachableFailure.IsConnectFailure(error.InnerException))
             {
                 // The local transport proved that no request reached the peer.
-                return RetryRange;
+                return retry.Report("forward", "connect-failed", frame, destination: node);
             }
             catch (ServerCallException error) when (!IsMutation(operation) && error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded)
             {
                 // Never turn a lost read into a miss or resend it from this ingress.
-                return RetryRange;
+                return retry.Report("forward", Enum.GetName(error.StatusCode)!, frame, destination: node);
             }
             catch (OperationCanceledException) when (!IsMutation(operation) && !token.IsCancellationRequested)
             {
-                return RetryRange;
+                return retry.Report("forward", "peer-canceled", frame, destination: node);
             }
             catch (Exception error) when (!IsMutation(operation) && error is IOException or TimeoutException)
             {
-                return RetryRange;
+                return retry.Report("forward", error.GetType().Name, frame, destination: node);
             }
             catch (Exception error) when (IsMutation(operation) && error is IOException or OperationCanceledException or TimeoutException)
             {

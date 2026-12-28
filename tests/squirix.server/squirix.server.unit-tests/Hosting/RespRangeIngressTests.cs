@@ -11,6 +11,7 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Composition;
+using Squirix.Server.Logging;
 using Squirix.Server.Networking.Resp;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Observability;
@@ -18,6 +19,7 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Logging;
+using Squirix.Server.UnitTests.Support;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -143,6 +145,33 @@ public sealed partial class RespRangeIngressTests
         await AssertFramesAsync(authority, probes, password, before);
     }
 
+    /// <summary>A rejected hop can be matched on both nodes without revealing the requested key.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task ForwardRefusalIdentifiesBothHops(CancellationToken token)
+    {
+        await using var host = await CreateHostAsync(null, token);
+        var sender = new EventRecordingLogger();
+        var receiver = new EventRecordingLogger();
+        var peer = new Peer();
+        var ingress = new Peer
+        {
+            Recipient = new CacheCommands(host.Services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, true, receiver, peer),
+        };
+        var result = await RunAsync(host, ingress, RespTestHost.Command("GET", Key), token, logger: sender);
+        _ = await Assert.That(result).IsEqualTo(Retry);
+        _ = await Assert.That(ingress.Frames.Count).IsEqualTo(1);
+        _ = await Assert.That(peer.Frames.Count).IsEqualTo(0);
+        var marker = string.Create(CultureInfo.InvariantCulture, $"deadlineTicks={ingress.Frames[0].DeadlineUtcTicks}");
+        _ = await Assert.That(sender.Count(5014, marker)).IsEqualTo(1);
+        _ = await Assert.That(receiver.Count(5014, marker)).IsEqualTo(1);
+        _ = await Assert.That(sender.Count(5014, "reason=peer-reply")).IsEqualTo(1);
+        _ = await Assert.That(sender.Count(5014, "destination=owner")).IsEqualTo(1);
+        _ = await Assert.That(receiver.Count(5014, "reason=not-local")).IsEqualTo(1);
+        _ = await Assert.That(receiver.Count(5014, "currentTerm=5")).IsEqualTo(1);
+        _ = await Assert.That(sender.Count(5014, Key) + receiver.Count(5014, Key)).IsEqualTo(0);
+    }
+
     /// <summary>A stale map is a refusal. A lost write reply is ambiguous and must not trigger another send.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
@@ -233,11 +262,12 @@ public sealed partial class RespRangeIngressTests
         string commands,
         CancellationToken token,
         bool authenticated = false,
-        OwnerRouteMetrics? routes = null)
+        OwnerRouteMetrics? routes = null,
+        IServerLogger? logger = null)
     {
         var services = host.Services;
         var validator = authenticated ? services.Require<NativeConnectionAuthenticationValidator>() : null;
-        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), validator, TimeProvider.System, true, NullLogger.Instance, authority, routes);
+        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), validator, TimeProvider.System, true, logger ?? NullLogger.Instance, authority, routes);
         var session = new Session(validator, cache, 1, TimeProvider.System, authority, routes);
         await using var stream = new ReplyStream(Encoding.UTF8.GetBytes(commands));
         await session.RunAsync(stream, token, token);

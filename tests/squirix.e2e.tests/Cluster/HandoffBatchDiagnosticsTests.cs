@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Testing.ClusterHosting.Cluster;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;

@@ -1,5 +1,2 @@
-#!/usr/bin/env bash
-set -euo pipefail
-
-repo_root="$(git rev-parse --show-toplevel)"
-bash "${repo_root}/tools/ci/markdownlint-staged.sh"
+#!/bin/sh
+exec dotnet run --file tools/ci/markdownlint-staged.cs --

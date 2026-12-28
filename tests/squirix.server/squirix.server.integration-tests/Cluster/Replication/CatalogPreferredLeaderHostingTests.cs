@@ -10,7 +10,6 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
@@ -20,6 +19,8 @@ using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -29,6 +30,7 @@ using TUnit.Core.Interfaces;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Exercises the first transfer to the admitted preferred voter over real mTLS replication.</summary>
+[Category("CatalogHosting")]
 public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
 {
     private static readonly TimeSpan StartupTransferTimeout = TimeSpan.FromSeconds(25);

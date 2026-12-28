@@ -168,7 +168,8 @@ internal static class CatalogHosting
             sp.Require<CatalogLearnerProofObserver>(),
             sp.Require<OwnerRouteMetrics>(),
             sp.Require<IServerClientPool>(),
-            sp.Require<TimeProvider>()));
+            sp.Require<TimeProvider>(),
+            sp.Require<IServerLoggerFactory>().CreateLogger<CatalogRespRangeAuthority>()));
         _ = services.Own<RespPeerDispatch>(static sp =>
         {
             var catalog = sp.Require<CatalogHostState>();

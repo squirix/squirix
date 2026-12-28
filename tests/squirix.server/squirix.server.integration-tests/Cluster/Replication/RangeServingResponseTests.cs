@@ -27,7 +27,7 @@ public sealed partial class RangeServingResponseTests
     private static readonly Guid Target = Guid.NewGuid();
     private static readonly RangeResponseVoter[] Voters = [new(Guid.NewGuid(), 1), new(Guid.NewGuid(), 1), new(Guid.NewGuid(), 1)];
 
-    /// <summary>X05, X14, X19. A frozen key loses authority while a disjoint key remains writable across recovery.</summary>
+    /// <summary>A frozen key loses authority while a disjoint key remains writable across recovery.</summary>
     /// <param name="hit">Whether the held read initially had a value.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -87,7 +87,7 @@ public sealed partial class RangeServingResponseTests
         await VerifyOldResponseAsync(trace, heldIndex, hit, stationary);
     }
 
-    /// <summary>X04. A durable success for a replacement item cannot fill the displaced leader's quorum.</summary>
+    /// <summary>A durable success for a replacement item cannot fill the displaced leader's quorum.</summary>
     [Test]
     public async Task ReplacementCannotCompleteOldRequest()
     {
@@ -113,7 +113,7 @@ public sealed partial class RangeServingResponseTests
         _ = await Assert.That(trace.Acknowledge(replacement)).IsTrue();
     }
 
-    /// <summary>X21. The second read arrives after the write but before the preceding round has finished.</summary>
+    /// <summary>The second read arrives after the write but before the preceding round has finished.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
     [Timeout(5000)]

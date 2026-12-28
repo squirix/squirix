@@ -10,10 +10,11 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
-using Squirix.PerformanceTests.Fixtures.ProcessHosting;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ClusterHosting.Cluster;
+using Squirix.Testing.ClusterHosting.Fixtures.ProcessHosting;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -24,6 +25,7 @@ namespace Squirix.PerformanceTests.Cluster;
 
 /// <summary>Measures client and handoff costs for a populated range across the phases of a single server revision.</summary>
 [NotInParallel]
+[Category("Rebalance")]
 public sealed class DynamicRebalancePerformanceTests
 {
     private const int ProbeKeys = 48;
@@ -54,7 +56,7 @@ public sealed class DynamicRebalancePerformanceTests
         using var third = Node("n3");
         using var candidate = Node("rebalance-candidate");
         DynamicProcessNode[] nodes = [first, second, third];
-        await DynamicProcessScenario.WriteGenesisAsync((root, genesis, cluster), nodes, token);
+        await DynamicDeployment.WriteGenesisAsync((root, genesis, cluster), nodes, token);
         await File.WriteAllBytesAsync(Path.Join(root, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         await using var initial = await first.StartBeforeReadyAsync(root, cluster, genesis, Replicas, token);
         await using var next = await second.StartBeforeReadyAsync(root, cluster, genesis, Replicas, token);
@@ -182,7 +184,7 @@ public sealed class DynamicRebalancePerformanceTests
             await using var joined = await nodes.Candidate.JoinAsync(deployment.Directory, deployment.Cluster, seed, Replicas, token);
             ServerProcess[] members = [.. originals, joined];
             memory["joined"] = ReadMemory(members);
-            await DynamicWholeBalanceScenario.RequestExpansionAsync(deployment.Directory, deployment.Cluster, nodes.Founders, nodes.Candidate, token);
+            await DynamicDeployment.RequestExpansionAsync(deployment.Directory, deployment.Cluster, nodes.Founders, nodes.Candidate, token);
             var (_, (target, finalEpoch, voters)) = await ObserveAsync(members, joined.Uri, seed.Uri, epoch + 2, token);
             var cutoverAt = Stopwatch.GetTimestamp();
             await Task.Delay(SteadyWindow, TimeProvider.System, token);

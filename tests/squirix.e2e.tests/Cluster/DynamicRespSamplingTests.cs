@@ -2,8 +2,9 @@ using System;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.E2ETests.Fixtures.ProcessHosting;
 using Squirix.Server.TestKit;
+using Squirix.Testing.ClusterHosting.Cluster;
+using Squirix.Testing.ClusterHosting.Fixtures.ProcessHosting;
 using StackExchange.Redis;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -20,7 +21,7 @@ public sealed class DynamicRespSamplingTests
     public async Task DefiniteRefusalIsCountedBeforeSuccess(CancellationToken token)
     {
         var command = new Command(RedisErrorKind.TryAgain, "TRYAGAIN Range transfer or election in progress");
-        var (_, refusals) = await DynamicRespHandoff.MeasureCommandAsync(command, static (state, _) => state.ExecuteAsync(), token);
+        var (_, refusals) = await RespCommandTiming.MeasureCommandAsync(command, static (state, _) => state.ExecuteAsync(), token);
 
         _ = await Assert.That((refusals, command.Calls)).IsEqualTo((1, 2));
     }
@@ -92,7 +93,7 @@ public sealed class DynamicRespSamplingTests
     {
         const string detail = "ERR commit outcome unknown";
         var command = new Command(RedisErrorKind.UnknownError, detail);
-        var sample = DynamicRespHandoff.MeasureCommandAsync(command, static (state, _) => state.ExecuteAsync(), token);
+        var sample = RespCommandTiming.MeasureCommandAsync(command, static (state, _) => state.ExecuteAsync(), token);
 
         var failure = await NodeAsyncAssert.ThrowsAsync<RedisServerException>(sample, TimeSpan.FromSeconds(10), TimeProvider.System, token);
         _ = await Assert.That((failure.Message, command.Calls)).IsEqualTo((detail, 1));

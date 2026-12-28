@@ -4,7 +4,6 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.ChaosTests.Support;
 using Squirix.Networking.Scurry;
 using Squirix.Server;
 using Squirix.Server.Cluster;
@@ -18,10 +17,12 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.ChaosTests.Support.CatalogTestHost;
+using static Squirix.Testing.ServerHosting.Support.CatalogTestHost;
 
 namespace Squirix.ChaosTests.Cluster.Replication;
 
@@ -32,7 +33,7 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
 
     /// <summary>Both voter sets must approve each transition before the old disk is permanently fenced.</summary>
     /// <param name="replicas">The configured replication factor.</param>
-    /// <param name="partition">Exercise CQ07 separately from in-window replay across the entire removal.</param>
+    /// <param name="partition">When true, isolate each voter set during joint consensus and start a fresh retry window before restart.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]

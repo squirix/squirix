@@ -1,0 +1,115 @@
+using System;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Composition;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Services;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Mtls;
+using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting.Cluster.Replication;
+using Squirix.Testing.ServerHosting.Support;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using static Squirix.Testing.ServerHosting.Support.CatalogTestHost;
+
+namespace Squirix.ChaosTests.Cluster.Replication;
+
+/// <summary>Exercises the committed evacuation across a real catalog election.</summary>
+public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
+{
+    private static readonly TimeSpan ProgressTimeout = TimeSpan.FromSeconds(40);
+
+    /// <summary>A replacement that was offline at acceptance can finish without a second request.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Explicit]
+    [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
+    [Timeout(125_000)]
+    public async Task ElectionResumesRemoval(CancellationToken token)
+    {
+        ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri()), new("n4", GetNextHttpUri())];
+        ClusterIdentity? identity = null;
+        var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
+        using var owned = identity!;
+        using var root = new TempDirectory("catalog-removal");
+        var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)], 1);
+        var candidate = Voter(peers[3], 4);
+        var path = Path.Join(root, "genesis.json");
+        var join = new SquirixServerJoinOptions
+        {
+            PeerAddress = candidate.PeerAddress,
+            NativeAddress = candidate.NativeAddress,
+            RespAddress = candidate.RespAddress,
+            Seeds = [JoinSeed(peers[0]), JoinSeed(peers[1]), JoinSeed(peers[2])],
+        };
+
+        try
+        {
+            await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+            await using var a = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token);
+            await using var b = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token);
+            await a.Services.Require<CatalogHostState>().WaitUntilAsync(static view => view.Current?.Ranges?.Revision > 0, ProgressTimeout, TimeProvider.System, token);
+            await using (var applicant = await StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(root, "d"), token, (join, manifest.ClusterId)))
+                await EnrollHostAsync((a, b), candidate.NodeId, token);
+
+            var (observer, removal) = await RemoveLeaderAsync(a, b, manifest, token);
+            await using var c = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(root, "c"), token);
+            await using var d = await StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(root, "d"), token, (join, manifest.ClusterId));
+            await VerifyPromotionsAsync(observer, removal, token);
+            var first = string.Equals(removal.Request.NodeId, nodes[0].NodeId, StringComparison.Ordinal);
+            await using var old = await StartVoterAsync(owned, (nodes[first ? 0 : 1], peers), path, Path.Join(root, first ? "a" : "b"), token);
+            var stale = old.Services.Require<CatalogHostState>();
+            await stale.WaitUntilAsync(static view => view.LocalAdmission == CatalogJoinStatus.Rejected, ProgressTimeout, TimeProvider.System, token);
+            _ = await Assert.That(stale.Serving).IsNull();
+            _ = await Assert.That(observer.AuthorizesPeer(removal.Request.NodeId)).IsFalse();
+        }
+        finally
+        {
+            CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters, candidate);
+        }
+    }
+
+    private static async Task<(CatalogHostState Observer, CatalogRemoval Removal)> RemoveLeaderAsync(ServerApplication a, ServerApplication b, GenesisManifest manifest, CancellationToken token)
+    {
+        var first = a.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId) != null;
+        var leader = first ? a : b;
+        var target = manifest.Voters[first ? 0 : 1];
+        var observer = (first ? b : a).Services.Require<CatalogHostState>();
+        var request = new CatalogRemovalRequest(manifest.ClusterId, Guid.NewGuid(), target.NodeId, target.Incarnation);
+        var result = await PlacementWorker(leader).BeginRemovalAsync(request, token);
+        _ = await Assert.That((result.Stage, result.RemainingGroups)).IsEqualTo(("Data", 2));
+        await observer.WaitUntilAsync(static view => view.Current?.Groups?.Placements[0].Learner != null, ProgressTimeout, TimeProvider.System, token);
+        var removal = observer.Current!.Ranges!.Metadata.Removal!;
+        _ = await Assert.That(removal.Request).IsEqualTo(request);
+        _ = await Assert.That(removal.Steps.Length).IsEqualTo(2);
+        _ = await Assert.That(observer.Current.MetadataLearners.IsEmpty).IsTrue();
+        await leader.DisposeAsync();
+        return (observer, removal);
+    }
+
+    private static async Task VerifyPromotionsAsync(CatalogHostState observer, CatalogRemoval removal, CancellationToken token)
+    {
+        await observer.WaitUntilAsync(static view => view.Current?.Membership?.Retirements.Length == 1, ProgressTimeout, TimeProvider.System, token);
+        var state = observer.Current!;
+        var data = state.Groups!.Placements[0];
+        var metadata = state.MetadataLearners[0];
+        var completed = state.Membership!.Retirements[0];
+        _ = await Assert.That(completed.Removal.SameAs(removal)).IsTrue();
+        _ = await Assert.That(state.Ranges!.Metadata.Removal).IsNull();
+        _ = await Assert.That(metadata.Promotion).IsNotNull();
+        _ = await Assert.That(metadata.PromotionRevision < completed.Revision).IsTrue();
+        _ = await Assert.That(data.Learner!.Plan).IsEqualTo(removal.Steps[0]);
+        _ = await Assert.That(data.Learner.PromotionRevision > removal.Revision && data.Learner.PromotionRevision < metadata.Revision).IsTrue();
+        _ = await Assert.That(data.IsAssigned(removal.Request.NodeId)).IsFalse();
+        _ = await Assert.That(metadata.Plan).IsEqualTo(removal.Steps[1]);
+        _ = await Assert.That(state.MetadataVoting!.CanVote(removal.Request.NodeId)).IsFalse();
+        _ = await Assert.That(state.MetadataVoting.CanVote("n4")).IsTrue();
+    }
+}

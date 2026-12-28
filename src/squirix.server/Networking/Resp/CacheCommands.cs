@@ -40,6 +40,7 @@ internal sealed partial class CacheCommands
 
     private readonly IServerLogger _logger;
     private readonly bool _mutationReplay;
+    private readonly RetryLog _retry;
     private readonly OwnerRouteMetrics? _routes;
     private readonly NativeConnectionAuthenticationValidator? _validator;
 
@@ -53,6 +54,7 @@ internal sealed partial class CacheCommands
         OwnerRouteMetrics? routes = null)
     {
         _logger = logger;
+        _retry = new RetryLog(logger);
         _dispatch = dispatch;
         _validator = validator;
         _clock = clock;
@@ -281,8 +283,10 @@ internal sealed partial class CacheCommands
         FrameStatus.FailedPrecondition when string.Equals(error?.Detail, AtomicSlotContract.CrossSlotDetail, StringComparison.Ordinal) => CrossSlot,
         FrameStatus.ResourceExhausted => Response.Busy,
         FrameStatus.Unavailable when ServerOpContractClassifier.IsCommitOutcomeUnknownDetail(error?.Detail) => CommitOutcomeUnknown,
-        FrameStatus.Unavailable when string.Equals(error?.Detail, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal) => RetryRange,
-        FrameStatus.Unavailable when dynamicCluster && IsRetryableDuringElection(error?.Detail) => RetryRange,
+        FrameStatus.Unavailable when string.Equals(error?.Detail, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal) =>
+            _retry.Report(path, "transfer-in-progress", deadline: request.ForwardDeadlineUtcTicks),
+        FrameStatus.Unavailable when dynamicCluster && IsRetryableDuringElection(error?.Detail) =>
+            _retry.Report(path, error!.Detail, deadline: request.ForwardDeadlineUtcTicks),
         _ => ReportUnavailable(request, status, path, FailureReason(error)),
     };
 
@@ -376,11 +380,54 @@ internal sealed partial class CacheCommands
         return FromBinaryResult(request, result);
     }
 
+    private readonly struct RetryLog
+    {
+        private readonly IServerLogger _logger;
+
+        internal RetryLog(IServerLogger logger)
+        {
+            _logger = logger;
+        }
+
+        internal Response Report(
+            string path,
+            string reason,
+            RespForwardFrame? frame = null,
+            RespRangeRoute? resolved = null,
+            string? destination = null,
+            long deadline = 0)
+        {
+            // The existing peer deadline links both hops without exposing credentials, keys or command bytes.
+            _ = Isolated.Run(
+                (_logger, path, reason, frame, resolved, destination, deadline),
+                static item =>
+                {
+                    if (!item._logger.IsEnabled(ServerLogLevel.Debug))
+                        return;
+
+                    var sent = item.frame?.Hint;
+                    var current = item.resolved?.Hint;
+                    Events.RouteRetry.Write(
+                        item._logger,
+                        ServerLogLevel.Debug,
+                        null,
+                        (item.path, item.reason, item.frame?.DeadlineUtcTicks ?? item.deadline, item.destination, sent?.GroupId, sent?.Term, sent?.Epoch,
+                            item.resolved?.Destination, current?.GroupId, current?.Term, current?.Epoch));
+                });
+            return RetryRange;
+        }
+    }
+
     private static class Events
     {
         internal static readonly LogEvent OperationUnavailable = new(
             5013,
             nameof(OperationUnavailable),
             "RESP cache operation unavailable operation={Operation} path={Path} status={Status} reason={Reason}");
+
+        internal static readonly LogEvent RouteRetry = new(
+            5014,
+            nameof(RouteRetry),
+            "RESP TRYAGAIN path={Path} reason={Reason} deadlineTicks={DeadlineTicks} destination={Destination} sentGroup={SentGroup} sentTerm={SentTerm} sentEpoch={SentEpoch} resolvedDestination={ResolvedDestination} currentGroup={CurrentGroup} currentTerm={CurrentTerm} currentEpoch={CurrentEpoch}");
     }
 }

@@ -3,7 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
-using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Testing.ClusterHosting.Fixtures.ProcessHosting;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;

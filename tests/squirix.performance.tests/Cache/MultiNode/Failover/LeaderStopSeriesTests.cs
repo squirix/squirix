@@ -6,9 +6,9 @@ using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.PerformanceTests.Fixtures;
 using Squirix.RegisterTestKit;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Assertions;
 using TUnit.Assertions.Exceptions;
 using TUnit.Assertions.Extensions;
@@ -22,6 +22,7 @@ namespace Squirix.PerformanceTests.Cache.MultiNode.Failover;
 /// is recorded as timing evidence. No acknowledged write is lost and no term has two leaders.
 /// </summary>
 [Explicit]
+[Category("LeaderStop")]
 public sealed class LeaderStopSeriesTests
 {
     private const string CacheName = "leader-stop-series";

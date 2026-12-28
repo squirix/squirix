@@ -5,9 +5,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Errors;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -17,6 +17,7 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Checks that a disconnected client cannot establish a quorum refusal.</summary>
 [ExecutionPriority(Priority.High)]
+[Category("CatalogHosting")]
 public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
 {
     private const string Cache = "native-partition";

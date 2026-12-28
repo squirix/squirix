@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Attributes;
 using Squirix.E2ETests.Fixtures;
 using Squirix.Testing;
+using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Core;
 
 namespace Squirix.E2ETests.Cache.MultiNode;
@@ -30,7 +31,7 @@ public abstract class CrossNodeClockTestBase
     /// <exception cref="InvalidOperationException">Thrown when the test cluster is not initialized.</exception>
     protected TwoNodeNamedCaches<object?> Cluster
     {
-        get => E2EThrowHelper.Required(field, "Test cluster is not initialized.");
+        get => TestThrowHelper.Required(field, "Test cluster is not initialized.");
         private set;
     }
 

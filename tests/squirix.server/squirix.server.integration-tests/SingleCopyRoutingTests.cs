@@ -7,6 +7,7 @@ using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Serialization.Wire;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing.ServerHosting.Support;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;

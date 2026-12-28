@@ -50,7 +50,7 @@ runs:
     - name: Check HTTPS certificate
       if: steps.select.outputs.https_cert == 'true'
       shell: bash
-      run: bash "${{ github.workspace }}/tools/ci/ensure-dev-https-cert.sh"
+      run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
     # The build outputs are portable and include native assets for every test platform.
     - name: Download build outputs

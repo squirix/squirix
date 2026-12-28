@@ -28,7 +28,7 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Verifies durable recovery, replay ordering, and quota enforcement.</summary>
 public sealed partial class RangeParticipantReplayTests
 {
-    /// <summary>X09/X11. Releasing a later transfer never releases the earlier journal pin or permits a voting generation change.</summary>
+    /// <summary>Releasing a later transfer never releases the earlier journal pin or permits a voting generation change.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task EarlierSourcePinSurvivesSiblingRelease(CancellationToken token)
@@ -90,7 +90,7 @@ public sealed partial class RangeParticipantReplayTests
         }
     }
 
-    /// <summary>X20. One generation must account for the full mutation suffix, including a deletion and the last pre-fence write.</summary>
+    /// <summary>One generation must account for the full mutation suffix, including a deletion and the last pre-fence write.</summary>
     [Test]
     public async Task PrecopyCannotSpliceReplacementExporter()
     {
@@ -187,7 +187,7 @@ public sealed partial class RangeParticipantReplayTests
         }
     }
 
-    /// <summary>X08/X10/X18/X24. Discard the sealing journal, interrupt a survivor at an item boundary, and replay its committed activation.</summary>
+    /// <summary>Discard the sealing journal, interrupt a survivor at an item boundary, and replay its committed activation.</summary>
     /// <param name="stopAfter">Number of installed values before the interrupted apply returns.</param>
     /// <param name="token">Test cancellation.</param>
     /// <exception cref="InvalidOperationException">The expected installation boundary was skipped.</exception>

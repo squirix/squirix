@@ -28,7 +28,7 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class RangeHandoffElectionTests
 {
-    /// <summary>X08/X10/X18/X24. Project durable RF3 records, with a controlled cache interrupt and real replacement votes.</summary>
+    /// <summary>Replay committed RF3 records after interrupting cache updates and electing a replacement leader.</summary>
     /// <param name="cut">Minus one loses the sealing disk before activation. Other values stop the install after that many writes.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -74,7 +74,7 @@ public sealed partial class RangeHandoffElectionTests
 
         internal async Task<ReplicaLogRecord> ConditionalThenDeleteAsync(string name, RecoveryCache cache, bool loseReply, CancellationToken token)
         {
-            // X13/X22. Check the effect independently of the reply, then delete the key so replay is observable.
+            // Check the effect independently of the reply, then delete the key so replay is observable.
             await WriteRecoveryValueAsync(name, cache, token);
             var key = new CacheKey("cache", name);
             var current = cache.Values[key];

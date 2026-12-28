@@ -5,7 +5,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Testing.ClusterHosting.Fixtures.ProcessHosting;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

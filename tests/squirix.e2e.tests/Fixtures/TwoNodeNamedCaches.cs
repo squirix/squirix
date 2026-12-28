@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Attributes;
 using Squirix.Client;
+using Squirix.Testing.ClusterHosting.Fixtures;
 
 namespace Squirix.E2ETests.Fixtures;
 

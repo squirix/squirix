@@ -6,6 +6,9 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <Compile Include="../shared/ClusterHosting/Common/**/*.cs" Link="ClusterHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
+        <Compile Include="../shared/ClusterHosting/Timing/**/*.cs" Link="ClusterHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
+        <Compile Include="../shared/ClusterHosting/Client/**/*.cs" Link="ClusterHosting/%(RecursiveDir)%(Filename)%(Extension)"/>
         <PackageReference Include="TUnit.Mocks" PrivateAssets="all"/>
         <PackageReference Include="Microsoft.Extensions.Caching.Hybrid"/>
         <PackageReference Include="Microsoft.Extensions.DependencyInjection"/>
@@ -15,7 +18,7 @@
     </ItemGroup>
 
     <ItemGroup>
-        <ProjectReference Include="..\..\src\squirix\Squirix.csproj"/>
+        <ProjectReference Include="..\..\src\squirix\Squirix.csproj" Aliases="global,Sdk"/>
         <ProjectReference Include="..\..\src\squirix.extensions.caching\Squirix.Extensions.Caching.csproj"/>
         <ProjectReference Include="..\..\src\squirix.server.host\Squirix.Server.Host.csproj" ReferenceOutputAssembly="false"/>
         <ProjectReference Include="..\squirix.processwatch\Squirix.ProcessWatch.csproj"/>
