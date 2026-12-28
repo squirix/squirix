@@ -316,7 +316,7 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } tenure } leader)
         {
             await leader.ConfirmReadAsync(token).ConfigureAwait(false);
-            if (leader.Applier.Catalog?.Current is { Ranges.Revision: > 0 } current && ReferenceEquals(leader.Tenure, tenure) && tenure.Authorized && Term() == tenure.Term)
+            if (leader.Applier.Catalog?.Current is { Ranges.Revision: > 0 } current && tenure.ConfirmsRead(Term(), leader.Tenure))
                 return (current, leader);
         }
 

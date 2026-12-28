@@ -17,10 +17,11 @@ public sealed class ClusterGenesisOptions
     /// <summary>Gets the persistent cluster identifier.</summary>
     public required Guid ClusterId { get; init; }
 
-    /// <summary>Gets the maximum number of data groups, including future declarations.</summary>
+    /// <summary>Gets the cluster-wide limit of 1 to 256 data groups, including future declarations.</summary>
     public required int MaxDataGroups { get; init; }
 
     /// <summary>Gets the number of founding groups, subject to capacity admission.</summary>
+    /// <remarks>Each founder hosts every initial group. The count must fit every host's replica limit (at most 64), leader allocation and resource budget.</remarks>
     public required int InitialGroupCount { get; init; }
 
     /// <summary>Gets the minimum number of distinct failure domains per group.</summary>

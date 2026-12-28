@@ -23,7 +23,7 @@ public sealed class GenesisMember
     /// <summary>Gets a value indicating whether this member votes in the initial metadata group.</summary>
     public required bool IsMetadataVoter { get; init; }
 
-    /// <summary>Gets the maximum number of groups for which this host may be the preferred leader.</summary>
+    /// <summary>Gets the preferred leader limit, from 1 to 32 and no greater than the replica limit.</summary>
     public required int MaxPreferredLeaders { get; init; }
 
     /// <summary>Gets the HTTPS native origin.</summary>
@@ -38,7 +38,7 @@ public sealed class GenesisMember
     /// <summary>Gets the resource demand per replica including possible leadership.</summary>
     public required GenesisResources ReplicaDemand { get; init; }
 
-    /// <summary>Gets the maximum number of replicas on this host.</summary>
+    /// <summary>Gets the replica limit for this host, from 1 to 64.</summary>
     public required int MaxReplicas { get; init; }
 
     /// <summary>Gets the resources reserved for other workloads, or null for zero.</summary>

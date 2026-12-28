@@ -22,7 +22,7 @@ public sealed class ClusterObservationTests : ServerUnitTestBase
     [Test]
     public async Task ObservationRequiresFreshMajorities()
     {
-        var time = new FakeTimeProvider();
+        var time = new ObservationClock();
         var state = new ReplicaGroupState(3, Options, time, 4);
         state.SetElectionDriven(true);
         _ = state.BecomeLeader(2);
@@ -35,7 +35,10 @@ public sealed class ClusterObservationTests : ServerUnitTestBase
         _ = await Assert.That(state.Voting.Observe(record).Quorum).IsFalse();
         _ = state.RecordFollowerContact(3, 2, 2, record);
         _ = await Assert.That(state.Voting.Observe(record).Quorum).IsTrue();
+        var observed = time.GetUtcNow();
         time.Advance(Options.ElectionTimeout);
+        time.Offset = -TimeSpan.FromHours(1);
+        _ = await Assert.That(time.GetUtcNow()).IsLessThan(observed);
         _ = await Assert.That(state.Voting.Observe(record).Quorum).IsFalse();
         var other = new ReplicaVotingRecord(3, 2, ["a", "b", "d"], ReplicaVotingConfiguration.Stable(3));
         _ = await Assert.That(state.Voting.Observe(other).Route.Served).IsFalse();
@@ -54,5 +57,14 @@ public sealed class ClusterObservationTests : ServerUnitTestBase
         _ = await Assert.That(route.Known).IsEqualTo(new LeaderRoute("b", 4));
         time.Advance(Options.ElectionTimeout);
         _ = await Assert.That(state.Voting.Observe(record).Route.HasLeader).IsFalse();
+    }
+
+    private sealed class ObservationClock : FakeTimeProvider
+    {
+        internal TimeSpan Offset { get; set; }
+
+        public override long GetTimestamp() => base.GetUtcNow().UtcTicks;
+
+        public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Offset;
     }
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using System.Text.Json;
@@ -37,6 +38,42 @@ public sealed class ClusterGenesisTests
         _ = await Assert.That(manifest.NamespaceCapacity).IsEqualTo(1000);
         _ = await Assert.That(manifest.PlacementBudget!.Hosts[0].Foreground!.ControlP99Ticks).IsEqualTo(50L);
         _ = await Assert.That(RangeGroupAdmission.Initial(manifest).Length).IsEqualTo(8);
+    }
+
+    /// <summary>A full founding host still admits its last replica slot.</summary>
+    /// <param name="groups">The number of initial groups.</param>
+    [Test]
+    [Arguments(1)]
+    [Arguments(64)]
+    public async Task InitialGroupBounds(int groups)
+    {
+        var a = Member("a", 1);
+        var b = Member("b", 2);
+        var c = Member("c", 3);
+        var bytes = ClusterGenesis.CreateManifest(Options([a, b, c], groups));
+        var manifest = JsonSerializer.Deserialize(bytes, CatalogGenesisJsonContext.Default.GenesisManifest)!.Canonicalize();
+        var plans = RangeGroupAdmission.Initial(manifest);
+        _ = await Assert.That(plans.Length).IsEqualTo(groups);
+        var ids = new HashSet<Guid>();
+        foreach (var plan in plans)
+        {
+            _ = await Assert.That(ids.Add(plan.GroupId)).IsTrue();
+            _ = await Assert.That(plan.Voters.Length).IsEqualTo(3);
+        }
+    }
+
+    /// <summary>The catalog identity space exceeds the capacity of a single founding host.</summary>
+    [Test]
+    public async Task CatalogLimitExceedsFoundingCapacity()
+    {
+        var members = ImmutableArray.Create(Member("a", 1), Member("b", 2), Member("c", 3));
+        var bytes = ClusterGenesis.CreateManifest(Options(members));
+        var manifest = JsonSerializer.Deserialize(bytes, CatalogGenesisJsonContext.Default.GenesisManifest)!;
+        var plans = RangeGroupAllocation.CreatePlans(manifest with { InitialGroups = 256 }, 256);
+        _ = await Assert.That(plans.Length).IsEqualTo(256);
+        _ = await Assert.That(plans[255].GroupId).IsEqualTo(RangeGroupAllocation.InitialGroupId(manifest.ClusterId, 255));
+        Reject(Options(members, 65));
+        Reject(Options(members, 256));
     }
 
     /// <summary>Disabled controls preserve legacy JSON and each enabled control survives canonicalization independently.</summary>
@@ -79,13 +116,13 @@ public sealed class ClusterGenesisTests
         var b = Member("b", 2);
         var c = Member("c", 3);
         Reject(Options([a, b, Member("c", 1)]));
+        Reject(Options([a, b, Member("c", 3, peer: a.PeerAddress)]));
         Reject(Options([a, b, Member("c", 3, false)]));
         Reject(Options([a, b, Member("c", 3, domain: "a")]));
         Reject(Options([a, b, Member("c", 3, domain: new string('x', 65536))]));
         Reject(Options([a, b, c], replicas: 4));
         Reject(Options([a, b, c], 0));
         Reject(Options([a, b, c], 257));
-        Reject(Options([a, b, c], 256));
     }
 
     private static void Reject(ClusterGenesisOptions options) =>
@@ -105,14 +142,14 @@ public sealed class ClusterGenesisTests
         EnablePlacementEvaluations = evaluations,
     };
 
-    private static GenesisMember Member(string id, int volume, bool voter = true, string? domain = null) => new()
+    private static GenesisMember Member(string id, int volume, bool voter = true, string? domain = null, Uri? peer = null) => new()
     {
         NodeId = id,
         Incarnation = new Guid(volume, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
         HostId = id,
         FailureDomain = domain ?? id,
         IsMetadataVoter = voter,
-        PeerAddress = new Uri($"https://{id}.example:5100"),
+        PeerAddress = peer ?? new Uri($"https://{id}.example:5100"),
         NativeAddress = new Uri($"https://{id}.example:6000"),
         RespAddress = new Uri($"rediss://{id}.example:7200"),
         Capacity = Resources(1000),
