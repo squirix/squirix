@@ -15,12 +15,14 @@ public sealed class DynamicProcessTests
     /// <summary>Verifies range restoration and two elections after RF3 learner promotion.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
+    [Category("LinuxHandoff")]
     [Timeout(165_000)]
     public Task CandidateRestoresMovedRangeRf3(CancellationToken token) => RunAsync(3, Scenario.JoinAndTargetLoss, token);
 
     /// <summary>Verifies range restoration and two elections after RF5 learner promotion.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
+    [Category("LinuxHandoff")]
     [Timeout(165_000)]
     public Task CandidateRestoresMovedRangeRf5(CancellationToken token) => RunAsync(5, Scenario.JoinAndTargetLoss, token);
 
@@ -49,24 +51,28 @@ public sealed class DynamicProcessTests
     /// <summary>Checks RF3 client histories during range handoff and abrupt target-leader exit.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Category("LinuxHandoff")]
     [Timeout(210_000)]
     public Task RegisterHandoffKeepsLegalHistoryRf3(CancellationToken token) => RunAsync(3, Scenario.RegisterHandoff, token);
 
     /// <summary>Checks RF5 client histories during range handoff and abrupt target-leader exit.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Category("LinuxHandoff")]
     [Timeout(210_000)]
     public Task RegisterHandoffKeepsLegalHistoryRf5(CancellationToken token) => RunAsync(5, Scenario.RegisterHandoff, token);
 
     /// <summary>Checks RF3 RESP reads and writes across range publication and leader loss.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
+    [Category("LinuxHandoff")]
     [Timeout(180_000)]
     public Task RespClientRecoversAfterRangeMoveRf3(CancellationToken token) => RunAsync(3, Scenario.RespHandoff, token);
 
     /// <summary>Checks RF5 RESP reads and writes across range publication and leader loss.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
+    [Category("LinuxHandoff")]
     [Timeout(180_000)]
     public Task RespClientRecoversAfterRangeMoveRf5(CancellationToken token) => RunAsync(5, Scenario.RespHandoff, token);
 }

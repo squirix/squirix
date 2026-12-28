@@ -13,6 +13,7 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Starts real mTLS listeners for the metadata voters before any data groups exist.</summary>
 [ExecutionPriority(Priority.High)]
+[Category("CatalogHosting")]
 public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
 {
     /// <summary>Bootstrap diagnostics distinguish a pending current-term commit from a missing catalog proof.</summary>

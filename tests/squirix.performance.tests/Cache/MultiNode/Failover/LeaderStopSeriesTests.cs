@@ -22,6 +22,7 @@ namespace Squirix.PerformanceTests.Cache.MultiNode.Failover;
 /// is recorded as timing evidence. No acknowledged write is lost and no term has two leaders.
 /// </summary>
 [Explicit]
+[Category("LeaderStop")]
 public sealed class LeaderStopSeriesTests
 {
     private const string CacheName = "leader-stop-series";

@@ -17,6 +17,7 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Checks that a disconnected client cannot establish a quorum refusal.</summary>
 [ExecutionPriority(Priority.High)]
+[Category("CatalogHosting")]
 public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
 {
     private const string Cache = "native-partition";

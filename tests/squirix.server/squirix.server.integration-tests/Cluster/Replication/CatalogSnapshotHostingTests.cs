@@ -24,6 +24,7 @@ using static Squirix.Testing.ServerHosting.Support.CatalogTestHost;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Transfers a compacted metadata log to a voter and replays a later committed suffix over the peer listener.</summary>
+[Category("CatalogHosting")]
 public sealed class CatalogSnapshotHostingTests : NodeIntegrationTestBase
 {
     /// <summary>A late voter installs the durable catalog snapshot and applies a subsequent admission through normal replication.</summary>

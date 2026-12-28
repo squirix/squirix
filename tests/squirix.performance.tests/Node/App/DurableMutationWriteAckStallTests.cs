@@ -16,6 +16,7 @@ namespace Squirix.PerformanceTests.Node.App;
 /// <summary>Checks segment write batching under contention.</summary>
 [Immutable]
 [Explicit]
+[Category("JournalWrites")]
 public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
 {
     private static readonly string KeyW = CacheKey.Default("w").ToString();

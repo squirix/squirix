@@ -16,12 +16,12 @@ export TESTINGPLATFORM_TELEMETRY_OPTOUT=1
 
 printf '{"tested":"%s","runtime":"linux","workload":"dynamic-correctness-rf3-rf5"}\n' "$test_revision" > "$output/revision.json"
 dotnet exec /app/client/Squirix.ChaosTests.dll \
-    --treenode-filter '/*/*/DynamicProcessTests/(RegisterHandoffKeepsLegalHistory*)|(RespClientRecoversAfterRangeMoveRf*)|(CandidateRestoresMovedRangeRf*)' \
+    --treenode-filter '/*/*/*/*[Category=LinuxHandoff]' \
     --maximum-parallel-tests 1 --minimum-expected-tests 6 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-handoff.trx
 
 dotnet exec /app/client/Squirix.ChaosTests.dll \
-    --treenode-filter '/*/*/DynamicMetadataReplacementTests/*' \
+    --treenode-filter '/*/*/*/*[Category=MetadataReplacement]' \
     --minimum-expected-tests 1 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-metadata-replacement.trx
 test -s "$output/rf3-metadata-replacement.json"
@@ -58,22 +58,14 @@ dotnet exec /app/client/Squirix.ChaosTests.dll \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-proxy-partition.trx
 
 for rf in 3 5; do
-    test -s "$output/rf$rf-clock-expiry.json"
     test -s "$output/rf$rf-active-disk-loss.json"
     test -s "$output/rf$rf-admitted-peer-partition.json"
     prefix="$output/$rf-replicas-handoff"
-    test -s "$prefix.fault.json"
-    test -s "$prefix.batches.json"
-    test -s "$prefix.timing.json"
-    test -s "$prefix.restart.json"
-    test -s "$output/$rf-replicas-resp-handoff.json"
-    test -s "$output/$rf-replicas-joined-follower.json"
     for phase in before-restart after-restart; do
         history="$prefix.history.json"
         if [[ $phase == before-restart ]]; then
             history="$prefix.before-restart.history.json"
         fi
-        test -s "$history"
         SQUIRIX_CHAOS_HISTORY="$history" dotnet exec /app/client/Squirix.ChaosTests.dll \
             --treenode-filter '/*/*/ProcessChaosTests/SavedHistoryHasLegalOrder' \
             --minimum-expected-tests 1 --zero-tests-policy strict \

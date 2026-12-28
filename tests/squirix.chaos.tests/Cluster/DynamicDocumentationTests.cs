@@ -7,6 +7,7 @@ namespace Squirix.ChaosTests.Cluster;
 /// <summary>Rehearses the documented RF3 deployment and client checks.</summary>
 [NotInParallel]
 [Explicit]
+[Category("Deployment")]
 public sealed class DynamicDocumentationTests
 {
     /// <summary>Both protocols retain their confirmed writes across a fourth node joining and a new range leader being elected.</summary>

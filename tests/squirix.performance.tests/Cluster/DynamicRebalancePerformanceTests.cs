@@ -25,6 +25,7 @@ namespace Squirix.PerformanceTests.Cluster;
 
 /// <summary>Measures client and handoff costs for a populated range across the phases of a single server revision.</summary>
 [NotInParallel]
+[Category("Rebalance")]
 public sealed class DynamicRebalancePerformanceTests
 {
     private const int ProbeKeys = 48;

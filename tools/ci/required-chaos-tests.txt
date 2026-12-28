@@ -1,0 +1,284 @@
+[dynamic-process]
+CandidateRestoresMovedRangeRf3
+CandidateRestoresMovedRangeRf5
+CatalogQuorumLossFencesAdmission
+ClientRecoversAfterSeedAndLeaderExit(3)
+ClientRecoversAfterSeedAndLeaderExit(4)
+ClientRecoversAfterSeedAndLeaderExit(5)
+DataQuorumLossKeepsCatalogAdmission
+RegisterHandoffKeepsLegalHistoryRf3
+RegisterHandoffKeepsLegalHistoryRf5
+RespClientRecoversAfterRangeMoveRf3
+RespClientRecoversAfterRangeMoveRf5
+
+[dynamic-metadata]
+ReplacedMetadataVoterKeepsAdmission
+
+[deployment]
+DocumentedBootstrapAndFailover
+OperatorExpandsFounders(3)
+OperatorExpandsFounders(5)
+
+[client-chaos]
+ConditionalAddReportsLostResponse
+ConditionalOpsApplyOnceAcrossFailover
+ContinuesOnAlternateEndpointAfterLoss
+ExpiredEntryDoesNotReappear
+ExpiredEntryDoesNotReappearAfterFailover
+FailoverRespectsOneAbsoluteDeadline
+FormerLeaderCatchesUpBeforeEligible
+GetOrAddReplaysAfterLeaderChange
+GetOrAddReportsLostResponse
+IsolatedLeaderFailsClosed
+LeaderRestartRegainsWriteQuorum
+LeaderStopWithoutFailoverMissesBound
+LostRespReplyPreservesNewerWrite(1)
+LostRespReplyPreservesNewerWrite(3)
+MajorityRecoversAfterLeaderStop
+NonMemberEntriesReachNewLeader
+OwnerRejectsOversizedRespRead(1)
+OwnerRejectsOversizedRespRead(3)
+ReadAndWriteContinueOnRfThreeMajority
+RemoveReplaysAfterLostResponse(False, 1)
+RemoveReplaysAfterLostResponse(False, 3)
+RemoveReplaysAfterLostResponse(True, 1)
+RemoveReplaysAfterLostResponse(True, 3)
+RepairedFollowerLeadsAndServesEveryKey
+RequestsSurviveLeaderLoss(False)
+RequestsSurviveLeaderLoss(True)
+RespReplacementSurvivesLeaderLoss
+RestartWithFollowerDownCommits
+RetryAfterLeaderDeathTakesEffectOnce
+RfFiveSurvivesTwoLeaderStops
+RfOneHasNoElectionPath
+RfThreeCurrentReadRequiresQuorumReadGate
+RfThreeCurrentReadUsesQuorumAuthority
+RfThreeLeaderStopRecovers
+RfTwoDoesNotFailOverAfterOneMemberStops
+RfTwoRefusesMutationKeepsLocalRead
+SetReplaysAfterLeaderChange
+SetReportsLostResponse
+SlidingGetReadsCurrentAfterLostResponse(False, 1)
+SlidingGetReadsCurrentAfterLostResponse(False, 3)
+SlidingGetReadsCurrentAfterLostResponse(True, 1)
+SlidingGetReadsCurrentAfterLostResponse(True, 3)
+SurvivingFollowerFailsWrites
+SurvivingLeaderFailsWrites
+TwoNodeMinorityFailsClosed
+UnaffectedGroupsKeepServing
+UncommittedTailRestartRegainsQuorum
+WipedFollowerIsRepaired
+
+[dynamic-hosting]
+AdmittedPreferredVoterTakesFirstTenure
+AuthenticatedIngressRejectsDiscovery
+BootstrapReportsProofBlocker
+DisconnectedClientCannotProveRefusal
+FrozenIntervalRefusesLiveTraffic
+FrozenRangeRefusesLiveTraffic
+LateVoterInstallsCatalogAndSuffix
+RangeTrafficSurvivesRoundTrip
+RedisClientDiscoversServingPrimaries
+
+[dynamic-chaos]
+AckSurvivesStaleCommitMetadata
+ActivationReplayAfterSnapshot
+AtomicRetrySurvivesElection(3)
+AtomicRetrySurvivesElection(5)
+AuditHoldsAcrossLeaderStop
+BlackHoledOwnerReachesNewLeader
+CandidateRecoversPromotedDataGroup(False)
+CandidateRecoversPromotedDataGroup(True)
+ClockSkewRefusesSetBeforeAppend
+CommittedOutcomeReplaysAfterRestart
+CompactedRetirementRejectsStaleMirror
+CompareRetrySurvivesTargetElection(3)
+CompareRetrySurvivesTargetElection(5)
+CompetingDecisionsSurviveCatalogExit(False)
+CompetingDecisionsSurviveCatalogExit(True)
+CompetingDecisionsSurviveElection(False)
+CompetingDecisionsSurviveElection(True)
+CrashApplyingVoterAlone
+CrashApplyingVoterAloneRf3
+CrashDuringPublishedCleanup
+CrashDuringTargetApply
+CrashSealingVoterAlone
+CrashSealingVoterAloneRf3
+CrashWithoutSealingVolume
+CursorSurvivesBothExitsBeforePublication(3, False)
+CursorSurvivesBothExitsBeforePublication(3, True)
+CursorSurvivesBothExitsBeforePublication(5, False)
+CursorSurvivesBothExitsBeforePublication(5, True)
+CursorSurvivesBothLeaderExits(3)
+CursorSurvivesBothLeaderExits(5)
+CutOffOwnerReachesNewLeader
+DecidedTargetSurvivesSealingVolumeLoss(3)
+DecidedTargetSurvivesSealingVolumeLoss(5)
+DelayedActivationKeepsNeighborReceipts(False)
+DelayedActivationKeepsNeighborReceipts(True)
+DelayedPublishKeepsNeighborWrites(3, False)
+DelayedPublishKeepsNeighborWrites(3, True)
+DelayedPublishKeepsNeighborWrites(5, False)
+DelayedPublishKeepsNeighborWrites(5, True)
+DeletedCreateSurvivesReceiptCollection(3)
+DeletedCreateSurvivesReceiptCollection(5)
+DownFollowerBlocksCompaction
+DuplicateGetRenewsOnceAcrossElection
+DurableGenesisNeedsLiveMajority
+ElectedSourceWaitsForAppliedFreeze
+ElectionResumesRemoval
+EntryRoutesWriteToElectedLeader
+EvictionSurvivesLeaderChange
+ExpirySurvivesElectionAndReplay
+FailoverReadsAreFenced
+FiveVoterTargetStopsDuringApply(1)
+FiveVoterTargetStopsDuringApply(2)
+FiveVoterTargetStopsDuringApply(3)
+FiveVoterTargetStopsDuringApply(4)
+FiveVoterTargetStopsDuringApply(5)
+FiveVotersFenceCompetingCreates(False)
+FiveVotersFenceCompetingCreates(True)
+FormerLeaderStepsDownOnHigherTerm
+FormerVoterCannotServeOrCampaign(3)
+FormerVoterCannotServeOrCampaign(5)
+FreezeWaitsForCommittedWriteApply
+FrozenRangeSurvivesMetadataOutage
+HandoffContinuesAfterLeaderLoss(False, False, False)
+HandoffContinuesAfterLeaderLoss(False, False, True)
+HandoffContinuesAfterLeaderLoss(False, True, False)
+HandoffContinuesAfterLeaderLoss(True, False, False)
+HandoffResumesAfterSeedlessRestart(False)
+HandoffResumesAfterSeedlessRestart(True)
+HandoffWriteCut(3, append)
+HandoffWriteCut(3, commit)
+HandoffWriteCut(3, reply)
+HandoffWriteCut(5, append)
+HandoffWriteCut(5, commit)
+HandoffWriteCut(5, reply)
+HeldRangeSurvivesSelectedElection(3, False, catalog)
+HeldRangeSurvivesSelectedElection(3, False, source)
+HeldRangeSurvivesSelectedElection(3, False, target)
+HeldRangeSurvivesSelectedElection(3, False, together)
+HeldRangeSurvivesSelectedElection(3, True, catalog)
+HeldRangeSurvivesSelectedElection(3, True, source)
+HeldRangeSurvivesSelectedElection(3, True, target)
+HeldRangeSurvivesSelectedElection(3, True, together)
+HeldRangeSurvivesSelectedElection(5, False, catalog)
+HeldRangeSurvivesSelectedElection(5, False, source)
+HeldRangeSurvivesSelectedElection(5, False, target)
+HeldRangeSurvivesSelectedElection(5, False, together)
+HeldRangeSurvivesSelectedElection(5, True, catalog)
+HeldRangeSurvivesSelectedElection(5, True, source)
+HeldRangeSurvivesSelectedElection(5, True, target)
+HeldRangeSurvivesSelectedElection(5, True, together)
+InterruptedTransferIsRepeated
+IsolatedFollowerDoesNotDisrupt
+IsolatedFollowerRejoinsAndCompacts
+IsolatedNodeStopsAndResumesTraffic
+JointMajoritiesCannotActSeparately(False)
+JointMajoritiesCannotActSeparately(True)
+LargeStagingSurvivesTargetDiskLoss
+LatePeerRepliesCannotRestoreAuthority(3)
+LatePeerRepliesCannotRestoreAuthority(5)
+LeaderRecoversAfterProductionCompaction
+LeaderTailCommitsAfterRestart
+LearnerRestoresLargeMovedSlot
+LivePartitionsFenceBothProtocols(3)
+LivePartitionsFenceBothProtocols(5)
+LookupCannotCrossSourceRevocation(3)
+LookupCannotCrossSourceRevocation(5)
+MajorityContinuesAndMinorityFailsClosed
+MajorityLeaderServesQuorumRead
+MergeFenceSurvivesCatalogElection
+MinorityCannotServeCurrentRead
+MinorityRefusesRenewal(False, False)
+MinorityRefusesRenewal(False, True)
+MinorityRefusesRenewal(True, False)
+MinorityRefusesRenewal(True, True)
+NeighborReceiptsSurviveCatalogElection
+NoElectionWatchSeesElection
+NoTwoLeadersHoldAuthorityInOneTerm
+NonMemberEntryReachesLeader
+OverlapSurvivesCatalogElection(3)
+OverlapSurvivesCatalogElection(5)
+OwnerWipedGroupKeepsWorkingByElection
+OwnerWipedRefusesKeysWithoutFailover
+PastLimitFollowerIsRepaired
+QueuedBatchRechecksEveryAuthority(False)
+QueuedBatchRechecksEveryAuthority(True)
+QueuedBatchSurvivesPartialMove(3)
+QueuedBatchSurvivesPartialMove(5)
+QueuedWriteCannotAcknowledgeReusedIndex
+RangePlannerBoundsEncodedValues(1000, 7)
+RangePlannerBoundsEncodedValues(1024, 6)
+RecoversInterruptedSnapshotAndSuffix
+ReleaseContinuesAfterCatalogElection
+RemovalSurvivesPartitionsAndRestart(3, False)
+RemovalSurvivesPartitionsAndRestart(3, True)
+RemovalSurvivesPartitionsAndRestart(5, False)
+RemovalSurvivesPartitionsAndRestart(5, True)
+RenewalAfterLocalAppendCanBeUnknown(False)
+RenewalAfterLocalAppendCanBeUnknown(True)
+RepairedFollowerHoldsEveryKeyAndLeads
+RepairedNodeServesManyKeysFromItsOwnCopy
+ReplacedMetadataQuorumRestartsSeedless
+ReservationFollowsCatalogElection
+RestartBeforeActivationPublication
+RestartDuringDataJointVoting
+RestartTailNotDuplicatedOnRetry
+RestartWithPartialCursor(False)
+RestartWithPartialCursor(True)
+RestartWithPublishedCleanup
+RestoredScanRequiresCurrentCatalog
+RetryBeforeFirstStartReplaysOutcome
+ReturnedFollowerIsRepairedWithoutThePoll
+RfFiveMajorityContinuesAgainstMinority
+RfFourSplitHasNoLeader
+RfThreeReadsRemainDisabled
+RfTwoKeepsReadsWithoutPromotion
+SealedAttemptSurvivesDataLeaderExit(False)
+SealedAttemptSurvivesDataLeaderExit(True)
+SilentLeaderIsNotDialed
+SilentOwnerReachesNewLeader
+SkewedClocksStillElectLeader
+SlowFollowerPastLimitIsLeftBehind
+SplitAndMergeFenceRegisters(3)
+SplitAndMergeFenceRegisters(5)
+StalledTransferIsRefusedJournalFull
+StaticLeaderReadsUnfenced
+StopWhileProbesHandshakeReturns
+StoppedFollowerRejoinsAndCompacts
+StoppedLeaderDoesNotDelayPromotion
+StoppedLeaderGroupElectsNewLeader
+StoppedLeaderTimelineIsOrdered
+StoppedNodeLinksCloseAndRestart
+StoppedOwnerGroupElectsNewLeader
+TargetVoterStopsDuringApply(1)
+TargetVoterStopsDuringApply(2)
+TargetVoterStopsDuringApply(3)
+TargetVoterStopsDuringApply(4)
+TargetVoterStopsDuringApply(5)
+TightTransferInterruptedIsRepeated
+TransferFitsATightJournal
+TwoWipedMembersLeaveNoLeader
+UnflushedEntrySurvivesLeaderLoss(False)
+UnflushedEntrySurvivesLeaderLoss(True)
+UnseededFollowerGivesNoVote
+WipedFollowerIsRepaired
+WipedNodeVotesOnceInTermItVotedIn
+WorkersShareActivationAcrossElection
+
+[parallel-slots]
+ParallelGroupsSurviveLeaderChanges(3)
+ParallelGroupsSurviveLeaderChanges(5)
+ParallelProofsSurviveLeaderChanges(3)
+ParallelProofsSurviveLeaderChanges(5)
+ParallelSlotsSurviveLeaderChanges(3, False, False)
+ParallelSlotsSurviveLeaderChanges(3, False, True)
+ParallelSlotsSurviveLeaderChanges(3, True, False)
+ParallelSlotsSurviveLeaderChanges(3, True, True)
+ParallelSlotsSurviveLeaderChanges(5, False, False)
+ParallelSlotsSurviveLeaderChanges(5, False, True)
+ParallelSlotsSurviveLeaderChanges(5, True, False)
+ParallelSlotsSurviveLeaderChanges(5, True, True)
+ParallelWorkersSurviveLeaderChanges

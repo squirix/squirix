@@ -13,6 +13,7 @@ public sealed class HandoffPerformanceTests
     /// <param name="replicas">The number of voting replicas.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
+    [Category("NativeHandoff")]
     [Arguments(3)]
     [Arguments(5)]
     [Timeout(210_000)]
@@ -23,6 +24,7 @@ public sealed class HandoffPerformanceTests
     /// <param name="replicas">The number of voting replicas.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
+    [Category("RespHandoff")]
     [Arguments(3)]
     [Arguments(5)]
     [Timeout(180_000)]

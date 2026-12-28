@@ -5,6 +5,7 @@ using TUnit.Core;
 namespace Squirix.ChaosTests.Cluster;
 
 /// <summary>Protects the persisted cluster identity against a different operator manifest.</summary>
+[Category("Genesis")]
 public sealed class DynamicGenesisProcessTests
 {
     /// <summary>A persisted voter rejects a changed genesis and resumes the original epoch and data without seeds.</summary>

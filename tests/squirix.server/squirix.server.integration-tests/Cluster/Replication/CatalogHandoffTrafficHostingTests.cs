@@ -9,6 +9,7 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Checks traffic, receipts, and retry behavior during a range handoff.</summary>
 [ExecutionPriority(Priority.High)]
+[Category("CatalogHosting")]
 public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
 {
     /// <summary>Check both protocols on a published prefix, frozen middle and writable suffix, then reverse the move.</summary>

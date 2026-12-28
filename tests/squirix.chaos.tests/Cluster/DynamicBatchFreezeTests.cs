@@ -15,6 +15,7 @@ using TUnit.Core;
 namespace Squirix.ChaosTests.Cluster;
 
 /// <summary>Exercises real Native SDK batches while a source quorum holds a range freeze.</summary>
+[Category("BatchFreeze")]
 public sealed class DynamicBatchFreezeTests
 {
     private const string Moving = "existing-held-batch";

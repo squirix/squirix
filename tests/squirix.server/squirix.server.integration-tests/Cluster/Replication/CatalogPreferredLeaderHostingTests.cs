@@ -30,6 +30,7 @@ using TUnit.Core.Interfaces;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Exercises the first transfer to the admitted preferred voter over real mTLS replication.</summary>
+[Category("CatalogHosting")]
 public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
 {
     private static readonly TimeSpan StartupTransferTimeout = TimeSpan.FromSeconds(25);

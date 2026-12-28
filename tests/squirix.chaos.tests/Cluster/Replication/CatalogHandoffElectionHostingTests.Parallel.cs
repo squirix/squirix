@@ -15,6 +15,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
     /// <param name="targetFirst">Whether to replace the target leader before the source leader.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Category("ParallelHandoff")]
     [Explicit]
     [Arguments(3, false, false)]
     [Arguments(3, false, true)]

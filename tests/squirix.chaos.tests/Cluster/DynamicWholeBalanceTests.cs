@@ -25,6 +25,7 @@ public sealed class DynamicWholeBalanceTests
     /// <param name="replicas">Number of founding voters.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
+    [Category("Deployment")]
     [Explicit]
     [Arguments(3)]
     [Arguments(5)]

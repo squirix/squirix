@@ -12,6 +12,7 @@ using TUnit.Core;
 namespace Squirix.PerformanceTests.Hosting;
 
 /// <summary>Checks request logging allocations with default settings.</summary>
+[Category("RequestAllocation")]
 public sealed class ServerLoggerFactoryTests
 {
     /// <summary>Opening and closing the default disabled request scope allocates no managed memory.</summary>

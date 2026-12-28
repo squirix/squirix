@@ -28,6 +28,7 @@ using TestClusterNode = Squirix.Server.TestKit.ClusterNode;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Verifies native range discovery and single-ingress RESP routing across a data election.</summary>
+[Category("CatalogHosting")]
 public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
 {
     private const string Refusal = "ERR Redis Cluster discovery is unavailable for range routing";
