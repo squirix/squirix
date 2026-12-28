@@ -20,7 +20,7 @@
     <dependency>
       <groupId>knossos</groupId>
       <artifactId>knossos</artifactId>
-      <version>0.3.15</version>
+      <version>0.3.17</version>
     </dependency>
   </dependencies>
   <build>
