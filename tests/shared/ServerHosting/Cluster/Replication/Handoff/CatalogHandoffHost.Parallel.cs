@@ -216,6 +216,29 @@ internal static partial class CatalogHandoffHost
             writer.WriteEndArray();
         }
 
+        private static Task WaitForRestoredLogsAsync(Authority metadata, ulong revision, CancellationToken token)
+        {
+            // Catalog recovery precedes opening the local logs inspected by EvidenceAsync.
+            var services = metadata.App.Services;
+            var catalog = services.Require<CatalogHostState>();
+            var logs = services.Require<ReplicaGroupRegistry>();
+            return (catalog, logs, revision).WaitUntilAsync(Ready, token);
+
+            static bool Ready((CatalogHostState Catalog, ReplicaGroupRegistry Logs, ulong Revision) state)
+            {
+                if (state.Catalog.Current is not { Groups: { } groups } view || view.Revision < state.Revision)
+                    return false;
+
+                foreach (var placement in groups.Placements)
+                {
+                    if (!state.Logs.TryGetLog(placement.StorageId, out _))
+                        return false;
+                }
+
+                return true;
+            }
+        }
+
         private Task AppendAsync(byte[] encoded, CancellationToken token) =>
             _evidence == null ? Task.CompletedTask : File.AppendAllTextAsync(_evidence, Encoding.UTF8.GetString(encoded) + "\n", token);
 
@@ -232,7 +255,7 @@ internal static partial class CatalogHandoffHost
                 await app.DisposeAsync();
             await cluster.Control.StartAllAsync(token);
             var metadata = await FindLeaderAsync(cluster.Hosts, CatalogLogCommand.GroupId, null, token, TimeSpan.FromSeconds(40));
-            await WaitForCatalogAsync(metadata, revision, token);
+            await WaitForRestoredLogsAsync(metadata, revision, token);
             await EvidenceAsync(metadata, "cold-restart", keys, model, token);
             await VerifyFinalAsync(cluster.Hosts, groups, keys, epoch, token);
             await EvidenceAsync(metadata, "verified-cold-restart", keys, model, token);

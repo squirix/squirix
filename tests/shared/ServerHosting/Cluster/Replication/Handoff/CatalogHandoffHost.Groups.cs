@@ -192,7 +192,7 @@ internal static partial class CatalogHandoffHost
                     await app.DisposeAsync();
                 await control.StartAllAsync(token);
                 metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token, TimeSpan.FromSeconds(40));
-                await WaitForCatalogAsync(metadata, revision, token);
+                await WaitForRestoredLogsAsync(metadata, revision, token);
                 await _scenario.EvidenceAsync(metadata, "cold-restart", keys, model, token);
                 foreach (var move in moves)
                 {

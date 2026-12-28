@@ -57,6 +57,7 @@ public sealed class ProcessChaosTests
         }
 
         await Progress.WaitForFileAsync(Path.Join(control, "owner-restarted"), cancellationToken);
+        await Progress.WaitForRoutesAsync(endpoints, cancellationToken);
         await using (var client = await ConnectAsync(endpoints, cancellationToken))
         {
             var cache = await client.GetCacheAsync<string>("disk-recovery", cancellationToken);
@@ -69,6 +70,7 @@ public sealed class ProcessChaosTests
 
         await File.WriteAllTextAsync(Path.Join(control, "recovery-verified"), "verified", cancellationToken);
         await Progress.WaitForFileAsync(Path.Join(control, "cluster-restarted"), cancellationToken);
+        await Progress.WaitForRoutesAsync(endpoints, cancellationToken);
         foreach (var endpoint in endpoints)
         {
             await using var client = await ConnectAsync([endpoint], cancellationToken);
@@ -374,9 +376,11 @@ public sealed class ProcessChaosTests
 
         // A durable majority can acknowledge the final frame before any voter checkpoints CommitIndex.
         // Read through the new leaders before taking the second offline cut. No probe writes may intervene.
+        await Progress.WaitForRoutesAsync(endpoints, cancellationToken);
         await ReadBackAsync(control, endpoints, histories, partitionKey, cancellationToken);
         await File.WriteAllTextAsync(Path.Join(control, "register-readback-complete"), "verified", cancellationToken);
         await Progress.WaitForFileAsync(Path.Join(control, "register-audit-ready"), cancellationToken);
+        await Progress.WaitForRoutesAsync(endpoints, cancellationToken);
         var checkpoint = await ReadEffectsAsync(control, "register-checkpoint.json", cancellationToken);
         var effects = await ReadEffectsAsync(control, "register-effects.json", cancellationToken);
         RegisterEffects.VerifyCheckpoint(checkpoint, effects);
@@ -432,6 +436,17 @@ public sealed class ProcessChaosTests
 
     private static class Progress
     {
+        internal static Task WaitForRoutesAsync(string[] endpoints, CancellationToken token)
+        {
+            // HTTP readiness can precede discovery of data leaders on individual bootstrap nodes.
+            var credential = Required("SQUIRIX_CHAOS_TOKEN");
+            var probes = new Task[endpoints.Length];
+            for (var index = 0; index < endpoints.Length; index++)
+                probes[index] = DynamicTopologyProbe.WaitForServingGroupsAsync(new Uri(endpoints[index]), endpoints.Length, token, credential);
+
+            return Task.WhenAll(probes);
+        }
+
         internal static async Task WaitForFileAsync(string path, CancellationToken cancellationToken)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
