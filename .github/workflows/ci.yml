@@ -115,7 +115,7 @@ jobs:
 
             -   name: Check HTTPS certificate
                 shell: bash
-                run: bash tools/ci/ensure-dev-https-cert.sh
+                run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
             -   name: Check examples
                 env:
@@ -124,7 +124,7 @@ jobs:
 
             -   name: Code style
                 shell: bash
-                run: bash tools/ci/verify-dotnet-format.sh
+                run: dotnet run --file tools/ci/verify-sources.cs -- format
 
     # Pull requests: fail when changed text files are committed with CRLF (LF required by .editorconfig).
     verify-line-endings:
@@ -139,9 +139,12 @@ jobs:
                     persist-credentials: false
                     fetch-depth: 0
 
-            -   name: Check line endings
+            -   name: Setup .NET
+                uses: ./.github/actions/setup-sdk
+
+            -   name: Check line endings and script policy
                 shell: bash
-                run: bash tools/ci/verify-line-endings.sh
+                run: dotnet run --file tools/ci/verify-sources.cs -- line-endings
 
     # Pull requests, pushes, schedules and dispatches: fail when the checked-in wire messages no longer match the
     # generator schema.
@@ -283,7 +286,7 @@ jobs:
 
             -   name: Check HTTPS certificate
                 shell: bash
-                run: bash tools/ci/ensure-dev-https-cert.sh
+                run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
             # The smoke restores into a package folder of its own, so the package cache of the build jobs is of no use here.
             # `dotnet pack` builds the library and tool packages for both frameworks. SquirixToolCheck builds them without analyzers, which the
@@ -1052,7 +1055,7 @@ jobs:
             -   name: Check HTTPS certificate
                 if: steps.gate.outputs.guard == 'true'
                 shell: bash
-                run: bash tools/ci/ensure-dev-https-cert.sh
+                run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
             # Each filter is a glob of its own: BenchmarkDotNet does not split one argument at '|'.
             # BenchmarkDotNet measures allocations in one extra iteration whose invocation count the pilot picks from
@@ -1250,7 +1253,7 @@ jobs:
             -   name: Check HTTPS certificate
                 if: steps.gate.outputs.smoke == 'true'
                 shell: bash
-                run: bash tools/ci/ensure-dev-https-cert.sh
+                run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
             # Run the required replication scenarios once, including every placement RF case. These runs
             # check that benchmarks execute; their timings are not performance regression thresholds.

@@ -46,7 +46,7 @@ jobs:
 
       - name: Ensure Dev HTTPS Certificate
         shell: bash
-        run: bash tools/ci/ensure-dev-https-cert.sh
+        run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
       - name: Validate release dry run
         env:

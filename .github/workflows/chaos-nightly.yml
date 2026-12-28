@@ -41,10 +41,11 @@ jobs:
             - name: Check history validators
               shell: pwsh
               run: |
-                  python -B -m unittest discover -s tools/ci/knossos -p 'test_*.py'
+                  dotnet run --file tools/ci/knossos/test-replay.cs --
                   if ($LASTEXITCODE) { throw 'Knossos converter controls failed.' }
-                  ./tools/ci/test-atomic-history.ps1
-                  ./tools/ci/test-parallel-clients.ps1
+                  dotnet run --file tools/ci/verify-atomic-history.cs -- --test
+                  if ($LASTEXITCODE) { throw 'Atomic history controls failed.' }
+                  dotnet run --file tools/ci/verify-parallel-clients.cs -- --test
 
             - name: Check register model
               run: |
@@ -138,8 +139,9 @@ jobs:
             - name: Replay handoff histories
               shell: pwsh
               run: |
-                  ./tools/ci/verify-dynamic-handoff.ps1 -Results TestResults/dynamic-histories `
+                  dotnet run --file tools/ci/verify-dynamic-handoff.cs -- -Results TestResults/dynamic-histories `
                     -RevisionFile TestResults/revision.json -TestedRevision (git rev-parse HEAD) -RequireElection
+                  if ($LASTEXITCODE) { throw 'Handoff evidence failed.' }
                   $metadata = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/rf3-metadata-replacement.json"
                   if (!(Test-Path $metadata)) {
                     throw "Missing RF3 metadata replacement and seedless admission evidence."
@@ -147,7 +149,8 @@ jobs:
                   $replicaCounts = @(3, 5)
                   foreach ($replicas in $replicaCounts) {
                     $prefix = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/$replicas-replicas-handoff"
-                    ./tools/ci/verify-atomic-history.ps1 -Recovery "$prefix.atomic.json"
+                    dotnet run --file tools/ci/verify-atomic-history.cs -- -Recovery "$prefix.atomic.json"
+                    if ($LASTEXITCODE) { throw 'Atomic recovery evidence failed.' }
                     $histories = [ordered]@{ "before-restart" = "$prefix.before-restart.history.json"; "after-restart" = "$prefix.history.json" }
                     foreach ($replay in $histories.GetEnumerator()) {
                       $env:SQUIRIX_CHAOS_HISTORY = $replay.Value
@@ -275,7 +278,7 @@ jobs:
 
             - name: Replay atomic histories
               shell: pwsh
-              run: ./tools/ci/verify-atomic-history.ps1 -Trx TestResults/dynamic-chaos.trx
+              run: dotnet run --file tools/ci/verify-atomic-history.cs -- -Trx TestResults/dynamic-chaos.trx
 
             - name: Replay geometry histories
               shell: pwsh
@@ -283,9 +286,9 @@ jobs:
                   $classpath = Join-Path $env:RUNNER_TEMP 'geometry.cp'
                   mvn -B -q -f tools/ci/knossos/pom.xml dependency:build-classpath "-Dmdep.outputFile=$classpath" -DincludeScope=runtime
                   if ($LASTEXITCODE) { throw 'Cannot resolve Knossos dependencies.' }
-                  python -B tools/ci/knossos/conditional.py --root TestResults/dynamic-histories --versioned --classpath-file $classpath
+                  dotnet run --file tools/ci/knossos/replay.cs -- conditional --root TestResults/dynamic-histories --versioned --classpath-file $classpath
                   if ($LASTEXITCODE) { throw 'Versioned retry history replay failed.' }
-                  python -B tools/ci/knossos/run_batch.py --root TestResults/dynamic-histories --geometry `
+                  dotnet run --file tools/ci/knossos/replay.cs -- batch --root TestResults/dynamic-histories --geometry `
                     --revision (git rev-parse HEAD) --classpath-file $classpath
                   if ($LASTEXITCODE) { throw 'Geometry history replay failed.' }
                   $env:SQUIRIX_REGISTER_REPLAY = Join-Path $PWD 'TestResults/dynamic-histories/knossos'
@@ -332,7 +335,7 @@ jobs:
 
             - name: Check HTTPS certificate
               shell: bash
-              run: bash "${{ github.workspace }}/tools/ci/ensure-dev-https-cert.sh"
+              run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
             - name: Test concurrent handoffs
               shell: pwsh
@@ -353,11 +356,7 @@ jobs:
             - name: Check client histories
               shell: pwsh
               run: |
-                  $files = @(Get-ChildItem -LiteralPath $env:SQUIRIX_DYNAMIC_TEST_RESULTS -Filter 'parallel-*.jsonl' -File)
-                  if ($files.Count -ne 13) { throw 'Expected thirteen client histories.' }
-                  foreach ($file in $files) {
-                      ./tools/ci/verify-parallel-clients.ps1 -Path $file.FullName
-                  }
+                  dotnet run --file tools/ci/verify-parallel-clients.cs -- --root $env:SQUIRIX_DYNAMIC_TEST_RESULTS
 
             - name: Replay parallel histories with Knossos
               shell: pwsh
@@ -365,7 +364,7 @@ jobs:
                   $classpath = Join-Path $env:RUNNER_TEMP 'parallel.cp'
                   mvn -B -q -f tools/ci/knossos/pom.xml dependency:build-classpath "-Dmdep.outputFile=$classpath" -DincludeScope=runtime
                   if ($LASTEXITCODE) { throw 'Cannot resolve Knossos dependencies.' }
-                  python -B tools/ci/knossos/conditional.py --root $env:SQUIRIX_DYNAMIC_TEST_RESULTS --classpath-file $classpath
+                  dotnet run --file tools/ci/knossos/replay.cs -- conditional --root $env:SQUIRIX_DYNAMIC_TEST_RESULTS --classpath-file $classpath
                   if ($LASTEXITCODE) { throw 'Parallel client history replay failed.' }
 
             - name: Upload handoff results
@@ -414,7 +413,7 @@ jobs:
 
             - name: Check HTTPS certificate
               shell: bash
-              run: bash "${{ github.workspace }}/tools/ci/ensure-dev-https-cert.sh"
+              run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
             - name: Check range balance
               shell: pwsh
@@ -503,6 +502,7 @@ jobs:
                   cp -a tests/squirix.chaos.tests/bin/Release/net10.0/linux-x64/. "$CHAOS_ROOT/bundle/client/"
                   dotnet publish src/squirix.server.host/Squirix.Server.Host.csproj -c Release \
                     -r linux-x64 --self-contained false -o "$CHAOS_ROOT/bundle/server"
+                  dotnet publish tools/chaos/run-dynamic-process.cs -c Release --self-contained false -o "$CHAOS_ROOT/bundle/runner"
                   cp tools/chaos/start.sh "$CHAOS_ROOT/bundle/start.sh"
                   docker build -f tools/chaos/Dockerfile -t squirix-chaos:local "$CHAOS_ROOT/bundle"
 
@@ -510,10 +510,9 @@ jobs:
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' && matrix.replicas == 3 }}
               run: |
                   mkdir -p "$CHAOS_ROOT/dynamic-handoff"
-                  docker run --rm --entrypoint bash \
-                    --mount "type=bind,source=$GITHUB_WORKSPACE/tools/chaos/run-dynamic-process.sh,target=/app/run-dynamic-process.sh,readonly" \
+                  docker run --rm --entrypoint dotnet \
                     --mount "type=bind,source=$CHAOS_ROOT/dynamic-handoff,target=/results" \
-                    squirix-chaos:local /app/run-dynamic-process.sh "$(git rev-parse HEAD)"
+                    squirix-chaos:local /app/runner/run-dynamic-process.dll "$(git rev-parse HEAD)"
                   mkdir -p "$CHAOS_ROOT/dynamic-handoff/firewall"
                   docker run --rm --network none --cap-add NET_ADMIN --entrypoint dotnet \
                     --mount "type=bind,source=$CHAOS_ROOT/dynamic-handoff/firewall,target=/results" \
@@ -529,7 +528,7 @@ jobs:
               shell: pwsh
               run: |
                   $results = Join-Path $env:CHAOS_ROOT 'dynamic-handoff'
-                  ./tools/ci/verify-dynamic-handoff.ps1 -Results $results -RevisionFile (Join-Path $results 'revision.json') `
+                  dotnet run --file tools/ci/verify-dynamic-handoff.cs -- -Results $results -RevisionFile (Join-Path $results 'revision.json') `
                     -TestedRevision (git rev-parse HEAD) -RequireElection
 
             - name: Test disk recovery
@@ -565,7 +564,7 @@ jobs:
                   # Allow the independent checker a larger heap without changing the workload or verdict rules.
                   heap_percent=50.0
                   if [[ "$CHAOS_REPLICAS" == 5 ]]; then heap_percent=75.0; fi
-                  JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=$heap_percent" python3 -B tools/ci/knossos/run_batch.py \
+                  JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=$heap_percent" dotnet run --file tools/ci/knossos/replay.cs -- batch \
                     --root "$CHAOS_ROOT" --replicas "$CHAOS_REPLICAS" --seed "$SQUIRIX_FAULT_SEED" \
                     --revision "$(git rev-parse HEAD)" --classpath-file "$RUNNER_TEMP/knossos.cp" || {
                       status=$?

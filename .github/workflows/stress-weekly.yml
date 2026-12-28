@@ -52,7 +52,7 @@ jobs:
             -   name: Check HTTPS certificate
                 id: stress-cert
                 shell: bash
-                run: bash tools/ci/ensure-dev-https-cert.sh
+                run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
             -   name: Run resilience tests
                 run: dotnet run --file ./tools/internal/sqr-resiliency-repeat.cs -- -Iterations 5 -Configuration Release -NoBuild

@@ -262,7 +262,7 @@ jobs:
 
             -   name: Check HTTPS certificate
                 if: startsWith(matrix.manifest, 'pipelined-fill-')
-                run: bash tools/ci/ensure-dev-https-cert.sh
+                run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
             -   name: Compare with baseline
                 env:
@@ -304,7 +304,7 @@ jobs:
                   net10-runtime: 'true'
 
             - name: Check HTTPS certificate
-              run: bash tools/ci/ensure-dev-https-cert.sh
+              run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
             - name: Measure client recovery
               env:
@@ -361,7 +361,7 @@ jobs:
                   net10-runtime: 'true'
 
             - name: Check HTTPS certificate
-              run: bash tools/ci/ensure-dev-https-cert.sh
+              run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
             - name: Record routing modes
               shell: bash
@@ -403,7 +403,7 @@ jobs:
               shell: pwsh
               run: |
                   $root = Join-Path $env:RUNNER_TEMP 'dynamic-routing-performance'
-                  ./tools/ci/verify-dynamic-routing.ps1 -Results $root -TestedRevision (git rev-parse HEAD) `
+                  dotnet run --file tools/ci/verify-dynamic-routing.cs -- -Results $root -TestedRevision (git rev-parse HEAD) `
                     -Workload $env:SQUIRIX_BENCH_KEY_FORMAT `
                     -OutputPath (Join-Path $root 'routing-comparison.json')
 
@@ -457,8 +457,9 @@ jobs:
               shell: pwsh
               run: |
                   $results = $env:SQUIRIX_DYNAMIC_TEST_RESULTS
-                  ./tools/ci/verify-dynamic-handoff.ps1 -Results $results -RevisionFile (Join-Path $results 'revision.json') `
+                  dotnet run --file tools/ci/verify-dynamic-handoff.cs -- -Results $results -RevisionFile (Join-Path $results 'revision.json') `
                     -TestedRevision (git rev-parse HEAD)
+                  if ($LASTEXITCODE) { throw 'Handoff evidence failed.' }
                   dotnet run --file tools/ci/verify-handoff-performance.cs -- "$results"
             - name: Upload handoff results
               if: always()
@@ -514,7 +515,7 @@ jobs:
             - name: Summarize rebalance phases
               shell: pwsh
               run: >-
-                  ./tools/ci/report-dynamic-rebalance.ps1 -Results (Join-Path $env:RUNNER_TEMP 'rebalance-performance')
+                  dotnet run --file tools/ci/report-dynamic-rebalance.cs -- -Results (Join-Path $env:RUNNER_TEMP 'rebalance-performance')
                   -Revision $env:SQUIRIX_REBALANCE_REVISION -Workload $env:SQUIRIX_REBALANCE_WORKLOAD
 
             - name: Upload rebalance results

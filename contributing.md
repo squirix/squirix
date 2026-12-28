@@ -45,7 +45,7 @@ feature/my-fix → develop → main → tag vX.Y.Z
    dotnet test --solution squirix.slnx --configuration Release --no-build
    ```
 
-   CI runs [`tools/ci/ensure-dev-https-cert.sh`](./tools/ci/ensure-dev-https-cert.sh) before tests.
+   CI runs [`tools/ci/ensure-dev-https-cert.cs`](./tools/ci/ensure-dev-https-cert.cs) before tests.
 
 3. Open a pull request targeting `develop` with a short description.
    Link related issues with closing keywords (`Fixes #123`, `Closes #123`, or `Resolves #123`) in the PR
@@ -85,13 +85,20 @@ root). CI runs the same check automatically when a pull request changes Markdown
 Optional local hook (auto-fix on commit for staged `*.md`, then fail if issues remain):
 
 ```bash
-bash tools/ci/install-git-hooks.sh
+dotnet run --file tools/ci/install-git-hooks.cs --
 ```
 
 This sets `core.hooksPath` to `.githooks` in your local clone. The pre-commit hook runs
-`tools/ci/markdownlint-staged.sh`, which calls `npx markdownlint-cli2 --fix` on staged Markdown and re-stages fixes.
+`tools/ci/markdownlint-staged.cs`, which calls `npx markdownlint-cli2 --fix` on staged Markdown and re-stages fixes.
 Requires Node.js (`npx`).
 
 ## License
 
 By contributing, you agree your code is under the [Apache 2.0 License](./LICENSE).
+
+## Repository scripts
+
+Write new scripts as C# file-based apps and run them with `dotnet run --file path/to/script.cs --`.
+Share source with `#:include` when needed. Use shell only for SDK bootstrap, Git hook entry points and process handoff
+that requires `exec`. The source check rejects additional shell, PowerShell, batch and Python scripts.
+Run `dotnet run --file tools/ci/clean-bin-obj.cs --` to remove local build outputs.

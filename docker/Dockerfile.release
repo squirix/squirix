@@ -29,8 +29,8 @@ RUN mkdir -p /https \
         -passout pass:
 
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS cluster-mtls-certs
-COPY docker/create-dev-mtls.sh /tmp/create-dev-mtls.sh
-RUN sh /tmp/create-dev-mtls.sh
+COPY tools/ci/create-dev-mtls.cs /tmp/create-dev-mtls.cs
+RUN dotnet run --file /tmp/create-dev-mtls.cs --
 
 FROM mcr.microsoft.com/dotnet/runtime:10.0.16 AS final
 

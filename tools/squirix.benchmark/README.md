@@ -31,5 +31,5 @@ The project packs as the `squirix.benchmark` .NET tool. To install a local build
 To smoke-test an installed tool, start a test server with native and RESP listeners and pass both endpoints to the smoke script.
 
 ```sh
-python tools/squirix.benchmark/smoke.py squirix-bench tcp://localhost:5001 redis://localhost:6379
+dotnet run --file tools/ci/benchmark-smoke.cs -- squirix-bench tcp://localhost:5001 redis://localhost:6379
 ```

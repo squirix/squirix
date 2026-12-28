@@ -44,8 +44,6 @@ runs:
             - '.pvsconfig'
             - 'squirix.slnx'
             - 'squirix.slnx.DotSettings'
-            - 'clean-bin-obj.bat'
-            - 'clean-bin-obj.sh'
             # NDepend project/rules edits must not trigger the code CI matrix.
             - '!**/*.ndproj'
             - '!**/*.ndrules'
@@ -61,6 +59,7 @@ runs:
             - 'docker/Dockerfile'
             - 'docker/Dockerfile.release'
             - 'docker/**'
+            - 'tools/ci/create-dev-mtls.cs'
             - '.dockerignore'
             - 'src/squirix/**'
             - 'src/shared/**'
