@@ -24,7 +24,7 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class RangeHandoffElectionTests
 {
-    /// <summary>AR09–13, AR17. Move the left interval, then merge against the new map across a real RF3 election.</summary>
+    /// <summary>Move the left interval, then merge against the new map across a real RF3 election.</summary>
     /// <param name="abort">Abort after the barrier instead of committing the merge.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]

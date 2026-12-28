@@ -26,7 +26,7 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Range payload checks across a stale speculative image, activation, return and delayed cleanup.</summary>
 public sealed class RangeSuccessorPayloadTests
 {
-    /// <summary>X12, X15, X23. The final inventory and durable expiration receipt outrank an old pre-copy.</summary>
+    /// <summary>The final inventory and durable expiration receipt outrank an old pre-copy.</summary>
     /// <param name="ahead">Whether the successor clock is ahead of its peers.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]

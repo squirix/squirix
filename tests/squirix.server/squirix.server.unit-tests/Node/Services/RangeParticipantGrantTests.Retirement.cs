@@ -18,7 +18,7 @@ namespace Squirix.Server.UnitTests.Node.Services;
 
 public sealed partial class RangeParticipantGrantTests
 {
-    /// <summary>AR27. A catalog tombstone revokes a previously restored disk before asynchronous local shutdown.</summary>
+    /// <summary>A catalog tombstone revokes a previously restored disk before asynchronous local shutdown.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RetiredSourceRejectsServiceAndRestart(CancellationToken token)
@@ -72,7 +72,7 @@ public sealed partial class RangeParticipantGrantTests
         }
     }
 
-    /// <summary>AR27. Even a valid final checkpoint cannot be installed after the group exits the catalog.</summary>
+    /// <summary>Even a valid final checkpoint cannot be installed after the group exits the catalog.</summary>
     [Test]
     public async Task TombstoneRevokesCheckedSourceInstall()
     {

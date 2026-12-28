@@ -33,7 +33,7 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
 
     /// <summary>Both voter sets must approve each transition before the old disk is permanently fenced.</summary>
     /// <param name="replicas">The configured replication factor.</param>
-    /// <param name="partition">Exercise CQ07 separately from in-window replay across the entire removal.</param>
+    /// <param name="partition">When true, isolate each voter set during joint consensus and start a fresh retry window before restart.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]

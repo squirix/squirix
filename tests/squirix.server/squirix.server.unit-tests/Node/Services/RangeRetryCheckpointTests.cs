@@ -115,7 +115,7 @@ public sealed class RangeRetryCheckpointTests
         _ = await Assert.That(saved.Length).IsEqualTo(receipts.Length);
     }
 
-    /// <summary>AR34: measure the very same wire bytes for local writes and a multi-chunk imported receipt.</summary>
+    /// <summary>Measure the exact wire size of local writes and an imported receipt spanning multiple chunks.</summary>
     [Test]
     public async Task ReservesReceiptBeforeLastChunk()
     {

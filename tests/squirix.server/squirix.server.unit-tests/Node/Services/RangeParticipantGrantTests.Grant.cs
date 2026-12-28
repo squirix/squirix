@@ -50,7 +50,7 @@ public sealed partial class RangeParticipantGrantTests
         }
     }
 
-    /// <summary>AR33. Recover a donor after losing the debit or refusal reply, then replay settlement against a closed catalog.</summary>
+    /// <summary>Recover a donor after losing the debit or refusal reply, then replay settlement against a closed catalog.</summary>
     /// <param name="refuse">Whether to refuse the grant request.</param>
     /// <param name="compact">Whether to compact before recovery.</param>
     /// <param name="token">Cancels the scenario.</param>
@@ -148,7 +148,7 @@ public sealed partial class RangeParticipantGrantTests
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((recovered, settlement), static input => RangeGrantEffects.Apply(input.recovered, input.settlement));
     }
 
-    /// <summary>AR33. An earlier occupied transfer can fund a debit. A later credit cannot repair a negative prefix.</summary>
+    /// <summary>An earlier occupied transfer can fund a debit. A later credit cannot repair a negative prefix.</summary>
     [Test]
     public async Task GrantHistoryRespectsOccupiedLogOrder()
     {

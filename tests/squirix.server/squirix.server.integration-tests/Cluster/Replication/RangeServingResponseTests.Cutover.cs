@@ -30,7 +30,7 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class RangeServingResponseTests
 {
-    /// <summary>X04/X05/X14/X19/X21. Retain the old read replies across WAL replacement, a real cutover and source compaction.</summary>
+    /// <summary>Retain the old read replies across WAL replacement, a real cutover and source compaction.</summary>
     /// <param name="hit">Whether the source had a value before the fence.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]

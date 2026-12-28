@@ -43,7 +43,7 @@ public sealed class RangePlacementBudgetTests
         _ = await Assert.That((budget with { GroupLimit = 1 }).Allows(retired, Plan())).IsTrue();
     }
 
-    /// <summary>AR34: peak use includes a compaction snapshot and an independent incoming repair.</summary>
+    /// <summary>Peak use includes a compaction snapshot and an independent incoming repair.</summary>
     [Test]
     public async Task GrowthReservesCompactionAndRepair()
     {

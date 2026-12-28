@@ -23,7 +23,7 @@ public sealed class RangeSuccessorReceiptTests
     private static readonly HandoffLogPosition Freeze = new(7, 2);
     private static readonly Guid Target = Guid.NewGuid();
 
-    /// <summary>X17. Both seals precede either activation. A term change and two restores must preserve the intervening writes.</summary>
+    /// <summary>Both seals precede either activation. A term change and two restores must preserve the intervening writes.</summary>
     /// <param name="reverse">Activate the high range first.</param>
     [Test]
     [Arguments(false)]
@@ -60,7 +60,7 @@ public sealed class RangeSuccessorReceiptTests
         _ = await Assert.That(replay.Latest(later.Identity.Attempt)!.Encode().AsSpan().SequenceEqual(later.Encode())).IsTrue();
     }
 
-    /// <summary>X13, X16, X22. An imported outcome survives restart and a later checkpoint rejects collected identities.</summary>
+    /// <summary>An imported outcome survives restart and a later checkpoint rejects collected identities.</summary>
     /// <param name="effect">The original conditional mutation.</param>
     [Test]
     [Arguments("increment")]

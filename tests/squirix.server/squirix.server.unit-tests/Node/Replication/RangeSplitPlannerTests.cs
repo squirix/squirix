@@ -11,7 +11,7 @@ using static Squirix.Server.Cluster.Dynamic.RangeSplitPlanner;
 
 namespace Squirix.Server.UnitTests.Node.Replication;
 
-/// <summary>AR36. Weighted geometry proposals have no authority until accepted by the exact catalog revision.</summary>
+/// <summary>Weighted geometry proposals have no authority until accepted by the exact catalog revision.</summary>
 public sealed class RangeSplitPlannerTests
 {
     private static readonly RangeRoute Parent = new(Id(2), 0, RangeBoundaryCodec.EndOfSpace, Id(3), 1);

@@ -70,7 +70,7 @@ public sealed partial class RangeParticipantMutationTests
         }
     }
 
-    /// <summary>AR17. A frozen prefix and a retired partial batch both retain the shared collision bucket.</summary>
+    /// <summary>A frozen prefix and a retired partial batch both retain the shared collision bucket.</summary>
     /// <param name="retired">Whether the source has retired the range.</param>
     [Test]
     [Arguments(false)]
@@ -115,7 +115,7 @@ public sealed partial class RangeParticipantMutationTests
         }
     }
 
-    /// <summary>AR17. A surviving imported result retains its source position and activation after reindexing.</summary>
+    /// <summary>A surviving imported result retains its source position and activation after reindexing.</summary>
     [Test]
     public async Task CollectionPreservesLaterImportedReceipt()
     {
@@ -159,7 +159,7 @@ public sealed partial class RangeParticipantMutationTests
         _ = await Assert.That(next.Receipts[0].OperationId).IsEqualTo(later.OperationId);
     }
 
-    /// <summary>AR17. A canonical multi-key anchor retains its exact result until collection, even across a clock rollback.</summary>
+    /// <summary>A canonical multi-key anchor retains its exact result until collection, even across a clock rollback.</summary>
     [Test]
     public async Task MultiKeyRetryRespectsMergedFloor()
     {
@@ -313,7 +313,7 @@ public sealed partial class RangeParticipantMutationTests
         _ = await Assert.That(merged.Floors[2]).IsEqualTo(new RangeRejectionFloor(hash + 1, Parent.End, incoming));
     }
 
-    /// <summary>AR17. The committed cutoff survives a cold restart without consulting the recovery clock.</summary>
+    /// <summary>The committed cutoff survives a cold restart without consulting the recovery clock.</summary>
     /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task ReceiptCollectionReplaysFromDurableLog(CancellationToken token)
@@ -355,7 +355,7 @@ public sealed partial class RangeParticipantMutationTests
         _ = await Assert.That(RangeRejectionFloor.Allows(image.Floors, RangePartitioner.Hash("gone"), receipt.OperationId)).IsFalse();
     }
 
-    /// <summary>AR17. Retiring a receipt prunes only its own outcome, even when recovery has already rebuilt a later suffix.</summary>
+    /// <summary>Retiring a receipt prunes only its own outcome, even when recovery has already rebuilt a later suffix.</summary>
     /// <param name="later">Whether the outcome belongs to a later operation.</param>
     [Test]
     [Arguments(false)]

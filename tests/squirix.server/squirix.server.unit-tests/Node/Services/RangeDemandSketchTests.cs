@@ -8,7 +8,7 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
-/// <summary>AR38. Only bounded, reproducible estimates may reach the placement planner.</summary>
+/// <summary>Only bounded, reproducible estimates may reach the placement planner.</summary>
 public sealed class RangeDemandSketchTests
 {
     /// <summary>Checks that every histogram bucket includes its upper edge.</summary>

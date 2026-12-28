@@ -82,7 +82,7 @@ public sealed partial class RangeParticipantReplayTests
         _ = await Assert.That(RangeOccupiedCharges.Debit(held, freeze)).IsEqualTo(1);
     }
 
-    /// <summary>AR18. Reconstruct the same charges from the WAL and from a compacted range image plus its suffix.</summary>
+    /// <summary>Reconstruct the same charges from the WAL and from a compacted range image plus its suffix.</summary>
     /// <param name="compact">Whether to compact before recovery.</param>
     /// <param name="token">Cancels the scenario.</param>
     [Test]

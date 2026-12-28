@@ -18,7 +18,7 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Permits for concurrent steps are independent of Raft authority.</summary>
 public sealed class RangeBatchSchedulerTests
 {
-    /// <summary>AR34: every shared voter stores both the source spool and target stage until cleanup.</summary>
+    /// <summary>Every shared voter stores both the source spool and target stage until cleanup.</summary>
     [Test]
     public async Task BothCopiesStayReservedUntilCleanup()
     {
@@ -301,7 +301,7 @@ public sealed class RangeBatchSchedulerTests
         _ = await Assert.That(drain.KeyBudget).IsLessThan(64);
     }
 
-    /// <summary>AR34: peer rebuild remains available under speculative and outbound snapshot pressure.</summary>
+    /// <summary>Peer rebuild remains available under speculative and outbound snapshot pressure.</summary>
     /// <exception cref="InvalidOperationException">The initial snapshot permit is unavailable.</exception>
     [Test]
     public async Task SnapshotAndRepairReserveSeparately()

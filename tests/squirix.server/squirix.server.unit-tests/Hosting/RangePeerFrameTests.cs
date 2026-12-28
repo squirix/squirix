@@ -128,7 +128,7 @@ public sealed class RangePeerFrameTests
         }
     }
 
-    /// <summary>AR34: the sender's explicit refusal is distinct from an empty image, and the relay checks its own limit.</summary>
+    /// <summary>The sender's explicit refusal is distinct from an empty image, and the relay checks its own limit.</summary>
     /// <param name="refused">Whether the source refuses the export.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]

@@ -8,7 +8,7 @@ using TUnit.Core;
 
 namespace Squirix.ProtocolModel.Tests;
 
-/// <summary>AR09–13. A merge consumes two exact lineages and never reopens just one parent.</summary>
+/// <summary>A merge consumes two exact lineages and never reopens just one parent.</summary>
 public sealed class RangeMergeReplayTests
 {
     private static readonly Guid Owner = Id(10);

@@ -13,7 +13,7 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
-/// <summary>AR05 and AR40. A relocation is a durable plan, not an extra voter or a leadership lease.</summary>
+/// <summary>A relocation plan persists without granting a vote or leadership.</summary>
 public sealed class RangeReplicaRelocationTests
 {
     private static readonly Guid Group = Guid.NewGuid();

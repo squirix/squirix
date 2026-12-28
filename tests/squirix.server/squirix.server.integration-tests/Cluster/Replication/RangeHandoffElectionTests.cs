@@ -281,7 +281,7 @@ public sealed partial class RangeHandoffElectionTests
                 other = Fixture.Move(70, other.Successors[0], B);
             }
 
-            // X03. With no competing claim, the only difference from the accepted move is the skipped cursor.
+            // With no competing claim, the only difference from the accepted move is the skipped cursor.
             var skipped = Back with { After = FirstBoundary() };
             var skip = new RangeCatalogCommand(RangeCatalogAction.Reserve, _catalog.Revision, skipped);
             var rejected = await _control.DecideAsync(_catalog, skip, _token);
