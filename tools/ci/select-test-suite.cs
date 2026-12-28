@@ -11,6 +11,10 @@ const string chaos = "tests/squirix.chaos.tests/Squirix.ChaosTests.csproj";
 const string e2e = "tests/squirix.e2e.tests/Squirix.E2ETests.csproj";
 var suite = args.Length == 0 ? string.Empty : args[0];
 
+// Only Ubuntu runs Smoke separately, including fixtures outside the Smoke namespace.
+const string multiNode = "/*/(*)&(!Squirix.E2ETests.Cache.SingleNode*)&(!Squirix.E2ETests.Cache.MultiNode.Failover*)&(!Squirix.E2ETests.Smoke*)/*/*";
+var multiNodeFilter = string.Equals(suite, "ubuntu", StringComparison.Ordinal) ? multiNode + "[Suite!=Smoke]" : multiNode;
+
 // Keep scheduled, manual and dedicated nightly suites complete.
 var eventName = Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME");
 var ordinaryCi = (string.Equals(eventName, "push", StringComparison.Ordinal)
@@ -23,7 +27,7 @@ var suites = new Dictionary<string, (string Project, string Filter, bool Https)>
     ["unit"] = ("tests/squirix/squirix.unit-tests/Squirix.UnitTests.csproj", string.Empty, false),
     ["caching-unit"] = ("tests/squirix.extensions.caching/squirix.extensions.caching.unit-tests/Squirix.Extensions.Caching.UnitTests.csproj", string.Empty, false),
     ["client-integration"] = ("tests/squirix/squirix.integration-tests/Squirix.IntegrationTests.csproj", string.Empty, false),
-    ["server-unit"] = ("tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj", "/*/*/*/*[Suite!=Stress]", true),
+    ["server-unit"] = ("tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj", "/*/*/*/*", true),
     ["server-integration"] = (
         "tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj",
         string.Empty,
@@ -38,9 +42,9 @@ var suites = new Dictionary<string, (string Project, string Filter, bool Https)>
         "tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj",
         "/*/*/*/*[Category=CatalogHosting]",
         true),
-    ["e2e-single-node"] = (e2e, "/*/Squirix.E2ETests.Cache.SingleNode*/*/*[Suite!=Stress]", true),
-    ["e2e-multi-node"] = (e2e, "/*/(*)&(!Squirix.E2ETests.Cache.SingleNode*)&(!Squirix.E2ETests.Cache.MultiNode.Failover*)&(!Squirix.E2ETests.Smoke*)/*/*[Suite!=Stress]", true),
-    ["e2e-failover"] = (e2e, "/*/Squirix.E2ETests.Cache.MultiNode.Failover*/*/*[Suite!=Stress]", true),
+    ["e2e-single-node"] = (e2e, "/*/Squirix.E2ETests.Cache.SingleNode*/*/*", true),
+    ["e2e-multi-node"] = (e2e, multiNodeFilter, true),
+    ["e2e-failover"] = (e2e, "/*/Squirix.E2ETests.Cache.MultiNode.Failover*/*/*", true),
     ["protocol-model"] = ("tests/squirix.protocol-model/squirix.protocol-model.tests/Squirix.ProtocolModel.Tests.csproj", string.Empty, false),
 };
 
@@ -60,7 +64,6 @@ var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
     ["desktop"] = [.. client, "e2e-single-node", .. cluster, .. server],
     ["dynamic-correctness"] = correctness,
     ["dynamic-hosting"] = ["dynamic-hosting", "dynamic-chaos"],
-    ["dynamic-cluster"] = [.. correctness, "dynamic-hosting", "dynamic-chaos"],
 };
 
 var names = groups.TryGetValue(suite, out var members) ? members : [suite];

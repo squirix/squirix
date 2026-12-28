@@ -1,13 +1,16 @@
+#!/usr/bin/env dotnet
 #:property TargetFramework=net10.0
 #:property PublishAot=false
 #:property UseAppHost=false
 #:property ImplicitUsings=disable
+#:include Evidence.cs
 
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Xml;
+using Squirix.Tools;
 
 if (args.Length < 2)
     throw new ArgumentException("Expected a TRX directory and at least one suite name.", nameof(args));
@@ -53,8 +56,8 @@ foreach (var suite in args[1..])
     if (missing.Count != 0)
         throw new InvalidDataException($"Missing or unsuccessful scenarios in {suite}: {string.Join(", ", missing)}");
 
-    if (string.Equals(suite, "parallel-slots", StringComparison.Ordinal) && passed != 13)
-        throw new InvalidDataException($"Expected thirteen parallel handoffs, got {passed}.");
+    if (string.Equals(suite, "parallel-slots", StringComparison.Ordinal) && passed != Evidence.ParallelHandoffCount)
+        throw new InvalidDataException($"Expected {Evidence.ParallelHandoffCount} parallel handoffs, got {passed}.");
 
     var message = $"{suite} passed {passed} tests";
     Console.WriteLine(message);

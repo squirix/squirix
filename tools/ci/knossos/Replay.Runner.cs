@@ -51,9 +51,10 @@ internal static partial class Replay
             else if (conditional)
             {
                 var versioned = Array.IndexOf(args, "--versioned") >= 0;
-                var files = Directory.GetFiles(root, versioned ? "versioned-rf*.jsonl" : "parallel-*.jsonl");
+                var files = versioned ? Directory.GetFiles(root, "versioned-rf*.jsonl") : ParallelHistories(root);
                 Array.Sort(files, StringComparer.Ordinal);
-                Require(files.Length == (versioned ? 2 : 13), "Incomplete history set");
+                if (versioned)
+                    Require(files.Length == 2, "Incomplete versioned history set");
                 inputs.AddRange(ConditionalControls());
                 for (var i = 0; i < files.Length; i++)
                 {

@@ -23,8 +23,7 @@ if (args is ["--test"])
     return;
 }
 
-var files = args is ["-Path", var path] ? [path] : Directory.GetFiles(Option(args, "--root"), "parallel-*.jsonl");
-Require(args is ["-Path", _] || files.Length == 13, "Expected thirteen client histories");
+var files = args is ["-Path", var path] ? [path] : ParallelHistories(Option(args, "--root"));
 foreach (var file in files)
 {
     var history = new ParallelHistory(file);

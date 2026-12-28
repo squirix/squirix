@@ -11,7 +11,16 @@ namespace Squirix.Tools;
 
 internal static class Evidence
 {
+    internal const int ParallelHandoffCount = 13;
+
     private static readonly SearchValues<char> Hex = SearchValues.Create("0123456789abcdef");
+
+    internal static string[] ParallelHistories(string root)
+    {
+        var files = Directory.GetFiles(root, "parallel-*.jsonl");
+        Require(files.Length == ParallelHandoffCount, $"Expected {ParallelHandoffCount} parallel histories, found {files.Length}");
+        return files;
+    }
 
     internal static void Require([DoesNotReturnIf(false)] bool valid, string message, [CallerArgumentExpression(nameof(valid))] string? condition = null)
     {

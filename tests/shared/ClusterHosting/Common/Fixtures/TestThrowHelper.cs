@@ -5,10 +5,10 @@ using System.Runtime.CompilerServices;
 namespace Squirix.Testing.ClusterHosting.Fixtures;
 
 /// <summary>
-/// Throw-helper methods for end-to-end test guards that have no BCL throw helper.
+/// Throw-helper methods for shared cluster test guards that have no BCL throw helper.
 /// Each check stays inlineable in the caller while the throwing path lives in a non-inlined method.
 /// </summary>
-internal static class E2EThrowHelper
+internal static class TestThrowHelper
 {
     /// <summary>Returns <paramref name="value" /> when it is not null.</summary>
     /// <typeparam name="T">The value type.</typeparam>

@@ -186,7 +186,7 @@ internal static class DynamicRespHandoff
 
     private static async Task<JsonObject> MeasureAsync(DynamicProcessNode[] nodes, ServerProcess[] members, ServerProcess? offline, CancellationToken token)
     {
-        var observer = E2EThrowHelper.Required(Array.Find(members, process => process != offline), "No topology observer survived.");
+        var observer = TestThrowHelper.Required(Array.Find(members, process => process != offline), "No topology observer survived.");
         await using var movingClient = await ConnectAsync(await LeaderNodeAsync(nodes, observer.Uri, Moving, token), false, token);
         await using var stationaryClient = await ConnectAsync(await LeaderNodeAsync(nodes, observer.Uri, Stationary, token), false, token);
 
