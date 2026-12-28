@@ -9,5 +9,6 @@ public sealed class SnapshotQuery
     public Guid? ExpectedClusterId { get; init; }
 
     /// <summary>Gets a value indicating whether a catalog leader read barrier is required. Local reads contact no peers.</summary>
+    /// <remarks>Use <see cref="Cluster.GetConfirmedSnapshotAsync"/> for a statically non-null revision and placement on success.</remarks>
     public bool RequireCatalogQuorum { get; init; }
 }

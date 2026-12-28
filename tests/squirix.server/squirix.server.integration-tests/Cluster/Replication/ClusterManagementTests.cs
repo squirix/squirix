@@ -105,6 +105,9 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         var confirmed = await cluster.GetTopologyAsync(query, token);
         _ = await Assert.That(confirmed.Status is ReadStatus.QuorumUnavailable or ReadStatus.NotCatalogLeader).IsTrue();
         _ = await Assert.That(confirmed.Topology).IsNull();
+        var refused = await cluster.GetConfirmedSnapshotAsync(cancellationToken: token);
+        _ = await Assert.That(refused.Status is ReadStatus.QuorumUnavailable or ReadStatus.NotCatalogLeader).IsTrue();
+        _ = await Assert.That(refused.Snapshot).IsNull();
         var snapshot = await cluster.GetSnapshotAsync(cancellationToken: token);
         if (!snapshot.IsSuccess)
             throw new InvalidOperationException($"Local snapshot read failed with {snapshot.Status}.");
@@ -164,7 +167,15 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         _ = await Assert.That(refused.Status).IsEqualTo(ReadStatus.NotCatalogLeader);
         _ = await Assert.That(refused.IsSuccess).IsFalse();
         _ = await Assert.That(refused.Snapshot).IsNull();
-        var result = await leader.GetSnapshotAsync(query, token);
+        var compatible = await leader.GetSnapshotAsync(query, token);
+        _ = await Assert.That(compatible.IsSuccess).IsTrue();
+        var mismatch = await leader.GetConfirmedSnapshotAsync(Id(502), token);
+        _ = await Assert.That(mismatch.Status).IsEqualTo(ReadStatus.ClusterIdMismatch);
+        _ = await Assert.That(mismatch.Snapshot).IsNull();
+        var rejected = await follower.GetConfirmedSnapshotAsync(checkpoint.ClusterId, token);
+        _ = await Assert.That(rejected.Status).IsEqualTo(ReadStatus.NotCatalogLeader);
+        _ = await Assert.That(rejected.Snapshot).IsNull();
+        var result = await leader.GetConfirmedSnapshotAsync(checkpoint.ClusterId, token);
         _ = await Assert.That(result.Status).IsEqualTo(ReadStatus.Success);
         if (!result.IsSuccess)
             throw new InvalidOperationException($"Confirmed snapshot read failed with {result.Status}.");
@@ -172,7 +183,17 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         var snapshot = result.Snapshot;
         await VerifyViewAsync(snapshot.Topology, checkpoint);
         var metadata = checkpoint.Ranges!.Metadata;
-        _ = await Assert.That(snapshot.Placement!.PolicyRevision).IsEqualTo(metadata.Policy.Revision);
+        var request = new RebalanceRequest
+        {
+            ClusterId = snapshot.ClusterId,
+            OperationId = Id(503),
+            ExpectedCatalogRevision = snapshot.CatalogRevision,
+            ExpectedPolicyRevision = snapshot.Placement.PolicyRevision,
+        };
+        _ = await Assert.That(request.ClusterId).IsEqualTo(checkpoint.ClusterId);
+        _ = await Assert.That(request.ExpectedCatalogRevision).IsEqualTo(checkpoint.Revision);
+        _ = await Assert.That(request.ExpectedPolicyRevision).IsEqualTo(metadata.Policy.Revision);
+        _ = await Assert.That(snapshot.EventCursor).IsNotNullOrEmpty();
         _ = await Assert.That(snapshot.Placement.MaxConcurrentTransfers).IsEqualTo(metadata.Policy.Concurrency);
         _ = await Assert.That(snapshot.Placement.Budget!.Hosts.Length).IsEqualTo(3);
         _ = await Assert.That(snapshot.Placement.Budget.MaxDataGroups).IsEqualTo(metadata.Budget!.GroupLimit);

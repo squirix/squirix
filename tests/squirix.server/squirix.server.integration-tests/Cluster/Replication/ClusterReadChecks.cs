@@ -29,6 +29,16 @@ internal static class ClusterReadChecks
         var confirmed = await cluster.GetTopologyAsync(new TopologyQuery { RequireCatalogQuorum = true }, token);
         _ = await Assert.That(confirmed.Status).IsEqualTo(ReadStatus.CatalogNotReady);
         _ = await Assert.That(confirmed.Topology).IsNull();
+        var snapshot = await cluster.GetSnapshotAsync(cancellationToken: token);
+        if (!snapshot.IsSuccess)
+            throw new InvalidOperationException($"Local snapshot failed with {snapshot.Status}.");
+
+        _ = await Assert.That(snapshot.Snapshot.Placement).IsNull();
+        _ = await Assert.That(snapshot.Snapshot.Topology.CatalogRevision).IsNull();
+        var unavailable = await cluster.GetConfirmedSnapshotAsync(cancellationToken: token);
+        _ = await Assert.That(unavailable.Status).IsEqualTo(ReadStatus.CatalogNotReady);
+        _ = await Assert.That(unavailable.IsSuccess).IsFalse();
+        _ = await Assert.That(unavailable.Snapshot).IsNull();
     }
 
     internal static async Task VerifyReadTenureAsync(ReplicaGroupCommitter metadata, TopologyResult leader, TopologyResult follower, CancellationToken token)

@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Networking.Scurry;
 using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Services;
 
@@ -54,7 +53,7 @@ public sealed partial class Cluster
             RequireCatalogQuorum = query.RequireCatalogQuorum,
             OperationKey = OperationKey.Decode(query.OperationRef),
         };
-        return ReadPageAsync(ClusterCollection.Operation, page, static (view, confirmed) => new OperationResult(view, confirmed), cancellationToken);
+        return _handle.ReadPageAsync(ClusterCollection.Operation, page, static (view, confirmed) => new OperationResult(view, confirmed), cancellationToken);
     }
 
     /// <summary>Reads a revision-pinned page of active and retained catalog operations.</summary>
@@ -64,7 +63,7 @@ public sealed partial class Cluster
     public Task<OperationsResult> GetOperationsAsync(PageQuery query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
-        return ReadPageAsync(ClusterCollection.Operations, query, static (view, confirmed) => new OperationsResult(view, confirmed), cancellationToken);
+        return _handle.ReadPageAsync(ClusterCollection.Operations, query, static (view, confirmed) => new OperationsResult(view, confirmed), cancellationToken);
     }
 
     /// <summary>Reads active members in admission order at one catalog revision.</summary>
@@ -74,7 +73,7 @@ public sealed partial class Cluster
     public Task<MembersResult> GetNodesAsync(PageQuery query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
-        return ReadPageAsync(ClusterCollection.Nodes, query, static (view, confirmed) => new MembersResult(view, confirmed), cancellationToken);
+        return _handle.ReadPageAsync(ClusterCollection.Nodes, query, static (view, confirmed) => new MembersResult(view, confirmed), cancellationToken);
     }
 
     /// <summary>Reads the metadata group followed by active data groups in catalog order at one catalog revision.</summary>
@@ -84,7 +83,7 @@ public sealed partial class Cluster
     public Task<ReplicaGroupsResult> GetGroupsAsync(PageQuery query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
-        return ReadPageAsync(ClusterCollection.Groups, query, static (view, confirmed) => new ReplicaGroupsResult(view, confirmed), cancellationToken);
+        return _handle.ReadPageAsync(ClusterCollection.Groups, query, static (view, confirmed) => new ReplicaGroupsResult(view, confirmed), cancellationToken);
     }
 
     /// <summary>Reads published base intervals in key order at one catalog revision.</summary>
@@ -94,7 +93,18 @@ public sealed partial class Cluster
     public Task<RangesResult> GetRangesAsync(PageQuery query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
-        return ReadPageAsync(ClusterCollection.Ranges, query, static (view, confirmed) => new RangesResult(view, confirmed), cancellationToken);
+        return _handle.ReadPageAsync(ClusterCollection.Ranges, query, static (view, confirmed) => new RangesResult(view, confirmed), cancellationToken);
+    }
+
+    /// <summary>Reads the published catalog through a fresh quorum barrier on the catalog leader.</summary>
+    /// <remarks>On success, the revision and placement are available together. Replica observations remain local.</remarks>
+    /// <param name="expectedClusterId">Optional persistent cluster identifier to check before reading.</param>
+    /// <param name="cancellationToken">Cancels this read.</param>
+    /// <returns>A confirmed snapshot or the reason the read was refused. Never falls back to local state.</returns>
+    public async Task<ConfirmedSnapshotResult> GetConfirmedSnapshotAsync(Guid? expectedClusterId = null, CancellationToken cancellationToken = default)
+    {
+        var view = await _handle.ReadViewAsync(ClusterCollection.Snapshot, expectedClusterId, true, null, cancellationToken).ConfigureAwait(false);
+        return new ConfirmedSnapshotResult(view, cancellationToken);
     }
 
     /// <summary>Reads topology, placement and progress from one checkpoint, with independently sampled local replica evidence.</summary>
@@ -103,7 +113,7 @@ public sealed partial class Cluster
     /// <returns>A snapshot on success or the reason the read was refused.</returns>
     public async Task<SnapshotResult> GetSnapshotAsync(SnapshotQuery? query = null, CancellationToken cancellationToken = default)
     {
-        var view = await ReadViewAsync(
+        var view = await _handle.ReadViewAsync(
             ClusterCollection.Snapshot,
             query?.ExpectedClusterId,
             query?.RequireCatalogQuorum == true,
@@ -120,7 +130,7 @@ public sealed partial class Cluster
     /// <returns>A result whose <see cref="TopologyResult.Topology"/> is populated only on success. A quorum read never falls back to local state.</returns>
     public async Task<TopologyResult> GetTopologyAsync(TopologyQuery? query = null, CancellationToken cancellationToken = default)
     {
-        var view = await ReadViewAsync(
+        var view = await _handle.ReadViewAsync(
             ClusterCollection.Topology,
             query?.ExpectedClusterId,
             query?.RequireCatalogQuorum == true,
@@ -129,37 +139,5 @@ public sealed partial class Cluster
         return view.Topology == null
             ? new TopologyResult(view.Status, view.Checkpoint?.Revision)
             : new TopologyResult(view.Topology);
-    }
-
-    private async Task<T> ReadPageAsync<T>(
-        ClusterCollection collection,
-        PageQuery query,
-        Func<ClusterReadView, bool, T> project,
-        CancellationToken token)
-    {
-        var view = await ReadViewAsync(collection, query.ExpectedClusterId, query.RequireCatalogQuorum, query, token).ConfigureAwait(false);
-        return project(view, query.RequireCatalogQuorum);
-    }
-
-    private async Task<ClusterReadView> ReadViewAsync(
-        ClusterCollection collection,
-        Guid? expectedClusterId,
-        bool confirmed,
-        PageQuery? page,
-        CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (_handle.FindPlacement() is not { } placement)
-            return new ClusterReadView(ReadStatus.DynamicClusterDisabled);
-
-        try
-        {
-            return await placement.ReadViewAsync(collection, expectedClusterId, confirmed, page, cancellationToken).ConfigureAwait(false);
-        }
-        catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded or FrameStatus.Aborted)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return new ClusterReadView(ReadStatus.QuorumUnavailable);
-        }
     }
 }
