@@ -16,9 +16,6 @@ public sealed class Topology
     /// <summary>Gets the applied revision, or null before membership is available.</summary>
     public ulong? CatalogRevision { get; internal init; }
 
-    /// <summary>Gets a value indicating whether the reporting leader confirmed the catalog through a fresh quorum barrier.</summary>
-    public bool IsCatalogConfirmed { get; internal init; }
-
     /// <summary>Gets the identifier of the reporting server.</summary>
     public string ReportingNodeId { get; internal init; } = string.Empty;
 

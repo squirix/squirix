@@ -240,8 +240,8 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         if (ClusterTopologyReader.ExceedsLimit(current, collection))
             return new ClusterReadView(ReadStatus.ProjectionTooLarge, current);
 
-        var topology = await ClusterTopologyReader.ReadAsync(_catalog, current, confirmed, _registry, _clock, token).ConfigureAwait(false);
-        return new ClusterReadView(ReadStatus.Success, current) { Topology = topology, EventCursor = cursor };
+        var topology = await ClusterTopologyReader.ReadAsync(_catalog, current, _registry, _clock, token).ConfigureAwait(false);
+        return new ClusterReadView(ReadStatus.Success, current) { Topology = topology, IsTopologyConfirmed = confirmed, EventCursor = cursor };
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

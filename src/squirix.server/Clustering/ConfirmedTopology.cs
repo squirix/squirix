@@ -52,7 +52,7 @@ public sealed class ConfirmedTopology
 
     internal static ConfirmedTopology? Create(ClusterReadView view)
     {
-        if (view.Topology is not { IsCatalogConfirmed: true, MetadataGroup: { } metadata } topology ||
+        if (!view.IsTopologyConfirmed || view.Topology is not { MetadataGroup: { } metadata } topology ||
             topology.CatalogRevision is not { } revision || topology.RangeMapRevision is not { } map)
             return null;
 

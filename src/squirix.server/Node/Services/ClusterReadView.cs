@@ -20,6 +20,8 @@ internal sealed class ClusterReadView
 
     internal Topology? Topology { get; init; }
 
+    internal bool IsTopologyConfirmed { get; init; }
+
     internal ContinuationToken? Continuation { get; init; }
 
     internal IReadOnlyList<Member>? Members { get; init; }

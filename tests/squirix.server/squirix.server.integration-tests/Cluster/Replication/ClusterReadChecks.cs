@@ -20,7 +20,6 @@ internal static class ClusterReadChecks
 
         var local = result.Topology;
         _ = await Assert.That(local.ReportingNodeId).IsEqualTo("n1");
-        _ = await Assert.That(local.IsCatalogConfirmed).IsFalse();
         _ = await Assert.That(local.CatalogRevision).IsNull();
         _ = await Assert.That(local.RangeMapRevision).IsNull();
         _ = await Assert.That(local.MetadataGroup).IsNull();

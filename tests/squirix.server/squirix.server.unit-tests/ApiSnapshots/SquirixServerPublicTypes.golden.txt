@@ -441,7 +441,6 @@ P:Squirix.Server.Clustering.Topology::CatalogRevision:System.Nullable<System.UIn
 P:Squirix.Server.Clustering.Topology::ClusterId:System.Guid.get
 P:Squirix.Server.Clustering.Topology::DataGroups:System.Collections.Immutable.ImmutableArray<Squirix.Server.Clustering.ReplicaGroup>.get
 P:Squirix.Server.Clustering.Topology::HasRangeOverlays:System.Boolean.get
-P:Squirix.Server.Clustering.Topology::IsCatalogConfirmed:System.Boolean.get
 P:Squirix.Server.Clustering.Topology::Members:System.Collections.Immutable.ImmutableArray<Squirix.Server.Clustering.Member>.get
 P:Squirix.Server.Clustering.Topology::MetadataGroup:Squirix.Server.Clustering.ReplicaGroup.get
 P:Squirix.Server.Clustering.Topology::RangeMapRevision:System.Nullable<System.UInt64>.get

@@ -97,7 +97,6 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         _ = await Assert.That(refused.Topology).IsNull();
         var local = await cluster.GetTopologyAsync(cancellationToken: token);
         var topology = RequireTopology(local);
-        _ = await Assert.That(topology.IsCatalogConfirmed).IsFalse();
         _ = await Assert.That(topology.ReportingNodeId).IsEqualTo("n1");
         _ = await Assert.That(topology.ReportingNodeIncarnation).IsEqualTo(incarnation);
     }
@@ -114,12 +113,11 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         if (!snapshot.IsSuccess)
             throw new InvalidOperationException($"Local snapshot read failed with {snapshot.Status}.");
 
-        _ = await Assert.That(snapshot.Snapshot.Topology.IsCatalogConfirmed).IsFalse();
+        _ = await Assert.That(snapshot.Snapshot.Topology.ClusterId).IsEqualTo(clusterId);
         _ = await Assert.That(snapshot.Snapshot.Placement).IsNotNull();
         var local = await cluster.GetTopologyAsync(cancellationToken: token);
         _ = await Assert.That(local.Status).IsEqualTo(ReadStatus.Success);
         var topology = RequireTopology(local);
-        _ = await Assert.That(topology.IsCatalogConfirmed).IsFalse();
         _ = await Assert.That(topology.Members.Length).IsEqualTo(3);
         _ = await Assert.That(topology.Ranges.Length).IsEqualTo(3);
     }
@@ -169,7 +167,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
             throw new InvalidOperationException($"Local snapshot read failed with {local.Status}.");
 
         _ = await Assert.That(local.Snapshot.Topology.ClusterId).IsEqualTo(checkpoint.ClusterId);
-        _ = await Assert.That(local.Snapshot.Topology.IsCatalogConfirmed).IsFalse();
+        _ = await Assert.That(local.Snapshot.Topology.RangeMapRevision).IsNotNull();
         var localMismatch = await follower.GetSnapshotAsync(Id(502), token);
         _ = await Assert.That(localMismatch.Status).IsEqualTo(ReadStatus.ClusterIdMismatch);
         _ = await Assert.That(localMismatch.Snapshot).IsNull();

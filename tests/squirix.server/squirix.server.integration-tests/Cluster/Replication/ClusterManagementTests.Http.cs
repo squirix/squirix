@@ -123,13 +123,16 @@ public sealed partial class ClusterManagementTests
 
     private async Task VerifyConsistencyAsync(SquirixServer enabled, CancellationToken token)
     {
+        var local = await GetAsync(enabled.ManagementUri, "topology", "reader", HttpStatusCode.OK, token);
+        _ = await Assert.That(local.GetProperty("consistency").GetString()).IsEqualTo("local");
+        _ = await Assert.That(local.GetProperty("data").TryGetProperty("isCatalogConfirmed", out _)).IsFalse();
         var embedded = await enabled.Cluster.GetConfirmedTopologyAsync(cancellationToken: token);
         var expected = embedded.IsSuccess ? HttpStatusCode.OK : HttpStatusCode.Conflict;
         var response = await GetAsync(enabled.ManagementUri, "topology?consistency=confirmed", "reader", expected, token);
         if (embedded.IsSuccess)
         {
             _ = await Assert.That(response.GetProperty("consistency").GetString()).IsEqualTo("confirmed");
-            _ = await Assert.That(response.GetProperty("data").GetProperty("isCatalogConfirmed").GetBoolean()).IsTrue();
+            _ = await Assert.That(response.GetProperty("data").TryGetProperty("isCatalogConfirmed", out _)).IsFalse();
         }
         else
         {
@@ -174,7 +177,9 @@ public sealed partial class ClusterManagementTests
     {
         var snapshot = await GetAsync(uri, "snapshot", "reader", HttpStatusCode.OK, token);
         _ = await Assert.That(snapshot.GetProperty("eventCursor").GetString()).IsNotNullOrEmpty();
+        _ = await Assert.That(snapshot.GetProperty("consistency").GetString()).IsEqualTo("local");
         var topology = snapshot.GetProperty("data").GetProperty("topology");
+        _ = await Assert.That(topology.TryGetProperty("isCatalogConfirmed", out _)).IsFalse();
         _ = await Assert.That(topology.GetProperty("clusterId").GetGuid()).IsEqualTo(embedded.ClusterId);
         _ = await Assert.That(topology.GetProperty("catalogRevision").GetString()).IsEqualTo(embedded.CatalogRevision?.ToString(CultureInfo.InvariantCulture));
         _ = await Assert.That(topology.GetProperty("metadataGroup").GetProperty("groupId").ValueKind).IsEqualTo(JsonValueKind.Null);

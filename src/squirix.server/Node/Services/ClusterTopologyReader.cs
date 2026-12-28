@@ -18,7 +18,6 @@ internal static partial class ClusterTopologyReader
     internal static async Task<Topology> ReadAsync(
         CatalogHostState catalog,
         CatalogCheckpoint? state,
-        bool confirmed,
         ReplicaGroupRegistry registry,
         TimeProvider clock,
         CancellationToken token)
@@ -52,7 +51,6 @@ internal static partial class ClusterTopologyReader
             ReplicaCount = catalog.Manifest.DataReplicaCount,
             CatalogRevision = state?.Membership == null ? null : state.Revision,
             RangeMapRevision = state?.Ranges is { Revision: > 0 } map ? map.Revision : null,
-            IsCatalogConfirmed = confirmed,
             MetadataGroup = metadata,
             Members = nodes.ToImmutable(),
             DataGroups = groups.ToImmutable(),
