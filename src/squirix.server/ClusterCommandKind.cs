@@ -30,9 +30,9 @@ public enum ClusterCommandKind
     /// <summary>POST /cluster/v1/removals.</summary>
     RemoveNode = 8,
 
-    /// <summary>Requests a normal election with a preferred data voter.</summary>
+    /// <summary>POST /cluster/v1/leadership-transfers. Requests an election with a preferred data voter.</summary>
     TransferLeadership = 9,
 
-    /// <summary>Requests one placement evaluation.</summary>
+    /// <summary>POST /cluster/v1/placement/evaluations. Requests one planner pass.</summary>
     Rebalance = 10,
 }

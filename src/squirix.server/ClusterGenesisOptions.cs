@@ -7,9 +7,11 @@ namespace Squirix.Server;
 public sealed class ClusterGenesisOptions
 {
     /// <summary>Gets a value indicating whether this new cluster retains manual placement evaluations. All nodes must support this format.</summary>
+    /// <remarks>Defaults to false. The cluster retains up to 128 distinct requests within 256 KiB. Full history refuses new identities.</remarks>
     public bool EnablePlacementEvaluations { get; init; }
 
     /// <summary>Gets a value indicating whether this new cluster supports durable manual leadership transfers. All nodes must support this format.</summary>
+    /// <remarks>Defaults to false. The cluster retains up to 128 distinct requests within 256 KiB. Full history refuses new identities.</remarks>
     public bool EnableLeadershipTransfers { get; init; }
 
     /// <summary>Gets the persistent cluster identifier.</summary>

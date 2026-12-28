@@ -38,6 +38,11 @@ public sealed partial class ClusterManagement
     }
 
     /// <summary>Requests an election favoring a caught-up voter. Acceptance does not guarantee election.</summary>
+    /// <remarks>
+    /// Requires <see cref="ClusterGenesisOptions.EnableLeadershipTransfers"/> and an eligible data voter.
+    /// Retry with the original term, voting index and target incarnation. Read <see cref="ClusterOperation.WinnerNodeId"/> and
+    /// <see cref="ClusterOperation.ElectionTerm"/> for the observed election result.
+    /// </remarks>
     /// <param name="request">The original request, including its identity on retries.</param>
     /// <param name="cancellationToken">Stops waiting without revoking an accepted transfer.</param>
     /// <returns>The recorded operation or the reason admission failed.</returns>

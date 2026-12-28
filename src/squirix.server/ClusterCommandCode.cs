@@ -54,7 +54,7 @@ public enum ClusterCommandCode
     /// <summary>Retained evidence establishes the terminal effect.</summary>
     Completed = 16,
 
-    /// <summary>The operation remains accepted but needs intervention.</summary>
+    /// <summary>The catalog recorded a blocking condition. Check the operation reason and terminal revision before waiting.</summary>
     Blocked = 17,
 
     /// <summary>The supplied operation or group identity is bound to different work.</summary>

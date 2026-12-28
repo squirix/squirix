@@ -39,6 +39,27 @@ public sealed class ClusterGenesisTests
         _ = await Assert.That(RangeGroupAdmission.Initial(manifest).Length).IsEqualTo(8);
     }
 
+    /// <summary>Disabled controls preserve legacy JSON and each enabled control survives canonicalization independently.</summary>
+    /// <param name="transfers">Whether to retain leadership transfers.</param>
+    /// <param name="evaluations">Whether to retain placement evaluations.</param>
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    public async Task ManualControlsAreIndependent(bool transfers, bool evaluations)
+    {
+        var options = Options([Member("a", 1), Member("b", 2), Member("c", 3)], transfers: transfers, evaluations: evaluations);
+        var bytes = ClusterGenesis.CreateManifest(options);
+        using var document = JsonDocument.Parse(bytes);
+        var root = document.RootElement;
+        _ = await Assert.That(root.TryGetProperty("EnableLeadershipTransfers", out _)).IsEqualTo(transfers);
+        _ = await Assert.That(root.TryGetProperty("EnablePlacementEvaluations", out _)).IsEqualTo(evaluations);
+        var manifest = JsonSerializer.Deserialize(bytes, CatalogGenesisJsonContext.Default.GenesisManifest)!.Canonicalize();
+        _ = await Assert.That(manifest.EnableLeadershipTransfers).IsEqualTo(transfers);
+        _ = await Assert.That(manifest.EnablePlacementEvaluations).IsEqualTo(evaluations);
+    }
+
     /// <summary>A fourth data replica has no vote in the metadata group.</summary>
     [Test]
     public async Task DataMemberHasNoMetadataVote()
@@ -70,7 +91,7 @@ public sealed class ClusterGenesisTests
     private static void Reject(ClusterGenesisOptions options) =>
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(options, static value => _ = ClusterGenesis.CreateManifest(value));
 
-    private static ClusterGenesisOptions Options(ImmutableArray<GenesisMember> nodes, int groups = 8, int replicas = 3) => new()
+    private static ClusterGenesisOptions Options(ImmutableArray<GenesisMember> nodes, int groups = 8, int replicas = 3, bool transfers = false, bool evaluations = false) => new()
     {
         ClusterId = new Guid(1234, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
         ReplicaCount = replicas,
@@ -80,6 +101,8 @@ public sealed class ClusterGenesisTests
         MinimumSurvivingReplicas = replicas - 1,
         NamespaceCapacity = 1000,
         Members = nodes,
+        EnableLeadershipTransfers = transfers,
+        EnablePlacementEvaluations = evaluations,
     };
 
     private static GenesisMember Member(string id, int volume, bool voter = true, string? domain = null) => new()

@@ -54,6 +54,11 @@ public sealed partial class ClusterManagement
     }
 
     /// <summary>Requests one planner pass. Poll the returned operation to observe the decision.</summary>
+    /// <remarks>
+    /// Requires <see cref="ClusterGenesisOptions.EnablePlacementEvaluations"/>. Keep both revisions and the operation ID unchanged on retries.
+    /// Acceptance resets the planner's consecutive sampling history. A single fresh window can therefore produce NoAction.
+    /// A terminal Blocked result records the reason this pass stopped. For Proposed, track <see cref="ClusterOperation.PlacementOperationRef"/> separately.
+    /// </remarks>
     /// <param name="request">The original operation identity and expected revisions, including on retries.</param>
     /// <param name="cancellationToken">Stops waiting without revoking an accepted evaluation.</param>
     /// <returns>The recorded evaluation or the reason admission failed.</returns>

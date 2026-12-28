@@ -9,7 +9,7 @@ public enum ClusterOperationStatus
     /// <summary>The catalog accepted work that has no terminal evidence yet.</summary>
     Accepted = 1,
 
-    /// <summary>The operation needs intervention before it can continue.</summary>
+    /// <summary>The operation is blocked. A placement evaluation with a terminal revision has finished without proposing an action.</summary>
     Blocked = 2,
 
     /// <summary>The operation reached its recorded completion stage.</summary>

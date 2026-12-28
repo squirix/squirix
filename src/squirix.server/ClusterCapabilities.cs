@@ -1,6 +1,7 @@
 namespace Squirix.Server;
 
-/// <summary>Available embedded operations and their projection limits on this running server.</summary>
+/// <summary>Supported operations and projection limits for the current management surface.</summary>
+/// <remarks>Support does not establish caller authorization, leadership, quorum availability or placement eligibility.</remarks>
 public sealed class ClusterCapabilities
 {
     internal const int PageLimit = 500;

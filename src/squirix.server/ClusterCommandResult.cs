@@ -50,6 +50,10 @@ public sealed class ClusterCommandResult
     public SquirixNodeRemovalStatus? RemovalStatus { get; internal init; }
 
     /// <summary>Gets a value indicating whether the command was accepted or completed.</summary>
+    /// <remarks>
+    /// Acceptance alone does not establish the requested effect. Inspect <see cref="Operation"/> for the recorded stage and
+    /// terminal revision. A policy edit can succeed without an operation reference.
+    /// </remarks>
     [MemberNotNullWhen(true, nameof(ClusterId), nameof(CatalogRevision))]
     public bool IsSuccess => Outcome is ClusterCommandOutcome.Completed or ClusterCommandOutcome.Accepted && ClusterId != null && CatalogRevision != null;
 

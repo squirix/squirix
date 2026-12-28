@@ -8,6 +8,10 @@ using Squirix.Server.Node.Services;
 namespace Squirix.Server;
 
 /// <summary>Manages the dynamic cluster attached to one running server.</summary>
+/// <remarks>
+/// Embedded calls run with the host's authority. HTTPS authorization callbacks apply only to the management listener.
+/// Use <see cref="Capabilities"/> to check server support. Submit changes to the current catalog leader.
+/// </remarks>
 public sealed partial class ClusterManagement
 {
     private readonly SquirixServer.ApplicationHandle _handle;

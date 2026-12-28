@@ -9,7 +9,7 @@ public enum ClusterCommandOutcome
     /// <summary>The requested change was refused.</summary>
     Rejected = 1,
 
-    /// <summary>Work was recorded and has not finished.</summary>
+    /// <summary>The catalog recorded the request. Inspect the operation for progress or a terminal blocking condition.</summary>
     Accepted = 2,
 
     /// <summary>The requested state was confirmed.</summary>

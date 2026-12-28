@@ -1,0 +1,19 @@
+POST /cluster/v1/expansions Expand 7
+POST /cluster/v1/groups DeclareGroup 1
+POST /cluster/v1/leadership-transfers TransferLeadership 9
+POST /cluster/v1/placement/evaluations Rebalance 10
+POST /cluster/v1/placement/pause PauseRebalancing 4
+POST /cluster/v1/placement/resume ResumeRebalancing 5
+POST /cluster/v1/removals RemoveNode 8
+POST /cluster/v1/replica-assignments MoveReplica 6
+PUT /cluster/v1/placement ApplyPlacement 3
+PUT /cluster/v1/placement/host EnrollPlacementHost 2
+REF Expansion MyIRAFVEd2aImaq7zN3u_wTM3e7_qruImXdmVUQzIhEACAcGBQQDAgE
+REF GroupDeclaration MyIRAFVEd2aImaq7zN3u_wHM3e7_qruImXdmVUQzIhEACAcGBQQDAgE
+REF LeadershipTransfer MyIRAFVEd2aImaq7zN3u_wjM3e7_qruImXdmVUQzIhEACAcGBQQDAgE
+REF MetadataReplacement MyIRAFVEd2aImaq7zN3u_wPM3e7_qruImXdmVUQzIhEACAcGBQQDAgE
+REF NodeRemoval MyIRAFVEd2aImaq7zN3u_wXM3e7_qruImXdmVUQzIhEACAcGBQQDAgE
+REF Placement MyIRAFVEd2aImaq7zN3u_wbM3e7_qruImXdmVUQzIhEACAcGBQQDAgE
+REF PlacementEvaluation MyIRAFVEd2aImaq7zN3u_wnM3e7_qruImXdmVUQzIhEACAcGBQQDAgE
+REF RangeChange MyIRAFVEd2aImaq7zN3u_wfM3e7_qruImXdmVUQzIhEACAcGBQQDAgE
+REF ReplicaMove MyIRAFVEd2aImaq7zN3u_wLM3e7_qruImXdmVUQzIhEACAcGBQQDAgE

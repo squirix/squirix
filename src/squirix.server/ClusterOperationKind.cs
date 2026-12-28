@@ -21,7 +21,7 @@ public enum ClusterOperationKind
     /// <summary>Evacuation and permanent volume retirement.</summary>
     NodeRemoval = 5,
 
-    /// <summary>An accepted automatic placement plan.</summary>
+    /// <summary>A placement action accepted by the catalog, including an action proposed by a manual evaluation.</summary>
     Placement = 6,
 
     /// <summary>One range change attempt within a plan.</summary>
