@@ -123,8 +123,7 @@ public sealed partial class ClusterManagementTests
 
     private async Task VerifyConsistencyAsync(SquirixServer enabled, CancellationToken token)
     {
-        var query = new TopologyQuery { RequireCatalogQuorum = true };
-        var embedded = await enabled.Cluster.GetTopologyAsync(query, token);
+        var embedded = await enabled.Cluster.GetConfirmedTopologyAsync(cancellationToken: token);
         var expected = embedded.IsSuccess ? HttpStatusCode.OK : HttpStatusCode.Conflict;
         var response = await GetAsync(enabled.ManagementUri, "topology?consistency=confirmed", "reader", expected, token);
         if (embedded.IsSuccess)

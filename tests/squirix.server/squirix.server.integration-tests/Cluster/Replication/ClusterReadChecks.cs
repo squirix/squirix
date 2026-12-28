@@ -26,7 +26,7 @@ internal static class ClusterReadChecks
         _ = await Assert.That(local.MetadataGroup).IsNull();
         _ = await Assert.That(local.DataGroups.IsEmpty).IsTrue();
         _ = await Assert.That(local.Ranges.IsEmpty).IsTrue();
-        var confirmed = await cluster.GetTopologyAsync(new TopologyQuery { RequireCatalogQuorum = true }, token);
+        var confirmed = await cluster.GetConfirmedTopologyAsync(cancellationToken: token);
         _ = await Assert.That(confirmed.Status).IsEqualTo(ReadStatus.CatalogNotReady);
         _ = await Assert.That(confirmed.Topology).IsNull();
         var snapshot = await cluster.GetSnapshotAsync(cancellationToken: token);
@@ -41,7 +41,10 @@ internal static class ClusterReadChecks
         _ = await Assert.That(unavailable.Snapshot).IsNull();
     }
 
-    internal static async Task VerifyReadTenureAsync(ReplicaGroupCommitter metadata, TopologyResult leader, TopologyResult follower, CancellationToken token)
+    internal static ConfirmedTopology RequireTopology(ConfirmedTopologyResult result) =>
+        result.IsSuccess ? result.Topology : throw new InvalidOperationException($"Confirmed topology read failed with {result.Status}.");
+
+    internal static async Task VerifyReadTenureAsync(ReplicaGroupCommitter metadata, ConfirmedTopologyResult leader, ConfirmedTopologyResult follower, CancellationToken token)
     {
         _ = await Assert.That(follower.Status).IsEqualTo(ReadStatus.NotCatalogLeader);
         _ = await Assert.That(follower.IsSuccess).IsFalse();

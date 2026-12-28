@@ -14,13 +14,12 @@ public sealed class ConfirmedSnapshotResult
         if (Status != ReadStatus.Success)
             return;
 
-        if (view.Topology is { IsCatalogConfirmed: true, CatalogRevision: { } revision } topology &&
-            view.Checkpoint?.Revision == revision && view.EventCursor is { } cursor)
+        if (ConfirmedTopology.Create(view) is { } topology && view.EventCursor is { } cursor)
         {
-            var snapshot = new Snapshot(topology, view.Checkpoint, cursor, token);
+            var snapshot = new Snapshot(topology.Source, view.Checkpoint, cursor, token);
             if (snapshot.Placement is { } placement)
             {
-                Snapshot = new ConfirmedSnapshot(snapshot, revision, placement);
+                Snapshot = new ConfirmedSnapshot(snapshot, topology, placement);
                 return;
             }
         }

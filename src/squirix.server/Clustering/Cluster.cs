@@ -119,18 +119,23 @@ public sealed partial class Cluster
             : new SnapshotResult(new Snapshot(view.Topology, view.Checkpoint, view.EventCursor!, cancellationToken));
     }
 
-    /// <summary>Reads one catalog revision and local replica observations. Confirmation applies only to catalog facts.</summary>
-    /// <param name="query">Optional identity and consistency requirements. The default reads local state without contacting peers.</param>
+    /// <summary>Reads the topology through a fresh catalog quorum barrier. Replica observations remain local.</summary>
+    /// <param name="expectedClusterId">Optional persistent cluster identifier to check before reading.</param>
     /// <param name="cancellationToken">Cancels this read.</param>
-    /// <returns>A result whose <see cref="TopologyResult.Topology"/> is populated only on success. A quorum read never falls back to local state.</returns>
-    public async Task<TopologyResult> GetTopologyAsync(TopologyQuery? query = null, CancellationToken cancellationToken = default)
+    /// <returns>A confirmed topology or the reason the read was refused. Never falls back to local state.</returns>
+    public async Task<ConfirmedTopologyResult> GetConfirmedTopologyAsync(Guid? expectedClusterId = null, CancellationToken cancellationToken = default)
     {
-        var view = await _handle.ReadViewAsync(
-            ClusterCollection.Topology,
-            query?.ExpectedClusterId,
-            query?.RequireCatalogQuorum == true,
-            null,
-            cancellationToken).ConfigureAwait(false);
+        var view = await _handle.ReadViewAsync(ClusterCollection.Topology, expectedClusterId, true, null, cancellationToken).ConfigureAwait(false);
+        return new ConfirmedTopologyResult(view);
+    }
+
+    /// <summary>Reads the local topology and replica observations without contacting peers.</summary>
+    /// <param name="expectedClusterId">Optional persistent cluster identifier to check before reading.</param>
+    /// <param name="cancellationToken">Cancels this read.</param>
+    /// <returns>A local topology or the reason the read was refused.</returns>
+    public async Task<TopologyResult> GetTopologyAsync(Guid? expectedClusterId = null, CancellationToken cancellationToken = default)
+    {
+        var view = await _handle.ReadViewAsync(ClusterCollection.Topology, expectedClusterId, false, null, cancellationToken).ConfigureAwait(false);
         return view.Topology == null
             ? new TopologyResult(view.Status, view.Checkpoint?.Revision)
             : new TopologyResult(view.Topology);

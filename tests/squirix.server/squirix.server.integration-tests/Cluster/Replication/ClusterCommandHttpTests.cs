@@ -96,7 +96,7 @@ public sealed class ClusterCommandHttpTests : NodeIntegrationTestBase
                 TimeSpan.FromSeconds(40),
                 TimeProvider.System,
                 token);
-            var confirmed = await left.GetTopologyAsync(new TopologyQuery { RequireCatalogQuorum = true }, token);
+            var confirmed = await left.GetConfirmedTopologyAsync(cancellationToken: token);
             var (leader, follower) = confirmed.IsSuccess ? (a, b) : (b, a);
             return await ExecuteAsync(leader, follower, remote, logs, manifest, token);
         }

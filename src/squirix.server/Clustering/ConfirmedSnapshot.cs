@@ -9,10 +9,10 @@ public sealed class ConfirmedSnapshot
 {
     private readonly Snapshot _snapshot;
 
-    internal ConfirmedSnapshot(Snapshot snapshot, ulong revision, PlacementSnapshot placement)
+    internal ConfirmedSnapshot(Snapshot snapshot, ConfirmedTopology topology, PlacementSnapshot placement)
     {
         _snapshot = snapshot;
-        CatalogRevision = revision;
+        Topology = topology;
         Placement = placement;
     }
 
@@ -20,13 +20,13 @@ public sealed class ConfirmedSnapshot
     public Guid ClusterId => Topology.ClusterId;
 
     /// <summary>Gets the confirmed catalog revision to use for conditional commands.</summary>
-    public ulong CatalogRevision { get; }
+    public ulong CatalogRevision => Topology.CatalogRevision;
 
     /// <summary>Gets the policy and budgets at the confirmed revision.</summary>
     public PlacementSnapshot Placement { get; }
 
     /// <inheritdoc cref="Snapshot.Topology"/>
-    public Topology Topology => _snapshot.Topology;
+    public ConfirmedTopology Topology { get; }
 
     /// <inheritdoc cref="Snapshot.EventCursor"/>
     [JsonIgnore]

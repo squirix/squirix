@@ -65,11 +65,10 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
             await VerifyLocalAsync(left, manifest.Voters[0].Incarnation, token);
             await VerifyHttpAsync(a, b, token);
             await checks.VerifyEventsAsync(a, b, firstHandle.Placement().Events, token);
-            var query = new TopologyQuery { ExpectedClusterId = manifest.ClusterId, RequireCatalogQuorum = true };
-            var one = await left.GetTopologyAsync(query, token);
-            var two = await right.GetTopologyAsync(query, token);
+            var one = await left.GetConfirmedTopologyAsync(manifest.ClusterId, token);
+            var two = await right.GetConfirmedTopologyAsync(manifest.ClusterId, token);
             var (leader, follower) = one.IsSuccess ? (one, two) : (two, one);
-            await VerifyViewAsync(RequireTopology(leader), catalog.Current!);
+            await VerifyViewAsync(ClusterReadChecks.RequireTopology(leader), catalog.Current!);
             var metadata = (one.IsSuccess ? first : second).Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId)!;
             await ClusterReadChecks.VerifyReadTenureAsync(metadata, leader, follower, token);
             var (survivor, stopped) = one.IsSuccess ? (a, b) : (b, a);
@@ -77,7 +76,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
             await VerifyPagesAsync(survivor.Cluster, token);
             await VerifyPlacementAsync(survivor, stopped, (one.IsSuccess ? firstHandle : secondHandle).Placement().Events, token);
             await ClusterEventChecks.VerifyWatchShutdownAsync(stopped, (one.IsSuccess ? secondHandle : firstHandle).Placement().Events, token);
-            await VerifyIsolationAsync(survivor.Cluster, query, token);
+            await VerifyIsolationAsync(survivor.Cluster, manifest.ClusterId, token);
         }
         finally
         {
@@ -90,9 +89,12 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
 
     private static async Task VerifyLocalAsync(Clustering.Cluster cluster, Guid incarnation, CancellationToken token)
     {
-        var mismatch = await cluster.GetTopologyAsync(new TopologyQuery { ExpectedClusterId = Id(502) }, token);
+        var mismatch = await cluster.GetTopologyAsync(Id(502), token);
         _ = await Assert.That(mismatch.Status).IsEqualTo(ReadStatus.ClusterIdMismatch);
         _ = await Assert.That(mismatch.Topology).IsNull();
+        var refused = await cluster.GetConfirmedTopologyAsync(Id(502), token);
+        _ = await Assert.That(refused.Status).IsEqualTo(ReadStatus.ClusterIdMismatch);
+        _ = await Assert.That(refused.Topology).IsNull();
         var local = await cluster.GetTopologyAsync(cancellationToken: token);
         var topology = RequireTopology(local);
         _ = await Assert.That(topology.IsCatalogConfirmed).IsFalse();
@@ -100,9 +102,9 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         _ = await Assert.That(topology.ReportingNodeIncarnation).IsEqualTo(incarnation);
     }
 
-    private static async Task VerifyIsolationAsync(Clustering.Cluster cluster, TopologyQuery query, CancellationToken token)
+    private static async Task VerifyIsolationAsync(Clustering.Cluster cluster, Guid clusterId, CancellationToken token)
     {
-        var confirmed = await cluster.GetTopologyAsync(query, token);
+        var confirmed = await cluster.GetConfirmedTopologyAsync(clusterId, token);
         _ = await Assert.That(confirmed.Status is ReadStatus.QuorumUnavailable or ReadStatus.NotCatalogLeader).IsTrue();
         _ = await Assert.That(confirmed.Topology).IsNull();
         var refused = await cluster.GetConfirmedSnapshotAsync(cancellationToken: token);
@@ -204,13 +206,14 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         _ = await Assert.That(snapshot.PartialTransfers.IsEmpty).IsTrue();
     }
 
-    private static async Task VerifyViewAsync(Topology view, CatalogCheckpoint checkpoint)
+    private static async Task VerifyViewAsync(ConfirmedTopology view, CatalogCheckpoint checkpoint)
     {
-        _ = await Assert.That(view.IsCatalogConfirmed).IsTrue();
+        _ = await Assert.That(view.CatalogRevision).IsEqualTo(checkpoint.Revision);
+        _ = await Assert.That(view.RangeMapRevision).IsEqualTo(checkpoint.Ranges!.Revision);
         _ = await Assert.That(view.ClusterId).IsEqualTo(checkpoint.ClusterId);
         _ = await Assert.That(view.Members.Length).IsEqualTo(3);
         _ = await Assert.That(view.Members[2].NodeId).IsEqualTo("n3");
-        _ = await Assert.That(view.MetadataGroup!.LocalReplica!.ConfirmedLeaderId).IsEqualTo(view.ReportingNodeId);
+        _ = await Assert.That(view.MetadataGroup.LocalReplica!.ConfirmedLeaderId).IsEqualTo(view.ReportingNodeId);
         _ = await Assert.That(view.DataGroups.Length).IsEqualTo(3);
         _ = await Assert.That(view.Ranges.Length).IsEqualTo(3);
         _ = await Assert.That(view.Ranges[^1].EndExclusive).IsEqualTo((UInt128)1 << 64);
@@ -223,7 +226,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
 
         for (var i = 0; i < view.Ranges.Length; i++)
         {
-            var route = checkpoint.Ranges!.Routes[i];
+            var route = checkpoint.Ranges.Routes[i];
             _ = await Assert.That(view.Ranges[i].RangeId).IsEqualTo(route.Id);
             _ = await Assert.That(view.Ranges[i].OwnerGroupId).IsEqualTo(route.Owner);
             _ = await Assert.That(view.Ranges[i].OwnershipEpoch).IsEqualTo(route.Epoch);
