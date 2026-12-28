@@ -75,6 +75,8 @@ internal sealed class ReplicaGroupApplier
     /// <remarks>Every entry at or below it has returned from its apply, so its cache journal frame is appended.</remarks>
     internal ulong AppliedIndex => _advanced.Index;
 
+    internal CatalogBootstrapProgress? BootstrapProgress { get; init; }
+
     internal CatalogReplicaState? Catalog { get; set; }
 
     /// <summary>Gets the lease of the one driver of this applier.</summary>
@@ -456,6 +458,8 @@ internal sealed class ReplicaGroupApplier
             var voting = ReadRangeVotingRecord(position, payload);
             if (RangeParticipant != null)
                 next = await RangeParticipant.AdvanceAsync(position, voting, token).ConfigureAwait(false);
+            if (voting == null)
+                BootstrapProgress?.OnLeaderEntry();
         }
 
         _pendingRangeBase = null;

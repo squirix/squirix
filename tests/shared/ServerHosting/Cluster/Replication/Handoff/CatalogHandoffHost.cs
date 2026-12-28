@@ -396,24 +396,13 @@ internal static partial class CatalogHandoffHost
             in RangeRoute range,
             CancellationToken token) => VerifyAsync(pair, route, expected, KeyInRange(in range, route.Phase), null, token);
 
-        internal static async Task VerifyAsync(
+        internal static Task VerifyAsync(
             (Authority Source, Authority Target) pair,
             (string Phase, ulong SourceEpoch, ulong TargetEpoch) route,
             (bool? Source, bool? Target) expected,
             string key,
             ClientHistory? history,
-            CancellationToken token)
-        {
-            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var source = AddAsync(pair.Source, (key, route.SourceEpoch, "source"), gate.Task, history, token);
-            var target = AddAsync(pair.Target, (key, route.TargetEpoch, "target"), gate.Task, history, token);
-            gate.SetResult();
-            var outcomes = await Task.WhenAll(source, target);
-            _ = await Assert.That((outcomes[0], outcomes[1])).IsEqualTo(expected).Because(route.Phase);
-            var result =
-                $"Create race {route.Phase}: source {pair.Source.Term}/{route.SourceEpoch}={outcomes[0]?.ToString() ?? "refused"}, target {pair.Target.Term}/{route.TargetEpoch}={outcomes[1]?.ToString() ?? "refused"}";
-            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(result.AsMemory(), token);
-        }
+            CancellationToken token) => VerifyGatedAsync(pair, route, expected, key, history, null, token);
 
         internal static async Task VerifyDuringExitAsync(
             (Authority Source, Authority Target) pair,
@@ -426,11 +415,17 @@ internal static partial class CatalogHandoffHost
             var target = pair.Target.App == exit.Stopped.App ? pair.Target with { Address = candidate } : pair.Target;
             await using var left = exit.Both ? await RespRace.ConnectSurvivorAsync(exit.Hosts, exit.Stopped.App, false, token) : null;
             await using var right = exit.Both ? await RespRace.ConnectSurvivorAsync(exit.Hosts, exit.Stopped.App, true, token) : null;
+
+            // Capture the stale hints while the old leader's services still exist. Send only after shutdown starts.
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var key = KeyInRange(in route.Range, "electing");
+            var race = VerifyGatedAsync((source, target), ("electing", route.Epoch, route.Epoch), (null, null), key, null, start, token);
             var stopped = exit.Stopped.App.DisposeAsync();
             try
             {
+                start.SetResult();
                 await Task.WhenAll(
-                    VerifyAsync((source, target), ("electing", route.Epoch, route.Epoch), (null, null), in route.Range, token),
+                    race,
                     exit.Both ? RespRace.VerifyElectionAsync(left!, right!, in route.Range, token) : Task.CompletedTask);
             }
             finally
@@ -442,6 +437,27 @@ internal static partial class CatalogHandoffHost
         internal static Task WaitForViewsAsync((Authority Source, Authority Target) pair, ulong revision, CancellationToken token) => Task.WhenAll(
             WaitForCatalogAsync(pair.Source, revision, token),
             WaitForCatalogAsync(pair.Target, revision, token));
+
+        private static async Task VerifyGatedAsync(
+            (Authority Source, Authority Target) pair,
+            (string Phase, ulong SourceEpoch, ulong TargetEpoch) route,
+            (bool? Source, bool? Target) expected,
+            string key,
+            ClientHistory? history,
+            TaskCompletionSource? start,
+            CancellationToken token)
+        {
+            var gate = start ?? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var source = AddAsync(pair.Source, (key, route.SourceEpoch, "source"), gate.Task, history, token);
+            var target = AddAsync(pair.Target, (key, route.TargetEpoch, "target"), gate.Task, history, token);
+            if (start == null)
+                gate.SetResult();
+            var outcomes = await Task.WhenAll(source, target);
+            _ = await Assert.That((outcomes[0], outcomes[1])).IsEqualTo(expected).Because(route.Phase);
+            var result =
+                $"Create race {route.Phase}: source {pair.Source.Term}/{route.SourceEpoch}={outcomes[0]?.ToString() ?? "refused"}, target {pair.Target.Term}/{route.TargetEpoch}={outcomes[1]?.ToString() ?? "refused"}";
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(result.AsMemory(), token);
+        }
 
         private static async Task<bool?> AddAsync(Authority authority, (string Key, ulong Epoch, string Value) write, Task gate, ClientHistory? history, CancellationToken token)
         {

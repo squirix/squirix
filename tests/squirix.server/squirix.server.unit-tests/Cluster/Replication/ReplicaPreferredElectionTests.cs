@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Storage.Replication;
 using TUnit.Assertions;
@@ -14,6 +15,25 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 /// <summary>Checks campaign timing for a catalog-authorized group with a preferred first leader.</summary>
 public sealed class ReplicaPreferredElectionTests
 {
+    /// <summary>The early catalog campaign cannot elect an isolated voter or shorten retries.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task IsolatedCatalogVoterResumesNormalTimer(CancellationToken token)
+    {
+        string[] members = ["n1", "n2", "n3"];
+        var votes = new ScriptedVotes(static _ => new FollowerLogVoteResult(false, string.Empty, 1));
+        await using var scope = await OpenAsync(CatalogLogCommand.GroupId, members.Length, votes, preference: ("n1", false));
+        await ReplicaGroupGenesis.SeedAsync(scope.Log, [.. members], "n1", token);
+        var election = CreateElection(scope, members);
+        _ = await election.StepAsync(token);
+        _ = await Assert.That(election.NextDelay()).IsEqualTo(Options.HeartbeatInterval);
+        scope.Time.Advance(Options.HeartbeatInterval);
+        _ = await Assert.That((await election.StepAsync(token)).Event).IsEqualTo(ElectionEvent.PreVoteLost);
+        _ = await Assert.That(scope.State.HasAuthority).IsFalse();
+        _ = await Assert.That((await scope.Log.GetStatusAsync(token)).CurrentTerm).IsEqualTo(1UL);
+        _ = await Assert.That(election.NextDelay()).IsEqualTo(Options.ElectionTimeout);
+    }
+
     /// <summary>Contact with an elected leader ends the preferred voter's initial head start.</summary>
     /// <param name="hint">Whether the retiring leader's hint arrives before the ordinary election deadline.</param>
     /// <param name="token">The test cancellation token.</param>
