@@ -130,6 +130,15 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
     /// <inheritdoc />
     public async ValueTask AdvanceCommitIndexAsync(ulong commitIndex, CancellationToken cancellationToken)
     {
+        // A durable majority already holds the entry. Notify catalog followers in parallel
+        // with our commit checkpoint, but keep local reads and apply behind its successful flush.
+        var currentTail = commitIndex == _prevLogIndex && _prevLogTerm == Term && commitIndex > CurrentCommitIndex;
+        if (currentTail && _applier.Catalog != null && Tenure is { Authorized: true, Token.IsCancellationRequested: false } tenure && tenure.Term == Term)
+        {
+            foreach (var sender in _senders)
+                _ = sender.TryEnqueueHeartbeat(commitIndex, true);
+        }
+
         var result = await _log.AdvanceCommitAsync(commitIndex, cancellationToken).ConfigureAwait(false);
         PublishCommitIndex(in result);
     }

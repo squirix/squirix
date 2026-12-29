@@ -495,8 +495,9 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
 
             if (IsBusy)
             {
+                // A read round can still observe the previous local index while the catalog flushes.
                 if (deferWhileBusy)
-                    _deferredHeartbeat = leaderCommitIndex;
+                    _deferredHeartbeat = Math.Max(_deferredHeartbeat.GetValueOrDefault(), leaderCommitIndex);
 
                 return false;
             }

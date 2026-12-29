@@ -28,6 +28,63 @@ public sealed class CatalogCommitPipelineTests
     private static readonly Guid Cluster = Id(22);
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(10);
 
+    /// <summary>Followers learn a quorum decision while the leader persists it, never before quorum or as a local success on failure.</summary>
+    /// <param name="failFlush">Whether to fail the leader's commit metadata write.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CatalogCommitOverlapsOnlyAfterQuorum(bool failFlush, CancellationToken token)
+    {
+        using var root = new TempDirectory("catalog-commit-overlap");
+        using var hooks = new StallableFollowerLogFaultHooks();
+        var genesis = await new CatalogGenesisStore(root).AuthorizeAsync("n1", Manifest(), token);
+        await using var leader = await OpenAsync(root, token, hooks);
+        await using var follower = await OpenAsync(Path.Join(root, "peer"), token);
+        var cache = new StubCache();
+        var catalog = new CatalogReplicaState(new CatalogCheckpointStore(root), genesis, leader);
+        var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, Group, "n1") { Catalog = catalog };
+        var profile = new ReplicaEntryPolicy(Cluster);
+        var factory = new ReplicaMutationFactory(cache, Group, 2, TimeProvider.System, NullLogger.Instance) { EntryPolicy = profile };
+        using var tenure = new ReplicaLeaderTenure(2, new ReplicaDriverLease());
+        var (pipeline, gateway) = await CreatePipelineAsync(leader, follower, applier, profile, token, tenure);
+        try
+        {
+            await using var coordinator = new ReplicaCommitCoordinator(new ReplicaCommitCoordinatorOptions(3, 0, 0, 2), pipeline, ReplicaFaultHooks.CreateNoOp(), leader.Idempotency)
+            {
+                BudgetTimeProvider = TimeProvider.System,
+                ObserveTimeProvider = TimeProvider.System,
+            };
+            _ = await tenure.AppendNoopAsync(leader, await leader.GetLeaderTailAsync(token), factory, "n1", token);
+            _ = await coordinator.CommitAsync(factory.PrepareLeaderTerm(1), Budget, token);
+            _ = await Assert.That(await tenure.IsAuthorizedAsync(coordinator, leader, null, token)).IsTrue();
+            var command = new CatalogLogCommand(1, Cluster, 2, 2, CatalogOperation.Genesis, genesis.Digest, null, null);
+            gateway.ParkNext("n2");
+            hooks.StallNextMetaWrite();
+            var commit = coordinator.CommitAsync(factory.PrepareCatalog(command), Budget, token).AsTask();
+            await CheckOverlapAsync(gateway, hooks, (leader, coordinator, applier), commit, token);
+            if (failFlush)
+            {
+                hooks.ReleaseWithFailure(new IOException("Injected catalog commit metadata failure."));
+                var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(commit, Budget, TimeProvider.System, token);
+                _ = await Assert.That(error.Message).StartsWith(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
+                _ = await Assert.That(catalog.Current!.Membership).IsNull();
+            }
+            else
+            {
+                hooks.Release();
+                _ = await commit.WaitAsync(Budget, TimeProvider.System, token);
+                _ = await Assert.That(catalog.Current!.Membership!.Admissions.Length).IsEqualTo(3);
+            }
+        }
+        finally
+        {
+            gateway.Release();
+            hooks.Release();
+            _ = await pipeline.CloseAsync();
+        }
+    }
+
     /// <summary>A committed current-term no-op preserves durable progress before genesis and the following genesis is quorum replicated.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -46,7 +103,7 @@ public sealed class CatalogCommitPipelineTests
         };
         var profile = new ReplicaEntryPolicy(Cluster);
         var factory = new ReplicaMutationFactory(cache, Group, 2, TimeProvider.System, NullLogger.Instance) { EntryPolicy = profile };
-        var pipeline = await CreatePipelineAsync(leader, follower, applier, profile, cancellationToken);
+        var (pipeline, _) = await CreatePipelineAsync(leader, follower, applier, profile, cancellationToken);
         try
         {
             await using var coordinator = new ReplicaCommitCoordinator(
@@ -99,7 +156,7 @@ public sealed class CatalogCommitPipelineTests
         var profile = new ReplicaEntryPolicy(Cluster, true, 3);
         var factory = new ReplicaMutationFactory(cache, Group, 2, clock, NullLogger.Instance) { EntryPolicy = profile };
         using var tenure = new ReplicaLeaderTenure(2, new ReplicaDriverLease());
-        var pipeline = await CreatePipelineAsync(leader, follower, applier, profile, cancellationToken, tenure);
+        var (pipeline, _) = await CreatePipelineAsync(leader, follower, applier, profile, cancellationToken, tenure);
         try
         {
             await using var coordinator = new ReplicaCommitCoordinator(new ReplicaCommitCoordinatorOptions(3, 0, 0, 2), pipeline, new DelayPlacement(clock), leader.Idempotency)
@@ -185,7 +242,50 @@ public sealed class CatalogCommitPipelineTests
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastAppliedIndex).IsEqualTo(0UL);
     }
 
-    private static async Task<ReplicaGroupCommitPipeline> CreatePipelineAsync(
+    private static async Task CheckOverlapAsync(
+        FollowerLogRoutingGateway gateway,
+        StallableFollowerLogFaultHooks hooks,
+        (FollowerLog Log, ReplicaCommitCoordinator Coordinator, ReplicaGroupApplier Applier) leader,
+        Task commit,
+        CancellationToken token)
+    {
+        try
+        {
+            // Only n2 can form a majority with n1. The gateway has no n3 log.
+            await gateway.Parked.WaitAsync(Budget, TimeProvider.System, token);
+            while (gateway.Heartbeats.Reader.TryRead(out var earlier))
+                _ = await Assert.That(earlier.CommitIndex).IsLessThan(2UL);
+
+            _ = await Assert.That(hooks.Entered.IsCompleted).IsFalse();
+            gateway.Release();
+            await hooks.Entered.WaitAsync(Budget, TimeProvider.System, token);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(Budget);
+            while (true)
+            {
+                var hint = await gateway.Heartbeats.Reader.ReadAsync(timeout.Token);
+                if (string.Equals(hint.Node, "n2", StringComparison.Ordinal) && hint.CommitIndex == 2)
+                {
+                    _ = await Assert.That(hint.PrevLogIndex).IsEqualTo(2UL);
+                    break;
+                }
+            }
+
+            _ = await Assert.That(commit.IsCompleted).IsFalse();
+            _ = await Assert.That(leader.Log.Metadata.DurableCommitIndex).IsEqualTo(1UL);
+            _ = await Assert.That(leader.Coordinator.CommitIndex).IsEqualTo(1UL);
+            _ = await Assert.That(leader.Applier.AppliedIndex).IsEqualTo(1UL);
+        }
+        catch
+        {
+            gateway.Release();
+            hooks.Release();
+            await commit.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            throw;
+        }
+    }
+
+    private static async Task<(ReplicaGroupCommitPipeline Pipeline, FollowerLogRoutingGateway Gateway)> CreatePipelineAsync(
         FollowerLog leader,
         FollowerLog follower,
         ReplicaGroupApplier applier,
@@ -205,7 +305,8 @@ public sealed class CatalogCommitPipelineTests
         };
         var lagging = new ReplicaLaggingFollowers(Group, new ReplicaEligibility(3), new ReplicaRepairQueue(3), NullLogger.Instance);
         var status = await leader.GetStatusAsync(cancellationToken);
-        return new ReplicaGroupCommitPipeline(applier, leader, senders, ("n1", 0), lagging, in status, 2) { EntryPolicy = profile, Tenure = tenure };
+        var pipeline = new ReplicaGroupCommitPipeline(applier, leader, senders, ("n1", 0), lagging, in status, 2) { EntryPolicy = profile, Tenure = tenure };
+        return (pipeline, gateway);
     }
 
     private static RangePlacementBudgetHost Host(string node, int incarnation) => new(
@@ -241,9 +342,10 @@ public sealed class CatalogCommitPipelineTests
         new Uri($"https://{name}.example:6000"),
         new Uri($"rediss://{name}.example:7200"));
 
-    private static async Task<FollowerLog> OpenAsync(string directory, CancellationToken cancellationToken)
+    private static async Task<FollowerLog> OpenAsync(string directory, CancellationToken cancellationToken, IFollowerLogFaultHooks? hooks = null)
     {
-        var log = new FollowerLog(directory, Group, GroupComposition.Create(Group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        var options = new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System, FaultHooks = hooks };
+        var log = new FollowerLog(directory, Group, GroupComposition.Create(Group), NullLogger<FollowerLog>.Instance, options);
         try
         {
             await log.OpenSeededAsync(cancellationToken);
