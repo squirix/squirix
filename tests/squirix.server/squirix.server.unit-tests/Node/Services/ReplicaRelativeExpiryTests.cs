@@ -80,6 +80,77 @@ public sealed class ReplicaRelativeExpiryTests : ServerUnitTestBase
         _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(touch.CanonicalPayload)?.ExpiresUtcTicks).IsEqualTo(expected);
     }
 
+    /// <summary>A quorum bound just past a millisecond cannot add one to PTTL or move the durable deadline earlier.</summary>
+    /// <param name="elapsedTicks">Elapsed time between sending the probe and preparing the write.</param>
+    /// <param name="startMilliseconds">Expected start at journal precision.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(1, 1)]
+    [Arguments(27_000, 3)]
+    public async Task TouchBoundsTtlBeforeQuorumStart(int elapsedTicks, int startMilliseconds, CancellationToken token)
+    {
+        var clock = new FakeTimeProvider(Reference.AddTicks(-elapsedTicks));
+        var quorum = new ReplicaExpiryQuorum(7, ReplicaVotingConfiguration.Stable(3), 0, clock, TimeSpan.FromSeconds(2));
+        var sent = clock.GetTimestamp();
+        clock.Advance(TimeSpan.FromTicks(elapsedTicks));
+        var sample = new FollowerLogAppendResult(true, string.Empty, 7, 1) { SentTimestamp = sent, ObservedUtcTicks = Reference.UtcTicks };
+        quorum.Observe(1, in sample);
+        var cache = new StubCache();
+        await cache.SetEntryAsync("seed", new CacheKey("cache", "key"), Entry("value"), token);
+        var factory = new ReplicaMutationFactory(cache, "g", 7, clock, NullLogger.Instance) { ExpiryQuorum = quorum };
+        var ttl = TimeSpan.FromMinutes(1);
+        var touch = await factory.PrepareTouchAsync("touch", "cache", "key", ttl, 2, token);
+        var record = ReplicaLogCodec.DecodeBorrowed(touch.CanonicalPayload)!.Value;
+        var start = Reference.UtcDateTime.AddMilliseconds(startMilliseconds);
+        var deadline = start.Add(ttl);
+        _ = await Assert.That(record.DecidedUtcTicks).IsEqualTo(Reference.UtcTicks + elapsedTicks);
+        _ = await Assert.That(record.ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
+
+        var prefix = new RangeServingPrefix(RangeParticipantSetup.Image(RangeParticipantSetup.Source));
+        var image = prefix.Image with
+        {
+            Applied = new(2, 7),
+            Receipts = [ReplicaOutcomeRecovery.OutcomeOf(in record, true)],
+        };
+        prefix = prefix.AfterMutation(image, image.Restore());
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("value"), expiresUtc: deadline)
+        {
+            ReplicaOrigin = new ReplicaEntryOrigin(image.Group, record.LogIndex),
+        };
+        var now = clock.GetUtcNow().UtcDateTime;
+        var read = prefix.ForDeadlineRead(entry, now);
+        _ = await Assert.That(read.RemainingAt(now)).IsEqualTo(ttl);
+        _ = await Assert.That(prefix.ForDeadlineRead(entry, start.AddTicks(-1)).RemainingAt(start.AddTicks(-1))).IsEqualTo(ttl);
+        _ = await Assert.That(read.RemainingAt(start.AddMilliseconds(1))).IsEqualTo(ttl - TimeSpan.FromMilliseconds(1));
+        _ = await Assert.That(read.ExpiresUtc).IsEqualTo(deadline);
+        _ = await Assert.That(ReplicaMutationDecisions.DecideExpire(read, deadline.AddTicks(-1))).IsNull();
+        _ = await Assert.That(ReplicaMutationDecisions.DecideExpire(read, deadline)?.ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
+    }
+
+    /// <summary>A future decision cannot reduce the TTL of another key or a version from a different group.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task TtlFloorBelongsToOneVersion(CancellationToken token)
+    {
+        var cache = new StubCache();
+        await cache.SetEntryAsync("seed", new CacheKey("cache", "key"), Entry("value"), token);
+        var factory = Create(cache, -1, true, NullLogger.Instance);
+        var touch = await factory.PrepareTouchAsync("touch", "cache", "key", Lifetime, 2, token);
+        var record = ReplicaLogCodec.DecodeBorrowed(touch.CanonicalPayload)!.Value;
+        var image = RangeParticipantSetup.Image(RangeParticipantSetup.Source) with
+        {
+            Applied = new(3, 7),
+            Receipts = [ReplicaOutcomeRecovery.OutcomeOf(in record, true)],
+        };
+        var prefix = new RangeServingPrefix(image);
+        var now = Reference.UtcDateTime.AddSeconds(-1);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("value"), expiresUtc: Reference.UtcDateTime + Lifetime);
+        var neighbor = entry.WithReplicaOrigin(new ReplicaEntryOrigin(image.Group, 3));
+        var other = entry.WithReplicaOrigin(new ReplicaEntryOrigin(RangeParticipantSetup.Target.GroupId, 2));
+        _ = await Assert.That(prefix.ForDeadlineRead(neighbor, now)).IsSameReferenceAs(neighbor);
+        _ = await Assert.That(prefix.ForDeadlineRead(other, now)).IsSameReferenceAs(other);
+    }
+
     private static ReplicaMutationFactory Create(StubCache cache, int skew, bool both, IServerLogger log)
     {
         var clock = new FakeTimeProvider(Reference.AddSeconds(skew));
