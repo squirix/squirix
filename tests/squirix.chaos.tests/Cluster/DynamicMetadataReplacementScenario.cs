@@ -18,14 +18,14 @@ namespace Squirix.ChaosTests.Cluster;
 internal static class DynamicMetadataReplacementScenario
 {
     internal const int Replicas = 3;
-    private const string Candidate = "metadata-candidate";
+    internal const string Candidate = "metadata-candidate";
     private const string CatalogGroup = "cluster-catalog";
 
-    internal static JsonObject ReplacementOptions(Guid operation) => new()
+    internal static JsonObject ReplacementOptions(Guid operation, string replaced) => new()
     {
         ["OperationId"] = operation,
         ["CandidateNodeId"] = Candidate,
-        ["ReplacedNodeId"] = "n3",
+        ["ReplacedNodeId"] = replaced,
     };
 
     internal static async Task VerifyAsync(
@@ -39,11 +39,7 @@ internal static class DynamicMetadataReplacementScenario
         await WriteCertificateAsync(directory, candidate, token);
         await using var joined = await JoinAfterSeedReconnectAsync((directory, cluster), candidate, original[0], token);
         await DynamicAdmissionProbe.VerifyReceiptAsync(directory, cluster, candidate.NodeId, Replicas, token);
-        await (Candidate: joined, Replaced: processes[2]).WaitUntilValueAsync(
-            static async (live, stopping) => await DynamicDeployment.HasLocalGroupAsync(live.Candidate, CatalogGroup, stopping) &&
-                                             !await DynamicDeployment.HasLocalGroupAsync(live.Replaced, CatalogGroup, stopping),
-            TimeSpan.FromSeconds(55),
-            token);
+        await WaitForReplacementAsync(joined, processes[2], token);
 
         await Task.WhenAll(processes[1].StopAsync(token), processes[2].StopAsync(token));
         var voters = (Original: original[0], Candidate: candidate);
@@ -65,6 +61,13 @@ internal static class DynamicMetadataReplacementScenario
             await DynamicProcessNode.DisposeStartedAsync(starting);
         }
     }
+
+    internal static Task WaitForReplacementAsync(ServerProcess joined, ServerProcess replaced, CancellationToken token) =>
+        (Candidate: joined, Replaced: replaced).WaitUntilValueAsync(
+            static async (live, stopping) => await DynamicDeployment.HasLocalGroupAsync(live.Candidate, CatalogGroup, stopping) &&
+                                             !await DynamicDeployment.HasLocalGroupAsync(live.Replaced, CatalogGroup, stopping),
+            TimeSpan.FromSeconds(55),
+            token);
 
     private static Task<ServerProcess>[] RestartVoters(string directory, Guid cluster, DynamicProcessNode[] survivors, CancellationToken token)
     {

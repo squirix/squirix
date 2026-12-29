@@ -366,13 +366,7 @@ jobs:
               with:
                   ref: ${{ needs.revision.outputs.commit }}
                   persist-credentials: false
-
-            - name: Check out routing baseline
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  ref: ${{ needs.revision.outputs.routing_baseline }}
-                  path: routing-baseline
-                  persist-credentials: false
+                  fetch-depth: 0
 
             - name: Set up .NET
               uses: ./.github/actions/setup-sdk
@@ -388,12 +382,15 @@ jobs:
                   set -euo pipefail
                   root="$RUNNER_TEMP/dynamic-routing-performance"
                   mkdir -p "$root"
+                  # Keep the two .globalconfig files in separate directory trees.
+                  baseline="$RUNNER_TEMP/routing-baseline"
+                  git worktree add --detach "$baseline" "$ROUTING_BASELINE"
                   cache=benchmarks/squirix.e2e.benchmarks/Cache
                   host=tests/squirix.server/squirix.server.testkit/Hosting/TestCluster.cs
-                  cp "$cache"/{ReplicatedWriteThroughputBenchmarks,RespReplicatedRoutingBenchmarks}.cs "routing-baseline/$cache/"
-                  cp "$host" "routing-baseline/$host"
+                  cp "$cache"/{ReplicatedWriteThroughputBenchmarks,RespReplicatedRoutingBenchmarks}.cs "$baseline/$cache/"
+                  cp "$host" "$baseline/$host"
                   jq -n --arg workflow "$GITHUB_WORKFLOW_SHA" --arg tested "$(git rev-parse HEAD)" \
-                    --arg workload "$SQUIRIX_BENCH_KEY_FORMAT" --arg baseline "$(git -C routing-baseline rev-parse HEAD)" \
+                    --arg workload "$SQUIRIX_BENCH_KEY_FORMAT" --arg baseline "$(git -C "$baseline" rev-parse HEAD)" \
                     '{workflow: $workflow, tested: $tested, workload: $workload, baseline: $baseline}' > "$root/revision.json"
 
             - name: Measure dynamic Native and RESP routing
@@ -409,9 +406,9 @@ jobs:
                     echo "### $3" >> "$GITHUB_STEP_SUMMARY"
                     grep -E '^// Replicated (write|RESP) throughput' "$root/$3.log" >> "$GITHUB_STEP_SUMMARY"
                   )
-                  measure routing-baseline ReplicatedWriteThroughputBenchmarks baseline
+                  measure "$RUNNER_TEMP/routing-baseline" ReplicatedWriteThroughputBenchmarks baseline
                   measure . ReplicatedWriteThroughputBenchmarks candidate
-                  measure routing-baseline RespReplicatedRoutingBenchmarks resp-baseline
+                  measure "$RUNNER_TEMP/routing-baseline" RespReplicatedRoutingBenchmarks resp-baseline
                   measure . RespReplicatedRoutingBenchmarks resp-candidate
 
             - name: Check paired measurements

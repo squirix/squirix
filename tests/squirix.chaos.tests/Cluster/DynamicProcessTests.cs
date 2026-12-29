@@ -26,7 +26,7 @@ public sealed class DynamicProcessTests
     [Timeout(165_000)]
     public Task CandidateRestoresMovedRangeRf5(CancellationToken token) => RunAsync(5, Scenario.JoinAndTargetLoss, token);
 
-    /// <summary>Three data voters continue serving the committed map when only one of the metadata voters survives.</summary>
+    /// <summary>Three data voters continue serving the committed map when only two of the five metadata voters survive.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(140_000)]

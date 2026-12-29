@@ -94,6 +94,61 @@ public sealed partial class NativeClusterTopologyTests
         _ = await Assert.That((replies[2].Succeeded, replies[2].Result)).IsEqualTo((true, 3));
     }
 
+    /// <summary>Failed connections to a stopped leader must leave room for discovery after the election.</summary>
+    /// <param name="elect">Whether discovery eventually reports a new term.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ReadSurvivesStaleLeaderUntilElection(bool elect, CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        await using var policy = new CallPolicy(clock, TimeSpan.FromSeconds(30), 1, peer: "discovery");
+        var stale = Describe(Source, 3, 4);
+        var elected = Describe(Source, 3, 5);
+        elected.Groups[0].LeaderNodeId = "n2";
+        await using var pool = SingleNodeClientPool.Create((_, _, _, _) => Task.FromResult<WireMessage>(stale), policy);
+        var fallback = new EndpointFailover(["node-0"], "node-0", TimeSpan.FromSeconds(30), clock);
+        var election = TimeSpan.FromSeconds(1);
+        var started = clock.GetTimestamp();
+        await using var client = ClientWithDiscovery(pool, fallback, () => elect && clock.GetElapsedTime(started) >= election ? elected : stale);
+        var refused = 0;
+        var operation = client.ExecuteAsync(
+            "before",
+            (_, _, options) =>
+            {
+                if (options.Direct?.Term == 4)
+                {
+                    refused++;
+                    throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "Binary connection closed."))
+                    {
+                        FailedBeforeSubmission = true,
+                    };
+                }
+
+                return ValueTask.FromResult(options.Direct!.Value.Term);
+            },
+            0,
+            token,
+            true).AsTask();
+
+        while (!operation.IsCompleted && clock.GetElapsedTime(started) < CallPolicyDefaults.OperationDeadline)
+            clock.Advance(TimeSpan.FromMilliseconds(10));
+
+        if (elect)
+        {
+            _ = await Assert.That(await operation.WaitAsync(TimeSpan.FromSeconds(2), TimeProvider.System, token)).IsEqualTo(5UL);
+        }
+        else
+        {
+            var failure = await AsyncAssert.ThrowsAsync<SquirixTransportException, ulong>(new ValueTask<ulong>(operation), TimeSpan.FromSeconds(2), TimeProvider.System, token);
+            _ = await Assert.That(failure.FailedBeforeSubmission).IsTrue();
+        }
+
+        _ = await Assert.That(refused).IsGreaterThan(0);
+        _ = await Assert.That(clock.GetElapsedTime(started) <= RpcAttemptTimeout.PerAttempt).IsTrue();
+    }
+
     /// <summary>An invalid final key fails before resolving the topology or running any mutation.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]

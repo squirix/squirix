@@ -190,6 +190,8 @@ public sealed class CatalogQuorumTests
     {
         var change = await survivors.Cluster.PauseRebalancingAsync(token);
         _ = await Assert.That(change.Code).IsEqualTo(CommandCode.Applied);
+        using var probe = new Activity("read and write after RF5 voter loss");
+        using var listener = NativeRouteTrace.Listen(probe);
         var recovered = await survivors.GetCacheAsync<string>("quorum", token);
         _ = await Assert.That((await recovered.GetValueAsync("before", token)).Value).IsEqualTo("acknowledged");
         await recovered.SetAsync("after", "committed", cancellationToken: token);
@@ -239,6 +241,7 @@ public sealed class CatalogQuorumTests
             if (read.IsSuccess)
             {
                 var topology = read.Topology;
+                TestContext.GetRequiredCurrent().Output.WriteLine($"RF5 {phase}, catalog leader={topology.ReportingNodeId}");
                 _ = await Assert.That(topology.MetadataGroup.LocalReplica!.ConfirmedLeaderId).IsEqualTo(topology.ReportingNodeId);
                 return topology;
             }

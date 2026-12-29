@@ -17,6 +17,7 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.Utils;
@@ -469,8 +470,7 @@ internal static partial class CatalogHandoffHost
                 foreach (var member in before.Membership!.Admissions)
                 {
                     var data = RangeVolume.Preflight(Path.Join(directory, member.Node.NodeId), before.ClusterId);
-                    var store = new CatalogCheckpointStore(data, rangeFormat: true);
-                    if (await store.ReadAsync(token) is not { } saved || saved.Revision < claim.Published)
+                    if (await ReadPublicationAsync(data, claim.Published, token) is not { } saved)
                         continue;
 
                     _ = await Assert.That(saved.ClusterId).IsEqualTo(before.ClusterId);
@@ -481,6 +481,44 @@ internal static partial class CatalogHandoffHost
                 }
 
                 _ = await Assert.That(recovered).IsTrue();
+            }
+
+            private static async Task<CatalogCheckpoint?> ReadPublicationAsync(string data, ulong published, CancellationToken token)
+            {
+                var store = new CatalogCheckpointStore(data, rangeFormat: true);
+                var saved = await store.ReadAsync(token);
+                if (saved == null || saved.Revision >= published)
+                    return saved;
+
+                // Inspect the committed suffix without publishing a checkpoint before the real restart.
+                const string group = CatalogLogCommand.GroupId;
+                await using var log = new FollowerLog(data, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+                await log.OpenAsync(token);
+                var status = await log.GetStatusAsync(token);
+                TestContext.GetRequiredCurrent().Output.WriteLine($"Publication={published} checkpoint={saved.Revision} commit={status.CommitIndex} applied={status.LastAppliedIndex}");
+                if (status.CommitIndex < published)
+                    return null;
+
+                var genesis = await Assert.That(await new CatalogGenesisStore(data).ReadAsync(token)).IsNotNull();
+                if (saved.Revision < status.LastAppliedIndex)
+                    saved = await CatalogLogReplay.RestoreAppliedAsync(log, genesis, saved, Math.Min(status.LastAppliedIndex, published), token);
+
+                // A crash can also leave committed commands above the durable applied watermark.
+                while (saved.Revision < published)
+                {
+                    var entries = await CatalogLogReplay.ReadReplayBatchAsync(log, saved.Revision, status.LastAppliedIndex, token);
+                    for (var i = 0; i < entries.Count && saved.Revision < published; i++)
+                    {
+                        var entry = entries[i];
+                        _ = await Assert.That(entry.LogIndex).IsEqualTo(saved.Revision + 1);
+                        var next = CatalogLogApply.Apply(saved, genesis, in entry, true);
+                        next.Validate();
+                        saved.ValidateSuccessor(next);
+                        saved = next;
+                    }
+                }
+
+                return saved;
             }
 
             private static async Task VerifyPublicationAsync(
