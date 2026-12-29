@@ -23,8 +23,18 @@ internal static partial class PerformanceComparison
     [GeneratedRegex("\\A[0-9a-f]{40}\\z", RegexOptions.CultureInvariant, 1000)]
     private static partial Regex CommitSha { get; }
 
+    [GeneratedRegex(@"^using Squirix\.Server\.ClusterRuntime(?=[.;])", RegexOptions.Multiline | RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex ClusterImport { get; }
+
     [GeneratedRegex("\\A[a-z][a-z0-9-]*\\z", RegexOptions.CultureInvariant, 1000)]
     private static partial Regex SuiteName { get; }
+
+    /// <summary>Adapts only benchmark imports when building against a server predating the cluster namespace rename.</summary>
+    /// <param name="source">Current benchmark source.</param>
+    /// <param name="legacyCluster">Whether the pinned server still uses the original namespace.</param>
+    /// <returns>The source with the imports expected by the pinned server.</returns>
+    internal static string BaselineSource(string source, bool legacyCluster) =>
+        legacyCluster ? ClusterImport.Replace(source, "using Squirix.Server.Cluster") : source;
 
     /// <summary>Reads the manifest and validates the fields needed to select and compare measurements.</summary>
     /// <param name="path">The manifest file.</param>
