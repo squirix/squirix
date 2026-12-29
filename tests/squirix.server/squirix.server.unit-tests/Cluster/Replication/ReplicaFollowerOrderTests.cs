@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -75,7 +76,7 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
         var voters = ReplicaVotingConfiguration.Stable(3);
         var voting = new ReplicaVotingRecord(1, 1, ["n1", "n2", "n3"], in voters);
         var other = new ReplicaVotingRecord(1, 1, ["n1", "n2", "n4"], in voters);
-        var first = await follower.AppendAsync(GroupId, Fingerprint, 1, Batch(1, 0), token);
+        var first = await follower.AppendAsync(GroupId, Fingerprint, 1, VotingBatch(voting), token);
         _ = await Assert.That(first.Success).IsTrue();
         _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, voting)).IsEqualTo(0UL);
         hooks.StallNextFrameWrite();
@@ -119,7 +120,7 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
         var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
         var voters = ReplicaVotingConfiguration.Stable(3);
         var voting = new ReplicaVotingRecord(1, 1, [GroupId, "n2", "n3"], in voters);
-        _ = await Assert.That((await follower.AppendAsync(GroupId, Fingerprint, 1, Batch(1, 0), token)).Success).IsTrue();
+        _ = await Assert.That((await follower.AppendAsync(GroupId, Fingerprint, 1, VotingBatch(voting), token)).Success).IsTrue();
         var reset = state.ElectionResetTimestamp();
         hooks.StallNextFrameWrite();
         var pending = follower.AppendAsync(GroupId, Fingerprint, 1, Batch(2, 1) with { EffectiveVoting = voting }, token);
@@ -159,7 +160,7 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
         var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
         var voters = ReplicaVotingConfiguration.Stable(3);
         var voting = new ReplicaVotingRecord(1, 1, [GroupId, "n2", "n3"], in voters);
-        _ = await Assert.That((await follower.AppendAsync(GroupId, Fingerprint, 1, Batch(1, 0), token)).Success).IsTrue();
+        _ = await Assert.That((await follower.AppendAsync(GroupId, Fingerprint, 1, VotingBatch(voting), token)).Success).IsTrue();
         var reset = state.ElectionResetTimestamp();
         _ = await Assert.That(registry.TryGetLog(GroupId, out var local)).IsTrue();
         var log = await Assert.That(local).IsNotNull();
@@ -189,6 +190,69 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
         _ = await Assert.That(state.ElectionResetTimestamp()).IsEqualTo(reset);
     }
 
+    /// <summary>A learner cannot depose a leader by listing itself as a voter in a heartbeat.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task HigherProbeRequiresLocalVote(CancellationToken token)
+    {
+        using var dir = new TempDirectory("squirix-probe-voters");
+        using var hooks = new StallableFollowerLogFaultHooks();
+        await using var registry = await OpenFollowerAsync(dir, hooks, new FakeTimeProvider(), token);
+        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
+        var stable = ReplicaVotingConfiguration.Stable(3);
+        var voters = new ReplicaVotingRecord(1, 1, [GroupId, "n2", "n3"], in stable);
+        var claim = new ReplicaVotingRecord(2, 1, [GroupId, "n2", "n4"], in stable);
+        _ = await Assert.That((await follower.AppendAsync(GroupId, Fingerprint, 1, VotingBatch(voters), token)).Success).IsTrue();
+        _ = await Assert.That(registry.TryGetLog(GroupId, out var local)).IsTrue();
+        var log = await Assert.That(local).IsNotNull();
+        _ = await Assert.That((await log.AdvanceCommitAsync(1, token)).Success).IsTrue();
+        var state = registry.StateFor(GroupId);
+        _ = await Assert.That(state.BecomeLeader(1)).IsTrue();
+        _ = await Assert.That(state.GrantAuthority(1)).IsTrue();
+
+        _ = await Assert.That(follower.RenewContact(GroupId, "n4", 2, claim)).IsEqualTo(0UL);
+        _ = await Assert.That(state.HighestObservedTerm).IsEqualTo(1UL);
+        _ = await Assert.That(state.HasAuthority).IsTrue();
+
+        // The new voter can fence this leader as soon as the joint record is in the local log.
+        var transition = new ReplicaVotingConfiguration(4, 0b0111, 0b1011);
+        var joint = new ReplicaVotingRecord(2, 1, [GroupId, "n2", "n3", "n4"], in transition);
+        var append = new FollowerLogAppendRequest(GroupId, 1, 1, 1, 1, VotingBatch(joint).Entries);
+        _ = await Assert.That((await log.AppendAsync(append, token)).Success).IsTrue();
+        _ = await Assert.That(follower.RenewContact(GroupId, "n4", 2, joint)).IsEqualTo(0UL);
+        _ = await Assert.That(state.HighestObservedTerm).IsEqualTo(2UL);
+        _ = await Assert.That(state.HasAuthority).IsFalse();
+    }
+
+    /// <summary>A rejected configuration cannot renew contact while its payload is being validated.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task RejectedBatchCannotRenewContact(CancellationToken token)
+    {
+        using var dir = new TempDirectory("squirix-probe-validation");
+        using var hooks = new StallableFollowerLogFaultHooks();
+        var clock = new FakeTimeProvider();
+        await using var registry = await OpenFollowerAsync(dir, hooks, clock, token);
+        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
+        var stable = ReplicaVotingConfiguration.Stable(3);
+        var voting = new ReplicaVotingRecord(1, 1, [GroupId, "n2", "n3"], in stable);
+        _ = await Assert.That((await follower.AppendAsync(GroupId, Fingerprint, 1, VotingBatch(voting), token)).Success).IsTrue();
+        _ = await Assert.That(registry.TryGetLog(GroupId, out var local)).IsTrue();
+        var log = await Assert.That(local).IsNotNull();
+        var state = registry.StateFor(GroupId);
+        var reset = state.ElectionResetTimestamp();
+        clock.Advance(state.Options.ElectionTimeout / 2);
+
+        // Read a record for index 1 at index 2. Probe synchronously inside the log's validation window.
+        using var payload = new ProbedPayload(follower, voting);
+        var entry = new FollowerLogEntry(2, 1, payload.Bytes);
+        var request = new FollowerLogAppendRequest(GroupId, 1, 1, 1, 0, new[] { entry }) { EffectiveVoting = voting };
+        var result = await log.AppendAsync(request, Fingerprint, 1, token);
+        _ = await Assert.That(result.RefusalCode).IsEqualTo(FollowerLogRefusal.ChecksumMismatch);
+        _ = await Assert.That(payload.ProbeResult).IsEqualTo(0UL);
+        _ = await Assert.That(state.ElectionResetTimestamp()).IsEqualTo(reset);
+    }
+
     private static FollowerBatch Batch(ulong logIndex, ulong prevIndex)
     {
         var record = new ReplicaLogRecord(
@@ -213,7 +277,11 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
     {
         await SeededLogs.SeedGroupsAsync(dir, [GroupId], token);
         var options = new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks };
-        var registry = new ReplicaGroupRegistry(dir, [GroupId], 3, Fingerprint, 1, NullLoggerFactory.Instance, options) { ElectionClock = clock };
+        var registry = new ReplicaGroupRegistry(dir, [GroupId], 3, Fingerprint, 1, NullLoggerFactory.Instance, options)
+        {
+            ElectionClock = clock,
+            EntryPolicy = new ReplicaEntryPolicy(Guid.NewGuid()),
+        };
         try
         {
             await registry.OpenAsync(token);
@@ -224,6 +292,46 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
         {
             await registry.DisposeAsync();
             throw;
+        }
+    }
+
+    private static FollowerBatch VotingBatch(ReplicaVotingRecord voting)
+    {
+        var entry = new FollowerLogEntry(voting.Index, voting.Term, ReplicaVotingRecordCodec.Encode(voting));
+        return new FollowerBatch([entry], GroupId, voting.Term, voting.Index - 1, voting.Index == 1 ? 0UL : 1UL, voting.Index - 1);
+    }
+
+    private sealed class ProbedPayload : MemoryManager<byte>
+    {
+        private readonly byte[] _bytes;
+        private readonly ReplicaFollower _follower;
+        private readonly ReplicaVotingRecord _voting;
+
+        internal ProbedPayload(ReplicaFollower follower, ReplicaVotingRecord voting)
+        {
+            _follower = follower;
+            _voting = voting;
+            _bytes = ReplicaVotingRecordCodec.Encode(voting);
+        }
+
+        internal ReadOnlyMemory<byte> Bytes => CreateMemory(_bytes.Length);
+
+        internal ulong? ProbeResult { get; private set; }
+
+        public override Span<byte> GetSpan()
+        {
+            ProbeResult ??= _follower.RenewContact(GroupId, GroupId, 1, _voting);
+            return _bytes;
+        }
+
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+
+        public override void Unpin()
+        {
+        }
+
+        protected override void Dispose(bool disposing)
+        {
         }
     }
 

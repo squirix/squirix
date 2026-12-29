@@ -60,13 +60,12 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
             "A drained dispose keeps _gate open so later callers get NotReady; only a dispose past its shutdown budget disposes it to fault the callers queued behind a stuck holder.")]
     private readonly AsyncLock _gate = new();
 
-    private readonly GroupIdempotencyState _idempotency;
-
     private readonly FollowerLogJournal _journal;
     private readonly IServerLogger _log;
     private readonly FollowerLogMirror _mirror;
 
     private (string? Leader, ulong Term, ReplicaVotingRecord? Voting) _activeAppend;
+    private (ReplicaVotingRecord? Latest, ReplicaVotingRecord? Committed) _contactVoters;
     private ulong _lastLogIndex;
 
     /// <summary>
@@ -108,14 +107,13 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
             RangeCluster = rangeCluster,
         };
         _mirror = new FollowerLogMirror(_journal, log, groupId, options.ShutdownBudget, options.ShutdownTimeProvider);
-        _idempotency = new GroupIdempotencyState(
+        Idempotency = new GroupIdempotencyState(
             options.IdempotencyCapacity,
             options.IdempotencyRetention ?? GroupIdempotencyState.DefaultRetention,
             options.TimeProvider,
             options.IdempotencyMinRetention,
             options.ResolveIdempotencyMaxOutcomeBytes(),
             rangeCluster != null);
-        Idempotency = _idempotency;
     }
 
     internal FollowerLog(string persistenceRoot, string groupId, GroupComposition composition, IServerLogger<FollowerLog> log, TimeProvider timeProvider)
@@ -154,10 +152,10 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     public string GroupId { get; }
 
     /// <inheritdoc />
-    GroupIdempotencyState IFollowerLog.Idempotency => _idempotency;
+    GroupIdempotencyState IFollowerLog.Idempotency => Idempotency;
 
     /// <inheritdoc />
-    GroupIdempotencyState IFollowerLogState.Idempotency => _idempotency;
+    GroupIdempotencyState IFollowerLogState.Idempotency => Idempotency;
 
     /// <inheritdoc />
     public bool IsComplete => HasLifecycle(FollowerLogLifecycle.Complete);
@@ -166,14 +164,10 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     public bool IsDisposed => HasLifecycle(FollowerLogLifecycle.Disposed);
 
     /// <inheritdoc />
-    [SuppressMessage(
-        "Major Code Smell",
-        "S2292:Trivial properties should be auto-implemented",
-        Justification = "An explicit interface implementation cannot be auto-implemented; the state stays private to the log and its gate.")]
     ulong IFollowerLogState.LastLogIndex
     {
         get => _lastLogIndex;
-        set => _lastLogIndex = value;
+        set => AssignLastLogIndex(value);
     }
 
     /// <inheritdoc />
@@ -187,7 +181,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     GroupLogMetadata IFollowerLogState.Meta
     {
         get => _meta;
-        set => FollowerLogLifecycle.Assign(ref _meta, ref _lifecycle, in value);
+        set => AssignMetadata(in value);
     }
 
     public FollowerLogReadiness Readiness
@@ -598,7 +592,11 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// releases it, while recovery and installation rebuild both indexes from the retained tail afterward.
     /// </summary>
     /// <param name="baseline">The restored snapshot baseline.</param>
-    void IFollowerLogContext.RestoreBaseline(SnapshotBaseline baseline) => _journal.RestoreBaseline(baseline);
+    void IFollowerLogContext.RestoreBaseline(SnapshotBaseline baseline)
+    {
+        _journal.RestoreBaseline(baseline);
+        PublishContactVoters();
+    }
 
     /// <inheritdoc />
     /// <remarks>
@@ -663,8 +661,18 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         if (commitIndex <= _meta.CommitIndex)
             return new FollowerLogCommitResult(true, string.Empty, _meta.CommitIndex);
         _meta = _meta with { CommitIndex = commitIndex };
+        PublishContactVoters();
         _faults.OnCommitAdvanced();
         return new FollowerLogCommitResult(true, string.Empty, _meta.CommitIndex);
+    }
+
+    /// <summary>Checks local voting rights without waiting for a journal write.</summary>
+    /// <param name="leaderId">Authenticated sender.</param>
+    /// <returns>Whether the sender can lead under the local log or committed configuration.</returns>
+    internal bool AcceptsHeartbeatFrom(string leaderId)
+    {
+        lock (_contact)
+            return _contactVoters.Latest?.CanVote(leaderId) == true || _contactVoters.Committed?.CanVote(leaderId) == true;
     }
 
     /// <summary>Pins the validated append identity until the caller finishes recording contact.</summary>
@@ -760,9 +768,13 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         if (consistencyError != null)
             return consistencyError.Value;
 
+        var error = FollowerLogAppend.PrepareAppendBatch(_journal, this, in request, out var toAppend, out var truncateAtIndex);
+        if (error != null)
+            return error.Value;
+
         // Only a verified remote append can vouch for a heartbeat. The log gate pins its durable term
         // through the write. The contact lock never spans I/O or exposes an unflushed position.
-        var publish = enforceVoting && request.EffectiveVoting != null && request.Entries.Count > 0;
+        var publish = enforceVoting && request.EffectiveVoting != null && toAppend != null;
         if (publish)
         {
             lock (_contact)
@@ -771,7 +783,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
 
         try
         {
-            return await FollowerLogAppend.AppendVerifiedBatchAsync(_journal, this, request, cancellationToken, onScheduled).ConfigureAwait(false);
+            return await FollowerLogAppend.AppendVerifiedBatchAsync(_journal, this, request, toAppend, truncateAtIndex, cancellationToken, onScheduled).ConfigureAwait(false);
         }
         finally
         {
@@ -781,6 +793,20 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
                     _activeAppend = default;
             }
         }
+    }
+
+    private void AssignLastLogIndex(ulong index)
+    {
+        _lastLogIndex = index;
+        PublishContactVoters();
+    }
+
+    private void AssignMetadata(in GroupLogMetadata candidate)
+    {
+        var previous = _meta.CommitIndex;
+        FollowerLogLifecycle.Assign(ref _meta, ref _lifecycle, in candidate);
+        if (candidate.CommitIndex != previous)
+            PublishContactVoters();
     }
 
     /// <summary>Builds the status of the durable log state.</summary>
@@ -793,6 +819,18 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// <returns><see langword="true" /> when the bit is set.</returns>
     private bool HasLifecycle(int bit) => (Volatile.Read(ref _lifecycle) & bit) != 0;
 
+    /// <summary>Publishes the immutable voter records under the journal gate so heartbeats never need that gate.</summary>
+    private void PublishContactVoters()
+    {
+        var latest = _journal.Voting.At(_lastLogIndex);
+        var committed = _journal.Voting.At(_meta.CommitIndex);
+        if (ReferenceEquals(latest, _contactVoters.Latest) && ReferenceEquals(committed, _contactVoters.Committed))
+            return;
+
+        lock (_contact)
+            _contactVoters = (latest, committed);
+    }
+
     /// <summary>Persists new metadata durably and only then makes it the metadata of the log.</summary>
     /// <param name="candidate">The new metadata.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -801,7 +839,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     private async Task StoreMetaAsync(GroupLogMetadata candidate, CancellationToken cancellationToken)
     {
         await FollowerLogAppend.PersistMetaOrFailReadinessAsync(_journal, this, candidate, cancellationToken).ConfigureAwait(false);
-        FollowerLogLifecycle.Assign(ref _meta, ref _lifecycle, in candidate);
+        AssignMetadata(in candidate);
     }
 
     /// <summary>No-op fault hooks used when none are supplied.</summary>

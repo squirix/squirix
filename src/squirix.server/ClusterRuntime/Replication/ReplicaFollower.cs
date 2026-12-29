@@ -187,7 +187,7 @@ internal sealed class ReplicaFollower
             !_groups.TryGetState(groupId, out var state))
             return 0;
 
-        if (voting.Term > term || !voting.CanVote(leaderId))
+        if (voting.Term > term || !voting.CanVote(leaderId) || !local.AcceptsHeartbeatFrom(leaderId))
             return 0;
 
         // A newer term fences the old leader even when the probe cannot renew contact.
