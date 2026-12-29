@@ -15,6 +15,8 @@ namespace Squirix.Server.Node.Services;
 
 internal sealed partial class CatalogHandoffPeerClient
 {
+    private readonly ParticipantRoutes _routes = new();
+
     internal static RangeBatchFrontier Planned(RangePeerFrame request, RangePeerFrame reply)
     {
         var invalid = request.Action != RangePeerAction.Plan || !request.IsRequest() || !Matches(request, reply) || reply.Record != null || !reply.Bytes.IsEmpty || reply.Precopy ||
@@ -122,7 +124,12 @@ internal sealed partial class CatalogHandoffPeerClient
     }
 
     internal RangeHandoffDriver.Peers RangePeers(CatalogHostState catalog, ReplicaGroupCommitters committers, RangeReservationLoad? load) => new(
-        async (group, id, token) => (await DiscoverAsync(catalog, group, id, token).ConfigureAwait(false)).Frame.Record,
+        async (group, id, token) =>
+        {
+            var (node, frame) = await DiscoverAsync(catalog, group, id, token).ConfigureAwait(false);
+            _routes.Observe(node, frame);
+            return frame.Record;
+        },
         (command, precopy, token) => AppendRangeAsync(catalog, command, precopy, token),
         (command, token) =>
         {
@@ -139,7 +146,7 @@ internal sealed partial class CatalogHandoffPeerClient
         },
         async (freeze, token) =>
         {
-            var leader = await DiscoverAsync(catalog, freeze.Group, freeze.Identity, token).ConfigureAwait(false);
+            var leader = await LocateAsync(catalog, freeze.Group, freeze.Identity, token).ConfigureAwait(false);
             if (leader.Frame.Record == null || !freeze.Encode().AsSpan().SequenceEqual(leader.Frame.Record.Encode()))
                 throw ServerOpContract.SlotTransferInProgress();
 
@@ -185,7 +192,7 @@ internal sealed partial class CatalogHandoffPeerClient
 
     private async Task<RangeTransferRecord> AppendRangeAsync(CatalogHostState catalog, RangeTransferRecord command, bool precopy, CancellationToken token)
     {
-        var leader = await DiscoverAsync(catalog, command.Group, command.Identity, token).ConfigureAwait(false);
+        var leader = await LocateAsync(catalog, command.Group, command.Identity, token).ConfigureAwait(false);
         var request = new RangePeerFrame
         {
             Action = RangePeerAction.Append,
@@ -202,6 +209,16 @@ internal sealed partial class CatalogHandoffPeerClient
             { Record: { } record } => record,
             _ => throw ServerOpContract.CommitOutcomeUnknown(),
         };
+    }
+
+    private Task<(string Node, RangePeerFrame Frame)> LocateAsync(CatalogHostState catalog, Guid group, RangeTransferIdentity id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var state = catalog.Current;
+        var route = _routes.Find(group, id);
+        var current = route != null && RangeHandoffProof.Find(state, id) is { Released: 0 } &&
+                      state?.Groups?.FindPlacement(group) is { } placement && placement.EffectiveVoters.AsSpan().Contains(route.Node);
+        return current ? Task.FromResult((route!.Node, route.Frame)) : DiscoverAsync(catalog, group, id, token);
     }
 
     private async Task<(string Node, RangePeerFrame Frame)> DiscoverAsync(
@@ -232,5 +249,33 @@ internal sealed partial class CatalogHandoffPeerClient
         }
 
         throw ServerOpContract.SlotTransferInProgress();
+    }
+
+    /// <summary>
+    /// Reuse only the destination of the preceding quorum read. Every step starts with fresh reads,
+    /// and the recipient checks its term, reservation and quorum again before appending or exporting.
+    /// Concurrent attempts may evict a hint, in which case discovery runs normally.
+    /// </summary>
+    internal sealed class ParticipantRoutes
+    {
+        private Route? _source;
+        private Route? _target;
+
+        internal Route? Find(Guid group, RangeTransferIdentity identity)
+        {
+            var route = group == identity.Target ? Volatile.Read(ref _target) : Volatile.Read(ref _source);
+            return route?.Frame.Group == group && route.Frame.Identity == identity ? route : null;
+        }
+
+        internal void Observe(string node, RangePeerFrame frame)
+        {
+            var route = new Route(node, frame);
+            if (frame.Group == frame.Identity.Target)
+                Volatile.Write(ref _target, route);
+            else
+                Volatile.Write(ref _source, route);
+        }
+
+        internal sealed record Route(string Node, RangePeerFrame Frame);
     }
 }

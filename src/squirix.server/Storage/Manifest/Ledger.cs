@@ -191,7 +191,7 @@ internal sealed class Ledger : IDisposable
         private readonly Func<State?> _rbl;
         private readonly Action<State, ulong> _setCache;
         private readonly SlotWriter _slotWriter;
-        private readonly SingleConsumerWorker<WorkItemBase> _worker;
+        private readonly DedicatedWorkerPool<WorkItemBase> _worker;
         private bool _dirCreated;
         private Exception? _failure;
 
@@ -204,7 +204,7 @@ internal sealed class Ledger : IDisposable
 
             // A manifest write stuck on disk must not hang node shutdown: disposal waits within the budget, and on expiry the queued writes and
             // rolls are refused and the worker thread is leaked loudly.
-            _worker = new SingleConsumerWorker<WorkItemBase>(
+            _worker = new DedicatedWorkerPool<WorkItemBase>(
                 work => work.Execute(this),
                 static (work, ex) => work.OnFailure?.Invoke(ex),
                 stopBudget,

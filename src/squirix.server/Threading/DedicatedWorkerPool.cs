@@ -6,39 +6,43 @@ using Squirix.Server.Threading.Attributes;
 
 namespace Squirix.Server.Threading;
 
-/// <summary>Runs queued work items serially on one dedicated long-running worker thread.</summary>
+/// <summary>Runs blocking work on dedicated threads, serially in FIFO order when the limit is one.</summary>
 /// <typeparam name="T">The type of queued work item.</typeparam>
-internal sealed class SingleConsumerWorker<T> : IDisposable
+internal sealed class DedicatedWorkerPool<T> : IDisposable
 {
     private const int DefaultStopBudgetSeconds = 30;
+    private const int IdleLifetimeMilliseconds = 30_000;
 
     /// <summary>Guards the queue and the completed flag; it is a monitor rather than a <see cref="Lock" /> because the idle consumer waits on it.</summary>
     private readonly object _gate = new();
 
     private readonly Action<T> _handler;
+    private readonly int _maximumWorkers;
     private readonly Action<T, Exception> _onFault;
     private readonly Action? _onStopTimeout;
     private readonly Queue<QueuedItem> _queue = new();
     private readonly TimeSpan _stopBudget;
-    private readonly ManualResetEvent _stopped = new(false);
-    private readonly Thread _thread;
-    private int _abandoned;
+    private readonly List<Thread> _threads = [];
+    private bool _abandoned;
+    private int _busy;
     private bool _completed;
-    private int _disposed;
 
-    /// <summary>Initializes a new instance of the <see cref="SingleConsumerWorker{T}" /> class.</summary>
+    /// <summary>Initializes a new instance of the <see cref="DedicatedWorkerPool{T}" /> class.</summary>
     /// <param name="handler">The handler invoked for each queued item.</param>
     /// <param name="onFault">
     /// Required callback invoked with the faulted item and its exception when a fire-and-forget item's handler throws, so the fault is surfaced rather than silently
     /// dropped. Completion-aware items surface faults only through their awaited <see cref="Task" />.
     /// </param>
-    /// <param name="stopBudget">How long <see cref="Dispose" /> waits for the consumer thread, not negative; 30 seconds when <see langword="null" />.</param>
-    /// <param name="onStopTimeout">Invoked when <see cref="Dispose" /> gives up waiting, so the leaked thread is reported.</param>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="stopBudget" /> is negative.</exception>
-    internal SingleConsumerWorker(Action<T> handler, Action<T, Exception> onFault, TimeSpan? stopBudget = null, Action? onStopTimeout = null)
+    /// <param name="stopBudget">Total time to drain all workers, 30 seconds when <see langword="null" />.</param>
+    /// <param name="onStopTimeout">Invoked when <see cref="Dispose" /> gives up waiting for active handlers.</param>
+    /// <param name="maximumWorkers">Maximum concurrent handlers. Threads start on demand and retire when idle.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The budget is negative or the worker limit is not positive.</exception>
+    internal DedicatedWorkerPool(Action<T> handler, Action<T, Exception> onFault, TimeSpan? stopBudget = null, Action? onStopTimeout = null, int maximumWorkers = 1)
     {
         ArgumentNullException.ThrowIfNull(handler);
         ArgumentNullException.ThrowIfNull(onFault);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumWorkers);
+        _maximumWorkers = maximumWorkers;
         _handler = handler;
         _onFault = onFault;
         if (stopBudget < TimeSpan.Zero)
@@ -46,11 +50,9 @@ internal sealed class SingleConsumerWorker<T> : IDisposable
 
         _stopBudget = stopBudget ?? TimeSpan.FromSeconds(DefaultStopBudgetSeconds);
         _onStopTimeout = onStopTimeout;
-        _thread = new Thread(Run) { IsBackground = true, Name = $"SingleConsumerWorker<{typeof(T).Name}>" };
-        _thread.Start();
     }
 
-    /// <summary>Stops the worker within its stop budget (see <see cref="TryStop" />) and reports a timeout through the stop-timeout callback.</summary>
+    /// <summary>Stops the pool within its budget and reports a timeout through the stop-timeout callback.</summary>
     public void Dispose()
     {
         if (TryStop(_stopBudget) || _onStopTimeout == null)
@@ -70,14 +72,8 @@ internal sealed class SingleConsumerWorker<T> : IDisposable
     internal Task EnqueueAsync(T item)
     {
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (Volatile.Read(ref _disposed) == 1)
-        {
-            _ = completion.TrySetException(new ObjectDisposedException(typeof(SingleConsumerWorker<T>).FullName));
-            return completion.Task;
-        }
-
         if (!TryEnqueue(new QueuedItem(completion, item)))
-            _ = completion.TrySetException(new ObjectDisposedException(typeof(SingleConsumerWorker<T>).FullName));
+            _ = completion.TrySetException(new ObjectDisposedException(typeof(DedicatedWorkerPool<T>).FullName));
 
         return completion.Task;
     }
@@ -85,59 +81,40 @@ internal sealed class SingleConsumerWorker<T> : IDisposable
     /// <summary>Enqueues an item for fire-and-forget processing; returns immediately without waiting for the handler to run.</summary>
     /// <param name="item">The item to process on the dedicated worker thread.</param>
     /// <remarks>
-    /// Does not throw synchronously. When the worker is disposed and the item cannot be enqueued, the failure is surfaced
+    /// When the worker is disposed and the item cannot be enqueued, the failure is surfaced
     /// through <c language="csharp">onFault</c> rather than thrown to the caller.
     /// </remarks>
     internal void Post(T item)
     {
-        var work = new QueuedItem(null, item);
-        if (Volatile.Read(ref _disposed) == 1)
-        {
-            InvokeOnFault(item, new ObjectDisposedException(typeof(SingleConsumerWorker<T>).FullName));
-            return;
-        }
-
-        if (!TryEnqueue(work))
-            InvokeOnFault(item, new ObjectDisposedException(typeof(SingleConsumerWorker<T>).FullName));
+        if (!TryPost(item))
+            InvokeOnFault(item, new ObjectDisposedException(typeof(DedicatedWorkerPool<T>).FullName));
     }
 
-    /// <summary>
-    /// Marks the worker as completed and waits up to <paramref name="budget" /> for the consumer thread to drain the queued items and exit, then releases
-    /// its resources.
-    /// </summary>
-    /// <param name="budget">How long to wait for the consumer thread.</param>
-    /// <returns>
-    /// <see langword="false" /> when the thread is still running a handler after <paramref name="budget" />: the items it has not yet taken are refused with
-    /// <see cref="ObjectDisposedException" /> instead of run, and the queue and the thread are leaked because the handler may still use them. Otherwise
-    /// <see langword="true" />, including a repeated call and a call from a handler, which cannot wait for its own thread and returns at once; the thread
-    /// then exits once the queued items are drained.
-    /// </returns>
+    /// <summary>Tries to schedule an item whose owner handles synchronous rejection.</summary>
+    /// <param name="item">The work to dispatch.</param>
+    /// <returns>False if the pool is already stopping.</returns>
+    internal bool TryPost(T item) => TryEnqueue(new QueuedItem(null, item));
+
+    /// <summary>Closes admission and drains accepted work. A handler cannot wait for itself.</summary>
+    /// <param name="budget">Maximum time to wait for all consumers.</param>
+    /// <returns>False on timeout. Running handlers finish and the workers refuse the remaining backlog.</returns>
     internal bool TryStop(TimeSpan budget)
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 1)
-            return true;
-
-        // Completion is atomic with enqueueing: an item is either queued before it and drained, or refused after it.
         lock (_gate)
         {
+            if (_completed)
+                return true;
+
             _completed = true;
-            Monitor.Pulse(_gate);
+            Monitor.PulseAll(_gate);
+            if (_threads.Count == 0 || _threads.Contains(Thread.CurrentThread))
+                return true;
+
+            // Admission is closed. Only the last exiting worker signals this waiter.
+            _ = Monitor.Wait(_gate, budget);
+            _abandoned = _threads.Count != 0;
+            return !_abandoned;
         }
-
-        if (Thread.CurrentThread == _thread)
-            return true;
-
-        if (!_stopped.WaitOne(budget))
-        {
-            Volatile.Write(ref _abandoned, 1);
-
-            // The thread may have finished between the expiry and the flag; then nothing is leaked and there is nothing to report.
-            if (!_stopped.WaitOne(0))
-                return false;
-        }
-
-        _stopped.Dispose();
-        return true;
     }
 
     private void InvokeOnFault(T item, Exception ex) =>
@@ -149,7 +126,7 @@ internal sealed class SingleConsumerWorker<T> : IDisposable
 
     private void Refuse(QueuedItem work)
     {
-        var refusal = new ObjectDisposedException(typeof(SingleConsumerWorker<T>).FullName);
+        var refusal = new ObjectDisposedException(typeof(DedicatedWorkerPool<T>).FullName);
         if (work.Completion == null)
             InvokeOnFault(work.Item, refusal);
         else
@@ -158,23 +135,17 @@ internal sealed class SingleConsumerWorker<T> : IDisposable
 
     private void Run()
     {
-        try
+        while (TryTake(out var work, out var refuse))
         {
-            // The consumer exits only when the queue is empty and completion is set. Items are queued only before completion, so every
-            // accepted item has been handled by then.
-            while (TryTake(out var work))
-            {
-                if (Volatile.Read(ref _abandoned) != 0)
-                    Refuse(work);
-                else if (work.Completion == null)
-                    RunHandler(work.Item);
-                else
-                    RunCompletion(work);
-            }
-        }
-        finally
-        {
-            _ = _stopped.Set();
+            if (refuse)
+                Refuse(work);
+            else if (work.Completion == null)
+                RunHandler(work.Item);
+            else
+                RunCompletion(work);
+
+            lock (_gate)
+                _busy--;
         }
     }
 
@@ -188,6 +159,21 @@ internal sealed class SingleConsumerWorker<T> : IDisposable
             InvokeOnFault(item, failure);
     }
 
+    private void StartWorker()
+    {
+        var thread = new Thread(Run) { IsBackground = true, Name = $"DedicatedWorkerPool<{typeof(T).Name}>" };
+        _threads.Add(thread);
+        try
+        {
+            thread.UnsafeStart();
+        }
+        catch
+        {
+            _ = _threads.Remove(thread);
+            throw;
+        }
+    }
+
     private bool TryEnqueue(QueuedItem work)
     {
         lock (_gate)
@@ -195,20 +181,40 @@ internal sealed class SingleConsumerWorker<T> : IDisposable
             if (_completed)
                 return false;
 
+            // Start before accepting the item so a failure cannot leave an unacknowledged write queued.
+            if (_threads.Count < _maximumWorkers && _busy + _queue.Count >= _threads.Count)
+                StartWorker();
+
             _queue.Enqueue(work);
             Monitor.Pulse(_gate);
             return true;
         }
     }
 
-    private bool TryTake(out QueuedItem work)
+    private bool TryTake(out QueuedItem work, out bool refuse)
     {
         lock (_gate)
         {
-            while (_queue.Count == 0 && !_completed)
-                _ = Monitor.Wait(_gate);
+            var expired = false;
+            while (!_queue.TryDequeue(out work))
+            {
+                if (_completed || expired)
+                {
+                    // Retire under the admission lock so a concurrent enqueue never counts an exiting worker.
+                    _ = _threads.Remove(Thread.CurrentThread);
+                    if (_completed && _threads.Count == 0)
+                        Monitor.PulseAll(_gate);
 
-            return _queue.TryDequeue(out work);
+                    refuse = false;
+                    return false;
+                }
+
+                expired = !Monitor.Wait(_gate, IdleLifetimeMilliseconds);
+            }
+
+            refuse = _abandoned;
+            _busy++;
+            return true;
         }
     }
 

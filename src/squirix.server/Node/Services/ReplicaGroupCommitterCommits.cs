@@ -105,6 +105,11 @@ internal static class ReplicaGroupCommitterCommits
             using var binding = admission is { } current ? (committer.RunningPipeline ?? ExpiredPlacement()).BindPlacement(prepared, in current) : null;
             _ = await committer.CommitWithPreAppendResyncAsync(coordinator, prepared).ConfigureAwait(false);
 
+            // A participant can act on a range decision only after its local catalog has applied it.
+            // Send the committed index immediately, including to senders still finishing this append.
+            if (command.Range != null)
+                committer.RunningPipeline?.Heartbeat(true);
+
             return catalog.Current is { } published && published.Revision >= stamped.Index
                 ? (published, stamped.Index)
                 : throw new InvalidOperationException("Committed catalog command did not reach the published revision.");

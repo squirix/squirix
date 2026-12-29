@@ -6,7 +6,7 @@ using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.TestKit.Replication;
 
-/// <summary>Follower-log fault hooks that park the pool thread of the next armed durable write until the test releases it.</summary>
+/// <summary>Follower-log fault hooks that park the next armed durable write until the test releases it.</summary>
 /// <remarks>
 /// Stands in for a flush that never returns: the parked thread ignores cancellation and dispose, like a stuck fsync. The stall
 /// is one-shot, so later writes of the same log run normally. Release the stall and await <see cref="Exited" /> before disposing.
@@ -27,8 +27,11 @@ internal sealed class StallableFollowerLogFaultHooks : IFollowerLogFaultHooks, I
     private Exception? _schedulingFailure;
     private int _state = Idle;
 
-    /// <summary>Gets a task that completes once the armed write parked its pool thread.</summary>
+    /// <summary>Gets a task that completes once the armed write parked its worker.</summary>
     internal Task Entered => _entered.Task;
+
+    /// <summary>Gets a value indicating whether the stalled write occupied a runtime worker needed by RPCs and timers.</summary>
+    internal bool UsesThreadPool { get; private set; }
 
     /// <summary>Gets a task that completes once the released pool thread left the stall, normally or by throwing the late failure.</summary>
     internal Task Exited => _exited.Task;
@@ -102,6 +105,7 @@ internal sealed class StallableFollowerLogFaultHooks : IFollowerLogFaultHooks, I
 
         try
         {
+            UsesThreadPool = Thread.CurrentThread.IsThreadPoolThread;
             _ = _entered.TrySetResult();
 
             // A stuck fsync honors no token, so the parked thread waits for the test alone.

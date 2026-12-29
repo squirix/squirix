@@ -631,12 +631,17 @@ internal sealed class ReplicaGroupElection
             var configuration = status.VotingConfiguration;
             var round = configuration == null ? election._round : CreateRound(election, configuration);
             var ownTerm = preVote ? status.CurrentTerm : header.Term;
-            var (_, highest, hasQuorum) = await round.RunAsync(
-                preVote,
-                header with { EffectiveVoting = configuration },
-                ownTerm,
-                (status.LastLogIndex, status.LastLogTerm),
-                cancellationToken).ConfigureAwait(false);
+            var ballot = header with { EffectiveVoting = configuration };
+            var last = (status.LastLogIndex, status.LastLogTerm);
+            var state = election._state;
+            var started = state.Clock.GetTimestamp();
+            var (_, highest, hasQuorum) = await round.RunAsync(preVote, ballot, ownTerm, last, cancellationToken).ConfigureAwait(false);
+
+            // A voter may have persisted the vote after its reply deadline. Ask once more in the same
+            // term before campaigning in a new one. Count only the new round, never combined answers.
+            if (!preVote && !hasQuorum && highest == 0 && state.HighestObservedTerm <= ownTerm &&
+                state.Clock.GetElapsedTime(started) >= state.Options.VoteRpcTimeout)
+                (_, highest, hasQuorum) = await round.RunAsync(false, ballot, ownTerm, last, cancellationToken).ConfigureAwait(false);
 
             if (!hasQuorum || configuration == null)
                 return (highest, hasQuorum);

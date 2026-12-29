@@ -70,6 +70,10 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         Volatile.Write(ref _applying, true);
         var next = await Transfer.ApplyCoreAsync(this, record, false, replayThrough, token).ConfigureAwait(false);
         Volatile.Write(ref _applying, false);
+
+        // A committed step can outlive its RPC. Record the live apply even if the coordinator lost the reply.
+        if (replayThrough == 0)
+            _payload.Events?.Applied(record);
         return next;
     }
 

@@ -5,8 +5,8 @@ using System.Diagnostics.CodeAnalysis;
     SuppressMessage(
         "NDepend",
         "ND2500:DontCreateThreadsExplicitly",
-        Target = "Squirix.Server.Threading.SingleConsumerWorker<T>..ctor(Action<T>,Action<T,Exception>,Nullable<TimeSpan>,Action)",
-        Justification = "TODO")]
+        Target = "Squirix.Server.Threading.DedicatedWorkerPool<T>.StartWorker()",
+        Justification = "Isolate blocking disk writes from the runtime pool that drives timers and RPCs.")]
 [assembly:
     SuppressMessage(
         "NDepend",

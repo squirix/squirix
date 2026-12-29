@@ -71,10 +71,7 @@ public sealed class ReplicaHeartbeatTests : NodeIntegrationTestBase
         var append = gateway.AppendEntriesAsync(Peer, header, LeaderEntry(), token);
         try
         {
-            _ = await Task.WhenAny(stall.Entered, append).WaitAsync(HangGuard, TimeProvider.System, token);
-            if (append.IsCompleted)
-                Assert.Fail($"Append finished before the journal barrier: {(await append).RefusalCode}");
-
+            await WaitForBlockedWriteAsync(stall, append, token);
             var halfTimeout = state.Options.ElectionTimeout / 2;
             clock.Advance(halfTimeout);
             var reply = await gateway.HeartbeatAsync(Peer, header, token).WaitAsync(HangGuard, TimeProvider.System, token);
@@ -97,6 +94,15 @@ public sealed class ReplicaHeartbeatTests : NodeIntegrationTestBase
         _ = await Assert.That(result.LastLogIndex).IsEqualTo(2UL);
         _ = await Assert.That(stall.Flushed.IsCompletedSuccessfully).IsTrue();
         _ = await Assert.That(await gateway.HeartbeatAsync(Peer, header, token)).IsEqualTo(0UL);
+    }
+
+    private static async Task WaitForBlockedWriteAsync(StallableFollowerLogFaultHooks stall, Task<FollowerLogAppendResult> append, CancellationToken token)
+    {
+        _ = await Task.WhenAny(stall.Entered, append).WaitAsync(HangGuard, TimeProvider.System, token);
+        if (append.IsCompleted)
+            Assert.Fail($"Append finished before the journal barrier: {(await append).RefusalCode}");
+
+        _ = await Assert.That(stall.UsesThreadPool).IsFalse();
     }
 
     private static FollowerBatch LeaderEntry()
