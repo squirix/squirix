@@ -116,7 +116,7 @@ internal sealed class CatalogSeedClient
         GenesisManifest manifest,
         CatalogJoinReply reply)
     {
-        var alternatives = new List<(string NodeId, Uri Address)>(GenesisManifest.MetadataVoters);
+        var alternatives = new List<(string NodeId, Uri Address)>();
         try
         {
             var canonical = manifest.Canonicalize();
@@ -125,7 +125,7 @@ internal sealed class CatalogSeedClient
                 _ = tried.Add(nodeId);
 
             var voters = reply.Referrals.IsDefaultOrEmpty ? canonical.Voters : reply.Referrals;
-            if (voters.Length is < GenesisManifest.MetadataVoters or > GenesisManifest.MetadataVoters + 1)
+            if (voters.Length < canonical.Voters.Length || voters.Length > canonical.Voters.Length + 1)
                 return alternatives;
 
             var addresses = new HashSet<(string Host, int Port)>();

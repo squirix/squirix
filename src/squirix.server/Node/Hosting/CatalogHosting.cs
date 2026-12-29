@@ -105,13 +105,15 @@ internal static class CatalogHosting
             var manifest = await ReadGenesisAsync(options, cancellationToken).ConfigureAwait(false);
             if (manifest.Version != GenesisManifest.RangeVersion)
                 throw new InvalidDataException("This manifest predates range placement. Configure a new data directory and a range genesis manifest.");
-            _ = RangeGroupAdmission.Initial(manifest);
+            GenesisManifest? durable = null;
             if (persistence != null)
             {
                 var data = RangeVolume.Preflight(persistence.DataDir, manifest.ClusterId);
-                await new CatalogGenesisStore(data).CheckFreshStartupAsync(cancellationToken).ConfigureAwait(false);
+                durable = await new CatalogGenesisStore(data).CheckFreshStartupAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            manifest = manifest.ResolveBootstrap(durable);
+            _ = RangeGroupAdmission.Initial(manifest);
             return (manifest, null);
         }
 

@@ -65,6 +65,20 @@ internal static class RangeGroupAdmission
 
     internal static void RequireAgreement(GenesisManifest manifest, CatalogCheckpoint checkpoint)
     {
+        if (checkpoint.MetadataVoting is { } voting)
+        {
+            if (voting.StableCount != manifest.Voters.Length)
+                throw new InvalidDataException("The checkpoint changed the metadata voter count.");
+        }
+        else if (checkpoint.Membership is { } membership)
+        {
+            foreach (var voter in manifest.Voters)
+            {
+                if (membership.IsRetired(voter.NodeId))
+                    throw new InvalidDataException("A founding voter was retired without metadata replacement.");
+            }
+        }
+
         if (checkpoint.Ranges == null && manifest.Version == GenesisManifest.CurrentVersion)
             return;
 

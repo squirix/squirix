@@ -87,7 +87,7 @@ internal sealed class CatalogHostState
         get
         {
             var view = Current;
-            return view?.MetadataVoting is { Voters.Length: GenesisManifest.MetadataVoters } voting && !voting.CanVote(LocalNodeId) && !string.Equals(
+            return view?.MetadataVoting is { } voting && voting.Voters.Length == Manifest.Voters.Length && !voting.CanVote(LocalNodeId) && !string.Equals(
                 CatalogMetadataLearners.Pending(view.MetadataLearners)?.Plan.CandidateNodeId,
                 LocalNodeId,
                 StringComparison.Ordinal);

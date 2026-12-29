@@ -33,7 +33,7 @@ public sealed class GenesisOptions
     /// <summary>Gets the optional entry limit per namespace.</summary>
     public int? NamespaceCapacity { get; init; }
 
-    /// <summary>Gets the founding data members, including exactly three metadata voters.</summary>
+    /// <summary>Gets the founding data members, including three metadata voters for RF3 and RF4. All five members vote for RF5.</summary>
     public required ImmutableArray<GenesisMember> Members { get; init; }
 
     /// <summary>Gets the configured data replication factor, equal to the number of founding members.</summary>

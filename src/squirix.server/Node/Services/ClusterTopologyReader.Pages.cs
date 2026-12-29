@@ -79,8 +79,8 @@ internal static partial class ClusterTopologyReader
 
         var samples = new Samples(registry, clock, catalog, state);
         return collection == ClusterCollection.Group
-            ? ReadSingleGroupAsync(state, query.GroupId, samples, catalog.Manifest, token)
-            : ReadGroupsAsync(state, query, samples, catalog.Manifest, token);
+            ? ReadSingleGroupAsync(state, query.GroupId, samples, token)
+            : ReadGroupsAsync(state, query, samples, token);
     }
 
     internal static bool MatchesRevision(CatalogCheckpoint? state, PageQuery query)
@@ -145,14 +145,13 @@ internal static partial class ClusterTopologyReader
         CatalogCheckpoint state,
         Guid? groupId,
         Samples samples,
-        GenesisManifest manifest,
         CancellationToken token)
     {
         var placement = groupId is { } id ? state.Groups?.FindPlacement(id) : null;
         if (groupId is { } requested && (placement == null || RangeGroupLifecycle.IsRetired(state, requested)))
             return new ClusterReadView(ReadStatus.Success, state) { Groups = [] };
 
-        var group = await samples.ReadGroupAsync(placement, manifest, token).ConfigureAwait(false);
+        var group = await samples.ReadGroupAsync(placement, token).ConfigureAwait(false);
         return new ClusterReadView(ReadStatus.Success, state) { Groups = [group] };
     }
 
@@ -160,7 +159,6 @@ internal static partial class ClusterTopologyReader
         CatalogCheckpoint state,
         PageQuery query,
         Samples samples,
-        GenesisManifest manifest,
         CancellationToken token)
     {
         var groups = state.Groups?.Placements ?? [];
@@ -176,7 +174,7 @@ internal static partial class ClusterTopologyReader
             if (result.Count == query.Limit)
                 break;
 
-            result.Add(await samples.ReadGroupAsync(group, manifest, token).ConfigureAwait(false));
+            result.Add(await samples.ReadGroupAsync(group, token).ConfigureAwait(false));
         }
 
         return new ClusterReadView(ReadStatus.Success, state)

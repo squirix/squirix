@@ -14,6 +14,10 @@ namespace Squirix.Server.ClusterRuntime.Dynamic;
 [Immutable]
 internal sealed record CatalogMetadataVoting(ulong Index, ulong Term, ImmutableArray<string> Voters, string Digest)
 {
+    internal bool IsJoint => Voters.Length is 4 or 6;
+
+    internal int StableCount => IsJoint ? Voters.Length - 1 : Voters.Length;
+
     internal static void ValidateSuccessor(CatalogMetadataVoting? current, CatalogMetadataVoting? next, ulong revision)
     {
         if (current == null)
@@ -24,7 +28,7 @@ internal sealed record CatalogMetadataVoting(ulong Index, ulong Term, ImmutableA
             return;
         }
 
-        if (next == null || next.Term < current.Term || (next.Index <= revision && !current.SameConfiguration(next)))
+        if (next == null || next.StableCount != current.StableCount || next.Term < current.Term || (next.Index <= revision && !current.SameConfiguration(next)))
             throw new InvalidDataException("Catalog checkpoint changed or lost confirmed metadata voters.");
     }
 
@@ -36,7 +40,7 @@ internal sealed record CatalogMetadataVoting(ulong Index, ulong Term, ImmutableA
     internal void Validate(CatalogMembership? membership, ulong revision)
     {
         if (membership == null || Index <= 1 || Index > revision || Term == 0 || !IsDigest(Digest) || Voters.IsDefault ||
-            Voters.Length is < GenesisManifest.MetadataVoters or > GenesisManifest.MetadataVoters + 1)
+            StableCount is not (3 or 5))
             throw new InvalidDataException("Catalog checkpoint metadata quorum disagrees with its committed revision.");
 
         var seen = new HashSet<string>(StringComparer.Ordinal);

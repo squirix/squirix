@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using TUnit.Assertions;
@@ -158,6 +159,44 @@ public sealed class CatalogMembershipTests
             current.ValidateSuccessor(successor);
         else
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws((current, successor), static pair => pair.current.ValidateSuccessor(pair.successor));
+    }
+
+    /// <summary>A replacement keeps both RF5 majorities during transition and restores the new voters from disk.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task Rf5RestoresReplacedCatalogVoter(CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-rf5-replacement");
+        var manifest = RangeHostingManifest.Create(Cluster, [Node("a", 1), Node("b", 2), Node("c", 3), Node("d", 4), Node("e", 5)]);
+        var genesis = await new CatalogGenesisStore(directory).AuthorizeAsync("a", manifest, token);
+        var state = RangeHostingManifest.CreateReady(manifest);
+        var admission = CatalogJoinRequest.ForRange(Cluster, Operation, Node("f", 6), 5);
+        var revision = state.Revision + 1;
+        var membership = state.Membership!.ApplyAdmission(admission, "f", revision).Membership;
+        var plan = new CatalogLearnerPlan(Id(21), Cluster, "f", "e");
+        state = CatalogMetadataLearners.Assign(state with { Membership = membership }, plan, manifest, revision + 1);
+        var proof = new CatalogLearnerProof(Cluster, plan.OperationId, 2, revision + 1);
+        state = CatalogMetadataLearners.RecordProof(state, proof, revision + 2) with { Revision = revision + 2 };
+        var joint = new ReplicaVotingConfiguration(6, 0b011111, 0b101111);
+        _ = await Assert.That(joint.HasQuorum(0b010011)).IsFalse();
+        _ = await Assert.That(joint.HasQuorum(0b100011)).IsFalse();
+        _ = await Assert.That(joint.HasQuorum(0b000111)).IsTrue();
+        state = Apply(state, joint);
+        _ = await Assert.That(state.MetadataVoting!.IsJoint).IsTrue();
+        state = Apply(state, new ReplicaVotingConfiguration(6, 0b101111, 0b101111));
+        await new CatalogCheckpointStore(directory, rangeFormat: true).WriteAsync(state, token);
+
+        var restored = await new CatalogCheckpointStore(directory, rangeFormat: true).ReadAsync(token);
+        RangeGroupAdmission.RequireAgreement(manifest, restored!);
+        _ = await Assert.That(restored!.MetadataVoting!.Voters.AsSpan().SequenceEqual(["a", "b", "c", "d", "f"])).IsTrue();
+        _ = await Assert.That(restored.MetadataLearners[0].PromotionRevision).IsEqualTo(state.Revision);
+
+        CatalogCheckpoint Apply(CatalogCheckpoint current, ReplicaVotingConfiguration configuration)
+        {
+            var record = new ReplicaVotingRecord(current.Revision + 1, 2, ["a", "b", "c", "d", "e", "f"], in configuration);
+            var entry = new FollowerLogEntry(record.Index, record.Term, ReplicaVotingRecordCodec.Encode(record));
+            return CatalogLogApply.Apply(current, genesis, in entry, true);
+        }
     }
 
     private static CatalogMembership Bootstrap() => CatalogMembership.Bootstrap(Manifest(), 1);

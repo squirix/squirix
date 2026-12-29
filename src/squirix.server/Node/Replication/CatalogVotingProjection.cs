@@ -13,8 +13,9 @@ internal static class CatalogVotingProjection
 {
     internal static CatalogMetadataVoting Create(ReplicaVotingRecord record)
     {
-        if (BitOperations.PopCount(record.Voting.OldVoters) != GenesisManifest.MetadataVoters || BitOperations.PopCount(record.Voting.NewVoters) != GenesisManifest.MetadataVoters)
-            throw new InvalidDataException("The catalog requires two RF3 voter sets during replacement.");
+        var count = BitOperations.PopCount(record.Voting.OldVoters);
+        if (count is not (3 or 5) || BitOperations.PopCount(record.Voting.NewVoters) != count || BitOperations.PopCount(record.Voting.Voters) > count + 1)
+            throw new InvalidDataException("Catalog replacement must preserve the voter count and replace at most one voter.");
 
         var remaining = record.Voting.Voters;
         var voters = ImmutableArray.CreateBuilder<string>(BitOperations.PopCount(remaining));

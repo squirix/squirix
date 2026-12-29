@@ -82,7 +82,7 @@ public static class ReplicaDoctor
             var supplied = options.Genesis is { } genesis
                 ? Clustering.Genesis.Build(genesis)
                 : await CatalogGenesisStore.ReadExplicitManifestAsync(Path.GetFullPath(options.GenesisManifestPath!, root), cancellationToken).ConfigureAwait(false);
-            if (!string.Equals(digest, CatalogGenesisStore.ComputeDigest(supplied.Canonicalize()), StringComparison.Ordinal))
+            if (!string.Equals(digest, CatalogGenesisStore.ComputeDigest(supplied.ResolveBootstrap(manifest)), StringComparison.Ordinal))
                 return new ReplicaDoctorReport(true, ["Genesis manifest differs from the durable identity."]);
         }
 

@@ -48,14 +48,22 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal bool EnablePlacementEvaluations { get; init; }
 
+    /// <summary>Preserves the original quorum and digest of committed three-voter RF5 clusters.</summary>
+    /// <param name="durable">The local committed identity, if present.</param>
+    /// <returns>The configured manifest with the founding voter set for this volume.</returns>
+    internal GenesisManifest ResolveBootstrap(GenesisManifest? durable) =>
+        Version == RangeVersion && DataReplicaCount == 5 && Voters.Length == 3 && durable?.Voters.Length != 3
+            ? (this with { Voters = Members, DataMembers = default }).Canonicalize()
+            : this;
+
     internal GenesisManifest Canonicalize()
     {
         if (Version is not (CurrentVersion or RangeVersion) || ClusterId == Guid.Empty ||
             (Version == CurrentVersion && (EnablePlacementEvaluations || EnableLeadershipTransfers || PlacementBudget != null || InitialGroups != null || NamespaceCapacity != null)) ||
             (Version == RangeVersion && (PlacementBudget == null || NamespaceCapacity is <= 0 || InitialGroups is < 1 or > 256)))
             throw new InvalidDataException("Cluster genesis version or identity is invalid.");
-        if (Voters.IsDefault || Voters.Length != MetadataVoters)
-            throw new InvalidDataException("Cluster genesis requires three metadata voters.");
+        if (Voters.IsDefault || (Voters.Length != MetadataVoters && (Version != RangeVersion || Voters.Length != 5)))
+            throw new InvalidDataException("Cluster genesis requires three metadata voters or five for RF5.");
 
         if (DataReplicaCount > TopologyConstraints.MaxReplicaCount)
             throw new InvalidDataException("Cluster genesis supports three through five data replicas.");

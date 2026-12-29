@@ -18,7 +18,7 @@ public static class Genesis
     /// <exception cref="ArgumentNullException">The options are null.</exception>
     /// <exception cref="InvalidDataException">The manifest is invalid or the initial placement exceeds its budget.</exception>
     public static string CreateManifest(GenesisOptions options) =>
-        JsonSerializer.Serialize(Build(options), CatalogGenesisJsonContext.Default.GenesisManifest);
+        JsonSerializer.Serialize(Build(options).ResolveBootstrap(null), CatalogGenesisJsonContext.Default.GenesisManifest);
 
     /// <summary>Validates the shared manifest before writing UTF-8 JSON.</summary>
     /// <param name="path">Destination file.</param>
