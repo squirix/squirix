@@ -17,6 +17,19 @@ internal sealed class RangeAdaptivePlanner
         _clock = clock;
     }
 
+    internal Report ObservePeriodic(CatalogCheckpoint state, ulong term, RangeObservation[]? samples, Report? previous)
+    {
+        var report = Observe(state, term, samples ?? [], true);
+        var observations = ClusterObservations.Create(samples, _clock);
+
+        // Only management reads may reuse telemetry. Placement requires evidence from this exchange.
+        return report with
+        {
+            OldestSample = observations?.OldestSample,
+            Observations = observations ?? previous?.CurrentObservations(state.Revision, term, _clock),
+        };
+    }
+
     internal Report Observe(CatalogCheckpoint state, ulong coordinatorTerm, RangeObservation[] windows, bool forExecution = false)
     {
         var frame = new RangePlacementFrame();
@@ -82,8 +95,14 @@ internal sealed class RangeAdaptivePlanner
 
         internal ClusterObservations? Observations { get; init; }
 
+        internal ClusterObservations? CurrentObservations(ulong revision, ulong term, TimeProvider clock) =>
+            Fresh(revision, term, clock, Observations?.OldestSample) ? Observations : null;
+
         internal bool IsCurrent(ulong revision, ulong term, TimeProvider clock) =>
-            Revision == revision && Term == term && term != 0 && OldestSample is { } oldest && RangePlacementFence.Fresh(clock, oldest);
+            Fresh(revision, term, clock, OldestSample);
+
+        private bool Fresh(ulong revision, ulong term, TimeProvider clock, long? timestamp) =>
+            Revision == revision && Term == term && term != 0 && timestamp is { } oldest && RangePlacementFence.Fresh(clock, oldest);
     }
 
     /// <summary>Retain two finalists, not the cross product of routes, groups and hosts.</summary>

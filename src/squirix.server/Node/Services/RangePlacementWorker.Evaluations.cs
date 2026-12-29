@@ -119,8 +119,9 @@ internal sealed partial class RangePlacementWorker
             if (samples is not { Length: > 0 })
                 return (decision, null);
 
-            var oldest = RangePlacementFence.OldestSample(samples);
-            Volatile.Write(ref worker._latest, report with { OldestSample = oldest, Observations = new ClusterObservations(samples, worker._clock) });
+            var observations = new ClusterObservations(samples, worker._clock);
+            var oldest = observations.OldestSample;
+            Volatile.Write(ref worker._latest, report with { OldestSample = oldest, Observations = observations });
             return (decision, new RangePlacementFence(tenure, state, worker._clock, oldest));
         }
 

@@ -112,8 +112,7 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
             return new ClusterReadView(ReadStatus.InvalidPage);
 
         var view = await ReadCatalogAsync(collection, confirmed, page, token).ConfigureAwait(false);
-        if (view is { Status: ReadStatus.Success, Checkpoint: { } state } && Latest is { Observations: { } samples } report &&
-            report.IsCurrent(state.Revision, Term(), _clock))
+        if (view is { Status: ReadStatus.Success, Checkpoint: { } state } && Latest?.CurrentObservations(state.Revision, Term(), _clock) is { } samples)
         {
             view.Observations = samples;
             samples.Apply(view, _catalog.LocalNodeId);
@@ -170,11 +169,7 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         _ = _transfers.CoolingDown(_clock, state.Ranges.Metadata.Placement, term);
         var samples = await _exchange.CollectAsync(state, term, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        var report = _planner.Observe(state, term, samples ?? [], true) with
-        {
-            OldestSample = RangePlacementFence.SampleTime(samples),
-            Observations = ClusterObservations.Create(samples, _clock),
-        };
+        var report = _planner.ObservePeriodic(state, term, samples, Latest);
         if (Term() != term || _catalog.Current?.Revision != state.Revision)
         {
             Volatile.Write(ref _latest, null);
