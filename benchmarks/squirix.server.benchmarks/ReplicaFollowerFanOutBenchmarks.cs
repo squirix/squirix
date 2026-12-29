@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Collections;
 
 namespace Squirix.Server.Benchmarks;

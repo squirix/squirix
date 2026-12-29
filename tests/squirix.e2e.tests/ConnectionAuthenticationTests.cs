@@ -1,5 +1,6 @@
 using System;
 using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.IdentityModel.Tokens;
@@ -168,16 +169,71 @@ public sealed class ConnectionAuthenticationTests
         _ = await Assert.That(Volatile.Read(ref providerCalls)).IsEqualTo(1);
     }
 
-    private static string CreateToken(TestJwtCredentials credentials, TimeSpan lifetime)
+    /// <summary>Proves that cache access alone cannot dispatch cluster reads or changes.</summary>
+    /// <param name="role">The role issued for this connection.</param>
+    /// <param name="enabled">Whether remote management was explicitly enabled.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments("cache", true)]
+    [Arguments("squirix.cluster.read", true)]
+    [Arguments("squirix.cluster.manage", true)]
+    [Arguments("squirix.cluster.manage", false)]
+    public async Task ClusterRolesAreCheckedBeforeDispatch(string role, bool enabled, CancellationToken token)
+    {
+        var credentials = TestJwtHelper.CreateRandomCredentials();
+        var security = new TestNodeSecurityOptions
+        {
+            JwtSigningKey = credentials.Base64SigningKey,
+            JwtIssuer = credentials.Issuer,
+            JwtAudience = credentials.Audience,
+            ClusterManagement = enabled,
+        };
+        await using var host = await HostedCluster.StartSingleNodeAsync(
+            nameof(ClusterRolesAreCheckedBeforeDispatch),
+            security,
+            timeProvider: TimeProvider.System,
+            cancellationToken: token);
+        var options = new SquirixClientOptions
+        {
+            BearerTokenProvider = _ => ValueTask.FromResult(CreateToken(credentials, TimeSpan.FromMinutes(5), role)),
+        };
+        options.Endpoints.Add(host.GetUri("nodeA"));
+        await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        var cache = await client.GetCacheAsync<string>("default", token);
+        _ = await cache.GetValueAsync("probe", token);
+        var read = client.Cluster.GetTopologyAsync(cancellationToken: token);
+        if (enabled && !string.Equals(role, "cache", StringComparison.Ordinal))
+            _ = await Assert.That((await read).Status).IsEqualTo(Clustering.ReadStatus.DynamicClusterDisabled);
+        else
+            await AssertDeniedAsync(read, token);
+
+        var request = new Clustering.RemoveNodeRequest { ClusterId = Guid.NewGuid(), NodeId = "n", Incarnation = Guid.NewGuid() };
+        var command = client.Cluster.RemoveNodeAsync(request, token);
+        if (enabled && string.Equals(role, "squirix.cluster.manage", StringComparison.Ordinal))
+            _ = await Assert.That((await command).Code).IsEqualTo(Clustering.CommandCode.DynamicClusterDisabled);
+        else
+            await AssertDeniedAsync(command, token);
+
+        _ = await cache.GetValueAsync("after", token);
+    }
+
+    internal static string CreateToken(TestJwtCredentials credentials, TimeSpan lifetime, string? role = null)
     {
         var now = DateTime.UtcNow;
         var token = new JwtSecurityToken(
             credentials.Issuer,
             credentials.Audience,
-            notBefore: now.AddMinutes(-1),
-            expires: now.Add(lifetime),
-            signingCredentials: new SigningCredentials(new SymmetricSecurityKey(credentials.GetSigningKey()), SecurityAlgorithms.HmacSha256));
+            role == null ? null : [new Claim("sub", "operator"), new Claim("roles", role)],
+            now.AddMinutes(-1),
+            now.Add(lifetime),
+            new SigningCredentials(new SymmetricSecurityKey(credentials.GetSigningKey()), SecurityAlgorithms.HmacSha256));
         return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
+    private static async Task AssertDeniedAsync<T>(Task<T> call, CancellationToken token)
+    {
+        var failure = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException, T>(new ValueTask<T>(call), TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(CacheTransportStatusCode.PermissionDenied);
     }
 
     private sealed class ExpiryProbe

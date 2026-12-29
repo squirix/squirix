@@ -2,7 +2,8 @@ using System;
 using System.Collections.Immutable;
 using System.IO;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -40,8 +41,35 @@ public sealed partial class RangeExpansionLedgerTests
         }
 
         _ = await Assert.That(Expansion(state).Transfer(state)).IsNull();
-        _ = await Assert.That(new SquirixPlacementPolicy(state, "Unknown").ExpansionBlocked).IsTrue();
+        _ = await Assert.That(new PlacementPolicy(state, "Unknown").ExpansionBlocked).IsTrue();
+        var retry = new ExpandCommand(new ExpandRequest
+        {
+            ClusterId = state.ClusterId,
+            ExpectedCatalogRevision = 1,
+            ExpectedPolicyRevision = 1,
+            TargetGroupId = target.GroupId,
+        });
+        var stalled = retry.Prepare(state, out var proposal);
+        _ = await Assert.That(proposal).IsNull();
+        _ = await Assert.That(stalled?.Code).IsEqualTo(CommandCode.Blocked);
+        _ = await Assert.That(stalled?.Outcome).IsEqualTo(CommandOutcome.Accepted);
+        var cluster = new Clustering.Cluster(null, default);
+        var result = await cluster.WaitAsync(stalled!, default);
+        _ = await Assert.That(result.Code).IsEqualTo(CommandCode.Blocked);
+        _ = await Assert.That(result.Operation?.Reason).IsEqualTo("ExportFailures");
+        _ = await Assert.That(GroupCommands.Expansion(state, owner.Owner)?.Code).IsEqualTo(CommandCode.OperationConflict);
+        var blocked = new Snapshot(new Topology(), state, string.Empty, default).Expansion!;
+        var query = new PageQuery { TargetGroupId = target.GroupId };
+        var operation = ClusterOperationReader.Read(state, query, default).Operations![0];
+        _ = await Assert.That(operation.Status).IsEqualTo(OperationState.Blocked);
+        _ = await Assert.That(operation.OperationId).IsEqualTo(blocked.OperationId);
+        _ = await Assert.That(operation.TerminalRevision).IsNull();
+        _ = await Assert.That(blocked.IsBlocked).IsTrue();
+        _ = await Assert.That(blocked.CompletedRevision).IsNull();
         state = Pause(Pause(state, true), false);
+        var resumed = retry.Prepare(state, out _);
+        _ = await Assert.That(resumed?.Code).IsEqualTo(CommandCode.Accepted);
+        _ = await Assert.That(resumed?.Operation?.OperationRef).IsEqualTo(stalled!.Operation!.OperationRef);
         _ = await Assert.That(Expansion(state).Transfer(state)).IsNotNull();
     }
 
@@ -307,6 +335,19 @@ public sealed partial class RangeExpansionLedgerTests
         {
             var metadata = state.Ranges!.Metadata;
             var completed = Expansion(state);
+            var declaration = state.Groups!.FindPlan(completed.Target)!;
+            var declared = GroupCommands.Declaration(state, declaration)!.Operation!;
+            var expansion = GroupCommands.Expansion(state, completed.Target)!.Operation!;
+            _ = await Assert.That(declared.OperationId).IsEqualTo(expansion.OperationId);
+            _ = await Assert.That(declared.OperationRef).IsNotEqualTo(expansion.OperationRef);
+            var query = new PageQuery { OperationId = completed.Plan, OperationKind = OperationKind.Expansion };
+            var operation = ClusterOperationReader.Read(state, query, default).Operations![0];
+            _ = await Assert.That(operation.Status).IsEqualTo(OperationState.Completed);
+            _ = await Assert.That(operation.TerminalRevision).IsEqualTo(completed.Completed);
+            var view = new Snapshot(new Topology(), state, string.Empty, default).Expansion!;
+            _ = await Assert.That(view.OperationId).IsEqualTo(completed.Plan);
+            _ = await Assert.That(view.CompletedRevision).IsEqualTo(completed.Completed);
+            _ = await Assert.That(view.IsBlocked).IsFalse();
             RejectCheckpoint(state, metadata with { Expansion = completed with { Completed = state.Revision - 1 } });
             RejectCheckpoint(state, metadata with { Expansion = completed with { Completed = 0 } });
             RejectCheckpoint(state, metadata with { Expansion = completed with { Accepted = metadata.Decisions[0].Reservation } });

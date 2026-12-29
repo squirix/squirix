@@ -1,7 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Collections;
 using Squirix.Server.Storage.Replication;
 
@@ -45,6 +45,9 @@ internal sealed class ReplicaLeaderTenure : IDisposable
     /// <inheritdoc />
     /// <remarks>Releases the token source only; the lease stays with a leadership that did not end.</remarks>
     public void Dispose() => _ending.Dispose();
+
+    internal bool ConfirmsRead(ulong observedTerm, ReplicaLeaderTenure? current) =>
+        ReferenceEquals(this, current) && Authorized && !Token.IsCancellationRequested && observedTerm == Term;
 
     /// <summary>Appends the leader-term entry after the last entry of the log, once per leadership.</summary>
     /// <param name="log">The group log.</param>

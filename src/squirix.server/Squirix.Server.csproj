@@ -89,4 +89,7 @@
     </ItemGroup>
 
     <Import Project="..\shared\BuildMetadata.targets"/>
+    <ItemGroup>
+        <Compile Include="..\shared\Squirix\Clustering\*.cs" Link="Clustering\%(Filename)%(Extension)"/>
+    </ItemGroup>
 </Project>

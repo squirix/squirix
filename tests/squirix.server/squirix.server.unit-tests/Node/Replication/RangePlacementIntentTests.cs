@@ -1,9 +1,11 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Testing;
@@ -17,10 +19,10 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 /// <summary>Replays placement log records and checkpoint replacement without granting authority.</summary>
 public sealed partial class RangePlacementIntentTests
 {
-    private static readonly Guid Group = Guid.NewGuid();
+    internal static readonly Guid Group = Guid.NewGuid();
     private static readonly Guid Range = Guid.NewGuid();
 
-    private static readonly RangePlacementIntent Move = new(
+    internal static readonly RangePlacementIntent Move = new(
         Guid.NewGuid(),
         1,
         4,
@@ -39,7 +41,7 @@ public sealed partial class RangePlacementIntentTests
         30,
         2);
 
-    private static readonly RangeLeadershipOutcome Winner = new(RangeLeadershipResult.Elected, "bravo", 3, 1);
+    internal static readonly RangeLeadershipOutcome Winner = new(RangeLeadershipResult.Elected, "bravo", 3, 1);
 
     /// <summary>Composite plans need permission for every step and defaults permit none.</summary>
     [Test]
@@ -79,6 +81,27 @@ public sealed partial class RangePlacementIntentTests
         var allowed = PlacementSetup.WithBudget(state, budget with { Hosts = budget.Hosts.Add(host) });
         _ = await Assert.That(PlacementSetup.Replay(allowed, genesis, new RangePlacementIntentCommand(allowed.Revision, intent)).Ranges!.Metadata.Placement.Pending)
                         .IsEqualTo(intent);
+    }
+
+    /// <summary>A closed election without the requested winner cannot establish successful transfer.</summary>
+    [Test]
+    public async Task HistoryDistinguishesElectionFromTimeout()
+    {
+        var (state, genesis) = PlacementSetup.Create();
+        var accepted = PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, Move));
+        var query = new PageQuery { OperationKind = OperationKind.Placement };
+        var pending = ClusterOperationReader.Read(accepted, query, default).Operations![0];
+        var lookup = new PageQuery { OperationKey = OperationKey.Decode(pending.OperationRef) };
+        var timeout = new RangeLeadershipOutcome(RangeLeadershipResult.TimedOut, "alpha", 2, 1);
+        var command = new RangePlacementIntentCommand(accepted.Revision, Move, true, Leadership: timeout);
+        var closed = PlacementSetup.Restore(PlacementSetup.Replay(accepted, genesis, command));
+        var outcome = ClusterOperationReader.Read(closed, lookup, default).Operation!;
+        _ = await Assert.That(outcome.Status).IsEqualTo(OperationState.Unknown);
+        _ = await Assert.That(outcome.Stage).IsEqualTo("TimedOut");
+        var elected = PlacementSetup.Replay(accepted, genesis, command with { Leadership = Winner });
+        var success = ClusterOperationReader.Read(elected, lookup, default).Operation!;
+        _ = await Assert.That(success.Status).IsEqualTo(OperationState.Completed);
+        _ = await Assert.That(success.WinnerNodeId).IsEqualTo(Winner.Winner);
     }
 
     /// <summary>Missing placement limits cannot admit work or obstruct completion of durable work.</summary>
@@ -195,7 +218,7 @@ public sealed partial class RangePlacementIntentTests
         _ = await Assert.That(PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, intent)).Ranges!.Metadata.Placement.Pending).IsEqualTo(intent);
     }
 
-    private static class PlacementSetup
+    internal static class PlacementSetup
     {
         internal static (CatalogCheckpoint State, CatalogGenesisFile Genesis) Create()
         {
@@ -245,7 +268,7 @@ public sealed partial class RangePlacementIntentTests
                 state.ClusterId,
                 state.Revision + 1,
                 2,
-                CatalogOperation.PlacementIntent,
+                command.Intent.Manual == null ? CatalogOperation.PlacementIntent : CatalogOperation.TransferLeadership,
                 null,
                 null,
                 null,

@@ -1,6 +1,6 @@
 using System;
 using System.Threading;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 

@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using Squirix.Server.Adapters.Wire.Replication;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Replication;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

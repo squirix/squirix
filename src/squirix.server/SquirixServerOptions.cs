@@ -2,9 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Observability.Metrics;
 
@@ -55,8 +56,12 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets the file authorizing a fresh metadata voter. A returning voter can restore its manifest from disk.</summary>
     public string? GenesisManifestPath { get; set; }
 
+    /// <summary>Gets or sets the shared in-memory genesis instead of a manifest path or join settings.</summary>
+    [JsonIgnore]
+    public GenesisOptions? Genesis { get; set; }
+
     /// <summary>Gets or sets settings for joining an existing dynamic cluster. Fresh candidates require a cluster UUID and reachable seed.</summary>
-    public SquirixServerJoinOptions? Join { get; set; }
+    public JoinOptions? Join { get; set; }
 
     /// <summary>Gets or sets the node journal options, including journal group commit.</summary>
     /// <remarks>Must not be <see langword="null" />. Requires persistence for group commit. Changes apply on the next host start.</remarks>
@@ -68,7 +73,7 @@ public sealed class SquirixServerOptions
 
     /// <summary>Gets or sets an optional metadata voter replacement for the elected coordinator to authorize.</summary>
     /// <remarks>Apply the same request on eligible coordinators. A committed request resumes without this option.</remarks>
-    public SquirixServerMetadataReplacementOptions? MetadataReplacement { get; set; }
+    public MetadataReplacementOptions? MetadataReplacement { get; set; }
 
     /// <summary>Gets or sets a value indicating whether this host collects Squirix metrics. Defaults to disabled.</summary>
     [JsonIgnore]
@@ -136,7 +141,7 @@ public sealed class SquirixServerOptions
 
     /// <summary>Gets a value indicating whether startup requires the cluster catalog.</summary>
     internal bool UsesClusterCatalog =>
-        GenesisManifestPath != null || Join != null || MetadataReplacement != null || ReplicaCount > 1 || ReplicationEnabled || AutomaticFailoverEnabled || QuorumReadsEnabled;
+        Genesis != null || GenesisManifestPath != null || Join != null || MetadataReplacement != null || ReplicaCount > 1 || ReplicationEnabled || AutomaticFailoverEnabled || QuorumReadsEnabled;
 
     /// <summary>Validates the current configuration without throwing.</summary>
     /// <param name="errors">Validation errors when the method returns <see langword="false" />.</param>
@@ -255,6 +260,7 @@ public sealed class SquirixServerOptions
         { ReplicationEnabled: false } or { AutomaticFailoverEnabled: false } or { QuorumReadsEnabled: false } =>
             "Dynamic clustering requires replication, automatic failover and quorum reads.",
         { ReplicaCount: < GenesisManifest.MetadataVoters or > TopologyConstraints.MaxReplicaCount } => "Dynamic data replicas require ReplicaCount between 3 and 5.",
+        { Genesis: not null, GenesisManifestPath: not null } or { Genesis: not null, Join: not null } => "Supply a single genesis source or join an existing cluster.",
         { GenesisManifestPath: not null, Join: not null } => "Choose explicit genesis or an existing cluster to join.",
         { Join: not null } when !Guid.TryParse(options.ClusterId, out var clusterId) || clusterId == Guid.Empty =>
             "Joining an existing cluster requires its nonempty ClusterId UUID.",

@@ -1,7 +1,8 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
@@ -120,6 +121,114 @@ public sealed class RangePlacementAdmissionTests
             windows[1] = windows[1] with { Resources = host with { Groups = [host.Groups[0] with { LagTicks = ticks, LagEntries = 1 }] } };
             return Check(state, move, windows, trace.Clock);
         }
+    }
+
+    /// <summary>Only a fresh cut with a caught-up preferred voter can admit a manual election.</summary>
+    [Test]
+    public async Task ManualElectionRequiresCaughtUpTarget()
+    {
+        var trace = new RangePlannerTrace.Trace(observeOnly: false, leader: true);
+        var state = Configure(trace.State, Control);
+        var ranges = state.Ranges!;
+        var metadata = ranges.Metadata with { Policy = trace.State.Ranges!.Metadata.Policy, Transfers = [] };
+        state = state with { Ranges = ranges with { Metadata = metadata } };
+        var group = RangePlannerTrace.Group;
+        var request = new TransferLeadershipRequest
+        {
+            ClusterId = state.ClusterId,
+            GroupId = group,
+            OperationId = Guid.NewGuid(),
+            Target = new NodeReference { NodeId = "b", Incarnation = state.Membership!.FindNode("b")!.Incarnation },
+            ExpectedTerm = 7,
+            ExpectedVotingConfigurationIndex = RangeDecisionLedger.Configuration(state, group),
+        };
+        var samples = trace.MemoryWindow();
+        var plan = TransferLeadershipCommand.PlanTransfer(state, request, samples, trace.Clock);
+        _ = await Assert.That(plan?.SourceNode).IsEqualTo("a");
+        _ = await Assert.That(plan!.Manual!.OperationId).IsEqualTo(request.OperationId);
+        var observed = new TransferLeadershipRequest
+        {
+            ClusterId = state.ClusterId,
+            GroupId = group,
+            Target = request.Target,
+            ExpectedVotingConfigurationIndex = request.ExpectedVotingConfigurationIndex,
+        };
+        var resolved = TransferLeadershipCommand.PlanTransfer(state, observed, samples, trace.Clock);
+        _ = await Assert.That(resolved?.LeaderTerm).IsEqualTo(7UL);
+        var host = samples[1].Resources;
+        samples[1] = samples[1] with { Resources = host with { Groups = [host.Groups[0] with { LagEntries = 1 }] } };
+        _ = await Assert.That(TransferLeadershipCommand.PlanTransfer(state, request, samples, trace.Clock)).IsNull();
+    }
+
+    /// <summary>Allow telemetry to warm up, then stop after the cold threshold or sustained missing data.</summary>
+    [Test]
+    public async Task EvaluationHasBoundedSampling()
+    {
+        var trace = new RangePlannerTrace.Trace(observeOnly: false, spare: true);
+        var original = Configure(trace.State, Control);
+        var ranges = original.Ranges!;
+        var state = original with { Ranges = ranges with { Metadata = ranges.Metadata with { Evaluations = [] } } };
+        var request = new PlacementEvaluation(Guid.NewGuid(), Guid.NewGuid(), state.Revision, ranges.Metadata.Policy.Revision);
+        var pending = request.Apply(state, state.Revision + 1, 2);
+        var claim = pending.Ranges!.Metadata.PendingEvaluation!;
+        trace.State = pending;
+        var planner = new RangeAdaptivePlanner(trace.Clock);
+        var evaluation = new EvaluationDecision();
+        var missing = planner.Observe(pending, 2, [], true);
+        var stalled = new EvaluationDecision();
+        for (var i = 0; i < 2; i++)
+        {
+            _ = await Assert.That(evaluation.Observe(pending, claim, missing, null, trace.Clock)).IsEqualTo(claim);
+            _ = await Assert.That(stalled.Observe(pending, claim, missing, null, trace.Clock)).IsEqualTo(claim);
+        }
+
+        _ = await Assert.That(stalled.Observe(pending, claim, missing, null, trace.Clock).Result).IsEqualTo(EvaluationResult.Missing);
+        for (var window = 1; window <= 12; window++)
+        {
+            var samples = trace.MemoryWindow();
+            var report = planner.Observe(pending, 2, samples, true) with { Choice = null };
+            var result = evaluation.Observe(pending, claim, report, samples, trace.Clock);
+            _ = await Assert.That(result.Result).IsEqualTo(window == 12 ? EvaluationResult.NoAction : EvaluationResult.Pending);
+        }
+    }
+
+    /// <summary>A claim invalidates previous samples and cannot inherit an old hot streak.</summary>
+    [Test]
+    public async Task EvaluationNeedsFreshEvidence()
+    {
+        var trace = new RangePlannerTrace.Trace(observeOnly: false, spare: true);
+        var original = Configure(trace.State, Control);
+        var ranges = original.Ranges!;
+        var state = original with { Ranges = ranges with { Metadata = ranges.Metadata with { Evaluations = [] } } };
+        var planner = new RangeAdaptivePlanner(trace.Clock);
+        _ = planner.Observe(state, 2, trace.MemoryWindow(), true);
+        var previous = trace.MemoryWindow();
+        _ = planner.Observe(state, 2, previous, true);
+        var request = new PlacementEvaluation(Guid.NewGuid(), Guid.NewGuid(), state.Revision, ranges.Metadata.Policy.Revision);
+        var pending = request.Apply(state, state.Revision + 1, 2);
+        var claim = pending.Ranges!.Metadata.PendingEvaluation!;
+        _ = await Assert.That(RangeObservationSet.Valid(pending, previous, trace.Clock)).IsFalse();
+        trace.State = pending;
+        var samples = trace.MemoryWindow();
+        var report = planner.Observe(pending, 2, samples, true);
+        var decision = EvaluationDecision.From(pending, claim, report, samples, trace.Clock);
+        _ = await Assert.That(decision.Result).IsEqualTo(EvaluationResult.NoAction);
+        var evaluation = new EvaluationDecision();
+        _ = await Assert.That(evaluation.Observe(pending, claim, report, samples, trace.Clock)).IsEqualTo(claim);
+        var repeated = planner.Observe(pending, 2, samples, true);
+        _ = await Assert.That(EvaluationDecision.From(pending, claim, repeated, samples, trace.Clock).Result).IsEqualTo(EvaluationResult.Waiting);
+        _ = await Assert.That(evaluation.Observe(pending, claim, repeated, samples, trace.Clock)).IsEqualTo(claim);
+        var second = trace.MemoryWindow();
+        var next = planner.Observe(pending, 2, second, true);
+        _ = await Assert.That(evaluation.Observe(pending, claim, next, second, trace.Clock)).IsEqualTo(claim);
+        var hot = trace.MemoryWindow();
+        var eligible = planner.Observe(pending, 2, hot, true);
+        var proposal = evaluation.Observe(pending, claim, eligible, hot, trace.Clock);
+        _ = await Assert.That(proposal.Result).IsEqualTo(EvaluationResult.Proposed);
+        _ = await Assert.That(proposal.Plan!.EvaluationId).IsEqualTo(claim.OperationId);
+        trace.Clock.Advance(RangeSamplingPolicy.MaximumAge);
+        var stale = EvaluationDecision.From(pending, claim, eligible, hot, trace.Clock);
+        _ = await Assert.That(stale.Result).IsEqualTo(EvaluationResult.AdmissionVeto);
     }
 
     private static (RangePlannerTrace.Trace Trace, CatalogCheckpoint State, RangePlacementIntent Intent, RangeObservation[] Samples) Candidate()

@@ -1,6 +1,6 @@
 using System;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

@@ -1,5 +1,5 @@
 using System;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Node.Services;

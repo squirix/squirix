@@ -1,7 +1,7 @@
 using System;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Errors;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;

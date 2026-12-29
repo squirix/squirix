@@ -2,6 +2,7 @@ using System;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Attributes;
 using Squirix.Server.Composition;
+using Squirix.Server.Networking.Binary;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Hosting;
@@ -20,6 +21,9 @@ internal static class SecurityServiceRegistration
             return false;
 
         RegisterNativeAuthentication(services, in configuration);
+        if (securityOptionsOverride?.ClusterManagement ?? EnvVariables.ReadBool("SQUIRIX_CLUSTER_MANAGEMENT"))
+            _ = services.Own<ClusterDispatch>(static provider => new ClusterAdministration(provider, provider.Require<INodeLifetime>().ApplicationStopping).ExecuteAsync);
+
         return true;
     }
 

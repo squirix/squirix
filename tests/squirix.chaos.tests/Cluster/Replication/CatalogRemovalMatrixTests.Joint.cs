@@ -3,8 +3,8 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -70,7 +70,7 @@ public sealed partial class CatalogRemovalMatrixTests
         {
             await Observer.WaitUntilAsync(view => Assignment(view, step)?.Plan == step, Progress, TimeProvider.System, token);
             var controller = await LeaderAsync(_hosts, CatalogLogCommand.GroupId, token);
-            var before = await PlacementWorker(controller).BeginRemovalAsync(_request, token);
+            var before = (await PlacementWorker(controller).SubmitRemovalAsync(_request, token)).RemovalStatus!;
             _ = await Assert.That(before.Reason.StartsWith("LearnerCatchUp", StringComparison.Ordinal)).IsTrue();
             await AdvanceAsync(group, step, true, token);
             var joint = await ReadJointAsync(group, token);
@@ -182,15 +182,9 @@ public sealed partial class CatalogRemovalMatrixTests
 
         private async Task VerifyCatalogRefusalAsync(ServerApplication app, CancellationToken token)
         {
-            try
-            {
-                _ = await PlacementWorker(app).BeginRemovalAsync(_request, token);
-                throw new InvalidOperationException("An isolated member returned authoritative progress.");
-            }
-            catch (InvalidOperationException error) when (error.Message.Contains("current catalog leader", StringComparison.Ordinal))
-            {
-                _ = await Assert.That(Catalog(app).Current!.Membership!.Retirements.IsEmpty).IsTrue();
-            }
+            var isolated = await PlacementWorker(app).SubmitRemovalAsync(_request, token);
+            _ = await Assert.That(isolated.Code).IsEqualTo(Squirix.Server.Clustering.CommandCode.NotCatalogLeader);
+            _ = await Assert.That(Catalog(app).Current!.Membership!.Retirements.IsEmpty).IsTrue();
         }
 
         private async Task VerifyOtherGroupAsync(string group, CancellationToken token)

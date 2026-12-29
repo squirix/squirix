@@ -23,6 +23,9 @@ public sealed class SquirixClient : ISquirixClient
         _remoteSession = remoteSession;
     }
 
+    /// <inheritdoc/>
+    public Clustering.Cluster Cluster => _remoteSession.Cluster;
+
     /// <summary>Connects using the endpoints in appsettings.json and discovers cluster routing automatically.</summary>
     /// <param name="cancellationToken">Cancellation token for loading settings and client warm-up.</param>
     /// <returns>A remote <see cref="ISquirixClient" /> session.</returns>

@@ -2,7 +2,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster;
+using Squirix.Server.ClusterRuntime;
 using Squirix.Server.Errors;
 using Squirix.Server.Logging;
 using Squirix.Server.TestKit;

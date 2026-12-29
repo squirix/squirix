@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Transport.Wire;
 using static Squirix.Server.Node.Services.RangePlacementScoring;
 
@@ -49,7 +49,7 @@ internal sealed class RangeAdaptivePlanner
                 var history = _history.For(route.Id);
                 if (history.Hot == 3)
                     cut.Hot(in route, history.Noise);
-                if (history.Cold == 12 && i > 0 && _history.For(routes[i - 1].Id).Cold == 12)
+                if (history.Cold == RangePlacementHistory.ColdWindows && i > 0 && _history.For(routes[i - 1].Id).Cold == RangePlacementHistory.ColdWindows)
                     cut.Cold(in routes[i - 1], in route);
             }
 
@@ -79,6 +79,11 @@ internal sealed class RangeAdaptivePlanner
         internal RangePlacementAdmission.Veto? Admission { get; init; }
 
         internal long? OldestSample { get; init; }
+
+        internal ClusterObservations? Observations { get; init; }
+
+        internal bool IsCurrent(ulong revision, ulong term, TimeProvider clock) =>
+            Revision == revision && Term == term && term != 0 && OldestSample is { } oldest && RangePlacementFence.Fresh(clock, oldest);
     }
 
     /// <summary>Retain two finalists, not the cross product of routes, groups and hosts.</summary>

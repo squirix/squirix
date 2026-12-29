@@ -7,7 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
@@ -56,6 +56,21 @@ internal sealed class CatalogCheckpointStore
     internal static CatalogCheckpoint Decode(ReadOnlySpan<byte> bytes) => DecodeCore(bytes, false);
 
     internal static CatalogCheckpoint DecodeRange(ReadOnlySpan<byte> bytes) => DecodeCore(bytes, true);
+
+    internal static bool HasManualCapacity(CatalogCheckpoint checkpoint)
+    {
+        // Reserve both the retained decision and the queued action, including escaped node identifiers.
+        var metadata = checkpoint.Ranges!.Metadata;
+        var reserve = (metadata.PendingEvaluation == null ? 0 : 8192) + (metadata.Placement.Pending?.Manual == null ? 0 : 4096);
+        try
+        {
+            return CheckpointWriter.EncodeState(checkpoint).Length <= MaximumStateBytes - HeaderSize - ChecksumSize - reserve;
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
 
     internal static CatalogCheckpoint DecodeSnapshot(GenesisManifest manifest, in GroupSnapshot snapshot, bool rangeFormat = false)
     {

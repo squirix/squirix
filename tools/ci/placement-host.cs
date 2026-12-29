@@ -8,6 +8,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server;
+using Squirix.Server.Clustering;
 
 if (args is not ["run", "--settings", var settings, "--metrics"] || !File.Exists(settings))
     throw new InvalidDataException("Expected run --settings PATH --metrics with an existing settings file.");
@@ -63,23 +64,27 @@ static async Task<bool> ConfirmAsync(SquirixServer server, string mode, Cancella
     var observe = string.Equals(mode, "observe", StringComparison.Ordinal);
     try
     {
-        var policy = await server.ReadPlacementAsync(token).ConfigureAwait(false);
+        var read = await server.Cluster.GetPlacementAsync(token).ConfigureAwait(false);
+        if (!read.IsSuccess)
+            return false;
+
+        var policy = read.Policy;
         if (policy.PendingOperation != null)
             return false;
 
-        if (policy.Paused == paused && policy.ObserveOnly == observe && policy.Concurrency == 1 &&
-            policy.Leader && policy.Replica && policy.Transfer && policy.Split && policy.Merge)
+        if (policy.IsPaused == paused && policy.IsObserveOnly == observe && policy.MaxConcurrentTransfers == 1 &&
+            policy.AllowsLeaderTransfers && policy.AllowsReplicaMoves && policy.AllowsRangeTransfers && policy.AllowsRangeSplits && policy.AllowsRangeMerges)
             return true;
 
-        policy.Paused = paused;
-        policy.ObserveOnly = observe;
-        policy.Concurrency = 1;
-        policy.Leader = true;
-        policy.Replica = true;
-        policy.Transfer = true;
-        policy.Split = true;
-        policy.Merge = true;
-        _ = await server.TryApplyPlacementAsync(policy, token).ConfigureAwait(false);
+        policy.IsPaused = paused;
+        policy.IsObserveOnly = observe;
+        policy.MaxConcurrentTransfers = 1;
+        policy.AllowsLeaderTransfers = true;
+        policy.AllowsReplicaMoves = true;
+        policy.AllowsRangeTransfers = true;
+        policy.AllowsRangeSplits = true;
+        policy.AllowsRangeMerges = true;
+        _ = await server.Cluster.ApplyPlacementAsync(policy, token).ConfigureAwait(false);
 
         // A new quorum read must confirm the edit even if the call returned success.
         return false;

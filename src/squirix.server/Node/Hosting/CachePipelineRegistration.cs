@@ -1,7 +1,7 @@
 using System;
 using System.Diagnostics.Metrics;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;

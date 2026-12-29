@@ -1,7 +1,7 @@
 using System;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.TestKit;

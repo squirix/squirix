@@ -1,7 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
@@ -21,6 +21,7 @@ internal sealed class RangeLeadershipDriver
 
     internal static bool Authorize(CatalogCheckpoint? state, string group, string source, string target, ulong term, Guid id) =>
         state?.Ranges is { Metadata.Placement.Pending: { Kind: RangePlacementKind.Leader } plan } ranges && plan.Id == id &&
+        plan.Manual?.Current(state, plan) != false &&
         string.Equals(plan.Group.ToString("N"), group, StringComparison.Ordinal) && plan.LeaderTerm == term && string.Equals(plan.SourceNode, source, StringComparison.Ordinal) &&
         string.Equals(plan.Target, target, StringComparison.Ordinal) && plan.MapRevision == ranges.Revision &&
         ranges.Metadata.Policy is { Paused: false, ObserveOnly: false, Execution.Leader: true } policy && plan.PolicyRevision == policy.Revision &&
@@ -73,7 +74,7 @@ internal sealed class RangeLeadershipDriver
                 state.ClusterId,
                 0,
                 0,
-                CatalogOperation.PlacementIntent,
+                intent.Operation,
                 null,
                 null,
                 null,

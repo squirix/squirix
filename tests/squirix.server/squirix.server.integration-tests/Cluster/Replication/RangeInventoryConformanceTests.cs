@@ -8,7 +8,7 @@ using Squirix.ProtocolModel;
 using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Disk;
 using Squirix.Server.Acorin.Primitives;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.App;

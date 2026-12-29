@@ -4,9 +4,9 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Observability;
@@ -99,6 +99,18 @@ internal sealed class ReplicaGroupAppliers
     internal ReplicaGroupApplier For(string groupId) => _registry.ExplicitMetadataGenesis && _registry.TryGetLog(groupId, out _)
         ? _appliers.GetOrAdd(groupId, _create)
         : _appliers[groupId];
+
+    /// <summary>Reads the live position without creating an applier or advancing the durable recovery checkpoint.</summary>
+    /// <param name="groupId">The data group to observe.</param>
+    /// <returns>The applied index when it matches a stable serving prefix.</returns>
+    internal ulong? ReadRangeProgress(string groupId)
+    {
+        if (!_appliers.TryGetValue(groupId, out var applier) || applier.ServingRangePrefix is not { } prefix)
+            return null;
+
+        var index = applier.AppliedIndex;
+        return prefix.Image.Applied.Index == index && ReferenceEquals(prefix, applier.ServingRangePrefix) ? index : null;
+    }
 
     internal async Task PersistRangeSourceAsync(RangeTransferRecord activation, CancellationToken token)
     {

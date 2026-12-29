@@ -4,8 +4,9 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -41,15 +42,7 @@ public sealed class CatalogLogReplayTests
             await AppendAsync(log, Genesis(genesis, 1), 0, token);
             await AppendAsync(log, Admission(2, "d", 4), 1, token);
             _ = await log.AdvanceCommitAsync(2, token);
-            var replica = new CatalogReplicaState(store, genesis, log);
-            await replica.RecoverAsync(token);
-            var (outcome, cut) = await log.CaptureCompactionAsync(2, token);
-            _ = await Assert.That(outcome).IsEqualTo(GroupCompactionOutcome.Compacted);
-            var capture = cut!.Value;
-            var initial = capture.Snapshot;
-            capture = capture with { Snapshot = replica.AttachImage(in initial)!.Value };
-            using var publication = (await log.PrepareCompactionAsync(capture, token))!;
-            _ = await Assert.That(await log.CompactPreparedAsync(capture, publication, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+            await ReplayLog.CompactAsync(new CatalogReplicaState(store, genesis, log), log, 2, token);
             await AppendAsync(log, Admission(3, "e", 5), 2, token);
             await AppendAsync(log, Admission(4, "f", 6), 3, token);
             _ = await log.AdvanceCommitAsync(3, token);
@@ -209,6 +202,51 @@ public sealed class CatalogLogReplayTests
         var catalog = await store.ReplayCommittedAsync(restarted, genesis, cancellationToken);
         _ = await Assert.That(catalog!.Revision).IsEqualTo(1UL);
         _ = await Assert.That((await restarted.GetStatusAsync(cancellationToken)).LastAppliedIndex).IsEqualTo(1UL);
+    }
+
+    /// <summary>A retry after losing the reply and compacting the removal log observes the original retirement.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task CompactionRetainsRemovalIdentity(CancellationToken token)
+    {
+        using var directory = new TempDirectory("removal-compaction");
+        using var joining = new TempDirectory("removal-spare");
+        var manifest = RangeManifest(4);
+        var genesis = await new CatalogGenesisStore(directory).AuthorizeAsync("a", manifest, token);
+        var plans = RangeGroupAdmission.Initial(manifest);
+        var join = await new CatalogJoinStore(joining, true).PrepareAsync(Cluster, Node("d", 4) with { Incarnation = Guid.Empty }, token, manifest.DataReplicaCount);
+        var request = new CatalogRemovalRequest(Cluster, Id(94), "d", join.Node.Incarnation);
+        var edit = new RemoveNodeCommand(request, manifest);
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
+        await using (var log = OpenLog(directory))
+        {
+            var basis = await ReplayLog.DeclareAsync(log, genesis, store, plans, token);
+            _ = await ReplayLog.JoinAsync(log, genesis, store, join, basis, token);
+            var initial = await ReplayLog.InitializeAsync(log, basis, plans, token);
+            await AppendAsync(log, basis with { Index = 13, Operation = CatalogOperation.Range, Range = initial }, 12, token);
+            _ = await log.AdvanceCommitAsync(13, token);
+            var ready = await store.ReplayCommittedAsync(log, genesis, token);
+            _ = await Assert.That(edit.Prepare(ready!, out var begin)).IsNull();
+            await AppendAsync(log, begin! with { Index = 14, Term = 1 }, 13, token);
+            _ = await log.AdvanceCommitAsync(14, token);
+            var draining = await store.ReplayCommittedAsync(log, genesis, token);
+            var finish = draining!.Ranges!.Metadata.Removal!.NextAssignment(draining)!;
+            await AppendAsync(log, finish with { Index = 15, Term = 1 }, 14, token);
+            _ = await log.AdvanceCommitAsync(15, token);
+            await ReplayLog.CompactAsync(new CatalogReplicaState(store, genesis, log), log, 15, token);
+        }
+
+        File.Delete(Path.Join(directory, CatalogCheckpointStore.FirstName));
+        File.Delete(Path.Join(directory, CatalogCheckpointStore.SecondName));
+        await using var restarted = OpenLog(directory);
+        await restarted.OpenAsync(token);
+        var restored = await new CatalogCheckpointStore(directory, rangeFormat: true).ReplayCommittedAsync(restarted, genesis, token);
+        var result = edit.Prepare(restored!, out var retry);
+        _ = await Assert.That(retry).IsNull();
+        _ = await Assert.That(result?.Outcome).IsEqualTo(CommandOutcome.Completed);
+        _ = await Assert.That(result?.Operation?.AcceptedRevision).IsEqualTo(14UL);
+        _ = await Assert.That(result?.Operation?.TerminalRevision).IsEqualTo(15UL);
+        _ = await Assert.That(restored!.Membership!.Retirements.Length).IsEqualTo(1);
     }
 
     /// <summary>A join never implies group creation and a rejected layout leaves no genesis behind.</summary>
@@ -522,6 +560,18 @@ public sealed class CatalogLogReplayTests
             await AppendAsync(log, basis with { Index = 5, Range = new RangeCatalogCommand(RangeCatalogAction.Reserve, 4, split) }, 4, token);
         }
 
+        internal static async Task CompactAsync(CatalogReplicaState replica, FollowerLog log, ulong index, CancellationToken token)
+        {
+            await replica.RecoverAsync(token);
+            var (outcome, cut) = await log.CaptureCompactionAsync(index, token);
+            _ = await Assert.That(outcome).IsEqualTo(GroupCompactionOutcome.Compacted);
+            var capture = cut!.Value;
+            var initial = capture.Snapshot;
+            capture = capture with { Snapshot = replica.AttachImage(in initial)!.Value };
+            using var publication = (await log.PrepareCompactionAsync(capture, token))!;
+            _ = await Assert.That(await log.CompactPreparedAsync(capture, publication, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+        }
+
         internal static async Task<CatalogLogCommand> DeclareAsync(
             FollowerLog log,
             CatalogGenesisFile genesis,
@@ -547,26 +597,18 @@ public sealed class CatalogLogReplayTests
             return command;
         }
 
-        internal static SquirixPlacementHost Enrollment(CatalogCheckpoint grown) => new(grown, "d")
+        internal static PlacementHost Enrollment(CatalogCheckpoint grown) => new(grown, "d")
         {
-            Host = "d",
-            Domain = "d",
-            ReplicaLimit = 64,
-            LeaderLimit = 32,
-            Capacity =
-            {
-                MemoryBytes = 1L << 30, DiskBytes = 2L << 30, CpuTicksPerSecond = TimeSpan.TicksPerSecond,
-                NetworkBytesPerSecond = 16L << 20, FlushTicks = 10000,
-            },
-            PerReplica =
-            {
-                MemoryBytes = 1L << 20, DiskBytes = 1L << 20, CpuTicksPerSecond = 1000,
-                NetworkBytesPerSecond = 1024, FlushTicks = 10,
-            },
-            DiskBytesPerSecond = 16L << 20,
-            ReservedDiskBytesPerSecond = 1L << 20,
-            ControlP99Ticks = 600000,
-            ControlRequestsPerSecond = 10,
+            HostId = "d",
+            FailureDomain = "d",
+            MaxReplicas = 64,
+            MaxPreferredLeaders = 32,
+            Capacity = new ResourceBudget(1L << 30, 2L << 30, TimeSpan.TicksPerSecond, 16L << 20, 10000),
+            ReplicaDemand = new ResourceBudget(1L << 20, 1L << 20, 1000, 1024, 10),
+            DiskWriteBytesPerSecond = 16L << 20,
+            ReservedDiskWriteBytesPerSecond = 1L << 20,
+            BaselineP99LatencyTicks = 600000,
+            BaselineRequestsPerSecond = 10,
         };
 
         internal static async Task<RangeCatalogCommand> InitializeAsync(FollowerLog log, CatalogLogCommand command, ImmutableArray<CatalogGroupPlan> plans, CancellationToken token)
@@ -621,8 +663,8 @@ public sealed class CatalogLogReplayTests
             var edit = Enrollment(grown);
             _ = await Assert.That(edit.AdmissionId).IsEqualTo(join.OperationId);
             _ = await Assert.That(edit.Incarnation).IsEqualTo(join.Node.Incarnation);
-            _ = await Assert.That(edit.Enrolled).IsFalse();
-            var enroll = edit.Update(grown)!;
+            _ = await Assert.That(edit.IsEnrolled).IsFalse();
+            var enroll = RangePlacementIntentTests.EnrollmentSetup.Prepare(edit, grown)!;
             var host = enroll.Host!;
             var stale = enroll with { Host = host with { Incarnation = Id(4) } };
             _ = await Assert.That(RangeDecisionLedger.Apply(grown, stale, 15, 1) == grown).IsTrue();
@@ -632,22 +674,22 @@ public sealed class CatalogLogReplayTests
             var reopened = await new CatalogCheckpointStore(directory, rangeFormat: true).ReplayCommittedAsync(log, genesis, token);
             _ = await Assert.That(reopened!.Ranges!.Metadata.Budget!.AllowsLearner(reopened, learner)).IsTrue();
             var enrolled = await VerifyEnrolledAsync(reopened, edit);
-            _ = await Assert.That(SquirixPlacementHost.Confirmed(reopened, enroll)).IsTrue();
-            _ = await Assert.That(enrolled.Update(reopened)).IsNull();
-            _ = await Assert.That(edit.Update(reopened)).IsNull();
+            _ = await Assert.That(PlacementHost.ConfirmedRevision(reopened, enroll)).IsEqualTo(15UL);
+            _ = await Assert.That(RangePlacementIntentTests.EnrollmentSetup.Prepare(enrolled, reopened)).IsNull();
+            _ = await Assert.That(RangePlacementIntentTests.EnrollmentSetup.Prepare(edit, reopened)).IsNull();
             _ = await Assert.That(reopened.Groups!.Placements.Length).IsEqualTo(grown.Groups!.Placements.Length);
             _ = await Assert.That(RangeDecisionLedger.Apply(eligible!, enroll with { ExpectedRevision = 15 }, 16, 1) == eligible).IsTrue();
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws((eligible, grown), static item => item.eligible!.ValidateSuccessor(item.grown with { Revision = 16 }));
         }
 
-        internal static async Task<SquirixPlacementHost> VerifyEnrolledAsync(CatalogCheckpoint reopened, SquirixPlacementHost edit)
+        internal static async Task<PlacementHost> VerifyEnrolledAsync(CatalogCheckpoint reopened, PlacementHost edit)
         {
-            var enrolled = new SquirixPlacementHost(reopened, "d");
-            _ = await Assert.That(enrolled.Enrolled).IsTrue();
+            var enrolled = new PlacementHost(reopened, "d");
+            _ = await Assert.That(enrolled.IsEnrolled).IsTrue();
             _ = await Assert.That(enrolled.Incarnation).IsEqualTo(edit.Incarnation);
             _ = await Assert.That(enrolled.Capacity.NetworkBytesPerSecond).IsEqualTo(edit.Capacity.NetworkBytesPerSecond);
-            _ = await Assert.That(enrolled.ControlP99Ticks).IsEqualTo(edit.ControlP99Ticks);
-            _ = await Assert.That(enrolled.ReservedDiskBytesPerSecond).IsEqualTo(edit.ReservedDiskBytesPerSecond);
+            _ = await Assert.That(enrolled.BaselineP99LatencyTicks).IsEqualTo(edit.BaselineP99LatencyTicks);
+            _ = await Assert.That(enrolled.ReservedDiskWriteBytesPerSecond).IsEqualTo(edit.ReservedDiskWriteBytesPerSecond);
             return enrolled;
         }
     }

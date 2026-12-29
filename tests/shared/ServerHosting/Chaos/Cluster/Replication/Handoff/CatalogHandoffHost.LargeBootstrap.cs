@@ -4,9 +4,9 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
@@ -60,7 +60,7 @@ internal static partial class CatalogHandoffHost
                 var victim = Array.FindIndex(nodes, node => node.Uri == moved.Source.Address);
                 var first = Array.FindIndex(nodes, node => node.Uri == survivors[0].Address);
                 var second = Array.FindIndex(nodes, node => node.Uri == survivors[1].Address);
-                var settings = new SquirixServerJoinOptions
+                var settings = new JoinOptions
                 {
                     PeerAddress = applicant.PeerAddress,
                     NativeAddress = applicant.NativeAddress,

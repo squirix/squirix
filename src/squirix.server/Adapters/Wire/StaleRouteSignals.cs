@@ -1,8 +1,8 @@
 using System;
 using System.Globalization;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Replication;
 
 namespace Squirix.Server.Adapters.Wire;
 
@@ -21,13 +21,7 @@ internal static class StaleRouteSignals
     {
         ArgumentNullException.ThrowIfNull(exception);
         hint = default;
-        if (exception.StatusCode != FrameStatus.FailedPrecondition)
-            return false;
-
-        var code = exception.FindTrailer(StaleOwnerMarkers.ErrorCodeMetadataKey);
-        var stale = string.Equals(code, StaleOwnerMarkers.StaleOwnerErrorCodeValue, StringComparison.Ordinal) ||
-                    string.Equals(code, StaleOwnerMarkers.StaleTermErrorCodeValue, StringComparison.Ordinal) || StaleTermClassifier.Classify(exception) == StaleTermVerdict.Stale;
-        if (!stale)
+        if (!StaleTermClassifier.IsStaleRoute(exception))
             return false;
 
         var leader = exception.FindTrailer(StaleOwnerMarkers.LeaderNodeIdMetadataKey);

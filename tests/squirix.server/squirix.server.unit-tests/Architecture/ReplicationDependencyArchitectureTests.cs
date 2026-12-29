@@ -30,22 +30,22 @@ public sealed class ReplicationDependencyArchitectureTests : ServerUnitTestBase
         var policy = new XmlDocument();
         policy.LoadXml(config);
 
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster", "Squirix.Server.Storage.Journaling", true);
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Transport", "Squirix.Server.Storage.Replication", true);
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Storage.Journaling", true);
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication.Child", "Squirix.Server.Storage.Replication.Child", false);
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Storage.Replication", false);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.ClusterRuntime", "Squirix.Server.Storage.Journaling", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.ClusterRuntime.Transport", "Squirix.Server.Storage.Replication", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.ClusterRuntime.Replication", "Squirix.Server.Storage.Journaling", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.ClusterRuntime.Replication.Child", "Squirix.Server.Storage.Replication.Child", false);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.ClusterRuntime.Replication", "Squirix.Server.Storage.Replication", false);
         await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Storage.Replication", "Squirix.Server.Node.Services", true);
         await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Storage.Replication.Child", "Squirix.Server.Adapters.Wire", true);
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Storage.Replication", "Squirix.Server.Cluster.Replication", true);
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Adapters.Wire", true);
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Node.Hosting", true);
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Node.App", true);
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Cluster.Transport", true);
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Acorin", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Storage.Replication", "Squirix.Server.ClusterRuntime.Replication", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.ClusterRuntime.Replication", "Squirix.Server.Adapters.Wire", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.ClusterRuntime.Replication", "Squirix.Server.Node.Hosting", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.ClusterRuntime.Replication", "Squirix.Server.Node.App", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.ClusterRuntime.Replication", "Squirix.Server.ClusterRuntime.Transport", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.ClusterRuntime.Replication", "Squirix.Server.Acorin", true);
         await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.App", "Squirix.Server.Storage.Replication", true);
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.App", "Squirix.Server.Cluster.Replication", true);
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.App.Helpers", "Squirix.Server.Cluster.Replication.Child", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.App", "Squirix.Server.ClusterRuntime.Replication", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.App.Helpers", "Squirix.Server.ClusterRuntime.Replication.Child", true);
         await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.App.Decorators", "Squirix.Server.Storage.Replication.Child", true);
     }
 
@@ -71,8 +71,8 @@ public sealed class ReplicationDependencyArchitectureTests : ServerUnitTestBase
                 owner = metadata.GetTypeDefinition(owner.GetDeclaringType());
 
             var ns = metadata.GetString(owner.Namespace);
-            if (!string.Equals(ns, "Squirix.Server.Cluster.Replication", StringComparison.Ordinal) &&
-                !ns.StartsWith("Squirix.Server.Cluster.Replication.", StringComparison.Ordinal))
+            if (!string.Equals(ns, "Squirix.Server.ClusterRuntime.Replication", StringComparison.Ordinal) &&
+                !ns.StartsWith("Squirix.Server.ClusterRuntime.Replication.", StringComparison.Ordinal))
                 continue;
 
             foreach (var fieldHandle in type.GetFields())

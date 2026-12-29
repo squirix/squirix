@@ -5,6 +5,7 @@ using System.IO;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Core;
 
@@ -34,6 +35,8 @@ internal sealed class DynamicProcessNode : IDisposable
     }
 
     internal bool AcceptExpansion { get; init; }
+
+    internal TestJwtCredentials? Management { get; init; }
 
     internal string NodeId { get; }
 
@@ -134,10 +137,21 @@ internal sealed class DynamicProcessNode : IDisposable
     internal Task<ServerProcess> StartBeforeReadyAsync(string directory, Guid clusterId, string? manifest, int replicaCount, CancellationToken token) =>
         LaunchAsync(directory, clusterId, manifest, replicaCount, (false, null, null), token);
 
+    private void ConfigureManagement(ProcessStartInfo start)
+    {
+        if (Management is { } credentials)
+        {
+            start.Environment["SQUIRIX_CLUSTER_MANAGEMENT"] = "true";
+            start.Environment["SQUIRIX_JWT_SIGNING_KEY"] = credentials.Base64SigningKey;
+            start.Environment["SQUIRIX_JWT_ISSUER"] = credentials.Issuer;
+            start.Environment["SQUIRIX_JWT_AUDIENCE"] = credentials.Audience;
+        }
+    }
+
     private void ConfigureHandoffLogging(ProcessStartInfo start)
     {
         start.Environment["Logging__Console__FormatterName"] = "simple";
-        start.Environment["Logging__Console__LogLevel__Squirix.Server.Cluster.Handoff"] = "Debug";
+        start.Environment["Logging__Console__LogLevel__Squirix.Server.ClusterRuntime.Handoff"] = "Debug";
         if (ObserveResp)
         {
             start.Environment["Logging__Console__LogLevel__Squirix.Server.Adapters.Endpoint.NativeTlsListener"] = "Debug";
@@ -165,6 +179,8 @@ internal sealed class DynamicProcessNode : IDisposable
             token,
             async (start, stopping) =>
             {
+                ConfigureManagement(start);
+
                 start.Environment["SQUIRIX_CLUSTER_MTLS_INTERNAL_PORT"] = _peer.Uri.Port.ToString(CultureInfo.InvariantCulture);
                 start.Environment["SQUIRIX_CLUSTER_MTLS_CERT_PFX_PATH"] = path;
                 start.Environment["SQUIRIX_CLUSTER_MTLS_CA_PATH"] = Path.Join(directory, "ca.pem");

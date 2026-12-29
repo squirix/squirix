@@ -1,7 +1,7 @@
 using System;
 using BenchmarkDotNet.Attributes;
 using Squirix.Server.Adapters.Wire.Replication;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Collections;
 using Squirix.Server.Storage.Replication;
 

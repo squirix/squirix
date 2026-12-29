@@ -1,7 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Testing;

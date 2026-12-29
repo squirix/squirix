@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Storage.Replication;
 

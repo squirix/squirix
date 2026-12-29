@@ -1,5 +1,5 @@
 using System;
-using Squirix.Server.Cluster;
+using Squirix.Server.ClusterRuntime;
 
 namespace Squirix.Server.TestKit.Hosting;
 

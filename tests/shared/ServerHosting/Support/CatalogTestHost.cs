@@ -1,13 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -143,8 +145,8 @@ internal static class CatalogTestHost
         string? path,
         string directory,
         CancellationToken cancellationToken,
-        (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
-        (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services) configuration = default) =>
+        (JoinOptions? Settings, Guid Cluster)? joining = null,
+        (Uri? Resp, MetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services) configuration = default) =>
         VoterHost.StartDataVoterAsync(
             identity,
             (members.Node, members.Peers, 3),
@@ -298,21 +300,28 @@ internal static class CatalogTestHost
             async (pair, cancellation) =>
             {
                 var (host, leader) = CatalogLeader(pair);
-                if (leader?.Tenure is not { Authorized: true } tenure)
+                if (leader?.Tenure is not { Authorized: true } || leader.Applier.Catalog?.Current?.Membership is not { } membership)
                     return false;
 
-                try
+                var references = ImmutableArray.CreateBuilder<NodeReference>(voters.Length);
+                foreach (var voter in voters)
                 {
-                    result = await PlacementWorker(host).DeclareGroupAsync(cluster, operation, preferred, voters, cancellation);
-                    return true;
+                    if (membership.FindNode(voter) is not { } node)
+                        return true;
+
+                    references.Add(new NodeReference { NodeId = voter, Incarnation = node.Incarnation });
                 }
-                catch (InvalidOperationException exception) when (
-                    string.Equals(exception.Message, "Placement controls require the current catalog leader.", StringComparison.Ordinal) &&
-                    (!tenure.Authorized || !ReferenceEquals(leader.Tenure, tenure)))
+
+                var request = new DeclareGroupRequest
                 {
-                    // The read fence refused the command before append. Never retry an unknown commit here.
-                    return false;
-                }
+                    ClusterId = cluster,
+                    OperationId = operation,
+                    PreferredLeaderId = preferred,
+                    Voters = references.MoveToImmutable(),
+                };
+                var reply = await PlacementWorker(host).SubmitAsync(new DeclareGroupCommand(request), cancellation);
+                result = reply.Operation?.GroupId;
+                return reply.Code != CommandCode.NotCatalogLeader;
             },
             token);
         return result;
@@ -338,18 +347,18 @@ internal static class CatalogTestHost
             (ClusterNode Node, ServerPeer[] Peers, int Replicas, int? RestoredPort) members,
             (string? Path, string Directory) paths,
             CancellationToken cancellationToken,
-            (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
-            (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
+            (JoinOptions? Settings, Guid Cluster)? joining = null,
+            (Uri? Resp, MetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
                 configuration = default,
             MtlsOptions? childTls = null)
         {
             var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = members.Replicas };
             var mtls = childTls;
             MtlsCertificate? certificate;
-            if (childTls == null)
+            if (mtls == null)
                 (_, mtls, certificate, _, _) = await ClusterIdentity.ResolveForBindAsync(identity, topology, null, cancellationToken);
             else
-                certificate = MtlsCertificate.Load(childTls, members.Node.Uri.Port, true, members.Node.NodeId);
+                certificate = MtlsCertificate.Load(mtls, members.Node.Uri.Port, true, members.Node.NodeId);
 
             var services = TestNodeBuilder.CreateServices();
             _ = await services.ConfigureNodeAsync(
@@ -408,8 +417,8 @@ internal static class CatalogTestHost
             string? path,
             string directory,
             CancellationToken cancellationToken,
-            (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
-            (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
+            (JoinOptions? Settings, Guid Cluster)? joining = null,
+            (Uri? Resp, MetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
                 configuration = default) => StartBoundVoterAsync(
             identity,
             (members.Node, members.Peers, members.Replicas, null),

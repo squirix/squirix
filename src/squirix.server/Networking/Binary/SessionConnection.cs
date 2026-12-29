@@ -37,6 +37,8 @@ internal sealed class SessionConnection : IClientConnection, IDisposable
 
     internal AuthenticatedConnection? Identity { get; set; }
 
+    internal bool IsEncrypted { get; init; }
+
     internal WireNameCache Names { get; } = new();
 
     internal bool SupportsExtendedFrames { get; set; }

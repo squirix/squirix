@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using static Squirix.Server.Node.Services.RangePlacementMath;
 using static Squirix.Server.Node.Services.RangePlacementScoring;
 

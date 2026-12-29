@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Immutable;
 using System.IO;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.UnitTests.Node.Replication;
 

@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.IO.Pipelines;
 using System.Net;
+using System.Net.Security;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -26,7 +27,7 @@ internal sealed class NativeBinaryEndpoint
     internal async Task ServeAsync(Stream stream, IPEndPoint remote, CancellationToken graceful, CancellationToken abort)
     {
         var pipe = new StreamPipe(stream);
-        using var connection = new SessionConnection(_nextConnectionId(), pipe, _local, remote, graceful, abort);
+        using var connection = new SessionConnection(_nextConnectionId(), pipe, _local, remote, graceful, abort) { IsEncrypted = stream is SslStream { IsAuthenticated: true, IsEncrypted: true } };
         try
         {
             await _dispatch(connection).ConfigureAwait(false);

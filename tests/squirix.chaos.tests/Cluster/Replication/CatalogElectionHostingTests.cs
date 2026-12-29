@@ -6,11 +6,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.ChaosTests.Support;
 using Squirix.Networking.Scurry;
-using Squirix.Server;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
@@ -384,7 +384,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         {
             var (cluster, large, node, gate) = scenario;
             var dataDirectory = Path.Join(directory, RangeVolume.DataName);
-            var settings = new SquirixServerJoinOptions
+            var settings = new JoinOptions
             {
                 PeerAddress = node.PeerAddress,
                 NativeAddress = node.NativeAddress,
@@ -649,7 +649,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             ClusterIdentity identity,
             (ClusterNode Node, ServerPeer[] Peers) members,
             string directory,
-            SquirixServerJoinOptions settings,
+            JoinOptions settings,
             Guid cluster,
             string dataDirectory,
             CancellationToken token)

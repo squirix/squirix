@@ -25,7 +25,7 @@
   <Disallowed From="Squirix.Server.Host.*" To="Squirix.Server.Storage.*" />
 
   <!-- CLI must not wire cluster routing/client pool itself. -->
-  <Disallowed From="Squirix.Server.Host.*" To="Squirix.Server.Cluster.*" />
+  <Disallowed From="Squirix.Server.Host.*" To="Squirix.Server.ClusterRuntime.*" />
 
   <!-- CLI must not map REST/gRPC endpoints itself. -->
   <Disallowed From="Squirix.Server.Host.*" To="Squirix.Server.Adapters.*" />

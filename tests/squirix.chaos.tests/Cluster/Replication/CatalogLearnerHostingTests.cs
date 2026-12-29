@@ -3,11 +3,11 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server;
 using Squirix.Server.Adapters.Wire.Replication;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
@@ -80,7 +80,7 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
             var snapshotKey = CatalogTestHost.KeyInRange(in firstRange, "interrupted-image");
             await CatalogTestHost.WriteToLeaderAsync(originals, endpoints, snapshotKey, token);
 
-            var settings = new SquirixServerJoinOptions
+            var settings = new JoinOptions
             {
                 PeerAddress = applicant.PeerAddress,
                 NativeAddress = applicant.NativeAddress,

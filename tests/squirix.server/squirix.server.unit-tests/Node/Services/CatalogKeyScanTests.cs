@@ -1,7 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Services;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;

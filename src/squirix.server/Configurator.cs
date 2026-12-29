@@ -6,7 +6,7 @@ using System.Net.Sockets;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster;
+using Squirix.Server.ClusterRuntime;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Observability.Metrics;
@@ -104,6 +104,7 @@ public static class Configurator
         target.Resp = source.Resp;
         target.ClusterId = source.ClusterId;
         target.RebalanceConcurrency = source.RebalanceConcurrency;
+        target.Genesis = source.Genesis;
         target.GenesisManifestPath = source.GenesisManifestPath;
         target.Join = source.Join?.Snapshot();
         target.MetadataReplacement = source.MetadataReplacement?.Snapshot();

@@ -4,8 +4,9 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
@@ -42,9 +43,9 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
         using var root = new TempDirectory("catalog-metadata-voter-replacement");
         var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
         var path = Path.Join(root, "genesis.json");
-        var replacement = new SquirixServerMetadataReplacementOptions { OperationId = Guid.NewGuid(), CandidateNodeId = "n4", ReplacedNodeId = "n3" };
+        var replacement = new MetadataReplacementOptions { OperationId = Guid.NewGuid(), CandidateNodeId = "n4", ReplacedNodeId = "n3" };
         var candidateNode = Voter(peers[3], 4);
-        var joining = new SquirixServerJoinOptions
+        var joining = new JoinOptions
         {
             PeerAddress = candidateNode.PeerAddress,
             NativeAddress = candidateNode.NativeAddress,

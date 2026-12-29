@@ -1,7 +1,7 @@
 using System;
 using System.Text;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
 

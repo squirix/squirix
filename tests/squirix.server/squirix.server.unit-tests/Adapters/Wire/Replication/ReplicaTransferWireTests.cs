@@ -7,7 +7,7 @@ using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using ReplicaStateEntry = Squirix.Server.Cluster.Replication.ReplicaStateEntry;
+using ReplicaStateEntry = Squirix.Server.ClusterRuntime.Replication.ReplicaStateEntry;
 
 namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 

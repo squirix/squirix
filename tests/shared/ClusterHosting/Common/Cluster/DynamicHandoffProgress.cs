@@ -15,7 +15,7 @@ namespace Squirix.Testing.ClusterHosting.Cluster;
 /// <summary>Joins the boundaries independently observed in the local test processes by their committed attempt.</summary>
 internal static class DynamicHandoffProgress
 {
-    private const string Marker = "Debug: Squirix.Server.Cluster.Handoff[4102] RangeHandoffSample ";
+    private const string Marker = "Debug: Squirix.Server.ClusterRuntime.Handoff[4102] RangeHandoffSample ";
 
     internal static void Read(ReadOnlySpan<char> line, Dictionary<Guid, Batch> batches)
     {

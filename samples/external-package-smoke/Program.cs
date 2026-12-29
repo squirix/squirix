@@ -63,8 +63,10 @@ internal static class Program
             var server = await SquirixServer.StartAsync(CancellationToken.None).ConfigureAwait(false);
             await using (server.ConfigureAwait(false))
             {
+                await ClusterManagementExample.CheckStandaloneAsync(server, CancellationToken.None).ConfigureAwait(false);
                 var client = await SquirixClient.ConnectAsync(CancellationToken.None).ConfigureAwait(false);
                 await using var clientLifetime = client.ConfigureAwait(false);
+                _ = client.Cluster;
                 await RunIsolationAsync(client, CancellationToken.None).ConfigureAwait(false);
                 await RunExpirationAsync(client, CancellationToken.None).ConfigureAwait(false);
             }

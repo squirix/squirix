@@ -5,9 +5,9 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Clustering;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Hosting;
@@ -129,17 +129,14 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
     {
         var leader = await LeaderAsync(hosts, CatalogLogCommand.GroupId, token);
         var worker = PlacementWorker(leader);
-        var refusal = await worker.BeginRemovalAsync(request, token);
+        var refusal = (await worker.SubmitRemovalAsync(request, token)).RemovalStatus!;
         _ = await Assert.That(refusal.Reason).IsEqualTo("InsufficientDataCapacity");
         network.Isolate();
         await hosts.WaitUntilAsync(static all => all.TrueForAll(static host => Authorized(host, CatalogLogCommand.GroupId) == null), Progress, TimeProvider.System, token);
         try
         {
-            _ = await worker.BeginRemovalAsync(request, token);
-            throw new InvalidDataException("A minority accepted a removal request.");
-        }
-        catch (InvalidOperationException error) when (error.Message.Contains("current catalog leader", StringComparison.Ordinal))
-        {
+            var isolated = await worker.SubmitRemovalAsync(request, token);
+            _ = await Assert.That(isolated.Code).IsEqualTo(CommandCode.NotCatalogLeader);
             _ = await Assert.That(Catalog(leader).Current!.Ranges!.Metadata.Removal).IsNull();
         }
         finally
@@ -152,7 +149,7 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
 
     private static ReplicaGroupCommitter? Authorized(ServerApplication host, string group) => host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group);
 
-    private static SquirixServerJoinOptions Join(CatalogNodeIdentity node, ServerPeer[] peers) => new()
+    private static JoinOptions Join(CatalogNodeIdentity node, ServerPeer[] peers) => new()
     {
         PeerAddress = node.PeerAddress,
         NativeAddress = node.NativeAddress,
@@ -208,7 +205,7 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
             await EnrollHostAsync((leader, leader == _hosts[0] ? _hosts[1] : _hosts[0]), _ids[^2].NodeId, token);
             await WriteReceiptsAsync("receipt", token);
             var worker = PlacementWorker(leader);
-            var start = await worker.BeginRemovalAsync(_request, token);
+            var start = (await worker.SubmitRemovalAsync(_request, token)).RemovalStatus!;
             _ = await Assert.That((start.Stage, start.RemainingGroups)).IsEqualTo(("Data", 3));
             await Observer.WaitUntilAsync(static view => view.Current?.Ranges?.Metadata.Removal != null, Progress, TimeProvider.System, token);
             var removal = Observer.Current!.Ranges!.Metadata.Removal!;
@@ -238,7 +235,7 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
         internal async Task CheckRestartAsync(CancellationToken token)
         {
             var leader = await LeaderAsync(_hosts, CatalogLogCommand.GroupId, token);
-            var result = await PlacementWorker(leader).BeginRemovalAsync(_request, token);
+            var result = (await PlacementWorker(leader).SubmitRemovalAsync(_request, token)).RemovalStatus!;
             _ = await Assert.That((result.Stage, result.Revision, result.RemainingGroups)).IsEqualTo(("Removed", _completed, 0));
             foreach (var host in _hosts)
                 await VerifyViewAsync(host, token);

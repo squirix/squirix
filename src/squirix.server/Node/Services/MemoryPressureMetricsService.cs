@@ -1,7 +1,7 @@
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster;
+using Squirix.Server.ClusterRuntime;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.MemoryPressure;
 using Squirix.Server.Node.Observability;

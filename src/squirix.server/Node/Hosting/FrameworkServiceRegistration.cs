@@ -1,9 +1,9 @@
 using System;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Adapters.Requests;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Replication;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Replication;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;

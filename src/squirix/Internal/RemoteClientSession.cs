@@ -27,8 +27,11 @@ internal sealed class RemoteClientSession : IAsyncDisposable
         _remoteClients = remoteClients;
         _bootstrapFailover = bootstrapFailover;
         _serializer = serializer;
+        Cluster = new Clustering.Cluster(remoteClients, bootstrapFailover);
         _cluster = cluster is { } options ? new NativeClusterClient(remoteClients, bootstrapFailover, options.TokenProvider, options.Tls) : null;
     }
+
+    internal Clustering.Cluster Cluster { get; }
 
     public async ValueTask DisposeAsync()
     {

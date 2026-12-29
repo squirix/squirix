@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Immutable;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire.Primitives;
 

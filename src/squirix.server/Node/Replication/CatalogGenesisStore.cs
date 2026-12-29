@@ -6,7 +6,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Manifest;
@@ -43,6 +43,12 @@ internal sealed class CatalogGenesisStore
         Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
         _ = SHA256.HashData(bytes, digest);
         return Convert.ToHexString(digest);
+    }
+
+    internal static byte[] EncodeIdentity(CatalogGenesisFile genesis)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.CatalogGenesisFile);
+        return bytes.Length > MaximumBytes ? throw new InvalidDataException("Cluster identity file length is invalid.") : bytes;
     }
 
     internal static void EnsureFreshDirectory(string directory)
@@ -116,7 +122,7 @@ internal sealed class CatalogGenesisStore
             _ = RangeGroupAdmission.Initial(manifest);
         var voter = manifest.RequireMember(localNodeId);
         var genesis = new CatalogGenesisFile(voter.NodeId, voter.Incarnation, manifest, ComputeDigest(manifest));
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.CatalogGenesisFile);
+        var bytes = EncodeIdentity(genesis);
         await PublishIdentityFileAsync(_tempPath, _path, bytes, cancellationToken).ConfigureAwait(false);
         return genesis;
     }

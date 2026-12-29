@@ -25,7 +25,6 @@ internal sealed class EndpointFailover
 {
     private const string StaleTermDetail = "stale-term";
 
-    private readonly IReadOnlyList<string> _bootstrapNodeIds;
     private readonly TimeSpan _operationDeadline;
     private int _activeIndex;
 
@@ -47,16 +46,20 @@ internal sealed class EndpointFailover
         if (operationDeadline <= TimeSpan.Zero || operationDeadline == Timeout.InfiniteTimeSpan)
             throw new ArgumentOutOfRangeException(nameof(operationDeadline), operationDeadline, "The operation deadline must be a finite positive duration.");
 
-        _bootstrapNodeIds = bootstrapNodeIds;
+        BootstrapNodes = bootstrapNodeIds;
         _operationDeadline = operationDeadline;
         Clock = timeProvider;
         _activeIndex = ResolveActiveIndex(bootstrapNodeIds, primaryNodeId);
     }
 
-    /// <summary>Gets the client clock: absolute expirations are given on it and operation deadlines count down on it.</summary>
+    internal string ActiveNode => BootstrapNodes[ActiveIndexSnapshot()];
+
+    internal IReadOnlyList<string> BootstrapNodes { get; }
+
+    /// <summary>Gets the clock used to track operation deadlines.</summary>
     internal TimeProvider Clock { get; }
 
-    internal string? SoleEndpoint => _bootstrapNodeIds.Count == 1 ? _bootstrapNodeIds[0] : null;
+    internal string? SoleEndpoint => BootstrapNodes.Count == 1 ? BootstrapNodes[0] : null;
 
     internal DeadlineBudget BeginOperation(string node)
     {
@@ -90,14 +93,14 @@ internal sealed class EndpointFailover
         Exception? lastFailure = null;
         var rerouted = false;
 
-        for (var attempt = 0; attempt < _bootstrapNodeIds.Count; attempt++)
+        for (var attempt = 0; attempt < BootstrapNodes.Count; attempt++)
         {
             if (IsExpired(in budget))
                 break;
 
-            var nodeIndex = (startIndex + attempt) % _bootstrapNodeIds.Count;
-            var nodeId = _bootstrapNodeIds[nodeIndex];
-            var hasMoreEndpoints = attempt < _bootstrapNodeIds.Count - 1;
+            var nodeIndex = (startIndex + attempt) % BootstrapNodes.Count;
+            var nodeId = BootstrapNodes[nodeIndex];
+            var hasMoreEndpoints = attempt < BootstrapNodes.Count - 1;
 
             try
             {
@@ -128,7 +131,7 @@ internal sealed class EndpointFailover
 
         // With no captured failure, the operation budget expired before the first endpoint attempt.
         if (lastFailure == null)
-            ThrowIfExpired(in budget, _bootstrapNodeIds[startIndex]);
+            ThrowIfExpired(in budget, BootstrapNodes[startIndex]);
 
         throw lastFailure ?? new InvalidOperationException("Bootstrap endpoint failover failed without a captured exception.");
     }

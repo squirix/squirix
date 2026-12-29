@@ -94,6 +94,27 @@ internal static class SessionProtocol
         return BinaryPrimitives.ReadUInt32BigEndian(preface) == Frames.Preface ? preface[4] : null;
     }
 
+    private static async ValueTask<FrameStatus> AuthorizeAsync(CallState state, CacheRequestContext call, CancellationToken token)
+    {
+        var failure = state.Validator == null ? FrameStatus.Ok : await state.Validator.AuthorizeAsync(state.Connection.Identity!, call, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return failure;
+    }
+
+    private static void AssignBody(in ConnectionPump.RequestFrame frame, int operationId, CacheRequestContext call)
+    {
+        if (frame.DedicatedBody is { } owned && Unsafe.BitCast<int, BinaryOperation>(operationId) == BinaryOperation.SetDistributed)
+            call.SetDistributedBody(owned);
+    }
+
+    private static bool IsAdministration(int id) =>
+        Unsafe.BitCast<int, BinaryOperation>(id) is BinaryOperation.ClusterRead or BinaryOperation.ClusterCommand or BinaryOperation.ClusterEvents;
+
+    private static ValueTask<BinaryResponse> AdministerAsync(CallState state, CacheRequestContext call, int id, ReadOnlyMemory<byte> body, CancellationToken token) =>
+        state.Administration == null || call.DirectCall != null
+            ? ValueTask.FromResult(new BinaryResponse(FrameStatus.PermissionDenied))
+            : state.Administration(Unsafe.BitCast<int, BinaryOperation>(id), body, state.Connection, token);
+
     private static async ValueTask<BinaryResponse> ProcessAsync(CallState state, ConnectionPump.RequestFrame frame, ReadOnlyMemory<byte> body, TimeSpan elapsed, Task predecessor)
     {
         var timeout = TimeSpan.FromMilliseconds(Math.Min(frame.Control & 0xffff, RpcAttemptTimeout.OperationDeadline.TotalMilliseconds)) - elapsed;
@@ -114,17 +135,16 @@ internal static class SessionProtocol
             if (Unsafe.BitCast<int, BinaryOperation>(operationId) == BinaryOperation.ClusterCall && !TryUnwrapDirect(call, frame.Control, ref body, out operationId))
                 return new BinaryResponse(FrameStatus.InvalidArgument);
 
-            var failure = state.Validator == null ? FrameStatus.Ok : await state.Validator.AuthorizeAsync(state.Connection.Identity!, call, deadline.Token).ConfigureAwait(false);
-            deadline.Token.ThrowIfCancellationRequested();
+            var failure = await AuthorizeAsync(state, call, deadline.Token).ConfigureAwait(false);
             if (failure != FrameStatus.Ok)
                 return new BinaryResponse(failure);
-
             if (call.ClusterDirectHint == null && !TryReadTrace(call, frame.Control, ref body))
                 return new BinaryResponse(FrameStatus.InvalidArgument);
 
-            if (frame.DedicatedBody is { } owned && Unsafe.BitCast<int, BinaryOperation>(operationId) == BinaryOperation.SetDistributed)
-                call.SetDistributedBody(owned);
+            if (IsAdministration(operationId))
+                return await AdministerAsync(state, call, operationId, body, deadline.Token).ConfigureAwait(false);
 
+            AssignBody(in frame, operationId, call);
             var callContext = new CacheRequestDispatcher.Request(call, budget, predecessor, ValueBytes: frame.ValueBytes, ReportUnknownMutationOutcome: call.ClusterDirectHint != null, Names: state.Connection.Names);
 #if SQUIRIX_RPC_TRACE
             trace?.Invoke("execute", port, frame.Id, operationId);
@@ -191,7 +211,10 @@ internal static class SessionProtocol
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(connection.ConnectionClosed, connection.CloseRequested);
         var operations = services.Require<CacheRequestDispatcher>();
         using var deadlines = new RequestDeadlines(TimeProvider.System, connection.ConnectionClosed);
-        var state = new CallState(connection, validator, operations, deadlines);
+        var administration = connection.IsEncrypted && validator != null
+            ? services.Find<ClusterDispatch>()
+            : null;
+        var state = new CallState(connection, validator, operations, deadlines, administration);
         var log = services.Require<IServerLoggerFactory>().CreateLogger(ConnectionPump.LogCategory);
         var pump = new ConnectionPump(
             connection.Transport,
@@ -240,5 +263,6 @@ internal static class SessionProtocol
         SessionConnection Connection,
         NativeConnectionAuthenticationValidator? Validator,
         CacheRequestDispatcher Operations,
-        RequestDeadlines Deadlines);
+        RequestDeadlines Deadlines,
+        ClusterDispatch? Administration);
 }

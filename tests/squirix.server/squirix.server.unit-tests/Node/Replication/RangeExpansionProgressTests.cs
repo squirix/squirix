@@ -1,13 +1,13 @@
 using System;
 using System.Collections.Immutable;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.Cluster.Dynamic.RangeExpansionProgress;
+using static Squirix.Server.ClusterRuntime.Dynamic.RangeExpansionProgress;
 
 namespace Squirix.Server.UnitTests.Node.Replication;
 

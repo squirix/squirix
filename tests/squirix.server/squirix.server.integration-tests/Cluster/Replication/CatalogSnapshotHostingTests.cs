@@ -4,8 +4,8 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -25,7 +25,7 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Transfers a compacted metadata log to a voter and replays a later committed suffix over the peer listener.</summary>
 [Category("CatalogHosting")]
-public sealed class CatalogSnapshotHostingTests : NodeIntegrationTestBase
+public sealed partial class CatalogSnapshotHostingTests : NodeIntegrationTestBase
 {
     /// <summary>A late voter installs the durable catalog snapshot and applies a subsequent admission through normal replication.</summary>
     /// <param name="token">The test cancellation token.</param>

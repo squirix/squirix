@@ -4,8 +4,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Storage.Replication;
@@ -69,7 +69,7 @@ internal sealed class RangeResourceSampler
                     _ = assigned.Add(placement.Plan.GroupId);
             }
 
-            if (!TryCollect(_registry, snapshots, assigned, inputs, out var catalog))
+            if (!TryCollect(_catalog, _registry, snapshots, assigned, inputs, out var catalog))
                 return RangeHostResources.Missing;
 
             if (catalog == null && _catalog.IsMetadataVoter(_catalog.LocalNodeId))
@@ -97,6 +97,7 @@ internal sealed class RangeResourceSampler
     }
 
     private static bool TryCollect(
+        CatalogHostState host,
         ReplicaGroupRegistry registry,
         IReadOnlyList<ReplicaStatusSnapshot> snapshots,
         HashSet<Guid> assigned,
@@ -117,7 +118,11 @@ internal sealed class RangeResourceSampler
             if (!Guid.TryParseExact(snapshot.GroupId, "N", out var id) || !assigned.Contains(id) || !registry.TryGetState(snapshot.GroupId, out var state))
                 return false;
 
-            inputs.Add(new RangeResourceWindow.Input(id, snapshot, state.ReadRoute(), local.Resources));
+            // The durable log watermark may lag the live range prefix until a checkpoint.
+            if (host.ReadAppliedIndex(snapshot.GroupId, snapshot.LastAppliedIndex, snapshot.CommitIndex) is not { } applied)
+                return false;
+
+            inputs.Add(new RangeResourceWindow.Input(id, snapshot with { LastAppliedIndex = applied }, state.ReadRoute(), local.Resources));
         }
 
         return true;

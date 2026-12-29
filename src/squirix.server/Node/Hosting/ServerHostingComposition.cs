@@ -10,10 +10,10 @@ using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
+using Squirix.Server.ClusterRuntime.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
@@ -295,6 +295,7 @@ internal static class ServerHostingComposition
             ExternalAccessSecurity.EnsureDataPlaneAuthenticatedForListenUri(respUri, authEnabled);
         _ = services.AddSquirixFrameworkServices();
         _ = services.Own(static sp => new LargeCacheRequests(sp.Require<FeatureState>().NetworkReplicationEnabled, sp.Require<PressureOptions>().MaxEstimatedCacheBytes));
+
         _ = services.Own(sp => new NativeClientService(
             sp,
             cluster,
@@ -526,7 +527,8 @@ internal static class ServerHostingComposition
                 sp.Require<ReplicaGroupRegistry>(),
                 sp.Require<RangeObservationExchange>(),
                 sp.Require<RangeAdaptivePlanner>(),
-                sp.Require<ReplicaGroupCommitters>()));
+                sp.Require<ReplicaGroupCommitters>(),
+                sp.Require<CatalogHandoffPeerClient>()));
             _ = services.Own(static sp =>
             {
                 var payloads = sp.Require<PayloadStore>();

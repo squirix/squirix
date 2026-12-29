@@ -5,8 +5,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
+using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Runtime.Contracts;
@@ -82,7 +82,13 @@ internal static class ReplicaGroupCommitterCommits
         internal Task<CatalogCheckpoint> CommitCatalogAsync(CatalogLogCommand command, CancellationToken cancellationToken) =>
             committer.CommitCatalogAsync(command, null, cancellationToken);
 
-        internal async Task<CatalogCheckpoint> CommitCatalogAsync(CatalogLogCommand command, RangePlacementFence? admission, CancellationToken cancellationToken)
+        internal async Task<CatalogCheckpoint> CommitCatalogAsync(CatalogLogCommand command, RangePlacementFence? admission, CancellationToken cancellationToken) =>
+            (await committer.CommitStampedCatalogAsync(command, admission, cancellationToken).ConfigureAwait(false)).State;
+
+        internal async Task<(CatalogCheckpoint State, ulong Index)> CommitStampedCatalogAsync(
+            CatalogLogCommand command,
+            RangePlacementFence? admission,
+            CancellationToken cancellationToken)
         {
             if (committer.Applier.Catalog is not { } catalog || committer.Election == null)
                 throw new InvalidOperationException("A catalog command requires an elected metadata group committer.");
@@ -100,7 +106,7 @@ internal static class ReplicaGroupCommitterCommits
             _ = await committer.CommitWithPreAppendResyncAsync(coordinator, prepared).ConfigureAwait(false);
 
             return catalog.Current is { } published && published.Revision >= stamped.Index
-                ? published
+                ? (published, stamped.Index)
                 : throw new InvalidOperationException("Committed catalog command did not reach the published revision.");
         }
 
