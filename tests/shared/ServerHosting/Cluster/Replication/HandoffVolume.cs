@@ -18,6 +18,9 @@ namespace Squirix.Testing.ServerHosting.Cluster.Replication;
 /// <summary>Detaches only the stopped voter's test volume before recovery proceeds.</summary>
 internal static class HandoffVolume
 {
+    /// <summary>Windows ERROR_SHARING_VIOLATION (0x80070020).</summary>
+    private const int SharingViolation = -2147024864;
+
     internal static async Task DamageParkedJournalAsync(string root, Guid cluster, string group, CancellationToken token)
     {
         using var lease = await LockStoppedVolumeAsync(root, token);
@@ -52,7 +55,8 @@ internal static class HandoffVolume
         if (Directory.Exists(destination))
             throw new IOException("The parked test volume already exists.");
 
-        MoveContents(source, destination);
+        // Keep the original lock path reserved throughout all nested moves, including sharing retries.
+        await MoveContentsAsync(source, destination, token, true);
         return destination;
     }
 
@@ -67,10 +71,10 @@ internal static class HandoffVolume
         return true;
     }
 
-    private static Task<SafeFileHandle> LockStoppedVolumeAsync(string source, CancellationToken token) =>
+    private static ValueTask<SafeFileHandle> LockStoppedVolumeAsync(string source, CancellationToken token) =>
         OpenStoppedFileAsync(Path.Join(source, DataDirectoryLock.LockFileName), FileShare.Delete, token);
 
-    private static void MoveContents(string source, string destination)
+    private static async Task MoveContentsAsync(string source, string destination, CancellationToken token, bool root = false)
     {
         // Windows can deny renaming a parent even when an open child permits its own rename.
         // Move the actual files without copying or overwriting. A nonempty source must fail.
@@ -80,29 +84,42 @@ internal static class HandoffVolume
             if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new IOException($"Unexpected link in test volume: {entry.FullName}");
 
+            if (root && string.Equals(entry.Name, DataDirectoryLock.LockFileName, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                continue;
+
             var target = Path.Join(destination, entry.Name);
             if (entry is DirectoryInfo)
-                MoveContents(entry.FullName, target);
+                await MoveContentsAsync(entry.FullName, target, token);
             else
-                MoveFile(entry.FullName, target);
+                await MoveFileAsync(entry.FullName, target, token);
         }
+
+        if (root)
+            await MoveFileAsync(Path.Join(source, DataDirectoryLock.LockFileName), Path.Join(destination, DataDirectoryLock.LockFileName), token);
 
         Directory.Delete(source);
     }
 
-    private static void MoveFile(string source, string destination)
+    private static async ValueTask MoveFileAsync(string source, string destination, CancellationToken token)
     {
         try
         {
-            File.Move(source, destination);
+            _ = await WithSharingRetryAsync(
+                source,
+                destination,
+                static (path, target) =>
+                {
+                    File.Move(path, target);
+                    return true;
+                },
+                token);
         }
         catch (IOException error) when (OperatingSystem.IsWindows())
         {
-            // Ask while the failing handle may still be open. A transient holder can disappear before this query.
-            var holders = FileHolderDiagnostics.DescribeHolders(source) ?? "unknown";
-            throw new IOException(
-                $"ParkVolume failed moving '{source}' to '{destination}' (0x{error.HResult:X8}). Source holders: {holders}. Test PID: {Environment.ProcessId}.",
-                error);
+            var detail = error.HResult == SharingViolation
+                ? error.Message
+                : $"Source holders: {FileHolderDiagnostics.DescribeHolders(source) ?? FileEx.UnknownHolders}. Test PID: {Environment.ProcessId}.";
+            throw new IOException($"ParkVolume failed moving '{source}' to '{destination}' (0x{error.HResult:X8}). {detail}", error) { HResult = error.HResult };
         }
     }
 
@@ -118,38 +135,46 @@ internal static class HandoffVolume
         }
     }
 
-    private static async Task<SafeFileHandle> OpenStoppedFileAsync(string path, FileShare share, CancellationToken token)
-    {
-        const int sharingViolation = -2147024864; // ERROR_SHARING_VIOLATION (0x80070020)
-        token.ThrowIfCancellationRequested();
-        try
-        {
-            return File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, share);
-        }
-        catch (IOException error) when (OperatingSystem.IsWindows() && error.HResult == sharingViolation)
-        {
-            var first = FileHolderDiagnostics.DescribeHolders(path) ?? FileEx.UnknownHolders;
-            TestContext.GetRequiredCurrent().Output.WriteLine($"Stopped volume file '{path}' busy. Holders: {first}. Test PID: {Environment.ProcessId}.");
-            var failure = error;
-            for (var attempt = 1; attempt < FileEx.PublishAttempts; attempt++)
-            {
-                await Task.Delay(FileEx.PublishRetryDelay, TimeProvider.System, token);
-                try
-                {
-                    return File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, share);
-                }
-                catch (FileNotFoundException missing)
-                {
-                    throw new IOException($"Previously locked file '{path}' disappeared. First holders: {first}.", missing);
-                }
-                catch (IOException busy) when (busy.HResult == sharingViolation)
-                {
-                    failure = busy;
-                }
-            }
+    private static ValueTask<SafeFileHandle> OpenStoppedFileAsync(string path, FileShare share, CancellationToken token) =>
+        WithSharingRetryAsync(path, share, static (file, sharing) => File.OpenHandle(file, FileMode.Open, FileAccess.ReadWrite, sharing), token);
 
-            var last = FileHolderDiagnostics.DescribeHolders(path) ?? FileEx.UnknownHolders;
-            throw new IOException($"Cannot open '{path}' after {FileEx.PublishAttempts} attempts. First holders: {first}. Last holders: {last}. Test PID: {Environment.ProcessId}.", failure);
+    private static async ValueTask<TResult> WithSharingRetryAsync<TState, TResult>(
+        string path,
+        TState state,
+        Func<string, TState, TResult> operation,
+        CancellationToken token)
+    {
+        string? first = null;
+        var attempt = 1;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                return operation(path, state);
+            }
+            catch (FileNotFoundException missing) when (first != null)
+            {
+                throw new IOException($"Previously locked file '{path}' disappeared. First holders: {first}.", missing);
+            }
+            catch (IOException error) when (OperatingSystem.IsWindows() && error.HResult == SharingViolation)
+            {
+                if (first == null)
+                {
+                    first = FileHolderDiagnostics.DescribeHolders(path) ?? FileEx.UnknownHolders;
+                    TestContext.GetRequiredCurrent().Output.WriteLine($"Stopped volume file '{path}' busy. Holders: {first}. Test PID: {Environment.ProcessId}.");
+                }
+
+                if (attempt >= FileEx.PublishAttempts)
+                {
+                    var last = FileHolderDiagnostics.DescribeHolders(path) ?? FileEx.UnknownHolders;
+                    var message = $"File '{path}' still busy after {attempt} attempts. First holders: {first}. Last holders: {last}. Test PID: {Environment.ProcessId}.";
+                    throw new IOException(message, error) { HResult = error.HResult };
+                }
+
+                attempt++;
+                await Task.Delay(FileEx.PublishRetryDelay, TimeProvider.System, token);
+            }
         }
     }
 
