@@ -14,6 +14,7 @@ internal sealed class ClusterObservations
     internal ClusterObservations(RangeObservation[] samples, TimeProvider clock)
     {
         Dictionary<string, DateTimeOffset> hosts = [with(StringComparer.Ordinal)];
+        OldestSample = RangePlacementFence.OldestSample(samples);
         var now = clock.GetTimestamp();
         var utc = clock.GetUtcNow();
         foreach (var sample in samples)
@@ -27,8 +28,10 @@ internal sealed class ClusterObservations
         _hosts = hosts.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
+    internal long OldestSample { get; }
+
     internal static ClusterObservations? Create(RangeObservation[]? samples, TimeProvider clock) =>
-        samples == null ? null : new ClusterObservations(samples, clock);
+        samples is { Length: > 0 } ? new ClusterObservations(samples, clock) : null;
 
     internal DateTimeOffset? LastObserved(string nodeId) => _hosts.TryGetValue(nodeId, out var time) ? time : null;
 

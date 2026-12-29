@@ -29,14 +29,14 @@ internal static partial class ClusterTopologyReader
         {
             AddNodes(nodes, state, members, token);
             var reader = new Samples(registry, clock, catalog, state);
-            metadata = await reader.ReadGroupAsync(null, catalog.Manifest, token).ConfigureAwait(false);
+            metadata = await reader.ReadGroupAsync(null, token).ConfigureAwait(false);
             if (state.Groups != null)
             {
                 foreach (var placement in state.Groups.Placements)
                 {
                     token.ThrowIfCancellationRequested();
                     if (!RangeGroupLifecycle.IsRetired(state, placement.Plan.GroupId))
-                        groups.Add(await reader.ReadGroupAsync(placement, catalog.Manifest, token).ConfigureAwait(false));
+                        groups.Add(await reader.ReadGroupAsync(placement, token).ConfigureAwait(false));
                 }
             }
         }
@@ -157,9 +157,9 @@ internal static partial class ClusterTopologyReader
             return true;
         }
 
-        internal async Task<ReplicaGroup> ReadGroupAsync(CatalogGroupPlacement? placement, GenesisManifest manifest, CancellationToken token)
+        internal async Task<ReplicaGroup> ReadGroupAsync(CatalogGroupPlacement? placement, CancellationToken token)
         {
-            var voters = placement?.EffectiveVoters ?? _state.MetadataVoting?.Voters ?? [manifest.Voters[0].NodeId, manifest.Voters[1].NodeId, manifest.Voters[2].NodeId];
+            var voters = placement?.EffectiveVoters ?? _state.MetadataVoting?.Voters ?? _registry.MetadataGenesisVoters;
             var learner = placement == null ? CatalogMetadataLearners.Pending(_state.MetadataLearners) : placement.Learner;
             var candidate = learner is { Promotion: null } ? learner.Plan.CandidateNodeId : null;
             var index = placement == null ? _state.MetadataVoting?.Index ?? 1UL : placement.EffectivePromotion?.ConfigurationIndex ?? placement.Proof?.ConfigurationIndex;

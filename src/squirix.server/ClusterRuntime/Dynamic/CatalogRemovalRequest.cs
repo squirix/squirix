@@ -52,7 +52,7 @@ internal sealed record CatalogRemovalRequest(Guid ClusterId, Guid OperationId, s
 
         var metadata = state.Ranges.Metadata;
         if (metadata.Placement.Pending != null || metadata.Expansion is { Completed: 0 } || CatalogMetadataLearners.Pending(state.MetadataLearners) != null ||
-            state.MetadataVoting is { Voters.Length: not GenesisManifest.MetadataVoters })
+            state.MetadataVoting is { IsJoint: true })
             return Refusal.PlacementBusy;
 
         var planned = ImmutableArray.CreateBuilder<CatalogLearnerPlan>();

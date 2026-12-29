@@ -7,8 +7,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Clustering;
 using Squirix.Server.ClusterRuntime.Dynamic;
+using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Storage;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using TUnit.Assertions;
@@ -114,6 +117,60 @@ public sealed class ClusterGenesisTests
         _ = await Assert.That(RangeGroupAdmission.Initial(manifest)[0].Voters.Length).IsEqualTo(4);
     }
 
+    /// <summary>Any three surviving RF5 founders must retain both data and catalog quorum.</summary>
+    /// <param name="first">First unavailable founder.</param>
+    /// <param name="second">Second unavailable founder.</param>
+    [Test]
+    [Arguments("a", "b")]
+    [Arguments("a", "c")]
+    [Arguments("a", "d")]
+    [Arguments("a", "e")]
+    [Arguments("b", "c")]
+    [Arguments("b", "d")]
+    [Arguments("b", "e")]
+    [Arguments("c", "d")]
+    [Arguments("c", "e")]
+    [Arguments("d", "e")]
+    public async Task Rf5RetainsCatalogQuorumAfterTwoFailures(string first, string second)
+    {
+        var founders = ImmutableArray.Create(Member("a", 1), Member("b", 2), Member("c", 3), Member("d", 4, false), Member("e", 5, false));
+        var json = Genesis.CreateManifest(Options(founders, 1, 5));
+        var manifest = JsonSerializer.Deserialize(json, CatalogGenesisJsonContext.Default.GenesisManifest)!.Canonicalize();
+        var data = RangeGroupAdmission.Initial(manifest)[0].Voters;
+        var catalog = new CatalogReplicaLocator(manifest, static () => null).GetInitialMetadataVoters();
+
+        _ = await Assert.That(data.Length).IsEqualTo(5);
+        _ = await Assert.That(HasQuorum(data, first, second)).IsTrue();
+        _ = await Assert.That(HasQuorum(catalog, first, second)).IsTrue()
+            .Because($"the same three survivors must retain catalog quorum after losing {first} and {second}");
+    }
+
+    /// <summary>Reusing the original RF5 settings must preserve the voter set committed on the volume.</summary>
+    /// <param name="legacy">Whether to seed an existing three-voter cluster.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Rf5RestartPreservesCommittedQuorum(bool legacy, CancellationToken token)
+    {
+        using var root = new TempDirectory("rf5-restart");
+        var founders = ImmutableArray.Create(Member("a", 1), Member("b", 2), Member("c", 3), Member("d", 4, false), Member("e", 5, false));
+        var settings = Options(founders, 1, 5);
+        var options = new SquirixServerOptions { NodeId = "a", ReplicaCount = 5, Genesis = settings };
+        var persistence = new PersistenceOptions { DataDir = root };
+        var (fresh, _) = await CatalogHosting.ReadStartupIdentityAsync(options, persistence, token);
+        _ = await Assert.That(fresh!.Voters.Length).IsEqualTo(5);
+        _ = await Assert.That(ReplicaVotingConfiguration.Stable(fresh.Voters.Length).HasQuorum(0b11)).IsFalse();
+
+        var initial = legacy ? fresh with { Voters = fresh.Voters[..3], DataMembers = fresh.Voters[3..] } : fresh;
+        using (var volume = await RangeVolume.OpenAsync(root, initial.ClusterId, token))
+            _ = await new CatalogGenesisStore(volume.DataDirectory).AuthorizeAsync("a", initial, token);
+
+        var (restored, _) = await CatalogHosting.ReadStartupIdentityAsync(options, persistence, token);
+        _ = await Assert.That(restored!.Voters.Length).IsEqualTo(legacy ? 3 : 5);
+        _ = await Assert.That(CatalogGenesisStore.ComputeDigest(restored)).IsEqualTo(CatalogGenesisStore.ComputeDigest(initial));
+    }
+
     /// <summary>Invalid founding assignments must fail before emitting any JSON.</summary>
     [Test]
     public void RejectsInvalidFounders()
@@ -129,6 +186,18 @@ public sealed class ClusterGenesisTests
         Reject(Options([a, b, c], replicas: 4));
         Reject(Options([a, b, c], 0));
         Reject(Options([a, b, c], 257));
+    }
+
+    private static bool HasQuorum(ImmutableArray<string> voters, string first, string second)
+    {
+        ulong replies = 0;
+        for (var slot = 0; slot < voters.Length; slot++)
+        {
+            if (!string.Equals(voters[slot], first, StringComparison.Ordinal) && !string.Equals(voters[slot], second, StringComparison.Ordinal))
+                replies |= 1UL << slot;
+        }
+
+        return ReplicaVotingConfiguration.Stable(voters.Length).HasQuorum(replies);
     }
 
     private static void Reject(GenesisOptions options) =>

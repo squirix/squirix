@@ -676,7 +676,7 @@ internal static class ServerHostingComposition
             return new ReplicaGroupRegistry(
                 dataDir,
                 groups,
-                GenesisManifest.MetadataVoters,
+                genesis.Voters.Length,
                 activation.FingerprintBytes.AsMemory(),
                 cluster.ConfigurationGeneration,
                 sp.Require<IServerLoggerFactory>(),

@@ -93,6 +93,9 @@ internal static class CatalogLogApply
     {
         var voting = DecodeVoting(in entry);
         var projection = CatalogVotingProjection.Create(voting);
+        if (projection.StableCount != genesis.Voters.Length || (voting.Index == 1 && projection.IsJoint))
+            throw new InvalidDataException("Metadata voting does not match the authorized genesis quorum.");
+
         if (voting.Index > 1)
         {
             projection.Validate(state?.Membership, voting.Index);

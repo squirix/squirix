@@ -18,8 +18,6 @@ internal readonly record struct RangePlacementFence(ReplicaLeaderTenure Tenure, 
         return oldest <= now && clock.GetElapsedTime(oldest, now) <= RangeSamplingPolicy.MaximumAge;
     }
 
-    internal static long? SampleTime(RangeObservation[]? samples) => samples is { Length: > 0 } ? OldestSample(samples) : null;
-
     internal static long OldestSample(RangeObservation[] samples)
     {
         var oldest = long.MaxValue;

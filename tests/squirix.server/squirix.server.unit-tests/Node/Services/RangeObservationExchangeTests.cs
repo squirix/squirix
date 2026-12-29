@@ -175,6 +175,33 @@ public sealed class RangeObservationExchangeTests
         _ = await Assert.That(report.IsCurrent(State.Revision, 3, clock)).IsFalse();
     }
 
+    /// <summary>A missed collection must not erase a fresh observation or provide a placement decision.</summary>
+    [Test]
+    public async Task MissedCollectionPreservesFreshTelemetry()
+    {
+        var clock = new FakeTimeProvider();
+        var planner = new RangeAdaptivePlanner(clock);
+        var a = Sample(clock);
+        RangeObservation[] windows = [a, a with { Node = "b" }, a with { Node = "c" }];
+        _ = await Assert.That(RangeObservationSet.Valid(State, windows, clock)).IsTrue();
+        var observed = clock.GetUtcNow();
+        var valid = planner.ObservePeriodic(State, 3, windows, null);
+        _ = await Assert.That(valid.CurrentObservations(State.Revision, 3, clock)?.LastObserved("a")).IsEqualTo(observed);
+
+        clock.Advance(RangeSamplingPolicy.Duration);
+        var latest = planner.ObservePeriodic(State, 3, null, valid);
+        _ = await Assert.That(latest.IsCurrent(State.Revision, 3, clock)).IsFalse();
+        _ = await Assert.That(RangePlacementWorker.Proposal(State, 3, latest)).IsNull();
+        _ = await Assert.That(latest.CurrentObservations(State.Revision, 3, clock)?.LastObserved("a")).IsEqualTo(observed);
+        _ = await Assert.That(latest.CurrentObservations(State.Revision + 1, 3, clock)).IsNull();
+        _ = await Assert.That(latest.CurrentObservations(State.Revision, 4, clock)).IsNull();
+        _ = await Assert.That(planner.ObservePeriodic(State, 4, null, latest).CurrentObservations(State.Revision, 4, clock)).IsNull();
+        var changed = State with { Revision = State.Revision + 1 };
+        _ = await Assert.That(planner.ObservePeriodic(changed, 3, null, latest).CurrentObservations(changed.Revision, 3, clock)).IsNull();
+        clock.Advance(RangeSamplingPolicy.Duration + TimeSpan.FromTicks(1));
+        _ = await Assert.That(latest.CurrentObservations(State.Revision, 3, clock)).IsNull();
+    }
+
     /// <summary>Checks that rejects incomplete hosts divergent leaders and invented demand.</summary>
     /// <returns>The asynchronous test operation.</returns>
     [Test]

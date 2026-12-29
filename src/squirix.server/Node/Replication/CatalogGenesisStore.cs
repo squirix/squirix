@@ -127,10 +127,13 @@ internal sealed class CatalogGenesisStore
         return genesis;
     }
 
-    internal async Task CheckFreshStartupAsync(CancellationToken cancellationToken)
+    internal async Task<GenesisManifest?> CheckFreshStartupAsync(CancellationToken cancellationToken)
     {
-        if (await ReadAsync(cancellationToken).ConfigureAwait(false) == null)
+        var previous = await ReadAsync(cancellationToken).ConfigureAwait(false);
+        if (previous == null)
             EnsureFreshDirectory(_directory);
+
+        return previous?.Manifest;
     }
 
     internal Task<CatalogGenesisFile?> ReadAsync(CancellationToken cancellationToken) =>

@@ -20,7 +20,7 @@ public sealed class GenesisMember
     /// <summary>Gets the persistent identifier of this data volume.</summary>
     public required Guid Incarnation { get; init; }
 
-    /// <summary>Gets a value indicating whether this member votes in the initial metadata group.</summary>
+    /// <summary>Gets a value indicating whether this member votes in the initial RF3 or RF4 metadata group. All founding members vote in new RF5 clusters.</summary>
     public required bool IsMetadataVoter { get; init; }
 
     /// <summary>Gets the preferred leader limit, from 1 to 32 and no greater than the replica limit.</summary>

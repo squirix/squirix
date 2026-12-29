@@ -52,7 +52,7 @@ internal sealed record CatalogRemoval(CatalogRemovalRequest Request, ulong Revis
     internal bool CanFinish(CatalogCheckpoint state)
     {
         if (state.Ranges?.Metadata.Placement.Pending != null || CatalogMetadataLearners.Pending(state.MetadataLearners) != null ||
-            state.MetadataVoting is { Voters.Length: not GenesisManifest.MetadataVoters } || !CompletedBefore(state, ulong.MaxValue))
+            state.MetadataVoting is { IsJoint: true } || !CompletedBefore(state, ulong.MaxValue))
             return false;
 
         foreach (var step in Steps)
