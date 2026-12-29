@@ -19,12 +19,13 @@ using static Squirix.Tools.Evidence;
 
 var root = Option(args, "-Results");
 var revision = Option(args, "-TestedRevision");
+var baselineRevision = Option(args, "-BaselineRevision");
 var workload = Option(args, "-Workload");
 var marker = await LoadAsync(Path.Join(root, "revision.json")).ConfigureAwait(false);
 Require(
     Revision(revision) && Revision(marker.Text("workflow")) && Same(marker.Text("tested"), revision) &&
         (Same(workload, "uniform") || Same(workload, "tagged")) && Same(marker.Text("workload"), workload) &&
-        Same(marker.Text("baselineMode"), "quorum-static") && Same(marker.Text("candidateMode"), "dynamic"),
+        Revision(baselineRevision) && Same(marker.Text("baseline"), baselineRevision) && !Same(revision, baselineRevision),
     "Incomparable routing workload");
 var cases = new JsonArray();
 await CompareAsync(false, [1, 48, 256]).ConfigureAwait(false);
@@ -36,8 +37,8 @@ Console.WriteLine($"Validated {cases.Count} matched {workload} Native and RESP b
 async Task CompareAsync(bool resp, int[] clients)
 {
     var prefix = resp ? "resp-" : string.Empty;
-    var baseline = await ReadAsync(prefix + "baseline", clients, resp, false).ConfigureAwait(false);
-    var candidate = await ReadAsync(prefix + "candidate", clients, resp, true).ConfigureAwait(false);
+    var baseline = await ReadAsync(prefix + "baseline", clients, resp).ConfigureAwait(false);
+    var candidate = await ReadAsync(prefix + "candidate", clients, resp).ConfigureAwait(false);
     string[] fields =
     [
         "BenchmarkDotNetVersion", "OsVersion", "ProcessorName", "PhysicalCoreCount", "LogicalCoreCount",
@@ -58,7 +59,10 @@ async Task CompareAsync(bool resp, int[] clients)
         Require(Same(left.Text("DisplayInfo"), right.Text("DisplayInfo")) && !string.IsNullOrWhiteSpace(left.Text("DisplayInfo")), "Different jobs");
         var before = baseline.Counters[size];
         var after = candidate.Counters[size];
-        Require(resp ? before["operations"] == after["operations"] : before["latencySamples"] == after["latencySamples"] && before["writes"] == after["writes"], "Different workloads");
+        Require(
+            before["operations"] == after["operations"] && before["writes"] == after["writes"] &&
+                (resp || before["latencySamples"] == after["latencySamples"]),
+            "Different workloads");
         JsonNode item = new JsonObject
         {
             ["protocol"] = resp ? "RESP" : "Native",
@@ -85,7 +89,7 @@ static JsonObject Result(JsonElement row, Dictionary<string, decimal> counters)
     };
 }
 
-async Task<Run> ReadAsync(string name, int[] clients, bool resp, bool candidate)
+async Task<Run> ReadAsync(string name, int[] clients, bool resp)
 {
     var reports = Directory.GetFiles(Path.Join(root, name, "results"), "*-report-full.json");
     Require(reports.Length == 1, name);
@@ -144,13 +148,10 @@ async Task<Run> ReadAsync(string name, int[] clients, bool resp, bool candidate)
             Require(counters["latencySamples"] > 0 && counters["writes"] > 0 && counters["flushes"] > 0, name);
         }
 
-        if (candidate)
-        {
-            Require(
-                counters["forwards"] == 0 && (!resp || counters["redirects"] == 0) &&
-                    counters["operations"] > 0 && counters[resp ? "requests" : "directRequests"] == counters["operations"],
-                name);
-        }
+        Require(
+            counters["forwards"] == 0 && (!resp || counters["redirects"] == 0) &&
+                counters["operations"] > 0 && counters[resp ? "requests" : "directRequests"] == counters["operations"],
+            name);
     }
 
     Require(result.Rows.Count == clients.Length && result.Counters.Count == clients.Length, name);

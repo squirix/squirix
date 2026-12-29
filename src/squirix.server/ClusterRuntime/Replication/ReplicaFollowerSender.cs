@@ -17,8 +17,7 @@ namespace Squirix.Server.ClusterRuntime.Replication;
 /// request, while they stay contiguous in index and term. There are no retries and no repair: a failed or refused request fails the
 /// entries it carried, and later entries are still sent once. <see cref="EnqueueAsync" /> never waits, so a slow follower cannot hold up
 /// its caller. A catch-up pauses the live sends through <see cref="BeginCatchUpAsync" /> and sends in their place, so the follower never
-/// sees two senders at once. A heartbeat goes out only while the slot is idle: an empty append at the last enqueued entry, so it never
-/// overtakes an entry; every follower reply, to an append or a heartbeat, is handed to <see cref="ReplyObserver" />.
+/// sees two append senders at once. Only a contact probe can overtake a write. It has no log positions and bypasses <see cref="ReplyObserver" />.
 /// </remarks>
 [ThreadSafe]
 internal sealed class ReplicaFollowerSender : IAsyncDisposable
@@ -195,6 +194,8 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
             _commit.StopTimer();
             abandoned = _backlog.Clear();
             loop = _loopDone?.Task ?? _catchUpRequest?.Task;
+            if (_requests.ProbeDone is { } probe)
+                loop = loop == null ? probe.Task : Task.WhenAll(loop, probe.Task);
         }
 
         for (var i = 0; i < abandoned.Length; i++)
@@ -458,6 +459,23 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
             StartLoop(started);
     }
 
+    /// <summary>Allows at most one contact probe alongside the ordered sender, never during a catch-up lease.</summary>
+    /// <param name="probe">Election contact for this pipeline.</param>
+    internal void ProbeBusyFollower(ReplicaContactProbe probe)
+    {
+        TaskCompletionSource done;
+        lock (_sync)
+        {
+            if (_closed || Draining || _leaseDone != null || _loopDone == null || _requests.ProbeDone != null)
+                return;
+
+            done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _requests.ProbeDone = done;
+        }
+
+        _ = ProbeAsync(probe, done);
+    }
+
     /// <summary>Sends one heartbeat when the slot is idle: an empty append at the last enqueued entry, carrying the leader commit index.</summary>
     /// <param name="leaderCommitIndex">Leader commit index to carry.</param>
     /// <param name="deferWhileBusy">
@@ -465,10 +483,7 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
     /// read-index round needs a request sent after it started, and the one in flight was sent before.
     /// </param>
     /// <returns><see langword="true" /> when the heartbeat went out; <see langword="false" /> when an append, a catch-up, or a drain is under way, or the sender is closed.</returns>
-    /// <remarks>
-    /// Never waits. Entries enqueued while the heartbeat is in flight are sent after it. A busy slot needs no heartbeat to keep the follower
-    /// in contact: its live appends reach the follower and their replies are observed the same way.
-    /// </remarks>
+    /// <remarks>Never waits. Entries enqueued while the heartbeat is in flight are sent after it.</remarks>
     internal bool TryEnqueueHeartbeat(ulong leaderCommitIndex, bool deferWhileBusy = false)
     {
         TaskCompletionSource started;
@@ -480,8 +495,9 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
 
             if (IsBusy)
             {
+                // A read round can still observe the previous local index while the catalog flushes.
                 if (deferWhileBusy)
-                    _deferredHeartbeat = leaderCommitIndex;
+                    _deferredHeartbeat = Math.Max(_deferredHeartbeat.GetValueOrDefault(), leaderCommitIndex);
 
                 return false;
             }
@@ -501,6 +517,20 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _loopDone = started;
         return started;
+    }
+
+    private async Task ProbeAsync(ReplicaContactProbe probe, TaskCompletionSource done)
+    {
+        try
+        {
+            _ = await probe.SendAsync(NodeId, ReplicaIndex, _header, _drainStarted.Token).CaptureFailureAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_sync)
+                _requests.ProbeDone = null;
+            _ = done.TrySetResult();
+        }
     }
 
     private async Task RunAsync(TaskCompletionSource done, FollowerBatch? heartbeat)
@@ -923,6 +953,9 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
             _owner = owner;
             _appendTimeout = appendTimeout;
         }
+
+        /// <summary>Gets or sets the contact probe completion under the sender lock.</summary>
+        internal TaskCompletionSource? ProbeDone { get; set; }
 
         /// <summary>Gets the number of timeout sources created so far; a source that is reused is not counted again.</summary>
         internal int SourcesCreated => Volatile.Read(ref _sourcesCreated);

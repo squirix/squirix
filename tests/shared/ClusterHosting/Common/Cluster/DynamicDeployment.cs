@@ -94,11 +94,13 @@ internal static class DynamicDeployment
 
     internal static async Task VerifyMetadataGroupsAsync(ServerProcess[] processes, CancellationToken token)
     {
-        for (var i = 0; i < processes.Length; i++)
+        // Fresh RF5 bootstrap promotes both data members from the input manifest to catalog voters.
+        var voters = processes.Length == 5 ? 5 : 3;
+        for (var index = 0; index < processes.Length; index++)
         {
-            var process = processes[i];
+            var process = processes[index];
             var hasMetadata = await HasLocalGroupAsync(process, "cluster-catalog", token);
-            _ = await Assert.That(hasMetadata).IsEqualTo(i < 3);
+            _ = await Assert.That(hasMetadata).IsEqualTo(index < voters).Because($"Founder {process.Uri} must match the {voters}-voter catalog");
         }
     }
 

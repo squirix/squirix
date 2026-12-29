@@ -48,6 +48,20 @@ internal sealed class RangeHandoffEvents
         };
     }
 
+    internal void Applied(RangeTransferRecord record)
+    {
+        var phase = record.Step switch
+        {
+            RangeTransferStep.Freeze => "frozen",
+            RangeTransferStep.Seal => "target-ready",
+            RangeTransferStep.Activate => "target-applied",
+            RangeTransferStep.Retire => "source-retired",
+            _ => null,
+        };
+        if (phase != null)
+            Observe(record.Identity, phase);
+    }
+
     internal void Deferred(RangeTransferIdentity id, string reason, in CatalogHandoffLoad.Sample pressure = default)
     {
         _ = Isolated.Run(

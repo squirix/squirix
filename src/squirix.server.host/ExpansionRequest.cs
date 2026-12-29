@@ -47,6 +47,15 @@ internal sealed record ExpansionRequest(
     long ControlP99Ticks,
     long ControlRequestsPerSecond)
 {
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(1);
+
+    private enum Progress
+    {
+        Wait = 0,
+        Advanced = 1,
+        Complete = 2,
+    }
+
     [JsonInclude]
     internal ReplicaReplacement? Replacement { get; init; }
 
@@ -55,7 +64,7 @@ internal sealed record ExpansionRequest(
         var token = server.ApplicationStopping;
         try
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), TimeProvider.System);
+            using var timer = new PeriodicTimer(RetryInterval, TimeProvider.System);
             while (!File.Exists(path))
                 _ = await timer.WaitForNextTickAsync(token).ConfigureAwait(false);
 
@@ -67,7 +76,14 @@ internal sealed record ExpansionRequest(
             {
                 try
                 {
-                    if (await request.ApplyAsync(server, token).ConfigureAwait(false))
+                    // Refresh all preconditions immediately after our own confirmed change. Only a new
+                    // enrollment or policy revision can advance here. Unknown outcomes wait for reconciliation.
+                    Progress progress;
+                    do
+                        progress = await request.ApplyAsync(server, token).ConfigureAwait(false);
+                    while (progress == Progress.Advanced);
+
+                    if (progress == Progress.Complete)
                         return;
                 }
                 catch (InvalidOperationException error) when (!token.IsCancellationRequested)
@@ -113,44 +129,50 @@ internal sealed record ExpansionRequest(
 
     private static Task ReportFailureAsync(Exception error) => Console.Error.WriteLineAsync($"Expansion request stopped: {error.Message}".AsMemory(), CancellationToken.None);
 
-    private async Task<bool> ApplyAsync(SquirixServer server, CancellationToken token)
+    private async Task<Progress> ApplyAsync(SquirixServer server, CancellationToken token)
     {
         var cluster = server.Cluster;
         var enrollment = await cluster.GetPlacementHostAsync(Candidate, token).ConfigureAwait(false);
         if (!enrollment.IsSuccess)
-            return false;
+            return Progress.Wait;
 
         var host = enrollment.Host;
         if (host.ClusterId != ClusterId || host.Incarnation != Incarnation || host.AdmissionId != AdmissionId)
             throw new InvalidDataException("Expansion request does not match the admitted disk.");
 
         var read = await cluster.GetPlacementAsync(token).ConfigureAwait(false);
-        return read.IsSuccess && await ApplyPolicyAsync(cluster, host, read.Policy, token).ConfigureAwait(false);
+        return read.IsSuccess ? await ApplyPolicyAsync(cluster, host, read.Policy, token).ConfigureAwait(false) : Progress.Wait;
     }
 
-    private async Task<bool> ApplyPolicyAsync(Cluster cluster, PlacementHost host, PlacementPolicy policy, CancellationToken token)
+    private async Task<Progress> ApplyPolicyAsync(Cluster cluster, PlacementHost host, PlacementPolicy policy, CancellationToken token)
     {
         ValidatePolicy(policy);
         ValidateBudget(host);
         if (host.CatalogRevision != policy.CatalogRevision)
-            return false;
+            return Progress.Wait;
 
         if (!host.IsEnrolled && policy.ExpansionTarget == null)
         {
-            _ = await cluster.EnrollPlacementHostAsync(Enrollment(host), token).ConfigureAwait(false);
-            return false;
+            var enrolled = await cluster.EnrollPlacementHostAsync(Enrollment(host), token).ConfigureAwait(false);
+            return enrolled.Code == CommandCode.Applied ? Progress.Advanced : Progress.Wait;
         }
 
         var members = await MembersAsync(cluster, policy.CatalogRevision, token).ConfigureAwait(false);
         if (members == null || Declaration(members) is not { } declaration)
-            return false;
+            return Progress.Wait;
 
         var group = await cluster.DeclareGroupAsync(declaration, token).ConfigureAwait(false);
         if (group.Operation?.GroupId is not { } target || !group.IsSuccess)
-            return false;
-        if (policy.ExpansionTarget != null)
-            return await ResumeAsync(cluster, policy, members, target, token).ConfigureAwait(false);
+            return Progress.Wait;
 
+        var next = policy.ExpansionTarget != null
+            ? ResumeAsync(cluster, policy, members, target, token)
+            : StartExpansionAsync(cluster, policy, target, token);
+        return await next.ConfigureAwait(false);
+    }
+
+    private async Task<Progress> StartExpansionAsync(Cluster cluster, PlacementPolicy policy, Guid target, CancellationToken token)
+    {
         // Only opt a pristine catalog into split and transfer. Never undo a subsequent operator pause.
         if (policy.IsObserveOnly)
         {
@@ -158,8 +180,8 @@ internal sealed record ExpansionRequest(
             policy.AllowsReplicaMoves = Replacement != null;
             policy.AllowsRangeSplits = true;
             policy.AllowsRangeTransfers = true;
-            _ = await cluster.ApplyPlacementAsync(policy, token).ConfigureAwait(false);
-            return false;
+            var updated = await cluster.ApplyPlacementAsync(policy, token).ConfigureAwait(false);
+            return updated.Code == CommandCode.Applied ? Progress.Advanced : Progress.Wait;
         }
 
         if (!policy.AllowsRangeSplits || !policy.AllowsRangeTransfers || (Replacement != null && !policy.AllowsReplicaMoves))
@@ -172,7 +194,7 @@ internal sealed record ExpansionRequest(
             TargetGroupId = target,
         };
         var accepted = await cluster.ExpandAsync(expand, token).ConfigureAwait(false);
-        return accepted.IsSuccess && Replacement == null;
+        return accepted.IsSuccess && Replacement == null ? Progress.Complete : Progress.Wait;
     }
 
     private DeclareGroupRequest? Declaration(Dictionary<string, NodeReference> members)
@@ -215,18 +237,18 @@ internal sealed record ExpansionRequest(
         return members;
     }
 
-    private async Task<bool> ResumeAsync(Cluster cluster, PlacementPolicy policy, Dictionary<string, NodeReference> members, Guid target, CancellationToken token)
+    private async Task<Progress> ResumeAsync(Cluster cluster, PlacementPolicy policy, Dictionary<string, NodeReference> members, Guid target, CancellationToken token)
     {
         if (target != policy.ExpansionTarget)
             throw new InvalidDataException("Another expansion owns this catalog.");
         if (Replacement == null)
-            return true;
+            return Progress.Complete;
         if (!policy.ExpansionCompleted)
-            return false;
+            return Progress.Wait;
         if (policy.IsObserveOnly || !policy.AllowsReplicaMoves)
             throw new InvalidDataException("Replica changes are disabled.");
         if (!members.TryGetValue(Replacement.ReplacedNodeId, out var replaced))
-            return false;
+            return Progress.Wait;
 
         var move = new MoveReplicaRequest
         {
@@ -239,7 +261,7 @@ internal sealed record ExpansionRequest(
             ReplacedVoter = replaced,
         };
         var result = await cluster.MoveReplicaAsync(move, token).ConfigureAwait(false);
-        return result.IsSuccess;
+        return result.IsSuccess ? Progress.Complete : Progress.Wait;
     }
 
     private EnrollPlacementHostRequest Enrollment(PlacementHost host) => new()

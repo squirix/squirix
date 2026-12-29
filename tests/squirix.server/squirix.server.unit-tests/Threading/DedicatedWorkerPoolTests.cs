@@ -15,9 +15,64 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Threading;
 
-/// <summary>Verifies the single-consumer worker lifecycle and ordering contract.</summary>
-public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
+/// <summary>Verifies dedicated worker lifecycle, parallelism and single-consumer ordering.</summary>
+public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
 {
+    private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(5);
+
+    /// <summary>A blocked write leaves a second dedicated worker free to make progress.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task IndependentWorkPassesBlockedHandler(CancellationToken cancellationToken)
+    {
+        using var handler = new BlockingHandler(cancellationToken);
+        using var pool = new DedicatedWorkerPool<int>(handler.Handle, static (_, _) => { }, maximumWorkers: 2);
+        var blocked = pool.EnqueueAsync(1);
+        try
+        {
+            await handler.WaitUntilBlockedAsync().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            await pool.EnqueueAsync(2).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            _ = await Assert.That(blocked.IsCompleted).IsFalse();
+            _ = await Assert.That(handler.Handled).IsEqualTo(1);
+        }
+        finally
+        {
+            handler.Release();
+        }
+
+        await blocked.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(handler.Handled).IsEqualTo(2);
+    }
+
+    /// <summary>Two active handlers finish on a timed-out stop. The queued item is refused and never runs.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StopPreservesBothRunningHandlers(CancellationToken cancellationToken)
+    {
+        using var left = new BlockingHandler(cancellationToken);
+        using var right = new BlockingHandler(cancellationToken);
+        using var pool = new DedicatedWorkerPool<int>(item => (item == 1 ? left : right).Handle(1), static (_, _) => { }, maximumWorkers: 2);
+        var first = pool.EnqueueAsync(1);
+        var second = pool.EnqueueAsync(2);
+        Task pending;
+        try
+        {
+            await Task.WhenAll(left.WaitUntilBlockedAsync(), right.WaitUntilBlockedAsync()).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            pending = pool.EnqueueAsync(3);
+            _ = await Assert.That(pool.TryStop(TimeSpan.Zero)).IsFalse();
+            _ = await Assert.That(pool.TryPost(4)).IsFalse();
+        }
+        finally
+        {
+            left.Release();
+            right.Release();
+        }
+
+        await Task.WhenAll(first, second).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(pending, HangGuard, TimeProvider.System, cancellationToken);
+        _ = await Assert.That((left.Handled, right.Handled)).IsEqualTo((1, 1));
+    }
+
     /// <summary>Disposal drains a backlog queued behind a running handler in enqueue order.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -26,7 +81,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
         const int backlog = 50;
         var order = new List<int>();
         using var handler = new BlockingHandler(cancellationToken);
-        using var worker = new SingleConsumerWorker<int>(
+        using var worker = new DedicatedWorkerPool<int>(
             Bind.To<(BlockingHandler Handler, List<int> Order), Action<int>>(
                 (handler, order),
                 static s =>
@@ -62,7 +117,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
     public async Task DisposeDrainsQueuedItems()
     {
         var handled = 0;
-        var worker = new SingleConsumerWorker<int>(_ => handled++, static (_, _) => { });
+        var worker = new DedicatedWorkerPool<int>(_ => handled++, static (_, _) => { });
         var first = worker.EnqueueAsync(1);
         var second = worker.EnqueueAsync(2);
         var third = worker.EnqueueAsync(3);
@@ -79,7 +134,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
     public async Task DisposeFromHandlerDoesNotDeadlock(CancellationToken cancellationToken)
     {
         var owner = new WorkerOwner();
-        owner.Worker = new SingleConsumerWorker<int>(_ => owner.DisposeFromHandler(), static (_, _) => { });
+        owner.Worker = new DedicatedWorkerPool<int>(_ => owner.DisposeFromHandler(), static (_, _) => { });
 
         await owner.Worker.EnqueueAsync(1).WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
 
@@ -97,7 +152,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
         using var handler = new BlockingHandler(cancellationToken);
         var reports = new StrongBox<int>();
         var faults = new ConcurrentQueue<(int Item, Exception Fault)>();
-        using var worker = new SingleConsumerWorker<int>(
+        using var worker = new DedicatedWorkerPool<int>(
             handler.Handle,
             (item, fault) => faults.Enqueue((item, fault)),
             TimeSpan.FromMilliseconds(100),
@@ -139,7 +194,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
     [Test]
     public async Task EnqueueAfterDisposeFaults()
     {
-        var worker = new SingleConsumerWorker<int>(static _ => { }, static (_, _) => { });
+        var worker = new DedicatedWorkerPool<int>(static _ => { }, static (_, _) => { });
 
         worker.Dispose();
         var task = worker.EnqueueAsync(1);
@@ -163,7 +218,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
     public async Task FaultingOnFaultCallbackDoesNotKillWorker()
     {
         var handled = new List<int>();
-        using var worker = new SingleConsumerWorker<int>(
+        using var worker = new DedicatedWorkerPool<int>(
             value =>
             {
                 if (value == 1)
@@ -187,7 +242,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
         const int idleDelayMilliseconds = 100;
         var workerThreadId = new StrongBox<int>();
         var cancellations = new StrongBox<int>();
-        using var worker = new SingleConsumerWorker<int>(_ => Volatile.Write(ref workerThreadId.Value, Environment.CurrentManagedThreadId), static (_, _) => { });
+        using var worker = new DedicatedWorkerPool<int>(_ => Volatile.Write(ref workerThreadId.Value, Environment.CurrentManagedThreadId), static (_, _) => { });
         await worker.EnqueueAsync(1).WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
         await Task.Delay(idleDelayMilliseconds, cancellationToken);
 
@@ -217,7 +272,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
     public async Task IsolatesHandlerExceptions(CancellationToken cancellationToken)
     {
         var handled = new List<int>();
-        using var worker = new SingleConsumerWorker<int>(
+        using var worker = new DedicatedWorkerPool<int>(
             value =>
             {
                 if (value == 1)
@@ -239,7 +294,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
     public async Task IsolatesNonCuratedHandlerExceptions(CancellationToken cancellationToken)
     {
         var handled = new List<int>();
-        using var worker = new SingleConsumerWorker<int>(
+        using var worker = new DedicatedWorkerPool<int>(
             value =>
             {
                 if (value == 1)
@@ -260,7 +315,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
     public async Task PostAfterDisposeReportsThroughOnFault()
     {
         var failure = new StrongBox<Exception?>(null);
-        using var worker = new SingleConsumerWorker<int>(static _ => { }, (_, ex) => failure.Value = ex);
+        using var worker = new DedicatedWorkerPool<int>(static _ => { }, (_, ex) => failure.Value = ex);
 
         // ReSharper disable once DisposeOnUsingVariable
         worker.Dispose();
@@ -274,7 +329,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
     {
         var faulted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var failure = new StrongBox<Exception?>(null);
-        using var worker = new SingleConsumerWorker<int>(
+        using var worker = new DedicatedWorkerPool<int>(
             static _ => throw new IOException("expected"),
             (_, ex) =>
             {
@@ -298,7 +353,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
         var releaseSignal = new StrongBox<bool>(false);
         var pending = new List<Task>(3);
 
-        var worker = new SingleConsumerWorker<int>(
+        var worker = new DedicatedWorkerPool<int>(
             value =>
             {
                 if (value == 1)
@@ -357,13 +412,13 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
     public async Task StopRefusesQueueAfterBudgetExpires(CancellationToken cancellationToken)
     {
         using var handler = new BlockingHandler(cancellationToken);
-        using var worker = new SingleConsumerWorker<int>(handler.Handle, static (_, _) => { });
+        using var worker = new DedicatedWorkerPool<int>(handler.Handle, static (_, _) => { });
         var first = worker.EnqueueAsync(1);
         var second = worker.EnqueueAsync(2);
         await handler.WaitUntilBlockedAsync();
 
         var stopping = Task.Factory.StartNew(
-            static state => state is SingleConsumerWorker<int> target && target.TryStop(TimeSpan.FromMilliseconds(100)),
+            static state => state is DedicatedWorkerPool<int> target && target.TryStop(TimeSpan.FromMilliseconds(100)),
             worker,
             CancellationToken.None,
             TaskCreationOptions.LongRunning,
@@ -392,7 +447,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
         const int waitSeconds = 10;
         var ran = 0;
         var refusedPosts = 0;
-        using var worker = new SingleConsumerWorker<int>(_ => Interlocked.Increment(ref ran), (_, _) => Interlocked.Increment(ref refusedPosts));
+        using var worker = new DedicatedWorkerPool<int>(_ => Interlocked.Increment(ref ran), (_, _) => Interlocked.Increment(ref refusedPosts));
         using var gate = new ManualResetEventSlim();
         var tasks = new Task[itemsPerIteration];
         await using var posts = ThreadRace.Start(
@@ -465,7 +520,7 @@ public sealed class SingleConsumerWorkerTests : ServerUnitTestBase
     /// <summary>Owns a worker whose handler disposes it.</summary>
     private sealed class WorkerOwner
     {
-        internal SingleConsumerWorker<int>? Worker { get; set; }
+        internal DedicatedWorkerPool<int>? Worker { get; set; }
 
         internal void DisposeFromHandler() => Worker?.Dispose();
     }

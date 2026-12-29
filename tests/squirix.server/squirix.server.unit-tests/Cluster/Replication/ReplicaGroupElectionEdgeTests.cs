@@ -98,6 +98,30 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
         _ = await Assert.That((scope.State.Role, scope.Leadership.Calls)).IsEqualTo((ReplicaGroupRole.Follower, string.Empty));
     }
 
+    /// <summary>Lost vote replies allow one fresh tally in the same term. A late refusal cannot elect the candidate.</summary>
+    /// <param name="grant">Whether the voters confirm the durable ballot on the second request.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task LostRepliesRepeatOnlyTheSameBallot(bool grant, CancellationToken cancellationToken)
+    {
+        var votes = new DelayedVotes(grant);
+        await using var scope = await OpenAsync("n2", 3, votes);
+        var election = CreateElection(scope, Three);
+        _ = await election.StepAsync(cancellationToken);
+        scope.Time.Advance(Options.ElectionTimeout);
+        var campaign = election.StepAsync(cancellationToken);
+        await votes.Started.Task.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(campaign.IsCompleted).IsFalse();
+        scope.Time.Advance(Options.VoteRpcTimeout);
+        var outcome = await campaign.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(votes.Requests).IsEqualTo(4);
+        _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(grant ? ElectionEvent.Authorized : ElectionEvent.VoteLost, 2UL));
+        _ = await Assert.That(scope.Leadership.Calls.Length == 0).IsEqualTo(!grant);
+    }
+
     /// <summary>A silent voter the outcome depends on is given up on at the vote timeout.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -272,6 +296,38 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
 
         public Task<FollowerLogVoteResult> RequestVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken) =>
             Task.FromResult(new FollowerLogVoteResult(true, string.Empty, header.Term));
+    }
+
+    [ThreadSafe]
+    private sealed class DelayedVotes : IReplicaVoteGateway
+    {
+        private readonly bool _grant;
+        private int _requests;
+
+        internal DelayedVotes(bool grant)
+        {
+            _grant = grant;
+        }
+
+        internal int Requests => Volatile.Read(ref _requests);
+
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<FollowerLogVoteResult> PreVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken) =>
+            Task.FromResult(new FollowerLogVoteResult(true, string.Empty, 1UL));
+
+        public async Task<FollowerLogVoteResult> RequestVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken)
+        {
+            var request = Interlocked.Increment(ref _requests);
+            if (request == 2)
+                Started.SetResult();
+
+            if (request <= 2)
+                await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, cancellationToken);
+
+            var granted = _grant && header.Term == 2 && string.Equals(header.SenderNodeId, "n1", StringComparison.Ordinal);
+            return new FollowerLogVoteResult(granted, granted ? string.Empty : "refused", header.Term);
+        }
     }
 
     /// <summary>Voters of which one never answers until its call is canceled; every call to it is signaled and canceled calls are counted.</summary>

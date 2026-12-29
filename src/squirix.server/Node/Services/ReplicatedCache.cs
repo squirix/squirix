@@ -392,10 +392,13 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         if (direct?.Range != null && !committer.HasRangeAuthority(cacheName, key, direct))
             throw ServerOpContract.SlotTransferInProgress();
 
-        var expired = IsExpired(entry?.ExpiresUtc);
-        return expired
+        if (entry?.ExpiresUtc is not { } deadline)
+            return entry;
+
+        var now = _committers.Clock.GetUtcNow().UtcDateTime;
+        return deadline <= now
             ? throw ServerOpContract.ExpirationPending(new InvalidOperationException("The entry passed its deadline while the batch that found it live was committing."))
-            : entry;
+            : committer.Applier.ServingRangePrefix?.ForDeadlineRead(entry, now) ?? entry;
     }
 
     /// <summary>Tells whether the leader clock has passed the deadline of a stored entry.</summary>

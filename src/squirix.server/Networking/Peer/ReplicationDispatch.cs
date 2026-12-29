@@ -14,6 +14,7 @@ internal static class ReplicationDispatch
         WireMessage? response = operation switch
         {
             PeerOperation.AppendReplicaEntries => await service.AppendReplicaEntriesAsync(AppendReplicaEntriesRequest.Parser.ParseFrom(body.Span), context).ConfigureAwait(false),
+            PeerOperation.ReplicaHeartbeat => service.Heartbeat(ReplicaHeartbeatRequest.Parser.ParseFrom(body.Span), context),
             PeerOperation.GetReplicaStatus => await service.GetReplicaStatusAsync(GetReplicaStatusRequest.Parser.ParseFrom(body.Span), context).ConfigureAwait(false),
             PeerOperation.OfferReplicaBootstrap => await service.OfferReplicaBootstrapAsync(OfferReplicaBootstrapRequest.Parser.ParseFrom(body.Span), context)
                                                                 .ConfigureAwait(false),

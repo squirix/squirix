@@ -76,7 +76,9 @@ public sealed partial class CatalogRemovalMatrixTests
             var joint = await ReadJointAsync(group, token);
             _ = await Assert.That(joint.CanVote(step.ReplacedNodeId) && !joint.CanVoteInNewConfiguration(step.ReplacedNodeId)).IsTrue();
             _ = await Assert.That(joint.CanVoteInNewConfiguration(step.CandidateNodeId)).IsTrue();
-            var size = string.Equals(group, CatalogLogCommand.GroupId, StringComparison.Ordinal) ? 3 : _ids.Length - 2;
+
+            // Both groups start with the founding RF. The two extra hosts are join candidates.
+            var size = _ids.Length - 2;
             _ = await Assert.That((BitOperations.PopCount(joint.Voting.OldVoters), BitOperations.PopCount(joint.Voting.NewVoters))).IsEqualTo((size, size));
             TestContext.GetRequiredCurrent().Output.WriteLine($"group={group} joint={joint.Index} old={joint.Voting.OldVoters} new={joint.Voting.NewVoters} members={string.Join(',', joint.Members)}");
             if (partition)

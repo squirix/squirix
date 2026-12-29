@@ -119,6 +119,19 @@ internal sealed class SquirixReplicationServiceAdapter
         };
     }
 
+    internal ReplicaHeartbeatReply Heartbeat(ReplicaHeartbeatRequest request, PeerCallContext context)
+    {
+        var header = EnsureHeader(request.Header, context, true);
+        context.RequestAborted.ThrowIfCancellationRequested();
+        if (!ReplicaVotingRecordCodec.TryDecode(request.EffectiveVoting.Span, out var voting))
+            throw new ServerCallException(FrameStatus.InvalidArgument, "Missing or invalid heartbeat voting configuration.");
+
+        var term = _follower != null && TopologyIdentityMatches(header)
+            ? _follower.RenewContact(header.GroupId, header.LeaderNodeId, header.Term, voting)
+            : 0UL;
+        return new ReplicaHeartbeatReply { Term = term };
+    }
+
     internal async Task<GetReplicaStatusResponse> GetReplicaStatusAsync(GetReplicaStatusRequest request, PeerCallContext context)
     {
         var header = EnsureHeader(request.Header, context, false);

@@ -75,18 +75,13 @@ internal static class FollowerLogAppend
         FollowerLogJournal journal,
         IFollowerLogContext owner,
         FollowerLogAppendRequest request,
+        List<FollowerLogEntry>? toAppend,
+        ulong? truncateAtIndex,
         CancellationToken cancellationToken,
         Action? onScheduled = null)
     {
-        // Validate the whole batch for contiguity and conflicts before writing anything.
         var entries = request.Entries;
         var lastVerifiedIndex = entries.Count == 0 ? request.PrevLogIndex : entries[^1].LogIndex;
-        if (entries.Count == 0)
-            return CompleteAppend(owner, request.LeaderCommitIndex, lastVerifiedIndex);
-
-        var error = PrepareAppendBatch(journal, owner, in request, out var toAppend, out var truncateAtIndex);
-        if (error != null)
-            return error.Value;
 
         if (truncateAtIndex != null)
         {
@@ -212,6 +207,54 @@ internal static class FollowerLogAppend
         }
     }
 
+    internal static FollowerLogAppendResult? PrepareAppendBatch(
+        FollowerLogJournal journal,
+        IFollowerLogContext owner,
+        in FollowerLogAppendRequest request,
+        out List<FollowerLogEntry>? toAppend,
+        out ulong? truncateAtIndex)
+    {
+        toAppend = null;
+        truncateAtIndex = null;
+        var nextExpected = request.PrevLogIndex + 1;
+        var entries = request.Entries;
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            // A leader never sends an entry of a term above its own: such a batch is malformed, and taking it would leave this
+            // copy with a last log term above its current term.
+            var entry = entries[i];
+            if (entry.LogIndex != nextExpected || entry.Term > request.CurrentTerm)
+                return new FollowerLogAppendResult(false, FollowerLogRefusal.LogMismatch, owner.Meta.CurrentTerm, owner.LastLogIndex);
+
+            nextExpected++;
+
+            // Once the divergent tail is being rewritten, every subsequent entry must be re-appended durably.
+            if (truncateAtIndex != null)
+            {
+                toAppend!.Add(entry);
+                continue;
+            }
+
+            // Entries already satisfied by local state need no durable writing: duplicates already present with
+            // identical content, and applied entries whose payloads were released after application (Leader
+            // Completeness guarantees a current-term leader cannot create a conflict at an applied index).
+            if (IsSatisfiedByLocalState(journal, owner, in entry))
+                continue;
+
+            if (entry.LogIndex <= EffectiveCommitIndex(owner))
+                return FailReadiness(owner);
+
+            if (entry.LogIndex <= owner.LastLogIndex)
+                truncateAtIndex = entry.LogIndex;
+
+            toAppend ??= [];
+            toAppend.Add(entry);
+        }
+
+        return ValidateConfigurations(journal, owner, in request, toAppend);
+    }
+
     internal static FollowerLogAppendResult? VerifyPreviousLogConsistency(FollowerLogJournal journal, IFollowerLogContext owner, in FollowerLogAppendRequest request)
     {
         // Previous-log consistency; the term at an applied index was released from memory, so the check
@@ -318,54 +361,6 @@ internal static class FollowerLogAppend
                              existing.PayloadSpan.SequenceEqual(candidate.PayloadSpan);
         var appliedSatisfied = candidate.LogIndex <= owner.Meta.LastAppliedIndex && journal.TryGetEntryOffset(candidate.LogIndex, out var loc) && loc.Term == candidate.Term;
         return localSatisfied || appliedSatisfied;
-    }
-
-    private static FollowerLogAppendResult? PrepareAppendBatch(
-        FollowerLogJournal journal,
-        IFollowerLogContext owner,
-        in FollowerLogAppendRequest request,
-        out List<FollowerLogEntry>? toAppend,
-        out ulong? truncateAtIndex)
-    {
-        toAppend = null;
-        truncateAtIndex = null;
-        var nextExpected = request.PrevLogIndex + 1;
-        var entries = request.Entries;
-
-        for (var i = 0; i < entries.Count; i++)
-        {
-            // A leader never sends an entry of a term above its own: such a batch is malformed, and taking it would leave this
-            // copy with a last log term above its current term.
-            var entry = entries[i];
-            if (entry.LogIndex != nextExpected || entry.Term > request.CurrentTerm)
-                return new FollowerLogAppendResult(false, FollowerLogRefusal.LogMismatch, owner.Meta.CurrentTerm, owner.LastLogIndex);
-
-            nextExpected++;
-
-            // Once the divergent tail is being rewritten, every subsequent entry must be re-appended durably.
-            if (truncateAtIndex != null)
-            {
-                toAppend!.Add(entry);
-                continue;
-            }
-
-            // Entries already satisfied by local state need no durable writing: duplicates already present with
-            // identical content, and applied entries whose payloads were released after application (Leader
-            // Completeness guarantees a current-term leader cannot create a conflict at an applied index).
-            if (IsSatisfiedByLocalState(journal, owner, in entry))
-                continue;
-
-            if (entry.LogIndex <= EffectiveCommitIndex(owner))
-                return FailReadiness(owner);
-
-            if (entry.LogIndex <= owner.LastLogIndex)
-                truncateAtIndex = entry.LogIndex;
-
-            toAppend ??= [];
-            toAppend.Add(entry);
-        }
-
-        return ValidateConfigurations(journal, owner, in request, toAppend);
     }
 
     private static FollowerLogAppendResult? ValidateConfigurations(

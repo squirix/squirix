@@ -49,6 +49,15 @@ public sealed class NodeCacheEntry<T>
         _metadata = new EntryDetails { PendingWrite = write };
     }
 
+    [SetsRequiredMembers]
+    private NodeCacheEntry(NodeCacheEntry<T> entry, DateTime decision)
+        : this(entry.Value, entry.Version, entry.ExpiresUtc, entry.Expiration)
+    {
+        _metadata = entry.Details is { } details
+            ? details with { DecisionTicks = decision.Ticks }
+            : new EntryDetails { Origin = entry.ReplicaOrigin, DecisionTicks = decision.Ticks };
+    }
+
     /// <summary>
     /// Gets the relative expiration, measured from the entry write time. The entry expires at the earliest of this
     /// deadline and <see cref="ExpiresUtc" />, so the two combine instead of overriding each other.
@@ -134,6 +143,17 @@ public sealed class NodeCacheEntry<T>
 
     internal object? Normalize() => NormalizeValue(Value);
 
+    internal TimeSpan RemainingAt(DateTime now)
+    {
+        var observed = Math.Max(now.Ticks, Details?.DecisionTicks ?? 0);
+        return TimeSpan.FromTicks(Math.Max(0, ExpiresUtc.GetValueOrDefault().Ticks - observed));
+    }
+
+    /// <summary>Bounds reported TTL without changing the deadline used for expiry, replay or replication.</summary>
+    /// <param name="decision">The committed write time of this version.</param>
+    /// <returns>A read projection with the original absolute deadline.</returns>
+    internal NodeCacheEntry<T> WithDecisionTime(DateTime decision) => new(this, decision);
+
     internal NodeCacheEntry<T> WithReplicaOrigin(in ReplicaEntryOrigin origin) => new(Value, Version, ExpiresUtc, Expiration, Tags) { ReplicaOrigin = origin };
 
     private static object? NormalizeElement(JsonElement element) => element.ValueKind switch
@@ -176,6 +196,8 @@ public sealed class NodeCacheEntry<T>
     [Immutable]
     private sealed record EntryDetails : EntryMetadata
     {
+        internal long DecisionTicks { get; init; }
+
         internal ReplicaEntryVersion? Expected { get; init; }
 
         internal ReplicaEntryVersion? Inherited { get; init; }

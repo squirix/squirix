@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Internal;
 using Squirix.Testing.ClusterHosting.Fixtures.ProcessHosting;
 using TUnit.Core.Interfaces;
 
@@ -26,10 +27,13 @@ public sealed class DistributedCacheProcessFixture : IAsyncInitializer, IAsyncDi
         _server = await ServerProcess.StartAsync(false, timeout.Token);
     }
 
-    internal static ServiceProvider CreateProvider(Uri uri)
+    internal static ServiceProvider CreateProvider(Uri uri, ISystemClock? localClock = null)
     {
         var services = new ServiceCollection();
         _ = services.AddSquirixCache(options => options.ClientOptions.Endpoints.Add(uri));
+        if (localClock != null)
+            _ = services.AddMemoryCache(options => options.Clock = localClock);
+
         _ = services.AddHybridCache();
         return services.BuildServiceProvider();
     }

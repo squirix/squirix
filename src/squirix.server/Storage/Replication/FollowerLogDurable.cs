@@ -15,6 +15,14 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>Durable write coordination for log frames and metadata.</summary>
 internal static class FollowerLogDurable
 {
+    private const int MaximumJournalWorkers = 4;
+
+    /// <summary>Shared across groups. Each log owns its write order, acknowledgments and shutdown drain.</summary>
+    private static readonly DedicatedWorkerPool<TrackedDurableWorkBase> Writes = new(
+        static work => work.Execute(),
+        static (work, error) => work.Fail(error),
+        maximumWorkers: MaximumJournalWorkers);
+
     internal static async Task AppendFramesDurableAsync(
         FollowerLogJournal journal,
         IFollowerLogContext owner,
@@ -60,7 +68,7 @@ internal static class FollowerLogDurable
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        // A non-cancelable scheduling token after the explicit check guarantees the worker always runs.
+        // After the explicit check, the worker owns the write even if the caller cancels.
         return new MetaDurableWork(owner.Acks, journal.Metadata, in meta, mirrored).RunTrackedAsync();
     }
 
@@ -212,9 +220,7 @@ internal static class FollowerLogDurable
         var startOffset = owner.LogLength;
         var (buffer, totalLength, offsets) = EncodeFrames(toAppend, startOffset);
 
-        // The durability worker flushes the exact-size buffer and reports any I/O fault through the ack. The
-        // buffer is owned by the work item and returned only inside its Execute; scheduling with a non-cancelable
-        // token after the explicit check guarantees the callback always runs and the buffer is returned once the work is scheduled.
+        // Once accepted, the worker owns the buffer through the flush, even if the caller cancels.
         var work = new AppendDurableWork(owner.Acks, owner.Durability, buffer, startOffset, totalLength, owner.Faults);
 
         owner.Faults.OnFramesScheduling();
@@ -297,7 +303,7 @@ internal static class FollowerLogDurable
             _meta = meta;
         }
 
-        /// <summary>Tracks both acks and schedules the work item on a pool thread.</summary>
+        /// <summary>Tracks both acks and schedules the work item on a journal worker.</summary>
         /// <returns>The ack of the first copy and the ack of the mirror copy.</returns>
         /// <exception cref="ObjectDisposedException">The owning log was disposed; nothing was scheduled.</exception>
         [SuppressMessage("Usage", "VSTHRD003", Justification = "The first-copy ack is created by this work item and completed only by its own Run or by the shutdown drain.")]
@@ -454,14 +460,14 @@ internal static class FollowerLogDurable
         }
     }
 
-    /// <summary>Durable work whose caller awaits a tracked ack instead of the pool task.</summary>
+    /// <summary>Durable work whose acknowledgment is tracked by the owning log.</summary>
     /// <remarks>
-    /// The pool thread owns the outcome of the operation: it completes the ack with the result or the failure of
+    /// The journal worker owns the outcome of the operation: it completes the ack with the result or the failure of
     /// <see cref="Run" /> and then untracks it. The only other writer is the shutdown drain of the owning log, which
     /// faults the ack with <see cref="ObjectDisposedException" />; the first writer wins, so a late outcome is a no-op.
     /// </remarks>
     [Immutable]
-    private abstract class TrackedDurableWorkBase : IWorkPoolItem
+    private abstract class TrackedDurableWorkBase
     {
         private readonly TaskCompletionSource _ack = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -473,31 +479,30 @@ internal static class FollowerLogDurable
         /// <summary>Gets the registry that tracks the acks of the owning log until their outcome is written.</summary>
         protected FollowerLogAckRegistry Acks { get; }
 
-        void IWorkPoolItem.Execute()
+        internal void Execute()
         {
-            // Outcome first, then untrack: an ack is never untracked before its outcome is written, and a drain
-            // that takes an already completed ack leaves it as is and does not count it.
-            try
-            {
-                _ack.RunIsolated(this, static work => work.Run());
-            }
-            finally
-            {
-                Acks.Complete(_ack);
-            }
+            Run();
+            _ = _ack.TrySetResult();
+            Acks.Complete(_ack);
         }
 
-        /// <summary>Tracks the ack and schedules the work item on a pool thread.</summary>
+        internal void Fail(Exception error)
+        {
+            _ = _ack.TrySetException(error);
+            Acks.Complete(_ack);
+        }
+
+        /// <summary>Tracks the ack and schedules the work item on a journal worker.</summary>
         /// <remarks>Synchronous up to the scheduling: a throw means nothing was scheduled, which callers rely on to tell a definite failure from an unconfirmed one.</remarks>
-        /// <returns>The ack task; the discarded pool task never faults because <see cref="IWorkPoolItem.Execute" /> reports through the ack.</returns>
+        /// <returns>The ack task completed by the worker or the shutdown drain.</returns>
         /// <exception cref="ObjectDisposedException">The owning log was disposed; nothing was scheduled.</exception>
-        [SuppressMessage("Usage", "VSTHRD003", Justification = "The ack is created by this work item and completed only by its own Execute or by the shutdown drain.")]
+        [SuppressMessage("Usage", "VSTHRD003", Justification = "Only the worker's success or failure path and the shutdown drain can complete this acknowledgment.")]
         internal Task RunTrackedAsync()
         {
             Acks.Track(_ack);
             try
             {
-                _ = WorkPool.RunAsync(this, TaskCreationOptions.None, CancellationToken.None);
+                ObjectDisposedException.ThrowIf(!Writes.TryPost(this), Writes);
             }
             catch
             {
@@ -508,7 +513,7 @@ internal static class FollowerLogDurable
             return _ack.Task;
         }
 
-        /// <summary>Performs the durable operation on the pool thread.</summary>
+        /// <summary>Performs the durable operation on the journal worker.</summary>
         protected abstract void Run();
     }
 

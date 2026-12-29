@@ -173,11 +173,11 @@ internal sealed class TestCluster<TOptions> : IAsyncDisposable
         ClusterIdentity? identity = null,
         TempDirectory? dataDir = null) => new(topology, startNode, peers, identity, dataDir);
 
-    internal static TestCluster<TOptions> CreateDynamic(ClusterNode[] topology, Uri[] respAddresses)
+    internal static TestCluster<TOptions> CreateDynamic(ClusterNode[] topology, Uri[] respAddresses, int? namespaceCapacity = null)
     {
         ClusterIdentity? identity = null;
         var peers = ClusterIdentity.CreatePeers(topology, ref identity);
-        var manifest = DynamicTestGenesis.Create(peers, respAddresses);
+        var manifest = DynamicTestGenesis.Create(peers, respAddresses) with { NamespaceCapacity = namespaceCapacity };
         return new TestCluster<TOptions>(topology, (self, entries, options, token) => StartNodeCoreAsync(self, entries, options, identity, manifest, token), peers, identity);
     }
 

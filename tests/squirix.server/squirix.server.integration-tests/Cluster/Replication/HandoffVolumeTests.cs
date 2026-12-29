@@ -7,6 +7,7 @@ using Squirix.Server.Storage;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
+using Squirix.Server.Utils;
 using Squirix.Testing.ServerHosting.Cluster.Replication;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -90,14 +91,12 @@ public sealed class HandoffVolumeTests
         _ = await Assert.That(contents).IsEqualTo("journal-content");
     }
 
-    /// <summary>A sharing violation identifies the exact nested file and its holder without retrying the move.</summary>
+    /// <summary>A persistent sharing violation identifies the exact nested file and its holder after bounded retries.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [RunOn(OS.Windows)]
     public async Task ParkVolumeReportsLockedFile(CancellationToken token)
     {
-        if (!OperatingSystem.IsWindows())
-            return;
-
         using var root = TempDirectory.CreateShortPath();
         ClusterNode[] nodes = [new("n1", new Uri("https://127.0.0.1:12345"))];
         var source = Path.Join(root, nodes[0].NodeId);
@@ -109,8 +108,50 @@ public sealed class HandoffVolumeTests
         var failure = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(HandoffVolume.ParkVolumeAsync(root, nodes, nodes[0].Uri, token), FailureBudget, TimeProvider.System, token);
         _ = await Assert.That(failure.Message).Contains(path);
         _ = await Assert.That(failure.Message).Contains($"pid {Environment.ProcessId}");
+        _ = await Assert.That(failure.Message).Contains($"after {FileEx.PublishAttempts} attempts").And.Contains("0x80070020");
+        _ = await Assert.That(failure.Message).Contains("First holders:").And.Contains("Last holders:");
         _ = await Assert.That(failure.InnerException).IsTypeOf<IOException>();
         _ = await Assert.That(File.Exists(path)).IsTrue();
+        _ = await Assert.That(File.Exists(Path.Join(source, DataDirectoryLock.LockFileName))).IsTrue();
+    }
+
+    /// <summary>Parking retains exclusive ownership while a temporary reader blocks the manifest rename.</summary>
+    /// <param name="cancel">Cancel during the sharing retry instead of releasing the reader.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [RunOn(OS.Windows)]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ParkVolumeWaitsForManifest(bool cancel, CancellationToken token)
+    {
+        using var root = TempDirectory.CreateShortPath();
+        ClusterNode[] nodes = [new("n1", new Uri("https://127.0.0.1:12345"))];
+        var source = Path.Join(root, nodes[0].NodeId);
+        _ = Directory.CreateDirectory(Path.Join(source, "range-data"));
+        await File.WriteAllTextAsync(Path.Join(source, DataDirectoryLock.LockFileName), string.Empty, token);
+        var manifest = Path.Join(source, "range-data", "man-current");
+        await File.WriteAllTextAsync(manifest, "original", token);
+        using var holder = File.OpenHandle(manifest);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var parking = HandoffVolume.ParkVolumeAsync(root, nodes, nodes[0].Uri, stop.Token);
+        var waited = !parking.IsCompleted;
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(source, static path => DataDirectoryLock.Acquire(path).Dispose());
+        if (cancel)
+        {
+            await stop.CancelAsync();
+            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(parking, FailureBudget, TimeProvider.System, token);
+            _ = await Assert.That(File.Exists(manifest)).IsTrue();
+            using var owner = DataDirectoryLock.Acquire(source);
+            _ = await Assert.That(owner.IsEnforced).IsTrue();
+            return;
+        }
+
+        holder.Dispose();
+        var parked = await parking.WaitAsync(FailureBudget, TimeProvider.System, token);
+        _ = await Assert.That(waited).IsTrue();
+        _ = await Assert.That(Directory.Exists(source)).IsFalse();
+        _ = await Assert.That(File.Exists(Path.Join(parked, DataDirectoryLock.LockFileName))).IsTrue();
+        _ = await Assert.That(await File.ReadAllTextAsync(Path.Join(parked, "range-data", "man-current"), token)).IsEqualTo("original");
     }
 
     private static async Task<(string First, string Second)> SeedSlotsAsync(string root, Guid cluster, CancellationToken token)

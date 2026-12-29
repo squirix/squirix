@@ -26,6 +26,12 @@ if (args.Length == 1 && string.Equals(args[0], "--control-child", StringComparis
 var scratch = Directory.CreateTempSubdirectory("squirix-performance-controls-");
 try
 {
+    const string imports = "using Squirix.Server.ClusterRuntime;\r\nusing Squirix.Server.ClusterRuntime.Replication;\n";
+    const string original = "using Squirix.Server.Cluster;\r\nusing Squirix.Server.Cluster.Replication;\n";
+    const string body = "using Squirix.Server.ClusterRuntimeOther;\nvar text = \"using Squirix.Server.ClusterRuntime;\";";
+    Check(string.Equals(PerformanceComparison.BaselineSource(imports + body, true), original + body, StringComparison.Ordinal), "Only legacy cluster imports may change.");
+    Check(string.Equals(PerformanceComparison.BaselineSource(imports + body, false), imports + body, StringComparison.Ordinal), "Modern sources must remain unchanged.");
+
     const string name = "Bench.Hit";
     const string noTiming = "Bench.Zero";
     var policy = JsonNode.Parse("""

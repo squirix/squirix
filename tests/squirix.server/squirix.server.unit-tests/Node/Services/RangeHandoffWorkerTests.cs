@@ -19,6 +19,8 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Only applied reservations can be resumed by the metadata worker.</summary>
 public sealed class RangeHandoffWorkerTests
 {
+    private static readonly TimeSpan ActiveRetry = TimeSpan.FromMilliseconds(25);
+    private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(5);
     private static readonly Guid Cluster = Id(1);
     private static readonly Guid Source = Id(2);
     private static readonly Guid Target = Id(3);
@@ -141,6 +143,45 @@ public sealed class RangeHandoffWorkerTests
         _ = await Assert.That(logger.Count(4103, "storage=append-refused group=metadata")).IsEqualTo(1);
         _ = await Assert.That(logger.Count(4103, "pressure=Storage retry=True lastError=TimeoutException")).IsEqualTo(1);
         _ = await Assert.That(logger.Count(4103, $"[{Change.Attempt:N} transfer=True reserved=9")).IsEqualTo(1);
+    }
+
+    /// <summary>A refused split has no transfer entry, but must use the active retry schedule.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task RefusedSplitRemainsPending(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var catalog = Reserve(Split());
+        var calls = 0;
+        var retried = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var peers = new RangeHandoffDriver.Peers(
+            static (_, _, _) => throw new InvalidOperationException(),
+            static (_, _, _) => throw new InvalidOperationException(),
+            static (_, _) => throw new InvalidOperationException(),
+            static (_, _) => throw new InvalidOperationException())
+        {
+            GeometryAsync = (_, _) =>
+            {
+                if (Interlocked.Increment(ref calls) == 2)
+                    retried.SetResult();
+                return Task.FromException<RangeGeometryRecord>(new IOException("Owner is applying the catalog."));
+            },
+        };
+        using var term = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var worker = new RangeHandoffWorker(clock, "a", 1, peers);
+        var running = worker.RunAsync(() => catalog, static () => default, term.Token);
+        try
+        {
+            _ = await Assert.That(calls).IsEqualTo(1);
+            clock.Advance(ActiveRetry);
+            await retried.Task.WaitAsync(HangGuard, TimeProvider.System, token);
+            _ = await Assert.That(calls).IsEqualTo(2);
+        }
+        finally
+        {
+            await term.CancelAsync();
+            await running;
+        }
     }
 
     /// <summary>A replacement metadata leader resumes from the applied owner record at every lost reply.</summary>

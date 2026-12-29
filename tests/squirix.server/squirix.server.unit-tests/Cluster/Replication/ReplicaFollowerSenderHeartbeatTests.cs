@@ -52,6 +52,32 @@ public sealed class ReplicaFollowerSenderHeartbeatTests : ServerUnitTestBase
         }
     }
 
+    /// <summary>A read round during a local flush cannot lower a pending catalog commit notification.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task DeferredHeartbeatKeepsHighestCommit(CancellationToken token)
+    {
+        var gateway = new ParkingFollowerGateway();
+        var sender = CreateSender(gateway);
+        try
+        {
+            var pending = EnqueueAsync(sender, 1);
+            var append = await BoundedAsync(gateway.CallAsync(0), token);
+            _ = await Assert.That(sender.TryEnqueueHeartbeat(1, true)).IsFalse();
+            _ = await Assert.That(sender.TryEnqueueHeartbeat(0, true)).IsFalse();
+            append.Accept();
+            _ = await BoundedAsync(pending, token);
+            var heartbeat = await BoundedAsync(gateway.CallAsync(1), token);
+            _ = await Assert.That((heartbeat.Count, heartbeat.PrevLogIndex, heartbeat.CommitIndex)).IsEqualTo((0, 1UL, 1UL));
+            heartbeat.Accept();
+        }
+        finally
+        {
+            gateway.ReleaseAll();
+            await sender.DisposeAsync();
+        }
+    }
+
     /// <summary>An idle slot sends an empty append at its last entry with the leader commit, and the reply reaches the observer with the slot.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

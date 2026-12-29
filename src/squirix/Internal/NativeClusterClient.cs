@@ -209,7 +209,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
         var routingAttempt = 1;
         var backoffAttempt = 1;
         NativeClusterTopology? retriedReadView = null;
-        long? firstFence = null;
+        long? firstRouteWait = null;
         while (true)
         {
             try
@@ -235,9 +235,8 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
             catch (SquirixTransportException ex) when (ex.Status.IsUnavailableOrRedirect)
             {
                 // Retry a mutation only before submission or on definite refusal, including after ASK. Reads always recheck authority.
-                var frozen = string.Equals(ex.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal);
                 var delay = CallPolicyDefaults.RetryDelay(backoffAttempt++);
-                if (!CanRetry(ex, frozen, delay) || budget.Remaining <= delay)
+                if (!CanRetry(ex, delay) || budget.Remaining <= delay)
                     throw;
 
                 await Task.Delay(delay, budget.Clock, token).ConfigureAwait(false);
@@ -245,14 +244,13 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
             }
         }
 
-        bool CanRetry(SquirixTransportException error, bool frozen, TimeSpan delay)
+        bool CanRetry(SquirixTransportException error, TimeSpan delay)
         {
-            if (frozen)
+            if (Routing.AwaitsAuthority(error, readOnly))
             {
-                // Reserve routing attempts for cutover. All fences share one RPC-sized wait within the original deadline.
                 Volatile.Write(ref _invalidated, view);
-                firstFence ??= budget.Clock.GetTimestamp();
-                return budget.Clock.GetElapsedTime(firstFence.Value) + delay < RpcAttemptTimeout.PerAttempt;
+                firstRouteWait ??= budget.Clock.GetTimestamp();
+                return budget.Clock.GetElapsedTime(firstRouteWait.Value) + delay < RpcAttemptTimeout.PerAttempt;
             }
 
             if (Routing.KeepRoute(error, readOnly, view, ref retriedReadView))
@@ -443,6 +441,11 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
     {
         internal static bool AllowsRetry(int attempt, int limit, bool readOnly, SquirixTransportException error) =>
             attempt < limit && (readOnly || error.FailedBeforeSubmission || error.Status.IsRouteRefusal);
+
+        internal static bool AwaitsAuthority(SquirixTransportException error, bool readOnly) =>
+            string.Equals(error.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal) ||
+            (readOnly && error.StatusCode == CacheTransportStatusCode.Unavailable &&
+             (error.FailedBeforeSubmission || string.Equals(error.Status.Detail, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal)));
 
         internal static ClusterNativeRedirect? DirectRedirect(IReadOnlyList<string>? atomicKeys, SquirixTransportException error) =>
             atomicKeys == null ? error.Status.Redirect : null;

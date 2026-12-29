@@ -73,6 +73,28 @@ public sealed class CatalogHandoffPeerClientTests
             _ = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(outcome, TimeSpan.FromSeconds(5), TimeProvider.System, token);
     }
 
+    /// <summary>A route belongs to one participant and attempt. A later quorum read replaces the old leader.</summary>
+    [Test]
+    public async Task DiscoveryFollowsParticipantAndAttempt()
+    {
+        var routes = new CatalogHandoffPeerClient.ParticipantRoutes();
+        var parent = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
+        var id = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), parent, 0, parent.End, Guid.NewGuid(), 1, 1, null, null);
+        var source = new RangePeerFrame { Group = parent.Owner, Identity = id, Action = RangePeerAction.Read, Term = 2 };
+        var target = new RangePeerFrame { Group = id.Target, Identity = id, Action = RangePeerAction.Read, Term = 3 };
+        routes.Observe("n1", source);
+        routes.Observe("n2", target);
+        _ = await Assert.That(routes.Find(parent.Owner, id)?.Node).IsEqualTo("n1");
+        _ = await Assert.That(routes.Find(id.Target, id)?.Node).IsEqualTo("n2");
+        _ = await Assert.That(routes.Find(Guid.NewGuid(), id)).IsNull();
+        _ = await Assert.That(routes.Find(parent.Owner, id with { Attempt = Guid.NewGuid() })).IsNull();
+        _ = await Assert.That(routes.Find(id.Target, id with { TargetConfiguration = 2 })).IsNull();
+
+        routes.Observe("n3", new RangePeerFrame { Group = parent.Owner, Identity = id, Action = RangePeerAction.Read, Term = 4 });
+        var replacement = await Assert.That(routes.Find(parent.Owner, id)).IsNotNull();
+        _ = await Assert.That((replacement.Node, replacement.Frame.Term)).IsEqualTo(("n3", 4UL));
+    }
+
     private sealed class UnexpectedLocalCall : IRangeHandoffHandler
     {
         public Task<RangePeerFrame?> ExecuteRangeAsync(string peer, RangePeerFrame request, CancellationToken token) =>

@@ -175,6 +175,28 @@ internal sealed class ReplicaFollower
     /// <remarks>A peer that asks for a status or sends an offer is up; waking is only a shortcut of the schedule of the first start.</remarks>
     internal void NotePeerContact(string senderNodeId) => _groups.PeerContact.Notify(senderNodeId);
 
+    /// <summary>Renews only a known leader while its validated append or commit marker is being written.</summary>
+    /// <param name="groupId">Target group.</param>
+    /// <param name="leaderId">Authenticated sender.</param>
+    /// <param name="term">Leader term.</param>
+    /// <param name="voting">Expected voter configuration.</param>
+    /// <returns>The renewed term, a higher observed term, or zero on refusal.</returns>
+    internal ulong RenewContact(string groupId, string leaderId, ulong term, ReplicaVotingRecord voting)
+    {
+        if (!TryGetLog(groupId, out var log) || log is not FollowerLog local || !_members.IsMember(groupId, leaderId) ||
+            !_groups.TryGetState(groupId, out var state))
+            return 0;
+
+        if (voting.Term > term || !voting.CanVote(leaderId) || !local.AcceptsHeartbeatFrom(leaderId))
+            return 0;
+
+        // A newer term fences the old leader even when the probe cannot renew contact.
+        if (term > state.HighestObservedTerm)
+            state.ObserveHigherTerm(term);
+
+        return state.Voting.RenewContact(local, leaderId, term, voting);
+    }
+
     /// <summary>Evaluates a pre-vote probe against a group log after agreement checks, without changing the log.</summary>
     /// <param name="groupId">Replica group identifier.</param>
     /// <param name="fingerprint">Candidate topology fingerprint.</param>

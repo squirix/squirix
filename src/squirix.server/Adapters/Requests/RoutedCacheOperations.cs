@@ -30,7 +30,7 @@ internal sealed class RoutedCacheOperations<T>
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(forwarder);
         ArgumentNullException.ThrowIfNull(timeProvider);
-        Reads = new ReadOperations(cacheOperations, router, forwarder, timeProvider, distributedAccess);
+        Reads = new ReadOperations(cacheOperations, router, forwarder, timeProvider, distributedAccess, replicated);
         Mutations = new MutationOperations(cacheOperations, router, forwarder, replicated, journal);
     }
 
@@ -394,6 +394,7 @@ internal sealed class RoutedCacheOperations<T>
         private readonly IDistributedCacheAccess? _distributedAccess;
         private readonly OwnerRpcForwarder _forwarder;
         private readonly IRoutedKeyContext? _keyValidation;
+        private readonly bool _replicated;
         private readonly OwnerRouter _router;
         private readonly TimeProvider _timeProvider;
 
@@ -402,13 +403,15 @@ internal sealed class RoutedCacheOperations<T>
             OwnerRouter router,
             OwnerRpcForwarder forwarder,
             TimeProvider timeProvider,
-            IDistributedCacheAccess? distributedAccess)
+            IDistributedCacheAccess? distributedAccess,
+            bool replicated)
         {
             _cacheOperations = cacheOperations;
             _router = router;
             _forwarder = forwarder;
             _timeProvider = timeProvider;
             _distributedAccess = distributedAccess;
+            _replicated = replicated;
             _keyValidation = router.KeyContext;
         }
 
@@ -543,8 +546,8 @@ internal sealed class RoutedCacheOperations<T>
                 Entry = entry.MapToWire(false),
                 EntryVersion = ServerCacheVersion.Encode(entry.CurrentVersion),
             };
-            if (entry.ExpiresUtc is { } expiresUtc)
-                response.Remaining = RemainingUntil(expiresUtc);
+            if (entry.ExpiresUtc != null)
+                response.Remaining = entry.RemainingAt(_timeProvider.GetUtcNow().UtcDateTime);
 
             return response;
         }
@@ -555,7 +558,17 @@ internal sealed class RoutedCacheOperations<T>
             ICacheRequestContext? context = null)
         {
             SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
-            var read = await ApiForRequest(request.CacheName).GetValueWithDeadlineAsync(request.Key, cancellationToken, context).ConfigureAwait(false);
+            var api = ApiForRequest(request.CacheName);
+            if (_replicated)
+            {
+                var entry = await api.GetEntryAsync(request.Key, cancellationToken, context).ConfigureAwait(false);
+                var result = new GetExpirationAsyncResponse { Found = entry != null, HasExpiration = entry?.ExpiresUtc != null };
+                if (entry?.ExpiresUtc != null)
+                    result.Remaining = entry.RemainingAt(_timeProvider.GetUtcNow().UtcDateTime);
+                return result;
+            }
+
+            var read = await api.GetValueWithDeadlineAsync(request.Key, cancellationToken, context).ConfigureAwait(false);
             if (!read.Found)
                 return new GetExpirationAsyncResponse { Found = false };
 

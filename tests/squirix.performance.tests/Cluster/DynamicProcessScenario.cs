@@ -36,7 +36,7 @@ internal static class DynamicProcessScenario
                 {
                     ObserveRegister = scenario == Scenario.RegisterHandoff,
                     ObserveResp = scenario == Scenario.RespHandoff,
-                    AcceptExpansion = index < 3,
+                    AcceptExpansion = true,
                 };
             }
 

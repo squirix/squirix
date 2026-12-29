@@ -83,7 +83,7 @@ internal static class DynamicGenesisProcessScenario
     {
         await using var first = await nodes[0].StartBeforeReadyAsync(deployment.Directory, deployment.ClusterId, null, nodes.Length, token);
         await using var second = await nodes[1].StartBeforeReadyAsync(deployment.Directory, deployment.ClusterId, null, nodes.Length, token);
-        await using var third = await nodes[2].StartBeforeReadyAsync(deployment.Directory, deployment.ClusterId, deployment.Manifest, nodes.Length, token);
+        await using var third = await nodes[2].StartBeforeReadyAsync(deployment.Directory, deployment.ClusterId, null, nodes.Length, token);
         await using var fourth = await nodes[3].StartBeforeReadyAsync(deployment.Directory, deployment.ClusterId, deployment.Manifest, nodes.Length, token);
         await using var fifth = await nodes[4].StartAsync(deployment.Directory, deployment.ClusterId, deployment.Manifest, nodes.Length, token);
         var (_, epoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(first.Uri, Key, 1, token);
@@ -109,6 +109,7 @@ internal static class DynamicGenesisProcessScenario
     {
         await using var recovered = await nodes[0].StartBeforeReadyAsync(deployment.Directory, deployment.ClusterId, null, nodes.Length, token);
         await using var second = await nodes[1].StartBeforeReadyAsync(deployment.Directory, deployment.ClusterId, deployment.Manifest, nodes.Length, token);
+        await using var third = await nodes[2].StartBeforeReadyAsync(deployment.Directory, deployment.ClusterId, deployment.Manifest, nodes.Length, token);
         await disk.WaitUntilValueAsync(
             static async (directory, stopping) => (await GenesisPublicationProbe.InspectAsync(directory, stopping)).Membership,
             TimeSpan.FromSeconds(30),
@@ -116,7 +117,7 @@ internal static class DynamicGenesisProcessScenario
         var committed = await GenesisPublicationProbe.InspectAsync(disk, token);
         _ = await Assert.That((committed.Cluster, committed.Membership, committed.Published)).IsEqualTo((deployment.ClusterId, true, false));
         _ = await Assert.That(committed.Revision).IsGreaterThan(0UL);
-        await Task.WhenAll(recovered.StopAsync(token), second.StopAsync(token));
+        await Task.WhenAll(recovered.StopAsync(token), second.StopAsync(token), third.StopAsync(token));
         var persisted = await GenesisPublicationProbe.InspectAsync(disk, token);
         _ = await Assert.That(persisted.Cluster).IsEqualTo(deployment.ClusterId);
         _ = await Assert.That(persisted.Revision).IsGreaterThanOrEqualTo(committed.Revision);

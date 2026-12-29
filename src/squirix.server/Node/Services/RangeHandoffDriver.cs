@@ -220,12 +220,6 @@ internal sealed class RangeHandoffDriver
             return await DecideAsync(catalog, id, decision, source, target!, progress, token).ConfigureAwait(false);
 
         _ = await AppendAsync(RangeHandoffProgress.ParticipantStep(catalog, id, source, target), token, step == Step.Freeze && lease.AllowPrecopy).ConfigureAwait(false);
-        if (step == Step.Freeze)
-            _events?.Observe(id, "frozen");
-        else if (step == Step.Activate)
-            _events?.Observe(id, "target-applied");
-        else if (step == Step.Retire)
-            _events?.Observe(id, "source-retired");
         return true;
     }
 
@@ -267,7 +261,6 @@ internal sealed class RangeHandoffDriver
         // Save only the manifest of a verified seal, never the data. A different attempt, a lost reply
         // or a new coordinator falls back to exporting the independently fenced source again.
         Volatile.Write(ref _lastExport, new SealedExport(receipt, export));
-        _events?.Observe(id, "target-ready");
         return true;
     }
 

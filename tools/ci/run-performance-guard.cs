@@ -86,6 +86,8 @@ static async Task<int> RunAsync(string manifestPath, string artifactsPath, strin
             cancellationToken).ConfigureAwait(false);
         registered = true;
         File.Copy(sdkPin, Path.Join(releaseRoot, "global.json"), true);
+        var server = Path.Join(releaseRoot, "src", "squirix.server");
+        var legacyCluster = Directory.Exists(Path.Join(server, "Cluster")) && !Directory.Exists(Path.Join(server, "ClusterRuntime"));
 
         // Match the source tree used by the unsharded guard, including the other suites' shared sources.
         foreach (var suite in sourceSuites)
@@ -99,6 +101,17 @@ static async Task<int> RunAsync(string manifestPath, string artifactsPath, strin
                 var original = RepoPath(projectDirectory, relative);
                 var target = RepoPath(releaseRoot, Path.Join(relativeDirectory, relative));
                 _ = Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                if (relative.EndsWith(".cs", StringComparison.Ordinal))
+                {
+                    var code = await File.ReadAllTextAsync(original, cancellationToken).ConfigureAwait(false);
+                    var adapted = PerformanceComparison.BaselineSource(code, legacyCluster);
+                    if (!ReferenceEquals(code, adapted))
+                    {
+                        await File.WriteAllTextAsync(target, adapted, cancellationToken).ConfigureAwait(false);
+                        continue;
+                    }
+                }
+
                 File.Copy(original, target, true);
             }
         }

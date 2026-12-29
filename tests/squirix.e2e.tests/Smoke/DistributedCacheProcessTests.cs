@@ -5,6 +5,8 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Internal;
+using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -65,8 +67,9 @@ public sealed class DistributedCacheProcessTests
     [Timeout(60_000)]
     public async Task HybridCacheObservesRemoteInvalidation(bool byTag, CancellationToken cancellationToken)
     {
+        var clock = new LocalCacheClock();
         await using var first = DistributedCacheProcessFixture.CreateProvider(Fixture.Uri);
-        await using var second = DistributedCacheProcessFixture.CreateProvider(Fixture.Uri);
+        await using var second = DistributedCacheProcessFixture.CreateProvider(Fixture.Uri, clock);
         var writer = first.GetRequiredService<HybridCache>();
         var reader = second.GetRequiredService<HybridCache>();
         var distributed = first.GetRequiredService<IDistributedCache>();
@@ -86,9 +89,15 @@ public sealed class DistributedCacheProcessTests
         else
         {
             await writer.RemoveAsync(key, cancellationToken);
-        }
+            _ = await Assert.That(await distributed.GetAsync(key, cancellationToken)).IsNull();
 
-        await Task.Delay(localExpiration, TimeProvider.System, cancellationToken);
+            // Only the reader's L1 clock advances. The remote cache runs in a separate process.
+            var tick = TimeSpan.FromTicks(1);
+            clock.Advance(localExpiration - tick);
+            var cached = await reader.GetOrCreateAsync(key, static _ => ValueTask.FromResult("unexpected-factory"), options, cancellationToken: cancellationToken);
+            _ = await Assert.That(cached).IsEqualTo("original");
+            clock.Advance(tick);
+        }
 
         // HybridCache can retain tag metadata independently of the L1 entry.
         await using var fresh = byTag ? DistributedCacheProcessFixture.CreateProvider(Fixture.Uri) : null;
@@ -210,5 +219,10 @@ public sealed class DistributedCacheProcessTests
 
             await Task.Delay(TimeSpan.FromMilliseconds(25), TimeProvider.System, bound.Token);
         }
+    }
+
+    private sealed class LocalCacheClock : FakeTimeProvider, ISystemClock
+    {
+        public DateTimeOffset UtcNow => GetUtcNow();
     }
 }

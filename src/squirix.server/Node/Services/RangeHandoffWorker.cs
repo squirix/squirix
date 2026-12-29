@@ -89,7 +89,9 @@ internal sealed class RangeHandoffWorker
                     await ScheduleAsync(catalog, work, active, preference, token).ConfigureAwait(false);
 
                 ReportExpansion(catalog, active.Count, work.Count, in observed, retry);
-                await WaitAsync(active, work.Count, token).ConfigureAwait(false);
+
+                // Geometry and grants are not in the transfer list. A refused step is still pending.
+                await WaitAsync(active, retry || work.Count != 0, token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (tenure.IsCancellationRequested)
@@ -355,10 +357,10 @@ internal sealed class RangeHandoffWorker
         }
     }
 
-    private Task WaitAsync(List<Task<bool>> active, int workCount, CancellationToken token)
+    private Task WaitAsync(List<Task<bool>> active, bool pendingWork, CancellationToken token)
     {
         if (active.Count == 0)
-            return Task.Delay(workCount == 0 ? Idle : Retry, _clock, token);
+            return Task.Delay(pendingWork ? Retry : Idle, _clock, token);
 
         var pending = new Task[active.Count + 1];
         for (var i = 0; i < active.Count; i++)

@@ -20,6 +20,45 @@ namespace Squirix.Server.UnitTests.Persistence.Replication;
 public sealed class FollowerLogScheduleTests : IsolatedStorageTestBase
 {
     private const string GroupId = "group";
+    private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(15);
+
+    /// <summary>A blocked frame flush must not prevent another group from persisting and recovering its own entry.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task IndependentLogSurvivesBlockedFlush(CancellationToken cancellationToken)
+    {
+        const string other = "independent";
+        using var hooks = new StallableFollowerLogFaultHooks();
+        await using var log = new FollowerLog(Dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, hooks, TimeProvider.System);
+        await log.OpenSeededAsync(cancellationToken);
+        await using (var independent = new FollowerLog(Dir, other, GroupComposition.Create(other), NullLogger<FollowerLog>.Instance, TimeProvider.System))
+        {
+            await independent.OpenSeededAsync(cancellationToken);
+            hooks.StallNextFrameWrite();
+            var blocked = log.AppendLeaderAsync(Request(), static () => { }, cancellationToken);
+            try
+            {
+                await hooks.Entered.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+                _ = await Assert.That(hooks.UsesThreadPool).IsFalse();
+                var append = independent.AppendLeaderAsync(Request(), static () => { }, cancellationToken);
+                _ = await Assert.That((await append.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).Success).IsTrue();
+                _ = await Assert.That(blocked.IsCompleted).IsFalse();
+            }
+            finally
+            {
+                hooks.Release();
+                Task pending = blocked;
+                await pending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+
+            _ = await Assert.That((await blocked).Success).IsTrue();
+        }
+
+        await using var reopened = new FollowerLog(Dir, other, GroupComposition.Create(other), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await reopened.OpenAsync(cancellationToken);
+        var status = await reopened.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((status.LastLogIndex, status.CommitIndex)).IsEqualTo((1UL, 0UL));
+    }
 
     /// <summary>A canceled admission does not notify or append.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -78,6 +117,7 @@ public sealed class FollowerLogScheduleTests : IsolatedStorageTestBase
         try
         {
             await hooks.Entered.WaitAsync(TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
+            _ = await Assert.That(hooks.UsesThreadPool).IsFalse();
             _ = await Assert.That(Volatile.Read(ref calls)).IsEqualTo(0);
             _ = await Assert.That(append.IsCompleted).IsFalse();
         }

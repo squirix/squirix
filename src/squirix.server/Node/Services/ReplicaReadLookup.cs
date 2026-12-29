@@ -70,7 +70,7 @@ internal readonly struct ReplicaReadLookup
         var prefix = BeginLookup();
         var entry = await _inner.GetEntryAsync(new CacheKey(_cacheName, _key), token).ConfigureAwait(false);
         RequireCurrent(prefix);
-        return entry;
+        return prefix != null && entry?.ExpiresUtc != null ? prefix.ForDeadlineRead(entry, _leader!.Clock.GetUtcNow().UtcDateTime) : entry;
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]

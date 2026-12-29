@@ -110,6 +110,7 @@ internal static class ReplicaGroupCommitterStarts
             var rounds = committer.CreateReadRounds(term, in voting, leaderIndex, expiry);
             var pipeline = new ReplicaGroupCommitPipeline(committer.Applier, log, committer.CreateSenders(members, leaderIndex, in status, in header, rounds), (header.LeaderNodeId, leaderIndex), lagging, in status, term)
             {
+                ContactProbe = committer.CreateContactProbe(status.VotingConfiguration),
                 ReadIndex = rounds,
                 ExpiryQuorum = expiry,
                 EntryPolicy = committer.Registry.EntryPolicy,
@@ -215,6 +216,11 @@ internal static class ReplicaGroupCommitterStarts
         private ReplicaReadIndexRound? CreateReadRounds(ulong term, in ReplicaVotingConfiguration voting, int leaderIndex, ReplicaExpiryQuorum? expiry) =>
             committer is { Election: not null, Registry.QuorumReads: true } || expiry != null
                 ? new ReplicaReadIndexRound(term, in voting, leaderIndex) { ExpiryQuorum = expiry }
+                : null;
+
+        private ReplicaContactProbe? CreateContactProbe(ReplicaVotingRecord? voters) =>
+            voters != null && committer.Gateway is IReplicaHeartbeatGateway gateway && committer.Election is { } election
+                ? new ReplicaContactProbe(gateway, election, voters)
                 : null;
 
         private Action<int, FollowerLogAppendResult>? CreateReplyObserver(ReplicaMemberPressure? pressure, (ulong Term, ReplicaVotingRecord? Voting) sent)

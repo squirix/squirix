@@ -7,6 +7,7 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
+using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -187,6 +188,86 @@ public sealed class ReplicaFollowerSenderIsolationTests : ServerUnitTestBase
         _ = await Assert.That(sender.CommitRetryState.Failures).IsEqualTo(1);
     }
 
+    /// <summary>A busy follower can sustain contact without acknowledging a write or a later read-index round.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ContactCannotConfirmReadOrWrite(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var state = new ReplicaGroupState(3, new ElectionTimerOptions(), clock);
+        state.SetElectionDriven(true);
+        _ = state.BecomeLeader(2);
+        var voters = ReplicaVotingConfiguration.Stable(3);
+        var voting = new ReplicaVotingRecord(1, 1, ["n1", "n2", "n3"], in voters);
+        state.Voting.UpdateVoting(voting, 0);
+        clock.Advance(state.Options.ElectionTimeout);
+        var probe = new ReplicaContactProbe(new ContactReply(2), state, voting);
+        var header = Header with { GroupId = "a", Term = 2 };
+        var wire = new ParkingFollowerGateway { ObservesCancellation = true };
+        var rounds = new ReplicaReadIndexRound(2, 3, 0);
+        var gateway = rounds.Observing(wire, ["n1", "n2", "n3"], in header);
+        await using var sender = new ReplicaFollowerSender(gateway, "n2", in header, 0, 0, HangGuard) { TimeProvider = clock, ReplicaIndex = 1 };
+        var pending = Queue(sender, "a", 1)[0];
+        var write = await BoundedAsync(wire.CallAsync(0), token);
+        var read = rounds.ConfirmAsync(sender, static _ => 0UL, static target => target.TryEnqueueHeartbeat(0, true), token).AsTask();
+        _ = await Assert.That(state.HasQuorumContact(0, state.Options.ElectionTimeout)).IsFalse();
+        sender.ProbeBusyFollower(probe);
+        _ = await Assert.That(state.HasQuorumContact(0, state.Options.ElectionTimeout)).IsTrue();
+        _ = await Assert.That(state.ElectableContacts.CanStand(1, state.Options.ElectionTimeout)).IsFalse();
+        _ = await Assert.That((read.IsCompleted, pending.IsCompleted, wire.CallCount)).IsEqualTo((false, false, 1));
+        write.Accept();
+        _ = await BoundedAsync(pending, token);
+        var fresh = await BoundedAsync(wire.CallAsync(1), token);
+        _ = await Assert.That(read.IsCompleted).IsFalse();
+        fresh.Accept();
+        _ = await Assert.That(await BoundedAsync(read, token)).IsEqualTo(0UL);
+    }
+
+    /// <summary>A reply from a different term or configuration cannot keep an isolated leader alive.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ContactRequiresCurrentTermAndVoters(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var state = new ReplicaGroupState(3, new ElectionTimerOptions(), clock);
+        state.SetElectionDriven(true);
+        _ = state.BecomeLeader(2);
+        var voters = ReplicaVotingConfiguration.Stable(3);
+        var previous = new ReplicaVotingRecord(1, 1, ["n1", "n2", "n4"], in voters);
+        var current = new ReplicaVotingRecord(3, 2, ["n1", "n2", "n3"], in voters);
+        state.Voting.UpdateVoting(current, 0);
+        _ = await Assert.That(state.GrantAuthority(2)).IsTrue();
+        clock.Advance(state.Options.ElectionTimeout);
+        var header = Header with { Term = 2 };
+        await new ReplicaContactProbe(new ContactReply(2), state, previous).SendAsync("n2", 1, header, token);
+        await new ReplicaContactProbe(new ContactReply(1), state, current).SendAsync("n2", 1, header, token);
+        _ = await Assert.That(state.HasQuorumContact(0, state.Options.ElectionTimeout)).IsFalse();
+        _ = await Assert.That(state.HasAuthority).IsTrue();
+        await new ReplicaContactProbe(new ContactReply(3), state, current).SendAsync("n2", 1, header, token);
+        _ = await Assert.That((state.HasAuthority, state.HighestObservedTerm)).IsEqualTo((false, 3UL));
+    }
+
+    /// <summary>A delayed response cannot reset the leader's quorum timer even if the transport ignores cancellation.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ExpiredContactCannotRestoreQuorum(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var state = new ReplicaGroupState(3, new ElectionTimerOptions(), clock);
+        state.SetElectionDriven(true);
+        _ = state.BecomeLeader(2);
+        var voters = ReplicaVotingConfiguration.Stable(3);
+        var voting = new ReplicaVotingRecord(1, 1, ["n1", "n2", "n3"], in voters);
+        state.Voting.UpdateVoting(voting, 0);
+        var gate = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = new ReplicaContactProbe(new ContactReply(gate.Task), state, voting);
+        var pending = probe.SendAsync("n2", 1, Header with { Term = 2 }, token);
+        clock.Advance(state.Options.ElectionTimeout);
+        gate.SetResult(2);
+        await pending;
+        _ = await Assert.That(state.HasQuorumContact(0, state.Options.ElectionTimeout)).IsFalse();
+    }
+
     private static PreparedReplicaMutation Mutation(string group, ulong index) => new(
         new ReplicaOperationIdentity(group, "scope", $"op-{index}", new[] { byte.CreateTruncating(index) }),
         2,
@@ -222,6 +303,24 @@ public sealed class ReplicaFollowerSenderIsolationTests : ServerUnitTestBase
             _ = await Assert.That(b.MatchIndexFor(1)).IsEqualTo(prefix);
             _ = await Assert.That(b.FindCommitIndex(0, last)).IsEqualTo(prefix);
         }
+    }
+
+    [Immutable]
+    private sealed class ContactReply : IReplicaHeartbeatGateway
+    {
+        private readonly Task<ulong> _reply;
+
+        internal ContactReply(ulong term)
+            : this(Task.FromResult(term))
+        {
+        }
+
+        internal ContactReply(Task<ulong> reply)
+        {
+            _reply = reply;
+        }
+
+        public Task<ulong> HeartbeatAsync(string nodeId, ReplicaRpcHeader header, CancellationToken token) => _reply;
     }
 
     [Immutable]

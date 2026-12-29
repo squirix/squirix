@@ -130,14 +130,22 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         }
 
         var compacted = await VotingProgress.CompactAsync(hosts, scenario.Joint.Index, token);
+        var read = new GetValueAsyncRequest { CacheName = "default", Key = "persisted-during-joint" };
         using (var channel = CreateBinaryChannel(members.Nodes[0].Uri))
-            await VerifyWriteAsync(new CacheWireClient(channel), "persisted-during-joint", token);
+            await VerifyWriteAsync(new CacheWireClient(channel), read.Key, token);
+
+        var catalog = await Assert.That(hosts[0].Services.Require<CatalogHostState>().Current).IsNotNull();
+        _ = await Assert.That(NativeRangeAuthority.TryResolve(catalog, read.CacheName, read.Key, out var owner)).IsTrue();
+        var group = owner.Placement.StorageId;
 
         var ceiling = await IsolateJointAsync(hosts, scenario.Fault, scenario.Joint, token);
         var stopping = new Task[hosts.Length];
         for (var index = 0; index < hosts.Length; index++)
             stopping[index] = hosts[index].DisposeAsync().AsTask();
         await Task.WhenAll(stopping);
+
+        // Force catalog promotion to finish before the independent data group can elect a leader.
+        scenario.Fault.IsolateDataGroup(group);
         _ = scenario.Fault.Connect("n1", "n3");
         var (nodes, peers) = members;
         await using var a = await StartVoterAsync(identity, (nodes[0], peers), null, Path.Join(layout.Root, "a"), token, configuration: (null, null, null, scenario.Fault.Bind("n1", ManualWorker.Suppress<CatalogLearnerSyncService>)));
@@ -147,12 +155,19 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         ServerApplication[] restarted = [a, b, c, d];
         await VerifyRecoveredSnapshotAsync(restarted, compacted, token);
         await TestMajoritiesAsync(restarted, scenario, token, ceiling);
+        foreach (var host in restarted)
+            _ = await Assert.That(host.Services.Require<IGroupLeaderTable>().HasLocalAuthority(group, out _)).IsFalse();
+
+        scenario.Fault.RestoreDataVoters();
+
         using var restored = CreateBinaryChannel(nodes[0].Uri);
-        var read = new GetValueAsyncRequest { CacheName = "default", Key = "persisted-during-joint" };
         var client = new CacheWireClient(restored);
-        await (Client: client, Request: read).WaitUntilValueAsync(
+        await (Client: client, Request: read, Hosts: restarted, Group: group).WaitUntilValueAsync(
             static async (state, stopping) =>
             {
+                if (!HasDataLeader(state.Hosts, state.Group))
+                    return false;
+
                 try
                 {
                     var value = await state.Client.GetValueAsync(state.Request, cancellationToken: stopping);
@@ -166,6 +181,20 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
                 }
             },
             token);
+    }
+
+    private static bool HasDataLeader(ServerApplication[] hosts, string group)
+    {
+        if (!hosts[0].Services.Require<IGroupLeaderTable>().TryGetLeader(group, out var route))
+            return false;
+
+        foreach (var host in hosts)
+        {
+            if (string.Equals(host.Services.Require<CatalogHostState>().LocalNodeId, route.NodeId, StringComparison.Ordinal))
+                return host.Services.Require<IGroupLeaderTable>().HasLocalAuthority(group, out var term) && term == route.Term;
+        }
+
+        return false;
     }
 
     private static async Task TestMajoritiesAsync(

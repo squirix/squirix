@@ -1,7 +1,9 @@
 using System;
 using System.IO;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Core;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
@@ -11,16 +13,18 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Local ownership at an applied boundary. This never substitutes for the current leader barrier or ReadIndex.</summary>
 internal sealed class RangeServingPrefix
 {
+    private readonly DateTime _latestDecision;
     private readonly RangeTransferReplay _replay;
 
     internal RangeServingPrefix(RangeGroupImage image, RangeTransferReplay? replay = null)
-        : this(image, replay, RangeReceiptBudget.Of(image.Receipts))
+        : this(image, replay, RangeReceiptBudget.Of(image.Receipts), LatestDecision(image.Receipts))
     {
     }
 
-    private RangeServingPrefix(RangeGroupImage image, RangeTransferReplay? replay, RangeReceiptBudget retained)
+    private RangeServingPrefix(RangeGroupImage image, RangeTransferReplay? replay, RangeReceiptBudget retained, DateTime latestDecision)
     {
         Image = image;
+        _latestDecision = latestDecision;
         _replay = replay ?? image.Restore();
         Retained = retained;
         ControlPrefix = this;
@@ -62,13 +66,19 @@ internal sealed class RangeServingPrefix
     internal RangeServingPrefix AfterMutation(RangeGroupImage image, RangeTransferReplay replay)
     {
         var retained = Retained;
+        var latest = _latestDecision;
         if (image.Receipts.Length > Image.Receipts.Length)
+        {
             retained = retained.Add(new RangeReceiptBudget(1, RangeRetryCheckpoint.Measure(in image.Receipts[^1])));
-        return new RangeServingPrefix(image, replay, retained) { ControlPrefix = ControlPrefix };
+            if (image.Receipts[^1].CreatedUtc > latest)
+                latest = image.Receipts[^1].CreatedUtc;
+        }
+
+        return new RangeServingPrefix(image, replay, retained, latest) { ControlPrefix = ControlPrefix };
     }
 
     internal RangeServingPrefix AfterTransfer(RangeGroupImage image, RangeTransferReplay replay) => ReferenceEquals(image.Receipts, Image.Receipts)
-        ? new RangeServingPrefix(image, replay, Retained)
+        ? new RangeServingPrefix(image, replay, Retained, _latestDecision)
         : new RangeServingPrefix(image, replay);
 
     internal bool CanReconfigure(ulong applied, ulong configuration) => Image.Applied.Index == applied && Image.Configuration == configuration && !_replay.Pins(applied);
@@ -103,6 +113,25 @@ internal sealed class RangeServingPrefix
 
     internal RangeTransferReplay ForkReplay() => _replay.Fork();
 
+    internal NodeCacheEntry<StoredValue> ForDeadlineRead(NodeCacheEntry<StoredValue> entry, DateTime now)
+    {
+        if (entry.ExpiresUtc is not { } deadline || deadline <= now)
+            return entry;
+
+        var millisecond = now.Ticks - (now.Ticks % TimeSpan.TicksPerMillisecond);
+        if (millisecond >= _latestDecision.Ticks)
+            return entry;
+
+        // A quorum can start a relative TTL ahead of the leader clock. Only the decision
+        // that wrote this version can bound its reported lifetime, never a later operation.
+        var decision = DecisionTime(entry.CurrentVersion);
+        if (decision.Ticks <= millisecond || decision >= deadline)
+            return entry;
+
+        var start = JournalEntryExpirationMaterializer.PinToJournalPrecision(decision).GetValueOrDefault();
+        return entry.WithDecisionTime(start < deadline ? start : decision);
+    }
+
     internal bool HasSourceFence(string cache, string key)
     {
         var hash = RangePartitioner.Hash(key);
@@ -127,6 +156,18 @@ internal sealed class RangeServingPrefix
                Retained.Add(pending).Add(reservation).Fits();
     }
 
+    private static DateTime LatestDecision(ReadOnlySpan<GroupIdempotencyRecord> receipts)
+    {
+        var latest = DateTime.MinValue;
+        foreach (ref readonly var receipt in receipts)
+        {
+            if (receipt.CreatedUtc > latest)
+                latest = receipt.CreatedUtc;
+        }
+
+        return latest;
+    }
+
     private bool CoversCore(Guid cluster, HandoffLogPosition applied, ulong configuration, string cache, string key, bool physical, ClusterDirectHint? direct = null)
     {
         if (cluster != Image.Cluster || applied.Index != Image.Applied.Index || Image.Applied.Term != applied.Term || configuration != Image.Configuration ||
@@ -146,6 +187,42 @@ internal sealed class RangeServingPrefix
         }
 
         return false;
+    }
+
+    private DateTime DecisionTime(in ReplicaEntryOrigin origin)
+    {
+        var receipts = Image.Receipts;
+        if (Image.Imports.Length != 0)
+        {
+            // Imported receipts retain the source log index, interleaved with local indexes.
+            for (var i = receipts.Length - 1; i >= 0; i--)
+            {
+                if (receipts[i].LogIndex == origin.Index && ReceiptGroup(i) == origin.Group)
+                    return receipts[i].CreatedUtc;
+            }
+
+            return default;
+        }
+
+        if (origin.Group != Image.Group)
+            return default;
+
+        // Local receipts are appended in log order. Collection preserves that order.
+        var low = 0;
+        var high = receipts.Length - 1;
+        while (low <= high)
+        {
+            var middle = low + ((high - low) / 2);
+            ref readonly var receipt = ref receipts[middle];
+            if (receipt.LogIndex == origin.Index)
+                return receipt.CreatedUtc;
+            if (receipt.LogIndex < origin.Index)
+                low = middle + 1;
+            else
+                high = middle - 1;
+        }
+
+        return default;
     }
 
     private bool IsFenced(in RangeRoute route, ulong hash, string cache, string key)
@@ -190,6 +267,17 @@ internal sealed class RangeServingPrefix
         }
 
         return OwnsRoute(hash, cache, key, direct);
+    }
+
+    private Guid ReceiptGroup(int index)
+    {
+        foreach (var import in Image.Imports)
+        {
+            if (import.Receipt == index)
+                return import.Source;
+        }
+
+        return Image.Group;
     }
 
     private bool OwnsRoute(ulong hash, string cache, string key, ClusterDirectHint? direct)
