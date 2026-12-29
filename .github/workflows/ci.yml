@@ -1,13 +1,13 @@
 name: CI
 
 on:
-    # Code PRs run Linux x64 on .NET 10 and 11, plus Windows, macOS and Linux ARM64 on .NET 10.
+    # Code PRs run Linux x64 on .NET 10 and 11, plus Windows and Linux ARM64 on .NET 10.
     # Coverage, SonarCloud, format, discovery and explorer keep their separate schedules.
     # Allocation guards run on PRs; timed release comparisons run only in performance-nightly.yml.
     # On every event the test artifacts are built without analyzers; the analyzed build runs in parallel as the
     # analyze-ubuntu shards and gates ci-success.
-    # Push to develop/main, weekly schedule, and manual dispatch run the full matrix.
-    # Builds/tests are split per OS so ubuntu tests/Sonar are not gated on Windows/macOS build.
+    # Only the weekly schedule and manual dispatch include macOS.
+    # Builds/tests are split per OS so ubuntu tests/Sonar are not gated on Windows build.
     # SonarCloud (OSS): same-repo code changes; requires secrets.SONAR_TOKEN + SonarCloud project.
     # PVS-Studio (Team): same-repo code changes; requires secrets.PVS_STUDIO_CREDENTIALS ("name key").
     push:
@@ -202,7 +202,7 @@ jobs:
                     # 7-45 s per run. Pull requests read the layers that develop and main write and export nothing.
                     cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
 
-    # Per-OS builds so ubuntu consumers are not blocked on Windows/macOS restore+build.
+    # Per-OS builds so ubuntu consumers are not blocked on Windows restore+build.
     # Keep display names identical to the former matrix jobs for branch-protection continuity.
     # The ubuntu build heads the longest job chain, so it does not wait for the Detect Changes job: it starts with the
     # workflow, classifies the change set itself with the same action and skips the build when no code changed. A build
@@ -247,7 +247,7 @@ jobs:
                     analyzers: "false"
                     # Nothing downloads the benchmark or sample outputs: the guard and package smoke jobs build their own.
                     test-outputs-only: "true"
-                    # Every run that builds here also tests on ARM, Windows or macOS.
+                    # Every run that builds here also tests on ARM or Windows.
                     runtime-assets: test-runners
 
     # Packs the libraries and benchmark tool, then checks them on both frameworks. It has a runner of its own so the jobs
@@ -589,10 +589,9 @@ jobs:
         timeout-minutes: 90
         # Compile alongside Ubuntu and wait for its portable outputs only at test time.
         needs: changes
-        if: |
-            needs.changes.outputs.code == 'true' ||
-            github.event_name == 'schedule' ||
-            github.event_name == 'workflow_dispatch'
+        # Hosted macOS runners can stay queued for hours. Keep PRs and pushes moving
+        # until capacity recovers, then restore the code-change trigger and its ci-success check.
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         permissions:
             contents: read
             actions: read
@@ -2047,7 +2046,9 @@ jobs:
                     assert_success "test-ubuntu-net11" "$require_code" "$RESULT_TEST_UBUNTU_NET11"
                     assert_success "test-arm" "$require_code" "$RESULT_TEST_ARM"
                     assert_success "test-windows" "$require_code" "$RESULT_TEST_WINDOWS"
-                    assert_success "test-macos" "$require_code" "$RESULT_TEST_MACOS"
+                    if [[ "$EVENT_NAME" == "schedule" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
+                      assert_success "test-macos" "true" "$RESULT_TEST_MACOS"
+                    fi
                     # PR fast path: skipped on pull_request, required otherwise.
                     assert_success_or_skipped "post-build-checks" "$require_code" "$RESULT_POST_BUILD_CHECKS"
                     assert_success "alloc-guard" "$require_alloc" "$RESULT_ALLOC"
