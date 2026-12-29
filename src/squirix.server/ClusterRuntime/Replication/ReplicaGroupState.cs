@@ -336,6 +336,10 @@ internal sealed class ReplicaGroupState
         bool canCampaign;
         lock (_sync)
         {
+            // A newer term may have arrived while this append was waiting for disk.
+            if (term < _highestObservedTerm)
+                return false;
+
             wake = RaiseLocked(term);
             if (_role != ReplicaGroupRole.Leader || term > _term)
             {
@@ -668,21 +672,35 @@ internal sealed class ReplicaGroupState
             }
         }
 
-        /// <summary>A probe may extend a live follower timer, never install a leader or change a term.</summary>
+        /// <summary>Renews a live follower timer only while the matching append is still active.</summary>
+        /// <param name="log">The local follower log.</param>
         /// <param name="leaderId">Authenticated leader.</param>
-        /// <param name="term">Durable term of the active append.</param>
-        /// <returns>Whether contact was renewed.</returns>
-        internal bool TryRenewLeaderContact(string leaderId, ulong term)
+        /// <param name="term">Term of the incoming probe.</param>
+        /// <param name="voting">Voter configuration of the incoming probe.</param>
+        /// <returns>A higher observed term, the renewed term, or zero on refusal.</returns>
+        internal ulong RenewContact(FollowerLog log, string leaderId, ulong term, ReplicaVotingRecord voting)
         {
             lock (_owner._sync)
             {
-                if (!_owner._driven || _owner._role != ReplicaGroupRole.Follower || _owner._highestObservedTerm != term || _owner._knownLeaderTerm != term ||
-                    !string.Equals(_owner._knownLeader, leaderId, StringComparison.Ordinal) || !_owner.HasLiveLeaderContactLocked)
-                    return false;
+                if (_owner._highestObservedTerm > term)
+                    return _owner._highestObservedTerm;
 
-                _owner._lastLeaderContact = _owner.Clock.GetTimestamp();
-                _owner._lastElectionReset = _owner._lastLeaderContact;
-                return true;
+                if (!_owner._driven || _owner._role != ReplicaGroupRole.Follower || _owner._knownLeaderTerm != term ||
+                    !string.Equals(_owner._knownLeader, leaderId, StringComparison.Ordinal) || _owner._lastLeaderContact == NoContact)
+                    return 0;
+
+                var now = _owner.Clock.GetTimestamp();
+                if (_owner.Clock.GetElapsedTime(_owner._lastLeaderContact, now) >= _owner.Options.ElectionTimeout)
+                    return 0;
+
+                // Election state first, then the short append identity lock. Neither waits for journal I/O.
+                using var guard = log.InspectActiveAppend(out var append);
+                if (append.Term != term || !string.Equals(append.Leader, leaderId, StringComparison.Ordinal) || !ReplicaVotingRecord.Matches(voting, append.Voting))
+                    return 0;
+
+                _owner._lastLeaderContact = now;
+                _owner._lastElectionReset = now;
+                return term;
             }
         }
 

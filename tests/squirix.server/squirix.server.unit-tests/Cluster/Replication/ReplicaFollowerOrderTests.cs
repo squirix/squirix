@@ -68,13 +68,9 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-follower-contact");
         using var hooks = new StallableFollowerLogFaultHooks();
-        await SeededLogs.SeedGroupsAsync(dir, [GroupId], token);
         var clock = new FakeTimeProvider();
-        var options = new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks };
-        await using var registry = new ReplicaGroupRegistry(dir, [GroupId], 3, Fingerprint, 1, NullLoggerFactory.Instance, options) { ElectionClock = clock };
-        await registry.OpenAsync(token);
+        await using var registry = await OpenFollowerAsync(dir, hooks, clock, token);
         var state = registry.StateFor(GroupId);
-        state.SetElectionDriven(true);
         var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
         var voters = ReplicaVotingConfiguration.Stable(3);
         var voting = new ReplicaVotingRecord(1, 1, ["n1", "n2", "n3"], in voters);
@@ -89,7 +85,6 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
             await hooks.Entered.WaitAsync(HangGuard, TimeProvider.System, token);
             clock.Advance(state.Options.ElectionTimeout / 2);
             _ = await Assert.That(follower.RenewContact(GroupId, "n2", 1, voting)).IsEqualTo(0UL);
-            _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 2, voting)).IsEqualTo(0UL);
             _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, other)).IsEqualTo(0UL);
             _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, voting)).IsEqualTo(1UL);
             clock.Advance(state.Options.ElectionTimeout / 2);
@@ -106,6 +101,92 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
 
         _ = await Assert.That((await pending).Success).IsTrue();
         _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, voting)).IsEqualTo(0UL);
+    }
+
+    /// <summary>A newer probe fences the old leader even before its blocked append returns.</summary>
+    /// <param name="sender">The voter sending the higher term.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(GroupId)]
+    [Arguments("n2")]
+    public async Task HigherProbeFencesBlockedAppend(string sender, CancellationToken token)
+    {
+        using var dir = new TempDirectory("squirix-probe-term");
+        using var hooks = new StallableFollowerLogFaultHooks();
+        var clock = new FakeTimeProvider();
+        await using var registry = await OpenFollowerAsync(dir, hooks, clock, token);
+        var state = registry.StateFor(GroupId);
+        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
+        var voters = ReplicaVotingConfiguration.Stable(3);
+        var voting = new ReplicaVotingRecord(1, 1, [GroupId, "n2", "n3"], in voters);
+        _ = await Assert.That((await follower.AppendAsync(GroupId, Fingerprint, 1, Batch(1, 0), token)).Success).IsTrue();
+        var reset = state.ElectionResetTimestamp();
+        hooks.StallNextFrameWrite();
+        var pending = follower.AppendAsync(GroupId, Fingerprint, 1, Batch(2, 1) with { EffectiveVoting = voting }, token);
+        try
+        {
+            await hooks.Entered.WaitAsync(HangGuard, TimeProvider.System, token);
+            clock.Advance(state.Options.ElectionTimeout / 2);
+            _ = await Assert.That(follower.RenewContact(GroupId, "non-voter", 3, voting)).IsEqualTo(0UL);
+            _ = await Assert.That(state.HighestObservedTerm).IsEqualTo(1UL);
+            _ = await Assert.That(follower.RenewContact(GroupId, sender, 2, voting)).IsEqualTo(0UL);
+            _ = await Assert.That(state.HighestObservedTerm).IsEqualTo(2UL);
+            _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, voting)).IsEqualTo(2UL);
+            _ = await Assert.That(state.ElectionResetTimestamp()).IsEqualTo(reset);
+            _ = await Assert.That(pending.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            hooks.Release();
+        }
+
+        _ = await Assert.That((await pending).Success).IsTrue();
+        _ = await Assert.That(state.ElectionResetTimestamp()).IsEqualTo(reset);
+        clock.Advance(state.Options.ElectionTimeout / 2);
+        _ = await Assert.That(state.HasRecentLeaderContact(state.Options.ElectionTimeout)).IsFalse();
+    }
+
+    /// <summary>A probe paused at the election clock cannot renew a write that finishes before the timer update.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task CompletedAppendCannotRenewContact(CancellationToken token)
+    {
+        using var dir = new TempDirectory("squirix-probe-finish");
+        using var hooks = new StallableFollowerLogFaultHooks();
+        using var clock = new ProbeClock();
+        await using var registry = await OpenFollowerAsync(dir, hooks, clock, token);
+        var state = registry.StateFor(GroupId);
+        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
+        var voters = ReplicaVotingConfiguration.Stable(3);
+        var voting = new ReplicaVotingRecord(1, 1, [GroupId, "n2", "n3"], in voters);
+        _ = await Assert.That((await follower.AppendAsync(GroupId, Fingerprint, 1, Batch(1, 0), token)).Success).IsTrue();
+        var reset = state.ElectionResetTimestamp();
+        _ = await Assert.That(registry.TryGetLog(GroupId, out var local)).IsTrue();
+        var log = await Assert.That(local).IsNotNull();
+
+        // Drive the log directly so append completion cannot itself reset the election clock.
+        var write = new FollowerLogAppendRequest(GroupId, 1, 1, 1, 0, Batch(2, 1).Entries) { EffectiveVoting = voting };
+        hooks.StallNextFrameWrite();
+        var pending = log.AppendAsync(write, Fingerprint, 1, token);
+        Task<ulong> probe;
+        try
+        {
+            await hooks.Entered.WaitAsync(HangGuard, TimeProvider.System, token);
+            clock.Advance(state.Options.ElectionTimeout / 2);
+            clock.PauseNextRead();
+            probe = Task.Factory.StartNew(() => follower.RenewContact(GroupId, GroupId, 1, voting), token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            await clock.Paused.WaitAsync(HangGuard, TimeProvider.System, token);
+            hooks.Release();
+            _ = await Assert.That((await pending.WaitAsync(HangGuard, TimeProvider.System, token)).Success).IsTrue();
+        }
+        finally
+        {
+            hooks.Release();
+            clock.Resume();
+        }
+
+        _ = await Assert.That(await probe.WaitAsync(HangGuard, TimeProvider.System, token)).IsEqualTo(0UL);
+        _ = await Assert.That(state.ElectionResetTimestamp()).IsEqualTo(reset);
     }
 
     private static FollowerBatch Batch(ulong logIndex, ulong prevIndex)
@@ -126,5 +207,50 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
             0,
             0);
         return new FollowerBatch([FollowerLogEntry.Of(in record)], "n1", 1, prevIndex, prevIndex == 0 ? 0UL : 1UL, 0);
+    }
+
+    private static async Task<ReplicaGroupRegistry> OpenFollowerAsync(string dir, StallableFollowerLogFaultHooks hooks, TimeProvider clock, CancellationToken token)
+    {
+        await SeededLogs.SeedGroupsAsync(dir, [GroupId], token);
+        var options = new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks };
+        var registry = new ReplicaGroupRegistry(dir, [GroupId], 3, Fingerprint, 1, NullLoggerFactory.Instance, options) { ElectionClock = clock };
+        try
+        {
+            await registry.OpenAsync(token);
+            registry.StateFor(GroupId).SetElectionDriven(true);
+            return registry;
+        }
+        catch
+        {
+            await registry.DisposeAsync();
+            throw;
+        }
+    }
+
+    private sealed class ProbeClock : FakeTimeProvider, IDisposable
+    {
+        private readonly TaskCompletionSource _paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _resume = new();
+        private int _armed;
+
+        internal Task Paused => _paused.Task;
+
+        public void Dispose() => _resume.Dispose();
+
+        public override long GetTimestamp()
+        {
+            if (Interlocked.Exchange(ref _armed, 0) != 0)
+            {
+                _ = _paused.TrySetResult();
+                if (!_resume.Wait(HangGuard, CancellationToken.None))
+                    throw new TimeoutException("Heartbeat clock was not released.");
+            }
+
+            return base.GetTimestamp();
+        }
+
+        internal void PauseNextRead() => Volatile.Write(ref _armed, 1);
+
+        internal void Resume() => _resume.Set();
     }
 }

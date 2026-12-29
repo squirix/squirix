@@ -667,18 +667,14 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         return new FollowerLogCommitResult(true, string.Empty, _meta.CommitIndex);
     }
 
-    /// <summary>Checks only the identity already validated under the log gate. Never waits for a flush.</summary>
-    /// <param name="leaderId">Authenticated sender.</param>
-    /// <param name="term">Requested leader term.</param>
-    /// <param name="voting">Expected voter configuration.</param>
-    /// <returns>Whether the same leader is appending in the same configuration.</returns>
-    internal bool MatchesActiveAppend(string leaderId, ulong term, ReplicaVotingRecord voting)
+    /// <summary>Pins the validated append identity until the caller finishes recording contact.</summary>
+    /// <param name="append">The active append, or the default value when the log cannot renew contact.</param>
+    /// <returns>A scope that excludes append publication and removal. Never acquire the journal gate inside it.</returns>
+    internal Lock.Scope InspectActiveAppend(out (string? Leader, ulong Term, ReplicaVotingRecord? Voting) append)
     {
-        lock (_contact)
-        {
-            return !IsDisposed && IsComplete && Readiness == FollowerLogReadiness.Ready && _activeAppend.Term == term &&
-                   string.Equals(_activeAppend.Leader, leaderId, StringComparison.Ordinal) && ReplicaVotingRecord.Matches(voting, _activeAppend.Voting);
-        }
+        var guard = _contact.EnterScope();
+        append = !IsDisposed && IsComplete && Readiness == FollowerLogReadiness.Ready ? _activeAppend : default;
+        return guard;
     }
 
     /// <summary>Opens the group log, running startup validation and recovering only the committed prefix.</summary>

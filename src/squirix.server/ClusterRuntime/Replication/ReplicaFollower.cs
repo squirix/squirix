@@ -187,12 +187,14 @@ internal sealed class ReplicaFollower
             !_groups.TryGetState(groupId, out var state))
             return 0;
 
-        var observed = state.HighestObservedTerm;
-        if (observed > term)
-            return observed;
+        if (voting.Term > term || !voting.CanVote(leaderId))
+            return 0;
 
-        var matches = local.MatchesActiveAppend(leaderId, term, voting);
-        return matches && state.Voting.TryRenewLeaderContact(leaderId, term) ? term : 0;
+        // A newer term fences the old leader even when the probe cannot renew contact.
+        if (term > state.HighestObservedTerm)
+            state.ObserveHigherTerm(term);
+
+        return state.Voting.RenewContact(local, leaderId, term, voting);
     }
 
     /// <summary>Evaluates a pre-vote probe against a group log after agreement checks, without changing the log.</summary>
