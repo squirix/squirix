@@ -5,6 +5,8 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
@@ -131,6 +133,148 @@ public sealed class BinaryMultiplexingTests
             },
             cancellationToken);
     }
+
+    /// <summary>A completed evaluation is not the completion of its placement.</summary>
+    /// <param name="interrupt">Whether to lose confirmation on the first child read.</param>
+    /// <param name="token">Cancels the scheduled peer.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public Task FollowsPlacementAfterEvaluation(bool interrupt, CancellationToken token) =>
+        WithPeerAsync(
+            async (client, stream, ct) =>
+            {
+                var cluster = client.Cluster;
+                var id = Guid.NewGuid();
+                var child = Guid.NewGuid();
+                var request = new Clustering.RebalanceRequest { ClusterId = id, ExpectedCatalogRevision = 1, ExpectedPolicyRevision = 1 };
+                var pending = cluster.RebalanceAsync(request, ct);
+                var evaluation = Recorded(id, request.OperationId, "evaluation", Clustering.OperationKind.PlacementEvaluation);
+                evaluation["PlacementOperationRef"] = "placement";
+                var reply = new JsonObject { ["Operation"] = evaluation, ["Code"] = Unsafe.BitCast<Clustering.CommandCode, int>(Clustering.CommandCode.Completed) };
+                _ = await ExchangeAsync(stream, Clustering.ClusterMethod.Rebalance, reply, ct);
+                var placement = Recorded(id, child, "placement", Clustering.OperationKind.Placement);
+                var completed = new JsonObject { ["IsConfirmed"] = true, ["Operation"] = placement };
+                var missing = new JsonObject { ["Status"] = Unsafe.BitCast<Clustering.ReadStatus, int>(Clustering.ReadStatus.QuorumUnavailable) };
+                var lookup = await ExchangeAsync(stream, Clustering.ClusterMethod.GetOperation, interrupt ? missing : completed, ct);
+                _ = await Assert.That(lookup["OperationRef"]!.GetValue<string>()).IsEqualTo("placement");
+                var result = await pending;
+                _ = await Assert.That(result.RequestId).IsEqualTo(request.OperationId);
+                _ = await Assert.That(result.OperationRef).IsEqualTo("placement");
+                if (interrupt)
+                {
+                    _ = await Assert.That(result.Code).IsEqualTo(Clustering.CommandCode.Unknown);
+                    _ = await Assert.That(result.Operation).IsNull();
+                    var recovery = cluster.GetOperationAsync(result, ct);
+                    var retry = await ExchangeAsync(stream, Clustering.ClusterMethod.GetOperation, completed, ct);
+                    _ = await Assert.That(retry["OperationRef"]!.GetValue<string>()).IsEqualTo("placement");
+                    _ = await Assert.That((await recovery).Operation!.OperationId).IsEqualTo(child);
+                }
+                else
+                {
+                    _ = await Assert.That(result.IsSuccess).IsTrue();
+                    _ = await Assert.That(result.OperationId).IsEqualTo(child);
+                }
+            },
+            token);
+
+    /// <summary>Reconciliation selects the submitted identity without replaying the write.</summary>
+    /// <param name="token">Cancels the scheduled peer.</param>
+    [Test]
+    public Task RecoversUnconfirmedRemoval(CancellationToken token) =>
+        WithPeerAsync(
+            static async (client, stream, ct) =>
+            {
+                var cluster = client.Cluster;
+                var request = new Clustering.RemoveNodeRequest { ClusterId = Guid.NewGuid(), NodeId = "n3", Incarnation = Guid.NewGuid() };
+                var pending = cluster.RemoveNodeAsync(request, ct);
+                _ = await ExchangeAsync(stream, Clustering.ClusterMethod.RemoveNode, new JsonObject { ["Code"] = Unsafe.BitCast<Clustering.CommandCode, int>(Clustering.CommandCode.Unknown) }, ct);
+                var recovery = cluster.GetOperationAsync(await pending, ct);
+                var item = Recorded(request.ClusterId, request.OperationId, "removed", Clustering.OperationKind.NodeRemoval);
+                var page = new JsonObject { ["IsConfirmed"] = true, ["Items"] = new JsonArray(item), ["ClusterId"] = request.ClusterId };
+                var query = await ExchangeAsync(stream, Clustering.ClusterMethod.GetOperations, page, ct);
+                _ = await Assert.That(query["ExpectedClusterId"]!.GetValue<Guid>()).IsEqualTo(request.ClusterId);
+                _ = await Assert.That(query["OperationId"]!.GetValue<Guid>()).IsEqualTo(request.OperationId);
+                _ = await Assert.That(query["OperationKind"]!.GetValue<int>()).IsEqualTo(Unsafe.BitCast<Clustering.OperationKind, int>(Clustering.OperationKind.NodeRemoval));
+                _ = await Assert.That(query["Confirmed"]!.GetValue<bool>()).IsTrue();
+                _ = await Assert.That((await recovery).Operation!.OperationRef).IsEqualTo("removed");
+            },
+            token);
+
+    /// <summary>Paging preserves the pre-read event position even when a change arrives during the scan.</summary>
+    /// <param name="confirmed">Whether to require a catalog barrier.</param>
+    /// <param name="token">Cancels the scheduled peer.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public Task WatchesOversizedSnapshot(bool confirmed, CancellationToken token) =>
+        WithPeerAsync(
+            async (client, stream, ct) =>
+            {
+                var cluster = client.Cluster;
+                var response = new JsonObject { ["Status"] = Unsafe.BitCast<Clustering.ReadStatus, int>(Clustering.ReadStatus.ProjectionTooLarge), ["CatalogRevision"] = 20, ["PageCursor"] = "start" };
+                string? cursor;
+                if (confirmed)
+                {
+                    var pending = cluster.GetConfirmedSnapshotAsync(cancellationToken: ct);
+                    _ = await ExchangeAsync(stream, Clustering.ClusterMethod.GetConfirmedSnapshot, response, ct);
+                    cursor = (await pending).EventCursor;
+                }
+                else
+                {
+                    var pending = cluster.GetSnapshotAsync(cancellationToken: ct);
+                    _ = await ExchangeAsync(stream, Clustering.ClusterMethod.GetSnapshot, response, ct);
+                    cursor = (await pending).EventCursor;
+                }
+
+                var scan = cluster.GetNodesAsync(new Clustering.PageQuery { ExpectedCatalogRevision = 20, Confirmed = confirmed }, ct);
+                var page = new JsonObject { ["Items"] = new JsonArray(), ["CatalogRevision"] = 20, ["IsConfirmed"] = confirmed };
+                _ = await ExchangeAsync(stream, Clustering.ClusterMethod.GetNodes, page, ct);
+                _ = await Assert.That((await scan).IsSuccess).IsTrue();
+                await using var events = cluster.WatchAsync(cursor!, ct).GetAsyncEnumerator(ct);
+                var next = events.MoveNextAsync();
+                var change = new JsonObject { ["ReportingNodeId"] = "n1", ["CatalogRevision"] = 21, ["Cursor"] = "next" };
+                var position = await ExchangeAsync(stream, Clustering.ClusterMethod.Watch, change, ct);
+                _ = await Assert.That(position.GetValue<string>()).IsEqualTo("start");
+                _ = await Assert.That(await next).IsTrue();
+                _ = await Assert.That(events.Current.CatalogRevision).IsEqualTo(21UL);
+            },
+            token);
+
+    private static JsonObject Recorded(Guid cluster, Guid id, string reference, Clustering.OperationKind kind) => new()
+    {
+        ["ClusterId"] = cluster,
+        ["OperationId"] = id,
+        ["OperationRef"] = reference,
+        ["Kind"] = Unsafe.BitCast<Clustering.OperationKind, int>(kind),
+        ["Stage"] = "Completed",
+        ["TerminalRevision"] = 3,
+        ["CatalogRevision"] = 3,
+        ["Status"] = Unsafe.BitCast<Clustering.OperationState, int>(Clustering.OperationState.Completed),
+    };
+
+    private static async Task<JsonNode> ExchangeAsync(SslStream stream, Clustering.ClusterMethod method, JsonObject result, CancellationToken token)
+    {
+        var header = GC.AllocateUninitializedArray<byte>(Frames.RequestBytes);
+        await stream.ReadExactlyAsync(header, token);
+        var (id, size, control) = Frames.ReadRequest(header);
+        var body = new byte[size];
+        await stream.ReadExactlyAsync(body, token);
+        var request = (control & Frames.TracedRequest) == 0
+            ? AdministrationRequest.Parser.ParseFrom(body)
+            : AdministrationRequest.Parser.ParseFrom(BinaryTracedRequest.Parser.ParseFrom(body).Payload.Span);
+        _ = await Assert.That(request.Method).IsEqualTo(Unsafe.BitCast<Clustering.ClusterMethod, uint>(method));
+        var payload = JsonNode.Parse(request.Payload.Span) ?? new JsonObject();
+        var reply = new AdministrationResponse { Version = 1, Payload = Encoding.UTF8.GetBytes(result.ToJsonString()) };
+        var length = reply.CalculateSize();
+        var frame = new byte[Frames.ReplyBytes + length];
+        Frames.WriteReplyMessage(frame, id, length, 0, reply);
+        await stream.WriteAsync(frame, token);
+        return payload;
+    }
+
+    private static Task WithPeerAsync(Func<ISquirixClient, SslStream, CancellationToken, Task> exercise, CancellationToken token) =>
+        WithPeerAsync((client, _, stream, ct) => exercise(client, stream, ct), token);
 
     private static async Task WithPeerAsync(Func<ISquirixClient, TcpClient, SslStream, CancellationToken, Task> exercise, CancellationToken cancellationToken)
     {

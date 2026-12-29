@@ -178,6 +178,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         if (!result.IsSuccess)
             throw new InvalidOperationException($"Confirmed snapshot read failed with {result.Status}.");
 
+        await VerifyEncodingAsync(result);
         var snapshot = result.Snapshot;
         await VerifyViewAsync(snapshot.Topology, checkpoint);
         var metadata = checkpoint.Ranges!.Metadata;
@@ -197,6 +198,18 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         _ = await Assert.That(snapshot.Placement.Budget.MaxDataGroups).IsEqualTo(metadata.Budget!.GroupLimit);
         _ = await Assert.That(snapshot.ActiveRangeChanges.IsEmpty).IsTrue();
         _ = await Assert.That(snapshot.PartialTransfers.IsEmpty).IsTrue();
+    }
+
+    private static async Task VerifyEncodingAsync(ConfirmedSnapshotResult result)
+    {
+        var encoded = JsonSerializer.SerializeToUtf8Bytes(result, ClusterPayload.Type<ConfirmedSnapshotResult>());
+        using var document = JsonDocument.Parse(encoded);
+        var wrapper = document.RootElement.GetProperty("Snapshot");
+        _ = await Assert.That(wrapper.TryGetProperty("Placement", out _)).IsFalse();
+        _ = await Assert.That(wrapper.TryGetProperty("Topology", out _)).IsFalse();
+        var source = wrapper.GetProperty("Source");
+        _ = await Assert.That(source.GetProperty("Topology").GetProperty("Members").GetArrayLength()).IsEqualTo(3);
+        _ = await Assert.That(source.GetProperty("Placement").GetProperty("Budget").GetProperty("Hosts").GetArrayLength()).IsEqualTo(3);
     }
 
     private static async Task VerifyViewAsync(ConfirmedTopology view, CatalogCheckpoint checkpoint)

@@ -19,7 +19,12 @@ internal static partial class ClusterTopologyReader
         var records = 1L + state.Membership.Admissions.Length + (state.Groups?.Placements.Length ?? 0) + (state.Ranges?.Routes.Length ?? 0);
         if (collection == ClusterCollection.Snapshot && state.Ranges?.Metadata is { } metadata)
         {
-            records += metadata.Decisions.Length;
+            foreach (var decision in metadata.Decisions)
+            {
+                if (decision.Released == 0)
+                    records++;
+            }
+
             records += metadata.Overlays.Length;
             records += metadata.Budget?.Hosts.Length ?? 0;
         }

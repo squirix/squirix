@@ -5,9 +5,14 @@ namespace Squirix.Clustering;
 public sealed partial class ConfirmedTopology
 {
     [JsonConstructor]
-    internal ConfirmedTopology(ReplicaGroup metadataGroup, Topology source)
+    internal ConfirmedTopology(Topology source)
     {
-        MetadataGroup = metadataGroup;
+        if (source is not { CatalogRevision: { } revision, RangeMapRevision: { } map, MetadataGroup: { } metadata })
+            throw new System.Text.Json.JsonException("Incomplete confirmed topology.");
+
         Source = source;
+        CatalogRevision = revision;
+        RangeMapRevision = map;
+        MetadataGroup = metadata;
     }
 }

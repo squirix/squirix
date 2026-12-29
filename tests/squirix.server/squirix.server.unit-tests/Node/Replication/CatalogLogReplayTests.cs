@@ -605,10 +605,10 @@ public sealed class CatalogLogReplayTests
             MaxPreferredLeaders = 32,
             Capacity = new ResourceBudget(1L << 30, 2L << 30, TimeSpan.TicksPerSecond, 16L << 20, 10000),
             ReplicaDemand = new ResourceBudget(1L << 20, 1L << 20, 1000, 1024, 10),
-            DiskBytesPerSecond = 16L << 20,
-            ReservedDiskBytesPerSecond = 1L << 20,
-            ControlP99Ticks = 600000,
-            ControlRequestsPerSecond = 10,
+            DiskWriteBytesPerSecond = 16L << 20,
+            ReservedDiskWriteBytesPerSecond = 1L << 20,
+            BaselineP99LatencyTicks = 600000,
+            BaselineRequestsPerSecond = 10,
         };
 
         internal static async Task<RangeCatalogCommand> InitializeAsync(FollowerLog log, CatalogLogCommand command, ImmutableArray<CatalogGroupPlan> plans, CancellationToken token)
@@ -688,8 +688,8 @@ public sealed class CatalogLogReplayTests
             _ = await Assert.That(enrolled.IsEnrolled).IsTrue();
             _ = await Assert.That(enrolled.Incarnation).IsEqualTo(edit.Incarnation);
             _ = await Assert.That(enrolled.Capacity.NetworkBytesPerSecond).IsEqualTo(edit.Capacity.NetworkBytesPerSecond);
-            _ = await Assert.That(enrolled.ControlP99Ticks).IsEqualTo(edit.ControlP99Ticks);
-            _ = await Assert.That(enrolled.ReservedDiskBytesPerSecond).IsEqualTo(edit.ReservedDiskBytesPerSecond);
+            _ = await Assert.That(enrolled.BaselineP99LatencyTicks).IsEqualTo(edit.BaselineP99LatencyTicks);
+            _ = await Assert.That(enrolled.ReservedDiskWriteBytesPerSecond).IsEqualTo(edit.ReservedDiskWriteBytesPerSecond);
             return enrolled;
         }
     }

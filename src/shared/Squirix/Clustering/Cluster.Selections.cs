@@ -141,12 +141,15 @@ public sealed partial class Cluster
         if (group.GroupId is not { } id)
             return Task.FromResult(new CommandResult(CommandCode.InvalidIdentity));
 
+        if (target.AdmissionId is not { } admissionId)
+            return Task.FromResult(new CommandResult(CommandCode.InvalidAdmission));
+
         var request = new MoveReplicaRequest
         {
             ClusterId = group.ClusterId,
             GroupId = id,
             ExpectedCatalogRevision = group.CatalogRevision,
-            AdmissionId = target.AdmissionId,
+            AdmissionId = admissionId,
             Target = target.ToReference(),
             ReplacedVoter = source.ToReference(),
         };
@@ -195,7 +198,9 @@ public sealed partial class Cluster
     public Task<CommandResult> EnrollPlacementHostAsync(PlacementHost host, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(host);
-        return EnrollPlacementHostAsync(host.ToRequest(), cancellationToken);
+        return host.AdmissionId == null
+            ? Task.FromResult(new CommandResult(CommandCode.InvalidAdmission))
+            : EnrollPlacementHostAsync(host.ToRequest(), cancellationToken);
     }
 
     private static CommandResult Refused(ReadStatus status) => new(status switch

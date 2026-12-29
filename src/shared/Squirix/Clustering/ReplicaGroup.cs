@@ -8,7 +8,7 @@ namespace Squirix.Server.Clustering;
 namespace Squirix.Clustering;
 #endif
 
-/// <summary>A committed group assignment with optional local evidence. Metadata is separate from the data groups.</summary>
+/// <summary>A committed group assignment with optional local and sampled evidence. Metadata is separate from the data groups.</summary>
 public sealed class ReplicaGroup
 {
     [JsonConstructor]
@@ -51,4 +51,8 @@ public sealed class ReplicaGroup
     /// <summary>Gets the local replica sample, or null when unavailable or inconsistent with the catalog.</summary>
     [JsonInclude]
     public ReplicaObservation? LocalReplica { get; internal init; }
+
+    /// <summary>Gets the most recent consistent data-group sample, or null for metadata or unavailable evidence.</summary>
+    [JsonInclude]
+    public GroupObservation? Observation { get; internal set; }
 }

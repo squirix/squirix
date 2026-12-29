@@ -23,7 +23,9 @@ public sealed partial class RangePlacementIntentTests
         var (_, admission) = state.Membership!.ApplyAdmission(join, "bravo", 5);
         _ = await Assert.That(admission).IsNull();
         _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(state, static item => _ = new PlacementHost(item, "delta"));
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(state, static item => _ = new PlacementHost(item, "alpha"));
+        var founder = new PlacementHost(state, "alpha");
+        _ = await Assert.That(founder.AdmissionId).IsNull();
+        _ = await Assert.That(founder.Budget).IsNotNull();
         var admitted = Join(join);
         var edit = EnrollmentSetup.Enrollment(admitted);
         _ = await Assert.That(edit.CatalogRevision).IsEqualTo(5UL);
@@ -92,7 +94,7 @@ public sealed partial class RangePlacementIntentTests
                 Hosts = budget.Hosts.Add(host with { EnrolledAt = 6, Foreground = null }),
             });
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(malformed, static item => item.Validate());
-        allowed.ControlRequestsPerSecond = 0;
+        allowed.BaselineRequestsPerSecond = 0;
         _ = await Assert.That(EnrollmentSetup.Prepare(allowed, admitted)).IsNull();
     }
 
@@ -113,10 +115,10 @@ public sealed partial class RangePlacementIntentTests
             Capacity = new ResourceBudget(100, 100, 100, 100, 100),
             ReservedResources = new ResourceBudget(2, 1, 0, 0, 0),
             ReplicaDemand = new ResourceBudget(1, 1, 1, 1, 1),
-            DiskBytesPerSecond = 100,
-            ReservedDiskBytesPerSecond = 10,
-            ControlP99Ticks = 100,
-            ControlRequestsPerSecond = 10,
+            DiskWriteBytesPerSecond = 100,
+            ReservedDiskWriteBytesPerSecond = 10,
+            BaselineP99LatencyTicks = 100,
+            BaselineRequestsPerSecond = 10,
         };
     }
 }

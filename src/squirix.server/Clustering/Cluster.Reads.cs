@@ -47,7 +47,7 @@ public sealed partial class Cluster
         var state = view.Checkpoint;
         return state.Membership?.FindAdmission(nodeId) is not { } member || state.Membership.IsRetired(nodeId)
             ? new NodeResult(ReadStatus.NotFound)
-            : new NodeResult(ReadStatus.Success, ClusterTopologyReader.ReadMember(member, state));
+            : new NodeResult(ReadStatus.Success, ClusterTopologyReader.ReadMember(member, state, view.Observations));
     }
 
     private async Task<PlacementHostResult> ReadPlacementHostAsync(string nodeId, CancellationToken cancellationToken)
@@ -61,7 +61,7 @@ public sealed partial class Cluster
             return new PlacementHostResult(ReadStatus.CatalogNotReady);
 
         var admission = state.Membership?.FindAdmission(nodeId);
-        return admission == null || admission.OperationId == Guid.Empty || state.Membership!.IsRetired(nodeId)
+        return admission == null || state.Membership!.IsRetired(nodeId)
             ? new PlacementHostResult(ReadStatus.NotFound)
             : new PlacementHostResult(ReadStatus.Success, new PlacementHost(state, nodeId));
     }

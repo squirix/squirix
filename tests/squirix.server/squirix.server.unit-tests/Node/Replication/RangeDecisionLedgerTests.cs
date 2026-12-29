@@ -49,6 +49,18 @@ public sealed class RangeDecisionLedgerTests
         var larger = full with { Ranges = full.Ranges with { Routes = [.. routes, Right] } };
         _ = await Assert.That(ClusterTopologyReader.ExceedsLimit(full, ClusterCollection.Topology)).IsFalse();
         _ = await Assert.That(ClusterTopologyReader.ExceedsLimit(larger, ClusterCollection.Topology)).IsTrue();
+        var reserved = Apply(state, new RangeCatalogCommand(RangeCatalogAction.Reserve, 13, Transfer));
+        var aborted = Apply(reserved, new RangeCatalogCommand(RangeCatalogAction.Abort, 14, Transfer));
+        var released = Apply(aborted, new RangeCatalogCommand(RangeCatalogAction.Release, 15, Transfer, Decision: 15, Cleanup: new HandoffLogPosition(102, 4)));
+        var active = aborted with { Ranges = aborted.Ranges! with { Routes = full.Ranges.Routes } };
+        var cleaned = released with { Ranges = released.Ranges! with { Routes = full.Ranges.Routes } };
+        _ = await Assert.That(ClusterTopologyReader.ExceedsLimit(active, ClusterCollection.Snapshot)).IsTrue();
+        _ = await Assert.That(ClusterTopologyReader.ExceedsLimit(cleaned, ClusterCollection.Snapshot)).IsFalse();
+        var view = new ClusterReadView(ReadStatus.ProjectionTooLarge, larger) { EventCursor = "before" };
+        var result = new ConfirmedSnapshotResult(view, default);
+        _ = await Assert.That(result.Snapshot).IsNull();
+        _ = await Assert.That(result.EventCursor).IsEqualTo("before");
+        _ = await Assert.That(result.CatalogRevision).IsEqualTo(larger.Revision);
         var page = ClusterTopologyReader.ReadIntervals(larger, new PageQuery { Limit = 500 }, default);
         _ = await Assert.That(page.Ranges!.Count).IsEqualTo(500);
         _ = await Assert.That(page.Continuation).IsNotNull();

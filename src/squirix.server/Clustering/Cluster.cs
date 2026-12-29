@@ -122,7 +122,7 @@ public sealed partial class Cluster
     {
         var view = await this.ReadViewAsync(ClusterCollection.Snapshot, expectedClusterId, false, null, cancellationToken).ConfigureAwait(false);
         return view.Topology == null
-            ? new SnapshotResult(view.Status, view.Checkpoint?.Revision)
+            ? new SnapshotResult(view.Status, view.Checkpoint?.Revision) { PageCursor = view.EventCursor }
             : new SnapshotResult(new Snapshot(view.Topology, view.Checkpoint, view.EventCursor!, cancellationToken));
     }
 

@@ -7,12 +7,12 @@ namespace Squirix.Server.Clustering;
 namespace Squirix.Clustering;
 #endif
 
-/// <summary>A detached enrollment for one admitted node. Fill the declared limits and measured rates before submitting. Do not edit concurrently.</summary>
+/// <summary>A detached host configuration. Only joined nodes can be enrolled. Fill the declared limits and measured rates before submitting. Do not edit concurrently.</summary>
 public sealed partial class PlacementHost
 {
-    /// <summary>Gets the committed join operation identifier.</summary>
+    /// <summary>Gets the committed join operation identifier, or null for a founder.</summary>
     [JsonInclude]
-    public Guid AdmissionId { get; internal init; }
+    public Guid? AdmissionId { get; internal init; }
 
     /// <summary>Gets or sets the sustainable host envelope to inspect or fill.</summary>
     public ResourceBudget Capacity { get; set; }
@@ -26,13 +26,13 @@ public sealed partial class PlacementHost
     public Guid ClusterId { get; internal init; }
 
     /// <summary>Gets or sets the measured foreground p99 latency at equal offered load in 100 ns ticks.</summary>
-    public long ControlP99Ticks { get; set; }
+    public long BaselineP99LatencyTicks { get; set; }
 
     /// <summary>Gets or sets the measured foreground throughput at equal offered load in requests per second.</summary>
-    public long ControlRequestsPerSecond { get; set; }
+    public long BaselineRequestsPerSecond { get; set; }
 
     /// <summary>Gets or sets the sustainable disk write rate in bytes per second.</summary>
-    public long DiskBytesPerSecond { get; set; }
+    public long DiskWriteBytesPerSecond { get; set; }
 
     /// <summary>Gets or sets the failure domain shared by correlated hosts.</summary>
     public string FailureDomain { get; set; }
@@ -68,7 +68,7 @@ public sealed partial class PlacementHost
     public ResourceBudget ReservedResources { get; set; }
 
     /// <summary>Gets or sets the disk write rate reserved for other work in bytes per second.</summary>
-    public long ReservedDiskBytesPerSecond { get; set; }
+    public long ReservedDiskWriteBytesPerSecond { get; set; }
 
     internal EnrollPlacementHostRequest ToRequest() => new()
     {
@@ -76,7 +76,7 @@ public sealed partial class PlacementHost
         ExpectedCatalogRevision = CatalogRevision,
         NodeId = NodeId,
         Incarnation = Incarnation,
-        AdmissionId = AdmissionId,
+        AdmissionId = AdmissionId.GetValueOrDefault(),
         HostId = HostId,
         FailureDomain = FailureDomain,
         MaxReplicas = MaxReplicas,
@@ -86,10 +86,10 @@ public sealed partial class PlacementHost
         ReservedResources = ReservedResources,
         ForegroundBudget = new ForegroundBudget
         {
-            BaselineP99LatencyTicks = ControlP99Ticks,
-            BaselineRequestsPerSecond = ControlRequestsPerSecond,
-            DiskWriteBytesPerSecond = DiskBytesPerSecond,
-            ReservedDiskWriteBytesPerSecond = ReservedDiskBytesPerSecond,
+            BaselineP99LatencyTicks = BaselineP99LatencyTicks,
+            BaselineRequestsPerSecond = BaselineRequestsPerSecond,
+            DiskWriteBytesPerSecond = DiskWriteBytesPerSecond,
+            ReservedDiskWriteBytesPerSecond = ReservedDiskWriteBytesPerSecond,
         },
     };
 }

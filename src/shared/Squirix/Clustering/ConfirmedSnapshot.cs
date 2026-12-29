@@ -13,11 +13,14 @@ public sealed class ConfirmedSnapshot
 {
 #if !SQUIRIX_SERVER
     [JsonConstructor]
-    internal ConfirmedSnapshot(Snapshot source, PlacementSnapshot placement, ConfirmedTopology topology)
+    internal ConfirmedSnapshot(Snapshot source)
     {
+        if (source.Placement == null)
+            throw new System.Text.Json.JsonException("Missing confirmed placement.");
+
         Source = source;
-        Placement = placement;
-        Topology = topology;
+        Placement = source.Placement;
+        Topology = new ConfirmedTopology(source.Topology);
     }
 #endif
 
@@ -37,11 +40,11 @@ public sealed class ConfirmedSnapshot
     public ulong CatalogRevision => Topology.CatalogRevision;
 
     /// <summary>Gets the policy and budgets at the confirmed revision.</summary>
-    [JsonInclude]
+    [JsonIgnore]
     public PlacementSnapshot Placement { get; internal init; }
 
     /// <inheritdoc cref="Snapshot.Topology"/>
-    [JsonInclude]
+    [JsonIgnore]
     public ConfirmedTopology Topology { get; internal init; }
 
     /// <inheritdoc cref="Snapshot.EventCursor"/>

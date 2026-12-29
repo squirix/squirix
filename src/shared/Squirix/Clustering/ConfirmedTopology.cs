@@ -20,15 +20,15 @@ public sealed partial class ConfirmedTopology
     }
 
     /// <summary>Gets the catalog revision confirmed by the leader.</summary>
-    [JsonInclude]
+    [JsonIgnore]
     public ulong CatalogRevision { get; internal init; }
 
     /// <summary>Gets the published range map revision at this catalog revision.</summary>
-    [JsonInclude]
+    [JsonIgnore]
     public ulong RangeMapRevision { get; internal init; }
 
     /// <summary>Gets the replica group that maintains the catalog.</summary>
-    [JsonInclude]
+    [JsonIgnore]
     public ReplicaGroup MetadataGroup { get; internal init; }
 
     /// <inheritdoc cref="Topology.ClusterId"/>

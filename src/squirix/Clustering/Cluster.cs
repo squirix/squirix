@@ -126,7 +126,7 @@ public sealed partial class Cluster
         {
             return await GetOperationAsync(reference, token).ConfigureAwait(false);
         }
-        catch (SquirixTransportException error) when (CanSwitch(error))
+        catch (SquirixTransportException error) when (LostContact(error))
         {
             token.ThrowIfCancellationRequested();
             return new OperationResult { Status = ReadStatus.QuorumUnavailable };
@@ -139,8 +139,18 @@ public sealed partial class Cluster
         return CommandAsync(ClusterMethod.RemoveNode, request, cancellationToken);
     }
 
+    private static bool LostContact(SquirixTransportException error) =>
+        CanSwitch(error) || error.StatusCode == CacheTransportStatusCode.Unknown;
+
     private static bool CanSwitch(SquirixTransportException error) =>
         error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded;
+
+    private static bool ConfirmsLeader(object? result) => result is
+        ConfirmedTopologyResult { IsSuccess: true } or ConfirmedSnapshotResult { IsSuccess: true } or
+        OperationResult { IsConfirmed: true } or PageResult<Member> { IsConfirmed: true } or
+        PageResult<ReplicaGroup> { IsConfirmed: true } or PageResult<Operation> { IsConfirmed: true } or
+        RangesResult { IsConfirmed: true } or NodeResult { IsSuccess: true } or GroupResult { IsSuccess: true } or
+        PlacementResult { IsSuccess: true } or PlacementHostResult { IsSuccess: true };
 
     private static bool IsFollower(object? result) => result switch
     {
@@ -221,15 +231,18 @@ public sealed partial class Cluster
                 var options = new BinaryCallOptions(deadline.ForwardDeadlineUtc, token, token);
                 var result = await SendAsync<TResult>(node, operation, request, options).ConfigureAwait(false);
                 var stale = IsFollower(result);
+                ForgetStaleNode(result, node, stale);
                 if (!stale || attempt >= attempts)
                 {
-                    PinResult(result, node, !stale && pinned == null && operation == BinaryOperation.ClusterRead);
+                    PinResult(result, node, pinned == null && ConfirmsLeader(result));
                     return result;
                 }
             }
-            catch (SquirixTransportException error) when (attempt < attempts && CanSwitch(error))
+            catch (SquirixTransportException error) when (LostContact(error))
             {
-                // Reads have no catalog side effects. Changes and cursor continuations never take this path.
+                _ = Interlocked.CompareExchange(ref _catalogNode, null, node);
+                if (attempt >= attempts || !CanSwitch(error))
+                    throw;
             }
 
             if (string.Equals(candidates[index], first, StringComparison.Ordinal))
@@ -240,26 +253,40 @@ public sealed partial class Cluster
         }
     }
 
+    private void ForgetStaleNode(object? result, string node, bool stale)
+    {
+        if (stale || result is CommandResult { Code: CommandCode.NotCatalogLeader or CommandCode.QuorumUnavailable or CommandCode.CatalogNotReady or CommandCode.Unknown })
+            _ = Interlocked.CompareExchange(ref _catalogNode, null, node);
+    }
+
     private void PinResult(object? result, string node, bool remember)
     {
         if (remember)
             Volatile.Write(ref _catalogNode, node);
 
         PinPage(result, node);
-        var snapshot = result switch
+        var cursor = result switch
         {
-            ConfirmedSnapshotResult confirmed => confirmed.Snapshot?.Source,
-            SnapshotResult local => local.Snapshot,
+            ConfirmedSnapshotResult confirmed => confirmed.EventCursor,
+            SnapshotResult local => local.EventCursor,
             _ => null,
         };
-        if (snapshot == null)
+        if (cursor == null)
             return;
 
         for (var index = 0; index < _endpoints.BootstrapNodes.Count; index++)
         {
             if (string.Equals(_endpoints.BootstrapNodes[index], node, StringComparison.Ordinal))
             {
-                snapshot.EventCursor = string.Create(CultureInfo.InvariantCulture, $"{index}:{snapshot.EventCursor}");
+                var bound = string.Create(CultureInfo.InvariantCulture, $"{index}:{cursor}");
+                if (result is SnapshotResult { Snapshot: null } page)
+                    page.PageCursor = bound;
+                else if (result is ConfirmedSnapshotResult { Snapshot: null } confirmedPage)
+                    confirmedPage.PageCursor = bound;
+                else if (result is SnapshotResult { Snapshot: { } snapshot })
+                    snapshot.EventCursor = bound;
+                else if (result is ConfirmedSnapshotResult { Snapshot: { } confirmedSnapshot })
+                    confirmedSnapshot.Source.EventCursor = bound;
                 return;
             }
         }
@@ -279,14 +306,23 @@ public sealed partial class Cluster
 
     private async Task<CommandResult> CommandAsync<T>(ClusterMethod method, T request, CancellationToken token)
     {
+        var probing = _endpoints.BootstrapNodes.Count > 1 && Volatile.Read(ref _catalogNode) == null;
         try
         {
+            if (probing)
+            {
+                var probe = await GetNodesAsync(new PageQuery { Confirmed = true, Limit = 1 }, token).ConfigureAwait(false);
+                if (!probe.IsConfirmed)
+                    return Refused(probe.Status);
+                probing = false;
+            }
+
             return await CallAsync<T, CommandResult>(method, request, token).ConfigureAwait(false);
         }
-        catch (SquirixTransportException error) when (CanSwitch(error) || error.StatusCode == CacheTransportStatusCode.Unknown)
+        catch (SquirixTransportException error) when (LostContact(error))
         {
             token.ThrowIfCancellationRequested();
-            return new CommandResult(error.FailedBeforeSubmission ? CommandCode.QuorumUnavailable : CommandCode.Unknown);
+            return new CommandResult(probing || error.FailedBeforeSubmission ? CommandCode.QuorumUnavailable : CommandCode.Unknown);
         }
     }
 }

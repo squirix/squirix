@@ -74,12 +74,13 @@ internal static partial class ClusterTopologyReader
         return ranges.MoveToImmutable();
     }
 
-    internal static Member ReadMember(CatalogAdmission member, CatalogCheckpoint state) => new()
+    internal static Member ReadMember(CatalogAdmission member, CatalogCheckpoint state, ClusterObservations? observations = null) => new()
     {
         ClusterId = state.ClusterId,
         NodeId = member.Node.NodeId,
         Incarnation = member.Node.Incarnation,
-        AdmissionId = member.OperationId,
+        LastObservedAtUtc = observations?.LastObserved(member.Node.NodeId),
+        AdmissionId = member.OperationId == Guid.Empty ? null : member.OperationId,
         IsDraining = string.Equals(member.Node.NodeId, state.Ranges?.Metadata.Removal?.Request.NodeId, StringComparison.Ordinal),
     };
 

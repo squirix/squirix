@@ -9,6 +9,8 @@ public sealed partial class ConfirmedSnapshotResult
     {
         Status = view.Status;
         CatalogRevision = view.Checkpoint?.Revision;
+        if (Status == ReadStatus.ProjectionTooLarge)
+            PageCursor = view.EventCursor;
         if (Status != ReadStatus.Success)
             return;
 

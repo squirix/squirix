@@ -79,6 +79,11 @@ internal sealed class RangeAdaptivePlanner
         internal RangePlacementAdmission.Veto? Admission { get; init; }
 
         internal long? OldestSample { get; init; }
+
+        internal ClusterObservations? Observations { get; init; }
+
+        internal bool IsCurrent(ulong revision, ulong term, TimeProvider clock) =>
+            Revision == revision && Term == term && term != 0 && OldestSample is { } oldest && RangePlacementFence.Fresh(clock, oldest);
     }
 
     /// <summary>Retain two finalists, not the cross product of routes, groups and hosts.</summary>

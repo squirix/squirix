@@ -7,14 +7,14 @@ public sealed partial class PlacementHost
 {
     internal PlacementHost(CatalogCheckpoint state, string nodeId)
     {
-        if (state.Membership?.FindAdmission(nodeId) is not { } admission || admission.OperationId == Guid.Empty || state.Ranges?.Metadata.Budget is not { } budget)
-            throw new InvalidOperationException("Enrollment requires a joined node and a configured placement budget.");
+        if (state.Membership?.FindAdmission(nodeId) is not { } admission || state.Ranges?.Metadata.Budget is not { } budget)
+            throw new InvalidOperationException("Placement requires an active member and a configured placement budget.");
 
         ClusterId = state.ClusterId;
         CatalogRevision = state.Revision;
         NodeId = nodeId;
         Incarnation = admission.Node.Incarnation;
-        AdmissionId = admission.OperationId;
+        AdmissionId = admission.OperationId == Guid.Empty ? null : admission.OperationId;
         var current = Find(budget, nodeId);
         Budget = current == null ? null : new PlacementHostBudget(current);
         HostId = current?.Host ?? string.Empty;
@@ -24,10 +24,10 @@ public sealed partial class PlacementHost
         Capacity = new ResourceBudget(current?.Capacity ?? default);
         ReservedResources = new ResourceBudget(current?.Reserved ?? default);
         ReplicaDemand = new ResourceBudget(current?.PerReplica ?? default);
-        DiskBytesPerSecond = current?.Foreground?.DiskBytesPerSecond ?? 0;
-        ReservedDiskBytesPerSecond = current?.Foreground?.ReservedDiskBytesPerSecond ?? 0;
-        ControlP99Ticks = current?.Foreground?.ControlP99Ticks ?? 0;
-        ControlRequestsPerSecond = current?.Foreground?.ControlRequestsPerSecond ?? 0;
+        DiskWriteBytesPerSecond = current?.Foreground?.DiskBytesPerSecond ?? 0;
+        ReservedDiskWriteBytesPerSecond = current?.Foreground?.ReservedDiskBytesPerSecond ?? 0;
+        BaselineP99LatencyTicks = current?.Foreground?.ControlP99Ticks ?? 0;
+        BaselineRequestsPerSecond = current?.Foreground?.ControlRequestsPerSecond ?? 0;
     }
 
     internal static ulong? ConfirmedRevision(CatalogCheckpoint applied, RangeCatalogCommand update) =>

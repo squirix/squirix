@@ -18,6 +18,8 @@ internal sealed class ClusterReadView
 
     internal string? EventCursor { get; init; }
 
+    internal ClusterObservations? Observations { get; set; }
+
     internal Topology? Topology { get; init; }
 
     internal bool IsTopologyConfirmed { get; init; }

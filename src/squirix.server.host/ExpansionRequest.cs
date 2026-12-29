@@ -269,9 +269,9 @@ internal sealed record ExpansionRequest(
     {
         if (host.IsEnrolled && (!string.Equals(host.HostId, Host, StringComparison.Ordinal) || !string.Equals(host.FailureDomain, Domain, StringComparison.Ordinal) ||
                               host.MaxReplicas != ReplicaLimit || host.MaxPreferredLeaders != LeaderLimit || !Capacity.Matches(host.Capacity) || !Reserved.Matches(host.ReservedResources) ||
-                              !PerReplica.Matches(host.ReplicaDemand) || host.DiskBytesPerSecond != DiskBytesPerSecond ||
-                              host.ReservedDiskBytesPerSecond != ReservedDiskBytesPerSecond || host.ControlP99Ticks != ControlP99Ticks ||
-                              host.ControlRequestsPerSecond != ControlRequestsPerSecond))
+                              !PerReplica.Matches(host.ReplicaDemand) || host.DiskWriteBytesPerSecond != DiskBytesPerSecond ||
+                              host.ReservedDiskWriteBytesPerSecond != ReservedDiskBytesPerSecond || host.BaselineP99LatencyTicks != ControlP99Ticks ||
+                              host.BaselineRequestsPerSecond != ControlRequestsPerSecond))
             throw new InvalidDataException("The admitted disk has a different placement budget.");
     }
 

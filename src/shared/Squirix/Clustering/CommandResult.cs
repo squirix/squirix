@@ -56,9 +56,17 @@ public sealed class CommandResult
         };
     }
 
-    /// <summary>Gets the original request identity even if the command reply was lost.</summary>
+    /// <summary>Gets the original caller-generated identity, even when the reply was lost.</summary>
     [JsonIgnore]
-    public Guid? OperationId => RequestId ?? Operation?.OperationId;
+    public Guid? RequestId { get; internal set; }
+
+    /// <summary>Gets the tracked operation identity when known. A placement may differ from the original evaluation.</summary>
+    [JsonIgnore]
+    public Guid? OperationId => Operation?.OperationId ?? (OperationRef == null ? RequestId : null);
+
+    /// <summary>Gets the exact reference to reconcile, including a placement whose first progress read failed.</summary>
+    [JsonIgnore]
+    public string? OperationRef => PendingReference ?? Operation?.OperationRef;
 
     /// <summary>Gets the retained operation, including its stable reference and affected group, when the catalog retained a decision.</summary>
     [JsonInclude]
@@ -96,5 +104,7 @@ public sealed class CommandResult
     [JsonInclude]
     public ulong? ChangeRevision { get; internal init; }
 
-    internal Guid? RequestId { get; set; }
+    internal string? PendingReference { get; init; }
+
+    internal PageQuery? RecoveryQuery { get; set; }
 }

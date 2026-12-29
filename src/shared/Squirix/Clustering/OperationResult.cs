@@ -11,6 +11,23 @@ namespace Squirix.Clustering;
 /// <summary>The result of a single read-only operation lookup.</summary>
 public sealed partial class OperationResult
 {
+    internal OperationResult(ReadStatus status)
+    {
+        Status = status;
+    }
+
+    internal OperationResult(PageResult<Operation> page)
+    {
+        ClusterId = page.ClusterId;
+        CatalogRevision = page.CatalogRevision;
+        IsConfirmed = page.IsConfirmed;
+        Status = page.Status;
+        if (page.IsConfirmed && page.Items is [var match] && page.Continuation == null)
+            Operation = match;
+        else if (page.IsSuccess)
+            Status = ReadStatus.OperationUnknown;
+    }
+
     /// <summary>Gets the read outcome. Missing evidence does not establish rejection.</summary>
     [JsonInclude]
     public ReadStatus Status { get; internal init; }

@@ -87,7 +87,7 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
     internal PlacementPolicy ProjectPolicy(CatalogCheckpoint state)
     {
         var observation = "Unknown";
-        if (Latest is { OldestSample: { } oldest } report && report.Revision == state.Revision && report.Term == Term() && RangePlacementFence.Fresh(_clock, oldest))
+        if (Latest is { } report && report.IsCurrent(state.Revision, Term(), _clock))
             observation = report.Admission?.ToString() ?? Enum.GetName(report.Status) ?? $"{report.Status:D}";
 
         return new PlacementPolicy(state, observation);
@@ -111,6 +111,29 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         if (page != null && !ClusterTopologyReader.IsValidPage(page, collection, _catalog.Manifest.ClusterId))
             return new ClusterReadView(ReadStatus.InvalidPage);
 
+        var view = await ReadCatalogAsync(collection, confirmed, page, token).ConfigureAwait(false);
+        if (view is { Status: ReadStatus.Success, Checkpoint: { } state } && Latest is { Observations: { } samples } report &&
+            report.IsCurrent(state.Revision, Term(), _clock))
+        {
+            view.Observations = samples;
+            samples.Apply(view, _catalog.LocalNodeId);
+        }
+
+        return view;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(RangeSamplingPolicy.Duration, _clock);
+        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+        {
+            Events.Sample();
+            await ObserveAsync(stoppingToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<ClusterReadView> ReadCatalogAsync(ClusterCollection collection, bool confirmed, PageQuery? page, CancellationToken token)
+    {
         var cursor = Events.Capture(collection);
         var current = _catalog.Current;
         if (confirmed)
@@ -129,20 +152,10 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
             return await ClusterTopologyReader.ReadPageAsync(_catalog, current, collection, page, _registry, _clock, token).ConfigureAwait(false);
 
         if (ClusterTopologyReader.ExceedsLimit(current, collection))
-            return new ClusterReadView(ReadStatus.ProjectionTooLarge, current);
+            return new ClusterReadView(ReadStatus.ProjectionTooLarge, current) { EventCursor = cursor };
 
         var topology = await ClusterTopologyReader.ReadAsync(_catalog, current, _registry, _clock, token).ConfigureAwait(false);
         return new ClusterReadView(ReadStatus.Success, current) { Topology = topology, IsTopologyConfirmed = confirmed, EventCursor = cursor };
-    }
-
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        using var timer = new PeriodicTimer(RangeSamplingPolicy.Duration, _clock);
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-        {
-            Events.Sample();
-            await ObserveAsync(stoppingToken).ConfigureAwait(false);
-        }
     }
 
     private async Task ObservePeriodicAsync(CancellationToken token)
@@ -160,6 +173,7 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         var report = _planner.Observe(state, term, samples ?? [], true) with
         {
             OldestSample = RangePlacementFence.SampleTime(samples),
+            Observations = ClusterObservations.Create(samples, _clock),
         };
         if (Term() != term || _catalog.Current?.Revision != state.Revision)
         {

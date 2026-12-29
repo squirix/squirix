@@ -7,6 +7,7 @@ using Squirix.Client;
 using Squirix.Clustering;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Testing.ClusterHosting.Cluster;
 using Squirix.Testing.ClusterHosting.Fixtures.ProcessHosting;
@@ -21,10 +22,13 @@ namespace Squirix.E2ETests;
 public sealed class AdministrationTests
 {
     /// <summary>Reads confirmed state, pages members and follows a policy change from a snapshot cursor.</summary>
+    /// <param name="expand">Whether to grow the cluster or exercise leader failover.</param>
     /// <param name="token">Cancels the cluster lifetime.</param>
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     [Timeout(90_000)]
-    public async Task ManagesRunningCatalog(CancellationToken token)
+    public async Task ManagesRunningCatalog(bool expand, CancellationToken token)
     {
         using var root = new TempDirectory("binary-administration");
         var credentials = TestJwtHelper.CreateRandomCredentials();
@@ -46,6 +50,15 @@ public sealed class AdministrationTests
         {
             var processes = await DynamicProcessNode.AwaitClusterStartupAsync(clusterId, nodes, starts);
             var jwt = ConnectionAuthenticationTests.CreateToken(credentials, TimeSpan.FromMinutes(5), "squirix.cluster.manage");
+            if (expand)
+            {
+                using var candidate = new DynamicProcessNode("n4") { Management = credentials };
+                await File.WriteAllBytesAsync(Path.Join(root, "n4.pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
+                await using var joined = await candidate.JoinAsync(root, clusterId, first, nodes.Length, token);
+                await GrowAsync(nodes, jwt, token);
+                return;
+            }
+
             var source = await VerifyLeaderAsync(nodes, clusterId, jwt, token);
             await CheckFailoverAsync(processes, clusterId, jwt, source, token);
         }
@@ -53,6 +66,60 @@ public sealed class AdministrationTests
         {
             await DynamicProcessNode.DisposeStartedAsync(starts);
         }
+    }
+
+    private static async Task EnrollAsync(ISquirixClient client, CancellationToken token)
+    {
+        var cluster = client.Cluster;
+        var host = (await cluster.GetPlacementHostAsync("n4", token)).Host!;
+        var founder = (await cluster.GetPlacementHostAsync("n1", token)).Host!;
+        _ = await Assert.That(founder.AdmissionId).IsNull();
+        _ = await Assert.That(founder.IsEnrolled).IsTrue();
+        _ = await Assert.That((await cluster.EnrollPlacementHostAsync(founder, token)).Code).IsEqualTo(CommandCode.InvalidAdmission);
+        host.HostId = host.NodeId;
+        host.FailureDomain = host.NodeId;
+        host.MaxReplicas = founder.MaxReplicas;
+        host.MaxPreferredLeaders = founder.MaxPreferredLeaders;
+        host.Capacity = founder.Capacity;
+        host.ReplicaDemand = founder.ReplicaDemand;
+        host.DiskWriteBytesPerSecond = 100000000;
+        host.BaselineP99LatencyTicks = 100000;
+        host.BaselineRequestsPerSecond = 1000;
+        var enrolled = await cluster.EnrollPlacementHostAsync(host, token);
+        _ = await Assert.That(enrolled.Code).IsEqualTo(CommandCode.Applied);
+    }
+
+    private static async Task GrowAsync(DynamicProcessNode[] nodes, string jwt, CancellationToken token)
+    {
+        var options = new SquirixClientOptions { BearerTokenProvider = _ => ValueTask.FromResult(jwt) };
+        foreach (var node in nodes)
+            options.Endpoints.Add(node.Uri);
+
+        await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
+        var cluster = client.Cluster;
+        await EnrollAsync(client, token);
+        var read = (await cluster.GetConfirmedTopologyAsync(cancellationToken: token)).Topology!;
+        var target = (await cluster.GetNodeAsync("n4", token)).Member!;
+        var second = (await cluster.GetNodeAsync("n2", token)).Member!;
+        var third = (await cluster.GetNodeAsync("n3", token)).Member!;
+        var declaration = await cluster.DeclareGroupAsync(target, [target, second, third], token);
+        _ = await Assert.That(declaration.Code).IsEqualTo(CommandCode.Completed);
+        var policy = (await cluster.GetPlacementAsync(token)).Policy!;
+        policy.IsObserveOnly = false;
+        policy.AllowsReplicaMoves = true;
+        policy.AllowsRangeSplits = true;
+        policy.AllowsRangeTransfers = true;
+        _ = await Assert.That((await cluster.ApplyPlacementAsync(policy, token)).Code).IsEqualTo(CommandCode.Applied);
+        var group = (await cluster.GetGroupAsync(declaration.Operation!.GroupId!.Value, token)).Group!;
+        var expanded = await cluster.ExpandAsync(group, token);
+        _ = await Assert.That(expanded.Code).IsEqualTo(CommandCode.Completed);
+        var original = (await cluster.GetGroupAsync(read.DataGroups[0].GroupId!.Value, token)).Group!;
+        var moved = await cluster.MoveReplicaAsync(original, third, target, token);
+        _ = await Assert.That(moved.Code).IsEqualTo(CommandCode.Completed);
+        var updated = (await cluster.GetGroupAsync(original.GroupId!.Value, token)).Group!;
+        _ = await Assert.That(updated.VoterIds.Contains(target.NodeId, StringComparer.Ordinal)).IsTrue();
+        var transfer = await cluster.TransferLeadershipAsync(updated, target, token);
+        _ = await Assert.That(transfer.Code).IsEqualTo(CommandCode.CapabilityUnavailable);
     }
 
     private static async Task CheckFailoverAsync(ServerProcess[] processes, Guid clusterId, string jwt, Uri source, CancellationToken token)
@@ -68,7 +135,8 @@ public sealed class AdministrationTests
 
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var local = await client.Cluster.GetSnapshotAsync(clusterId, token);
-        var before = await client.Cluster.GetConfirmedTopologyAsync(clusterId, token);
+        var removal = await client.Cluster.RemoveNodeAsync(local.Snapshot!.Topology.Members[0], token);
+        _ = await Assert.That(removal.Code).IsEqualTo(CommandCode.InsufficientDataCapacity);
         var policy = (await client.Cluster.GetPlacementAsync(token)).Policy!;
         var request = new RebalanceRequest
         {
@@ -78,23 +146,28 @@ public sealed class AdministrationTests
         };
         var decision = await client.Cluster.RebalanceAsync(request, token);
         _ = await Assert.That(decision.OperationId).IsEqualTo(request.OperationId);
+        _ = await Assert.That(decision.Operation).IsNotNull();
+        var before = await client.Cluster.GetConfirmedTopologyAsync(clusterId, token);
         var leader = before.Topology!.ReportingNodeId;
-        await VerifySourceAsync(client, local.Snapshot!, request.OperationId, token);
+        _ = await Assert.That(local.Snapshot.Topology.ReportingNodeId).IsNotEqualTo(leader);
+        await VerifySourceAsync(client, local.Snapshot, request.OperationId, token);
         var index = int.Parse(leader.AsSpan(1), System.Globalization.CultureInfo.InvariantCulture) - 1;
         await processes[index].StopAsync(token);
         while (true)
         {
-            var next = await client.Cluster.GetConfirmedTopologyAsync(clusterId, token);
-            if (next.IsSuccess)
+            // The caller explicitly reuses the same request after failover, without a leader read.
+            var replay = await client.Cluster.RebalanceAsync(request, token);
+            if (replay.Operation is { } retained)
             {
-                _ = await Assert.That(next.Topology.ReportingNodeId).IsNotEqualTo(leader);
+                _ = await Assert.That(retained.OperationRef).IsEqualTo(decision.Operation!.OperationRef);
+                _ = await Assert.That(retained.TerminalRevision).IsEqualTo(decision.Operation.TerminalRevision);
+                var next = await client.Cluster.GetConfirmedTopologyAsync(clusterId, token);
+                _ = await Assert.That(next.Topology!.ReportingNodeId).IsNotEqualTo(leader);
                 _ = await Assert.That(next.Topology.ClusterId).IsEqualTo(clusterId);
-                var replay = await client.Cluster.RebalanceAsync(request, token);
-                _ = await Assert.That(replay.Operation!.OperationRef).IsEqualTo(decision.Operation!.OperationRef);
-                _ = await Assert.That(replay.Operation.TerminalRevision).IsEqualTo(decision.Operation.TerminalRevision);
                 return;
             }
 
+            _ = await Assert.That(replay.Code is CommandCode.NotCatalogLeader or CommandCode.QuorumUnavailable or CommandCode.Unknown or CommandCode.CatalogNotReady).IsTrue();
             await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, token);
         }
     }
@@ -130,6 +203,7 @@ public sealed class AdministrationTests
 
                 _ = await Assert.That(read.Snapshot.ClusterId).IsEqualTo(id);
                 _ = await Assert.That(read.Snapshot.Topology.Members.Length).IsEqualTo(3);
+                await CheckObservationsAsync(client, token);
                 await CheckPagesAsync(client, token);
                 await CheckPolicyAsync(client, token);
                 await CheckEvaluationAsync(client, token);
@@ -138,6 +212,39 @@ public sealed class AdministrationTests
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, token);
+        }
+    }
+
+    private static async Task CheckObservationsAsync(ISquirixClient client, CancellationToken token)
+    {
+        var cluster = client.Cluster;
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        while (await timer.WaitForNextTickAsync(token))
+        {
+            var read = await cluster.GetConfirmedSnapshotAsync(cancellationToken: token);
+            if (!read.IsSuccess || read.Snapshot.Topology.DataGroups[0].Observation is not { } sample)
+                continue;
+
+            var group = read.Snapshot.Topology.DataGroups[0];
+            _ = await Assert.That(group.VoterIds.Contains(sample.LeaderId, StringComparer.Ordinal)).IsTrue();
+            _ = await Assert.That(sample.Term).IsGreaterThan(0UL);
+            _ = await Assert.That(sample.FollowerBacklog.Count).IsEqualTo(2);
+            _ = await Assert.That(sample.FollowerBacklog.ContainsKey(sample.LeaderId)).IsFalse();
+            var member = (await cluster.GetNodeAsync(sample.LeaderId, token)).Member!;
+            _ = await Assert.That(member.LastObservedAtUtc).IsNotNull();
+            var direct = await cluster.GetGroupAsync(group.GroupId!.Value, token);
+            _ = await Assert.That(direct.Group!.Observation!.LeaderId).IsEqualTo(sample.LeaderId);
+            var page = await cluster.GetGroupsAsync(new PageQuery { Confirmed = true }, token);
+            foreach (var item in page.Items!)
+            {
+                if (item.GroupId == group.GroupId)
+                {
+                    _ = await Assert.That(item.Observation!.Term).IsEqualTo(sample.Term);
+                    return;
+                }
+            }
+
+            Assert.Fail("Sampled group missing from the catalog page.");
         }
     }
 
@@ -178,8 +285,16 @@ public sealed class AdministrationTests
     private static async Task CheckEvaluationAsync(ISquirixClient client, CancellationToken token)
     {
         var cluster = client.Cluster;
+        var resume = await cluster.ResumeRebalancingAsync(token);
+        _ = await Assert.That(resume.IsSuccess).IsTrue();
+        var pause = await cluster.PauseRebalancingAsync(token);
+        _ = await Assert.That(pause.IsSuccess).IsTrue();
         var snapshot = await cluster.GetConfirmedSnapshotAsync(cancellationToken: token);
         var result = await cluster.RebalanceAsync(token);
+        var confirmed = await cluster.GetOperationAsync(result, token);
+        _ = await Assert.That(confirmed.Operation!.OperationRef).IsEqualTo(result.OperationRef);
+        var history = await cluster.GetOperationsAsync(new PageQuery { Confirmed = true, OperationKind = OperationKind.PlacementEvaluation, OperationId = result.RequestId }, token);
+        _ = await Assert.That(history.Items![0].OperationRef).IsEqualTo(result.OperationRef);
         _ = await Assert.That(result.Operation!.IsTerminal).IsTrue();
         _ = await Assert.That(result.Operation.Kind).IsEqualTo(OperationKind.PlacementEvaluation);
         await foreach (var change in cluster.WatchAsync(snapshot.Snapshot!.EventCursor, token))

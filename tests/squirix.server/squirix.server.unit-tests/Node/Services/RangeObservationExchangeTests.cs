@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using Squirix.Server.Clustering;
 using Squirix.Server.ClusterRuntime;
 using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Networking.Scurry;
@@ -116,6 +117,62 @@ public sealed class RangeObservationExchangeTests
         {
             return new RangeGroupResources(id, "a", 7, 0, 0, 0, 0, 0, true) { TransferBytes = 0 };
         }
+    }
+
+    /// <summary>Distinguishes a leader's replication estimate from the followers' local backlogs.</summary>
+    [Test]
+    public async Task ProjectsRemoteGroupProgress()
+    {
+        var clock = new FakeTimeProvider();
+        var a = Sample(clock);
+        var leader = a.Resources.Groups[0] with { LagEntries = 17 };
+        var follower = leader with { LagEntries = 4 };
+        var b = a with { Node = "b", Resources = a.Resources with { Groups = [follower] } };
+        var c = a with { Node = "c" };
+        a = a with { Resources = a.Resources with { Groups = [leader] } };
+        RangeObservation[] windows = [c, a, b];
+        _ = await Assert.That(RangeObservationSet.Valid(State, windows, clock)).IsTrue();
+        var observed = clock.GetUtcNow();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var samples = new ClusterObservations(windows, clock);
+        var remote = new ReplicaGroup { GroupId = Group, VoterIds = ["a", "b", "c"] };
+        var member = new Member { NodeId = "b" };
+        var view = new ClusterReadView(ReadStatus.Success, State) { Groups = [remote], Members = [member] };
+        samples.Apply(view, "d");
+        _ = await Assert.That(member.LastObservedAtUtc).IsEqualTo(observed);
+        _ = await Assert.That(samples.LastObserved("d")).IsNull();
+        var group = remote.Observation!;
+        _ = await Assert.That(group.ObservedAtUtc).IsEqualTo(observed);
+        _ = await Assert.That(group.LeaderId).IsEqualTo("a");
+        _ = await Assert.That(group.Term).IsEqualTo(7UL);
+        _ = await Assert.That(group.MaxLagEntries).IsEqualTo(17L);
+        _ = await Assert.That(group.FollowerBacklog.Count).IsEqualTo(2);
+        _ = await Assert.That(group.FollowerBacklog["b"]).IsEqualTo(4L);
+        _ = await Assert.That(group.FollowerBacklog["c"]).IsEqualTo(0L);
+        samples.Apply(view, "b");
+        _ = await Assert.That(remote.Observation).IsNull();
+    }
+
+    /// <summary>Old terms, stale windows and conflicting local evidence cannot describe current leadership.</summary>
+    [Test]
+    public async Task DiscardsStaleObservations()
+    {
+        var clock = new FakeTimeProvider();
+        var a = Sample(clock);
+        RangeObservation[] windows = [a, a with { Node = "b" }, a with { Node = "c" }];
+        var samples = new ClusterObservations(windows, clock);
+        var newer = new ReplicaGroup { GroupId = Group, LocalReplica = new ReplicaObservation { CurrentTerm = 8 } };
+        var conflict = new ReplicaGroup { GroupId = Group, LocalReplica = new ReplicaObservation { CurrentTerm = 7, LeaderHintId = "b" } };
+        var view = new ClusterReadView(ReadStatus.Success, State) { Groups = [newer, conflict] };
+        samples.Apply(view, "b");
+        _ = await Assert.That(newer.Observation).IsNull();
+        _ = await Assert.That(conflict.Observation).IsNull();
+        var report = new RangeAdaptivePlanner(clock).Observe(State, 3, windows) with { OldestSample = RangePlacementFence.OldestSample(windows) };
+        _ = await Assert.That(report.IsCurrent(State.Revision, 3, clock)).IsTrue();
+        _ = await Assert.That(report.IsCurrent(State.Revision + 1, 3, clock)).IsFalse();
+        _ = await Assert.That(report.IsCurrent(State.Revision, 4, clock)).IsFalse();
+        clock.Advance(RangeSamplingPolicy.MaximumAge + TimeSpan.FromSeconds(1));
+        _ = await Assert.That(report.IsCurrent(State.Revision, 3, clock)).IsFalse();
     }
 
     /// <summary>Checks that rejects incomplete hosts divergent leaders and invented demand.</summary>
