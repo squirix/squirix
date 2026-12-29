@@ -37,36 +37,22 @@ public sealed class ReplicaHeartbeatTests : NodeIntegrationTestBase
     /// <summary>A heartbeat renews contact while the same TLS session still owes the leader an append reply.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    public async Task TlsHeartbeatPassesBlockedAppend(CancellationToken token)
+    public Task TlsHeartbeatPassesBlockedAppend(CancellationToken token) => CheckContactAsync(false, token);
+
+    /// <summary>The next append waits behind the preceding commit marker without silencing the leader.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public Task TlsHeartbeatPassesBlockedCommit(CancellationToken token) => CheckContactAsync(true, token);
+
+    private static async Task CheckAppendAsync(
+        ReplicaRpcGateway gateway,
+        ReplicaRpcHeader header,
+        StallableFollowerLogFaultHooks stall,
+        FakeTimeProvider clock,
+        ReplicaGroupState state,
+        PartitionFabric fabric,
+        CancellationToken token)
     {
-        using var directory = new TempDirectory("squirix-heartbeat");
-        using var stall = new StallableFollowerLogFaultHooks();
-        var clock = new FakeTimeProvider();
-        var configuration = ReplicaVotingConfiguration.Stable(3);
-        var voting = new ReplicaVotingRecord(1, 1, [Leader, Peer, "node-c"], in configuration);
-        var digest = SHA256.HashData("heartbeat-genesis"u8);
-        var options = new FollowerLogOptions { LocalNodeId = Peer, FaultHooks = stall, TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
-        await using var registry = new ReplicaGroupRegistry(directory, [Group], voting.Members.Length, digest, 1, NullLoggerFactory.Instance, options)
-        {
-            ElectionClock = clock,
-            ExplicitMetadataGenesis = true,
-            MetadataGenesisVoters = voting.Members,
-            EntryPolicy = new ReplicaEntryPolicy(new Guid(digest.AsSpan(0, 16))),
-        };
-        await registry.OpenAsync(token);
-        var state = registry.StateFor(Group);
-        state.SetElectionDriven(true);
-
-        // Only the two endpoints of the RPC run. No background election or replication loop can renew contact.
-        await using var fabric = new PartitionFabric();
-        await using var cluster = CreateCluster([new ClusterNode(Leader, GetNextHttpUri()), new ClusterNode(Peer, GetNextHttpUri())]);
-        var sender = await cluster.StartNodeAsync(Leader, new IntegrationStartOptions { FoundationOnly = true, PartitionFabric = fabric }, token);
-        _ = await cluster.StartNodeAsync(Peer, Receiver(registry, fabric, voting), token);
-        var gateway = sender.GetRequiredService<ReplicaRpcGateway>();
-        var header = new ReplicaRpcHeader(Group, digest, 1, Term, Leader, Leader) { EffectiveVotingBytes = ReplicaVotingRecordCodec.Encode(voting) };
-        var warmup = await gateway.AppendEntriesAsync(Peer, header, new FollowerBatch([], Leader, Term, 1, 1, 0), token);
-        _ = await Assert.That(warmup.Success).IsTrue().Because(warmup.RefusalCode);
-
         stall.StallNextFrameWrite();
         var append = gateway.AppendEntriesAsync(Peer, header, LeaderEntry(), token);
         try
@@ -93,6 +79,46 @@ public sealed class ReplicaHeartbeatTests : NodeIntegrationTestBase
         _ = await Assert.That(result.Success).IsTrue().Because(result.RefusalCode);
         _ = await Assert.That(result.LastLogIndex).IsEqualTo(2UL);
         _ = await Assert.That(stall.Flushed.IsCompletedSuccessfully).IsTrue();
+        _ = await Assert.That(await gateway.HeartbeatAsync(Peer, header, token)).IsEqualTo(0UL);
+    }
+
+    private static async Task CheckCommitAsync(
+        IFollowerLog log,
+        ReplicaRpcGateway gateway,
+        ReplicaRpcHeader header,
+        StallableFollowerLogFaultHooks stall,
+        FakeTimeProvider clock,
+        ReplicaGroupState state,
+        CancellationToken token)
+    {
+        var entry = LeaderEntry() with { LeaderCommitIndex = 2 };
+        var accepted = await gateway.AppendEntriesAsync(Peer, header, entry, token);
+        _ = await Assert.That(accepted.Success).IsTrue().Because(accepted.RefusalCode);
+        var before = await log.GetStatusAsync(token);
+        _ = await Assert.That(before.CommitHint).IsEqualTo(2UL);
+        _ = await Assert.That(before.CommitIndex).IsLessThan(2UL);
+        stall.StallNextMetaWrite();
+        var commit = log.AdvanceCommitAsync(before.CommitHint, token);
+        Task<FollowerLogAppendResult> queued;
+        try
+        {
+            await stall.Entered.WaitAsync(HangGuard, TimeProvider.System, token);
+            queued = gateway.AppendEntriesAsync(Peer, header, new FollowerBatch([], Leader, Term, 2, Term, 2), token);
+            clock.Advance(state.Options.ElectionTimeout / 2);
+            var reply = await gateway.HeartbeatAsync(Peer, header, token).WaitAsync(HangGuard, TimeProvider.System, token);
+            _ = await Assert.That(reply).IsEqualTo(Term);
+            clock.Advance(state.Options.ElectionTimeout * 0.75);
+            _ = await Assert.That(state.HasRecentLeaderContact(state.Options.ElectionTimeout)).IsTrue();
+            _ = await Assert.That((commit.IsCompleted, queued.IsCompleted)).IsEqualTo((false, false));
+        }
+        finally
+        {
+            stall.Release();
+        }
+
+        _ = await Assert.That((await commit.WaitAsync(HangGuard, TimeProvider.System, token)).Success).IsTrue();
+        _ = await Assert.That((await queued.WaitAsync(HangGuard, TimeProvider.System, token)).Success).IsTrue();
+        _ = await Assert.That((await log.GetStatusAsync(token)).CommitIndex).IsEqualTo(2UL);
         _ = await Assert.That(await gateway.HeartbeatAsync(Peer, header, token)).IsEqualTo(0UL);
     }
 
@@ -137,6 +163,48 @@ public sealed class ReplicaHeartbeatTests : NodeIntegrationTestBase
             registry,
             new Members(voting))),
     };
+
+    private async Task CheckContactAsync(bool blockCommit, CancellationToken token)
+    {
+        using var directory = new TempDirectory("squirix-heartbeat");
+        using var stall = new StallableFollowerLogFaultHooks();
+        var clock = new FakeTimeProvider();
+        var configuration = ReplicaVotingConfiguration.Stable(3);
+        var voting = new ReplicaVotingRecord(1, 1, [Leader, Peer, "node-c"], in configuration);
+        var digest = SHA256.HashData("heartbeat-genesis"u8);
+        var options = new FollowerLogOptions { LocalNodeId = Peer, FaultHooks = stall, TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
+        await using var registry = new ReplicaGroupRegistry(directory, [Group], voting.Members.Length, digest, 1, NullLoggerFactory.Instance, options)
+        {
+            ElectionClock = clock,
+            ExplicitMetadataGenesis = true,
+            MetadataGenesisVoters = voting.Members,
+            EntryPolicy = new ReplicaEntryPolicy(new Guid(digest.AsSpan(0, 16))),
+        };
+        await registry.OpenAsync(token);
+        var state = registry.StateFor(Group);
+        state.SetElectionDriven(true);
+
+        // Only the two endpoints of the RPC run. No background election or replication loop can renew contact.
+        await using var fabric = new PartitionFabric();
+        await using var cluster = CreateCluster([new ClusterNode(Leader, GetNextHttpUri()), new ClusterNode(Peer, GetNextHttpUri())]);
+        var sender = await cluster.StartNodeAsync(Leader, new IntegrationStartOptions { FoundationOnly = true, PartitionFabric = fabric }, token);
+        _ = await cluster.StartNodeAsync(Peer, Receiver(registry, fabric, voting), token);
+        var gateway = sender.GetRequiredService<ReplicaRpcGateway>();
+        var header = new ReplicaRpcHeader(Group, digest, 1, Term, Leader, Leader) { EffectiveVotingBytes = ReplicaVotingRecordCodec.Encode(voting) };
+        var warmup = await gateway.AppendEntriesAsync(Peer, header, new FollowerBatch([], Leader, Term, 1, 1, 0), token);
+        _ = await Assert.That(warmup.Success).IsTrue().Because(warmup.RefusalCode);
+
+        if (blockCommit)
+        {
+            _ = await Assert.That(registry.TryGetLog(Group, out var local)).IsTrue();
+            var log = await Assert.That(local).IsNotNull();
+            await CheckCommitAsync(log, gateway, header, stall, clock, state, token);
+            _ = await Assert.That(fabric[Leader, Peer].AcceptedConnections).IsEqualTo(1L);
+            return;
+        }
+
+        await CheckAppendAsync(gateway, header, stall, clock, state, fabric, token);
+    }
 
     private sealed class Members : IReplicaMembership
     {

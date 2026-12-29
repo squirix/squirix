@@ -175,7 +175,7 @@ internal sealed class ReplicaFollower
     /// <remarks>A peer that asks for a status or sends an offer is up; waking is only a shortcut of the schedule of the first start.</remarks>
     internal void NotePeerContact(string senderNodeId) => _groups.PeerContact.Notify(senderNodeId);
 
-    /// <summary>Renews only a known leader whose validated append is still in progress.</summary>
+    /// <summary>Renews only a known leader while its validated append or commit marker is being written.</summary>
     /// <param name="groupId">Target group.</param>
     /// <param name="leaderId">Authenticated sender.</param>
     /// <param name="term">Leader term.</param>

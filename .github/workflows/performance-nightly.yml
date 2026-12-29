@@ -38,6 +38,7 @@ jobs:
         runs-on: ubuntu-latest
         outputs:
             commit: ${{ steps.checkout.outputs.commit }}
+            routing_baseline: ${{ steps.routing.outputs.commit }}
             pinned_comparisons: ${{ steps.comparisons.outputs.matrix }}
             guard_suites: ${{ steps.guard.outputs.suites }}
         steps:
@@ -47,6 +48,18 @@ jobs:
                 with:
                     ref: ${{ github.event_name == 'schedule' && 'develop' || github.sha }}
                     persist-credentials: false
+            -   name: Pin routing baseline
+                id: routing
+                if: ${{ !inputs.handoff_only }}
+                env:
+                    GH_TOKEN: ${{ github.token }}
+                run: |
+                    # A run on develop compares with its first parent, never with itself.
+                    baseline=$(gh api "repos/$GITHUB_REPOSITORY/commits/develop" |
+                      jq -er --arg tested "$(git rev-parse HEAD)" 'if .sha == $tested then .parents[0].sha else .sha end')
+                    echo "commit=$baseline" >> "$GITHUB_OUTPUT"
+                    echo "Dynamic routing baseline: $baseline" >> "$GITHUB_STEP_SUMMARY"
+
             -   name: Record revisions
                 run: |
                     echo "Workflow revision: $GITHUB_WORKFLOW_SHA; tested revision: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
@@ -343,8 +356,7 @@ jobs:
             matrix:
                 keys: [uniform, tagged]
         env:
-            BASELINE_MODE: quorum-static
-            CANDIDATE_MODE: dynamic
+            ROUTING_BASELINE: ${{ needs.revision.outputs.routing_baseline }}
             SQUIRIX_BENCH_KEY_FORMAT: ${{ matrix.keys }}
             SQUIRIX_E2E_BENCHMARK_IN_PROCESS: '1'
             SQUIRIX_BENCH_ROUTING_ONLY: '1'
@@ -355,6 +367,13 @@ jobs:
                   ref: ${{ needs.revision.outputs.commit }}
                   persist-credentials: false
 
+            - name: Check out routing baseline
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.revision.outputs.routing_baseline }}
+                  path: routing-baseline
+                  persist-credentials: false
+
             - name: Set up .NET
               uses: ./.github/actions/setup-sdk
               with:
@@ -363,48 +382,44 @@ jobs:
             - name: Check HTTPS certificate
               run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
-            - name: Record routing modes
+            - name: Prepare identical routing workloads
               shell: bash
               run: |
                   set -euo pipefail
                   root="$RUNNER_TEMP/dynamic-routing-performance"
                   mkdir -p "$root"
+                  cache=benchmarks/squirix.e2e.benchmarks/Cache
+                  host=tests/squirix.server/squirix.server.testkit/Hosting/TestCluster.cs
+                  cp "$cache"/{ReplicatedWriteThroughputBenchmarks,RespReplicatedRoutingBenchmarks}.cs "routing-baseline/$cache/"
+                  cp "$host" "routing-baseline/$host"
                   jq -n --arg workflow "$GITHUB_WORKFLOW_SHA" --arg tested "$(git rev-parse HEAD)" \
-                    --arg workload "$SQUIRIX_BENCH_KEY_FORMAT" --arg baseline "$BASELINE_MODE" --arg candidate "$CANDIDATE_MODE" \
-                    '{workflow: $workflow, tested: $tested, workload: $workload, baselineMode: $baseline, candidateMode: $candidate}' > "$root/revision.json"
+                    --arg workload "$SQUIRIX_BENCH_KEY_FORMAT" --arg baseline "$(git -C routing-baseline rev-parse HEAD)" \
+                    '{workflow: $workflow, tested: $tested, workload: $workload, baseline: $baseline}' > "$root/revision.json"
 
-            - name: Measure Native GET and SET
+            - name: Measure dynamic Native and RESP routing
               shell: bash
               run: |
                   set -euo pipefail
                   root="$RUNNER_TEMP/dynamic-routing-performance"
                   project=benchmarks/squirix.e2e.benchmarks/Squirix.E2EBenchmarks.csproj
-                  options=(--filter '*ReplicatedWriteThroughputBenchmarks*' --launchCount 1 --warmupCount 1 --iterationCount 3 --exporters json)
-                  SQUIRIX_BENCH_CLUSTER_MODE="$BASELINE_MODE" dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/baseline" |
-                    tee "$root/baseline.log"
-                  SQUIRIX_BENCH_CLUSTER_MODE="$CANDIDATE_MODE" dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/candidate" |
-                    tee "$root/candidate.log"
-                  grep 'Replicated write throughput' "$root/candidate.log" >> "$GITHUB_STEP_SUMMARY"
-
-            - name: Measure RESP GET and SET
-              shell: bash
-              run: |
-                  set -euo pipefail
-                  root="$RUNNER_TEMP/dynamic-routing-performance"
-                  project=benchmarks/squirix.e2e.benchmarks/Squirix.E2EBenchmarks.csproj
-                  options=(--filter '*RespReplicatedRoutingBenchmarks*' --launchCount 1 --warmupCount 1 --iterationCount 3 --exporters json)
-                  SQUIRIX_BENCH_CLUSTER_MODE="$BASELINE_MODE" dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/resp-baseline" |
-                    tee "$root/resp-baseline.log"
-                  SQUIRIX_BENCH_CLUSTER_MODE="$CANDIDATE_MODE" dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/resp-candidate" |
-                    tee "$root/resp-candidate.log"
-                  grep 'Replicated RESP throughput' "$root/resp-candidate.log" >> "$GITHUB_STEP_SUMMARY"
+                  measure() (
+                    cd "$1"
+                    dotnet run --project "$project" -c Release -- --filter "*$2*" --launchCount 1 --warmupCount 1 \
+                      --iterationCount 3 --exporters json --artifacts "$root/$3" | tee "$root/$3.log"
+                    echo "### $3" >> "$GITHUB_STEP_SUMMARY"
+                    grep -E '^// Replicated (write|RESP) throughput' "$root/$3.log" >> "$GITHUB_STEP_SUMMARY"
+                  )
+                  measure routing-baseline ReplicatedWriteThroughputBenchmarks baseline
+                  measure . ReplicatedWriteThroughputBenchmarks candidate
+                  measure routing-baseline RespReplicatedRoutingBenchmarks resp-baseline
+                  measure . RespReplicatedRoutingBenchmarks resp-candidate
 
             - name: Check paired measurements
               shell: pwsh
               run: |
                   $root = Join-Path $env:RUNNER_TEMP 'dynamic-routing-performance'
-                  dotnet run --file tools/ci/verify-dynamic-routing.cs -- -Results $root -TestedRevision (git rev-parse HEAD) `
-                    -Workload $env:SQUIRIX_BENCH_KEY_FORMAT `
+                  dotnet run --file tools/ci/verify-dynamic-routing.cs -- -Results $root -TestedRevision ${{ needs.revision.outputs.commit }} `
+                    -BaselineRevision $env:ROUTING_BASELINE -Workload $env:SQUIRIX_BENCH_KEY_FORMAT `
                     -OutputPath (Join-Path $root 'routing-comparison.json')
 
             - name: Upload routing results

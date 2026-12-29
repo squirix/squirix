@@ -693,9 +693,9 @@ internal sealed class ReplicaGroupState
                 if (_owner.Clock.GetElapsedTime(_owner._lastLeaderContact, now) >= _owner.Options.ElectionTimeout)
                     return 0;
 
-                // Election state first, then the short append identity lock. Neither waits for journal I/O.
-                using var guard = log.InspectActiveAppend(out var append);
-                if (append.Term != term || !string.Equals(append.Leader, leaderId, StringComparison.Ordinal) || !ReplicaVotingRecord.Matches(voting, append.Voting))
+                // Election state first, then the short write identity lock. Neither waits for journal I/O.
+                using var guard = log.InspectActiveWrite(out var write);
+                if (write.Term != term || !string.Equals(write.Leader, leaderId, StringComparison.Ordinal) || !ReplicaVotingRecord.Matches(voting, write.Voting))
                     return 0;
 
                 _owner._lastLeaderContact = now;

@@ -32,6 +32,7 @@ namespace Squirix.E2EBenchmarks.Cache;
 [BenchmarkCategory("e2e", "replication", "write")]
 public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
 {
+    private const int BoundedCapacity = 64;
     private const int JsonSetShare = 17;
     private const int LatencyIterations = 3;
     private const int MixPeriod = 20;
@@ -50,11 +51,11 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
     private E2EBenchmarkClientLease? _client;
     private TestCluster<ClusterStartOptions>? _cluster;
     private long _counter;
+    private int _diagnosed;
     private TempDirectory? _dir;
     private long _flushesAtStart;
     private double[][] _iterationLatenciesMs = [];
     private ICache<BenchmarkUserProfile>? _profiles;
-    private bool _quorum;
     private (long Rounds, long Entries) _roundsAtStart;
     private ICache<string>? _strings;
     private bool _tagged;
@@ -141,27 +142,14 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
         using var heldA = ListenPortPool.EndToEndBenchmarks.HoldPort();
         using var heldB = ListenPortPool.EndToEndBenchmarks.HoldPort();
         using var heldC = ListenPortPool.EndToEndBenchmarks.HoldPort();
-        var mode = Environment.GetEnvironmentVariable("SQUIRIX_BENCH_CLUSTER_MODE");
-        var dynamic = string.Equals(mode, "dynamic", StringComparison.Ordinal);
-        _quorum = dynamic || string.Equals(mode, "quorum-static", StringComparison.Ordinal);
         _tagged = string.Equals(Environment.GetEnvironmentVariable("SQUIRIX_BENCH_KEY_FORMAT"), "tagged", StringComparison.Ordinal);
         _dir = new TempDirectory("squirix-e2e-replica-write-throughput");
         ClusterNode[] topology = [new("nodeA", heldA.HttpUri), new("nodeB", heldB.HttpUri), new("nodeC", heldC.HttpUri)];
         try
         {
-            _cluster = dynamic ? CreateDynamic(topology) : TestCluster<ClusterStartOptions>.Create(topology);
+            _cluster = CreateDynamic(topology, string.Equals(Eviction, "bounded", StringComparison.Ordinal) ? BoundedCapacity : null);
             _ = await _cluster.StartAllAsync(StartOptions, cancellationToken: CancellationToken.None).ConfigureAwait(false);
-            if (dynamic)
-            {
-                await DynamicTopologyProbe.WaitForServingGroupsAsync(heldA.HttpUri, 3, CancellationToken.None).ConfigureAwait(false);
-            }
-            else if (_quorum)
-            {
-                var probe = new ClusterLeaderProbe<ClusterStartOptions>(_cluster);
-                string[] members = ["nodeA", "nodeB", "nodeC"];
-                foreach (var group in members)
-                    _ = await probe.WaitForStableLeaderAsync(group, members, TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
-            }
+            await DynamicTopologyProbe.WaitForServingGroupsAsync(heldA.HttpUri, 3, CancellationToken.None).ConfigureAwait(false);
 
             _client = await E2EBenchmarkClientLease.ConnectAsync(heldA.HttpUri, CancellationToken.None).ConfigureAwait(false);
             _strings = await _client.Client.GetCacheAsync<string>("write-throughput-strings", CancellationToken.None).ConfigureAwait(false);
@@ -173,8 +161,7 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
         }
         catch
         {
-            if (_quorum)
-                await ReplicaStatusDiagnostics.WriteAsync(_cluster).ConfigureAwait(false);
+            await ReplicaStatusDiagnostics.WriteAsync(_cluster).ConfigureAwait(false);
 
             await DisposeClusterAsync().ConfigureAwait(false);
             throw;
@@ -188,7 +175,7 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
         GC.SuppressFinalize(this);
     }
 
-    private static TestCluster<ClusterStartOptions> CreateDynamic(ClusterNode[] topology)
+    private static TestCluster<ClusterStartOptions> CreateDynamic(ClusterNode[] topology, int? capacity)
     {
         var resp = new Uri[topology.Length];
         for (var i = 0; i < resp.Length; i++)
@@ -197,7 +184,7 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
             resp[i] = new UriBuilder(port.HttpUri) { Scheme = "rediss" }.Uri;
         }
 
-        return TestCluster<ClusterStartOptions>.CreateDynamic(topology, resp);
+        return TestCluster<ClusterStartOptions>.CreateDynamic(topology, resp, capacity);
     }
 
     private static double Percentile(ReadOnlySpan<double> sorted, int percent) => sorted[(((sorted.Length * percent) + PercentBase - 1) / PercentBase) - 1];
@@ -294,12 +281,20 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
     {
         await Task.Yield();
         var samples = _iterationLatenciesMs[client];
-        for (var i = 0; i < operations; i++)
+        try
         {
-            var sequence = Interlocked.Increment(ref _counter);
-            var start = Stopwatch.GetTimestamp();
-            await ExecuteAsync(sequence).ConfigureAwait(false);
-            samples[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            for (var i = 0; i < operations; i++)
+            {
+                var sequence = Interlocked.Increment(ref _counter);
+                var start = Stopwatch.GetTimestamp();
+                await ExecuteAsync(sequence).ConfigureAwait(false);
+                samples[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            }
+        }
+        catch (Exception) when (Interlocked.Exchange(ref _diagnosed, 1) == 0)
+        {
+            await ReplicaStatusDiagnostics.WriteAsync(_cluster).ConfigureAwait(false);
+            throw;
         }
     }
 
@@ -320,11 +315,10 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
     private ClusterStartOptions StartOptions(string node) => new()
     {
         ReplicaCount = 3,
-        AutomaticFailoverEnabled = _quorum,
-        QuorumReadsEnabled = _quorum,
-        MetricsEnabled = _quorum,
+        AutomaticFailoverEnabled = true,
+        QuorumReadsEnabled = true,
+        MetricsEnabled = true,
         EvictionBudgetBytes = string.Equals(Eviction, "memory", StringComparison.Ordinal) ? 2 * 1024 * 1024 : null,
-        ServicesConfigure = string.Equals(Eviction, "bounded", StringComparison.Ordinal) ? static services => services.UseLruCapacity(64) : null,
         DataDir = PathKit.Combine(_dir!, node),
     };
 }

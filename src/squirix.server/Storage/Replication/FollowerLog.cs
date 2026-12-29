@@ -49,7 +49,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
 
     private readonly FollowerLogAckRegistry _acks = new();
     private readonly GroupComposition _composition;
-    private readonly Lock _contact = new();
+    private readonly WriteContact _contact = new();
     private readonly GroupLogDurability _durability = new();
     private readonly IFollowerLogFaultHooks _faults;
 
@@ -64,8 +64,6 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     private readonly IServerLogger _log;
     private readonly FollowerLogMirror _mirror;
 
-    private (string? Leader, ulong Term, ReplicaVotingRecord? Voting) _activeAppend;
-    private (ReplicaVotingRecord? Latest, ReplicaVotingRecord? Committed) _contactVoters;
     private ulong _lastLogIndex;
 
     /// <summary>
@@ -141,7 +139,11 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     FollowerLogAckRegistry IFollowerLogDurability.Acks => _acks;
 
     /// <inheritdoc />
-    ulong IFollowerLogState.CommitHint { get; set; }
+    ulong IFollowerLogState.CommitHint
+    {
+        get => _contact.Hint;
+        set => _contact.ResetHint(value);
+    }
 
     /// <inheritdoc />
     GroupLogDurability IFollowerLogDurability.Durability => _durability;
@@ -267,9 +269,21 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     {
         using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
 
-        return Refuses
-            ? new FollowerLogCommitResult(false, RefusalCode, _meta.CommitIndex)
-            : await FollowerLogAppend.AdvanceCommitMonotonicAsync(_journal, this, commitIndex, cancellationToken).ConfigureAwait(false);
+        if (Refuses)
+            return new FollowerLogCommitResult(false, RefusalCode, _meta.CommitIndex);
+
+        // The apply loop persists a leader's commit hint under the same gate as the next append.
+        // Only that exact, verified hint can sustain contact. A local commit cannot do so.
+        var publish = commitIndex > _meta.CommitIndex && _contact.BeginCommit(commitIndex, _meta.CurrentTerm);
+        try
+        {
+            return await FollowerLogAppend.AdvanceCommitMonotonicAsync(_journal, this, commitIndex, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (publish)
+                _contact.End();
+        }
     }
 
     /// <inheritdoc />
@@ -691,17 +705,17 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// <returns>Whether the sender can lead under the local log or committed configuration.</returns>
     internal bool AcceptsHeartbeatFrom(string leaderId)
     {
-        lock (_contact)
-            return _contactVoters.Latest?.CanVote(leaderId) == true || _contactVoters.Committed?.CanVote(leaderId) == true;
+        lock (_contact.Sync)
+            return _contact.Voters.Latest?.CanVote(leaderId) == true || _contact.Voters.Committed?.CanVote(leaderId) == true;
     }
 
-    /// <summary>Pins the validated append identity until the caller finishes recording contact.</summary>
-    /// <param name="append">The active append, or the default value when the log cannot renew contact.</param>
-    /// <returns>A scope that excludes append publication and removal. Never acquire the journal gate inside it.</returns>
-    internal Lock.Scope InspectActiveAppend(out (string? Leader, ulong Term, ReplicaVotingRecord? Voting) append)
+    /// <summary>Pins the source of a validated append or its commit marker while recording contact.</summary>
+    /// <param name="write">The active write, or the default value when the log cannot renew contact.</param>
+    /// <returns>A scope that excludes write publication and removal. Never acquire the journal gate inside it.</returns>
+    internal Lock.Scope InspectActiveWrite(out (string? Leader, ulong Term, ReplicaVotingRecord? Voting) write)
     {
-        var guard = _contact.EnterScope();
-        append = !IsDisposed && IsComplete && Readiness == FollowerLogReadiness.Ready ? _activeAppend : default;
+        var guard = _contact.Sync.EnterScope();
+        write = !IsDisposed && IsComplete && Readiness == FollowerLogReadiness.Ready ? _contact.Active : default;
         return guard;
     }
 
@@ -796,22 +810,21 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         // through the write. The contact lock never spans I/O or exposes an unflushed position.
         var publish = enforceVoting && request.EffectiveVoting != null && toAppend != null;
         if (publish)
-        {
-            lock (_contact)
-                _activeAppend = (request.LeaderNodeId, request.CurrentTerm, request.EffectiveVoting);
-        }
+            _contact.BeginAppend(in request);
 
         try
         {
-            return await FollowerLogAppend.AppendVerifiedBatchAsync(_journal, this, request, toAppend, truncateAtIndex, cancellationToken, onScheduled).ConfigureAwait(false);
+            var before = _contact.Hint;
+            var result = await FollowerLogAppend.AppendVerifiedBatchAsync(_journal, this, request, toAppend, truncateAtIndex, cancellationToken, onScheduled).ConfigureAwait(false);
+            if (enforceVoting && result.Success && _contact.Hint > before)
+                _contact.RememberSource(in request);
+
+            return result;
         }
         finally
         {
             if (publish)
-            {
-                lock (_contact)
-                    _activeAppend = default;
-            }
+                _contact.End();
         }
     }
 
@@ -844,11 +857,11 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     {
         var latest = _journal.Voting.At(_lastLogIndex);
         var committed = _journal.Voting.At(_meta.CommitIndex);
-        if (ReferenceEquals(latest, _contactVoters.Latest) && ReferenceEquals(committed, _contactVoters.Committed))
+        if (ReferenceEquals(latest, _contact.Voters.Latest) && ReferenceEquals(committed, _contact.Voters.Committed))
             return;
 
-        lock (_contact)
-            _contactVoters = (latest, committed);
+        lock (_contact.Sync)
+            _contact.Voters = (latest, committed);
     }
 
     /// <summary>Persists new metadata durably and only then makes it the metadata of the log.</summary>
@@ -860,6 +873,52 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     {
         await FollowerLogAppend.PersistMetaOrFailReadinessAsync(_journal, this, candidate, cancellationToken).ConfigureAwait(false);
         AssignMetadata(in candidate);
+    }
+
+    /// <summary>The journal gate owns the hint and its source. Heartbeats only inspect active writes and voters under Sync.</summary>
+    private sealed class WriteContact
+    {
+        private (string? Leader, ulong Term, ReplicaVotingRecord? Voting) _source;
+
+        internal (string? Leader, ulong Term, ReplicaVotingRecord? Voting) Active { get; private set; }
+
+        internal ulong Hint { get; private set; }
+
+        internal Lock Sync { get; } = new();
+
+        internal (ReplicaVotingRecord? Latest, ReplicaVotingRecord? Committed) Voters { get; set; }
+
+        internal void BeginAppend(in FollowerLogAppendRequest request)
+        {
+            lock (Sync)
+                Active = (request.LeaderNodeId, request.CurrentTerm, request.EffectiveVoting);
+        }
+
+        internal bool BeginCommit(ulong index, ulong term)
+        {
+            if (index != Hint || term != _source.Term || _source.Voting == null || !ReplicaVotingRecord.Matches(_source.Voting, Voters.Latest))
+                return false;
+
+            lock (Sync)
+                Active = _source;
+
+            return true;
+        }
+
+        internal void End()
+        {
+            lock (Sync)
+                Active = default;
+        }
+
+        internal void RememberSource(in FollowerLogAppendRequest request) => _source = (request.LeaderNodeId, request.CurrentTerm, request.EffectiveVoting);
+
+        internal void ResetHint(ulong index)
+        {
+            // Snapshot installation can replace the hint without receiving an append.
+            Hint = index;
+            _source = default;
+        }
     }
 
     /// <summary>No-op fault hooks used when none are supplied.</summary>

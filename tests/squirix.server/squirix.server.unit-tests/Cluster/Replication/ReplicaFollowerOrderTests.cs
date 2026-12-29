@@ -104,6 +104,50 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
         _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, voting)).IsEqualTo(0UL);
     }
 
+    /// <summary>Only the authenticated source of the exact pending commit can renew contact while its marker is stalled.</summary>
+    /// <param name="announced">Whether the leader announced the commit on the wire.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CommitContactRequiresVerifiedHint(bool announced, CancellationToken token)
+    {
+        using var dir = new TempDirectory("squirix-commit-contact");
+        using var hooks = new StallableFollowerLogFaultHooks();
+        var clock = new FakeTimeProvider();
+        await using var registry = await OpenFollowerAsync(dir, hooks, clock, token);
+        var state = registry.StateFor(GroupId);
+        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
+        var voters = ReplicaVotingConfiguration.Stable(3);
+        var voting = new ReplicaVotingRecord(1, 1, [GroupId, "n2", "n3"], in voters);
+        var other = new ReplicaVotingRecord(1, 1, [GroupId, "n2", "n4"], in voters);
+        _ = await Assert.That((await follower.AppendAsync(GroupId, Fingerprint, 1, VotingBatch(voting), token)).Success).IsTrue();
+        _ = await Assert.That(registry.TryGetLog(GroupId, out var local)).IsTrue();
+        var log = await Assert.That(local).IsNotNull();
+        var hint = new FollowerBatch([], GroupId, 1, 1, 1, announced ? 1UL : 0UL) { EffectiveVoting = voting };
+        _ = await Assert.That((await follower.AppendAsync(GroupId, Fingerprint, 1, hint, token)).Success).IsTrue();
+        hooks.StallNextMetaWrite();
+        var commit = log.AdvanceCommitAsync(1, token);
+        try
+        {
+            await hooks.Entered.WaitAsync(HangGuard, TimeProvider.System, token);
+            clock.Advance(state.Options.ElectionTimeout / 2);
+            _ = await Assert.That(follower.RenewContact(GroupId, "n2", 1, voting)).IsEqualTo(0UL);
+            _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, other)).IsEqualTo(0UL);
+            _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, voting)).IsEqualTo(announced ? 1UL : 0UL);
+            _ = await Assert.That(commit.IsCompleted).IsFalse();
+            _ = await Assert.That(follower.RenewContact(GroupId, "n2", 2, voting)).IsEqualTo(0UL);
+            _ = await Assert.That(state.HighestObservedTerm).IsEqualTo(2UL);
+            _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, voting)).IsEqualTo(2UL);
+        }
+        finally
+        {
+            hooks.Release();
+        }
+
+        _ = await Assert.That((await commit.WaitAsync(HangGuard, TimeProvider.System, token)).Success).IsTrue();
+    }
+
     /// <summary>A newer probe fences the old leader even before its blocked append returns.</summary>
     /// <param name="sender">The voter sending the higher term.</param>
     /// <param name="token">The test cancellation token.</param>
