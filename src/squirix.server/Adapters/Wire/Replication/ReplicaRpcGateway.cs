@@ -10,7 +10,7 @@ namespace Squirix.Server.Adapters.Wire.Replication;
 
 /// <summary>Owner-side replication RPCs and candidate-side election RPCs over pooled internode channels.</summary>
 [Immutable]
-internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGateway, IReplicaTrafficSource
+internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaHeartbeatGateway, IReplicaVoteGateway, IReplicaTrafficSource
 {
     private readonly IServerClientPool _pool;
 
@@ -56,6 +56,15 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
 
     /// <inheritdoc />
     public Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken) => RequestTransferAsync(target, header, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<ulong> HeartbeatAsync(string nodeId, ReplicaRpcHeader header, CancellationToken token)
+    {
+        using var lease = _pool.LeaseChannel(nodeId, token);
+        var request = new ReplicaHeartbeatRequest { Header = MapHeader(in header), EffectiveVoting = header.EffectiveVotingBytes };
+        var reply = await lease.Client.SendAsync(PeerOperation.ReplicaHeartbeat, request, ReplicaHeartbeatReply.Parser, lease.Token).ConfigureAwait(false);
+        return reply.Term;
+    }
 
     /// <summary>Maps the wire reply of an append to the outcome the leader works with.</summary>
     /// <param name="response">The wire reply.</param>

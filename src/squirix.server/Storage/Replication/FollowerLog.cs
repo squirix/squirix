@@ -49,6 +49,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
 
     private readonly FollowerLogAckRegistry _acks = new();
     private readonly GroupComposition _composition;
+    private readonly Lock _contact = new();
     private readonly GroupLogDurability _durability = new();
     private readonly IFollowerLogFaultHooks _faults;
 
@@ -65,6 +66,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     private readonly IServerLogger _log;
     private readonly FollowerLogMirror _mirror;
 
+    private (string? Leader, ulong Term, ReplicaVotingRecord? Voting) _activeAppend;
     private ulong _lastLogIndex;
 
     /// <summary>
@@ -665,6 +667,20 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         return new FollowerLogCommitResult(true, string.Empty, _meta.CommitIndex);
     }
 
+    /// <summary>Checks only the identity already validated under the log gate. Never waits for a flush.</summary>
+    /// <param name="leaderId">Authenticated sender.</param>
+    /// <param name="term">Requested leader term.</param>
+    /// <param name="voting">Expected voter configuration.</param>
+    /// <returns>Whether the same leader is appending in the same configuration.</returns>
+    internal bool MatchesActiveAppend(string leaderId, ulong term, ReplicaVotingRecord voting)
+    {
+        lock (_contact)
+        {
+            return !IsDisposed && IsComplete && Readiness == FollowerLogReadiness.Ready && _activeAppend.Term == term &&
+                   string.Equals(_activeAppend.Leader, leaderId, StringComparison.Ordinal) && ReplicaVotingRecord.Matches(voting, _activeAppend.Voting);
+        }
+    }
+
     /// <summary>Opens the group log, running startup validation and recovering only the committed prefix.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when the group log is open and ready.</returns>
@@ -745,7 +761,30 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
             return termError.Value;
 
         var consistencyError = FollowerLogAppend.VerifyPreviousLogConsistency(_journal, this, in request);
-        return consistencyError ?? await FollowerLogAppend.AppendVerifiedBatchAsync(_journal, this, request, cancellationToken, onScheduled).ConfigureAwait(false);
+        if (consistencyError != null)
+            return consistencyError.Value;
+
+        // Only a verified remote append can vouch for a heartbeat. The log gate pins its durable term
+        // through the write. The contact lock never spans I/O or exposes an unflushed position.
+        var publish = enforceVoting && request.EffectiveVoting != null && request.Entries.Count > 0;
+        if (publish)
+        {
+            lock (_contact)
+                _activeAppend = (request.LeaderNodeId, request.CurrentTerm, request.EffectiveVoting);
+        }
+
+        try
+        {
+            return await FollowerLogAppend.AppendVerifiedBatchAsync(_journal, this, request, cancellationToken, onScheduled).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (publish)
+            {
+                lock (_contact)
+                    _activeAppend = default;
+            }
+        }
     }
 
     /// <summary>Builds the status of the durable log state.</summary>

@@ -668,6 +668,24 @@ internal sealed class ReplicaGroupState
             }
         }
 
+        /// <summary>A probe may extend a live follower timer, never install a leader or change a term.</summary>
+        /// <param name="leaderId">Authenticated leader.</param>
+        /// <param name="term">Durable term of the active append.</param>
+        /// <returns>Whether contact was renewed.</returns>
+        internal bool TryRenewLeaderContact(string leaderId, ulong term)
+        {
+            lock (_owner._sync)
+            {
+                if (!_owner._driven || _owner._role != ReplicaGroupRole.Follower || _owner._highestObservedTerm != term || _owner._knownLeaderTerm != term ||
+                    !string.Equals(_owner._knownLeader, leaderId, StringComparison.Ordinal) || !_owner.HasLiveLeaderContactLocked)
+                    return false;
+
+                _owner._lastLeaderContact = _owner.Clock.GetTimestamp();
+                _owner._lastElectionReset = _owner._lastLeaderContact;
+                return true;
+            }
+        }
+
         internal void UpdateVoting(ReplicaVotingRecord configuration, int selfSlot)
         {
             if (configuration.Members.Length > _owner.Capacity)

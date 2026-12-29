@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Storage.Replication;
 
-namespace Squirix.Server.UnitTests.Support;
+namespace Squirix.Server.TestKit.Replication;
 
 /// <summary>Follower-log fault hooks that park the pool thread of the next armed durable write until the test releases it.</summary>
 /// <remarks>

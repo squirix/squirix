@@ -83,6 +83,8 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
 
     internal ReplicaEntryPolicy EntryPolicy { private get; init; }
 
+    internal ReplicaContactProbe? ContactProbe { private get; init; }
+
     internal ReplicaExpiryQuorum? ExpiryQuorum { get; init; }
 
     /// <summary>Gets a value indicating whether a follower sender has built up a large pending queue.</summary>
@@ -299,14 +301,17 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         await Task.WhenAll(draining).ConfigureAwait(false);
     }
 
-    /// <summary>Sends one heartbeat, carrying the commit index, to every follower whose sender is idle.</summary>
+    /// <summary>Sends an ordered empty append when idle. Only an election tick may probe a busy sender out of band.</summary>
     /// <param name="deferWhileBusy">Whether a busy sender sends the heartbeat once it runs out of entries, as a read-index round needs.</param>
     /// <remarks>Called outside the commit gate; it never waits and never throws, and a closed sender sends nothing.</remarks>
     internal void Heartbeat(bool deferWhileBusy = false)
     {
         var commitIndex = CurrentCommitIndex;
-        for (var i = 0; i < _senders.Length; i++)
-            _ = _senders[i].TryEnqueueHeartbeat(commitIndex, deferWhileBusy);
+        foreach (var sender in _senders)
+        {
+            if (!sender.TryEnqueueHeartbeat(commitIndex, deferWhileBusy) && !deferWhileBusy && ContactProbe != null)
+                sender.ProbeBusyFollower(ContactProbe);
+        }
     }
 
     private static ReplicaLocalAppends.Outcome Classify(in FollowerLogAppendResult result) => true switch

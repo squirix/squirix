@@ -9,6 +9,7 @@ using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
+using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -58,6 +59,53 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
         _ = await Assert.That(results[1].Success).IsTrue().Because($"second refused with '{results[1].RefusalCode}'");
         _ = await Assert.That(results[2].Success).IsTrue().Because($"third refused with '{results[2].RefusalCode}'");
         _ = await Assert.That(results[2].LastLogIndex).IsEqualTo(3UL);
+    }
+
+    /// <summary>Only the known leader of a validated in-flight write can extend contact before flush.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task ContactDuringFlushRequiresSameAppend(CancellationToken token)
+    {
+        using var dir = new TempDirectory("squirix-follower-contact");
+        using var hooks = new StallableFollowerLogFaultHooks();
+        await SeededLogs.SeedGroupsAsync(dir, [GroupId], token);
+        var clock = new FakeTimeProvider();
+        var options = new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks };
+        await using var registry = new ReplicaGroupRegistry(dir, [GroupId], 3, Fingerprint, 1, NullLoggerFactory.Instance, options) { ElectionClock = clock };
+        await registry.OpenAsync(token);
+        var state = registry.StateFor(GroupId);
+        state.SetElectionDriven(true);
+        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
+        var voters = ReplicaVotingConfiguration.Stable(3);
+        var voting = new ReplicaVotingRecord(1, 1, ["n1", "n2", "n3"], in voters);
+        var other = new ReplicaVotingRecord(1, 1, ["n1", "n2", "n4"], in voters);
+        var first = await follower.AppendAsync(GroupId, Fingerprint, 1, Batch(1, 0), token);
+        _ = await Assert.That(first.Success).IsTrue();
+        _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, voting)).IsEqualTo(0UL);
+        hooks.StallNextFrameWrite();
+        var pending = follower.AppendAsync(GroupId, Fingerprint, 1, Batch(2, 1) with { EffectiveVoting = voting }, token);
+        try
+        {
+            await hooks.Entered.WaitAsync(HangGuard, TimeProvider.System, token);
+            clock.Advance(state.Options.ElectionTimeout / 2);
+            _ = await Assert.That(follower.RenewContact(GroupId, "n2", 1, voting)).IsEqualTo(0UL);
+            _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 2, voting)).IsEqualTo(0UL);
+            _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, other)).IsEqualTo(0UL);
+            _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, voting)).IsEqualTo(1UL);
+            clock.Advance(state.Options.ElectionTimeout / 2);
+            _ = await Assert.That(state.HasRecentLeaderContact(state.Options.ElectionTimeout)).IsTrue();
+            _ = await Assert.That(pending.IsCompleted).IsFalse();
+            clock.Advance(state.Options.ElectionTimeout);
+            _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, voting)).IsEqualTo(0UL);
+            _ = await Assert.That(state.HasRecentLeaderContact(state.Options.ElectionTimeout)).IsFalse();
+        }
+        finally
+        {
+            hooks.Release();
+        }
+
+        _ = await Assert.That((await pending).Success).IsTrue();
+        _ = await Assert.That(follower.RenewContact(GroupId, GroupId, 1, voting)).IsEqualTo(0UL);
     }
 
     private static FollowerBatch Batch(ulong logIndex, ulong prevIndex)

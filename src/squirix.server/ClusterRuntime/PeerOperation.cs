@@ -95,4 +95,7 @@ internal enum PeerOperation : byte
 
     /// <summary>Probes a pending voluntary election at a quorum-confirmed data leader.</summary>
     RangeLeadership = 30,
+
+    /// <summary>Renews contact during an append without acknowledging any log position.</summary>
+    ReplicaHeartbeat = 31,
 }

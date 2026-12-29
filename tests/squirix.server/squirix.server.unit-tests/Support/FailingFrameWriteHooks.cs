@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using Squirix.Server.Attributes;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit.Replication;
 
 namespace Squirix.Server.UnitTests.Support;
 
