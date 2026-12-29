@@ -139,6 +139,28 @@ public sealed class CatalogCommitPipelineTests
         }
     }
 
+    /// <summary>A volatile quorum index alone does not permit releasing the committed payload.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task CheckpointRequiresDurableCommit(CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-volatile-commit");
+        var genesis = await new CatalogGenesisStore(directory).AuthorizeAsync("n1", Manifest(), token);
+        await using var log = await OpenAsync(directory, token);
+        var first = new CatalogLogCommand(1, Cluster, 1, 2, CatalogOperation.Genesis, genesis.Digest, null, null);
+        var payload = CatalogLogCodec.Encode(first);
+        var append = new FollowerLogAppendRequest("n1", 2, 0, 0, 0, new[] { new FollowerLogEntry(1, 2, payload) });
+        _ = await Assert.That((await log.AppendAsync(append, token)).Success).IsTrue();
+        _ = await Assert.That((await log.AdvanceCommitInMemoryAsync(1, 2, token)).Success).IsTrue();
+        var store = new CatalogCheckpointStore(directory);
+        var replica = new CatalogReplicaState(store, genesis, log);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(replica.ApplyAsync(1, payload, token), Budget, TimeProvider.System, token);
+        _ = await Assert.That(await store.ReadAsync(token)).IsNull();
+        _ = await Assert.That(await log.AcceptDurableProjectionAsync(1, token)).IsFalse();
+        _ = await Assert.That((await log.GetStatusAsync(token)).LastAppliedIndex).IsEqualTo(0UL);
+        _ = await Assert.That((await log.GetCommittedEntriesAsync(0, 1, token)).Count).IsEqualTo(1);
+    }
+
     /// <summary>The metadata applier refuses a local command whose index is occupied by different committed bytes.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

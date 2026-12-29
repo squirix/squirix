@@ -38,14 +38,20 @@ internal sealed class CatalogReplicaState
     internal async ValueTask ApplyAsync(ulong index, ReadOnlyMemory<byte> expected, CancellationToken cancellationToken)
     {
         var status = await _log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        if (index > status.CommitIndex)
+        if (index > status.CommitIndex || (_log is FollowerLog local && index > local.Metadata.DurableCommitIndex))
             throw new InvalidOperationException("Catalog apply requires a durable commit.");
 
         var stored = await _log.ReadEntriesAsync(index, 1, cancellationToken).ConfigureAwait(false);
         if (stored.Entries.Count != 1 || stored.Entries[0].LogIndex != index || !stored.Entries[0].PayloadSpan.SequenceEqual(expected.Span))
             throw new InvalidDataException("Catalog apply does not match the committed bytes.");
 
-        var applied = await _store.ReplayThroughAsync(_log, _genesis, index, cancellationToken).ConfigureAwait(false);
+        CatalogCheckpoint? applied;
+        if (_store.RangeFormat && _log is FollowerLog raft && Current is { } current &&
+            current.Revision == status.LastAppliedIndex && index == current.Revision + 1)
+            applied = await ApplyNextAsync(raft, current, stored.Entries[0], cancellationToken).ConfigureAwait(false);
+        else
+            applied = await _store.ReplayThroughAsync(_log, _genesis, index, cancellationToken).ConfigureAwait(false);
+
         Publish(applied);
     }
 
@@ -75,6 +81,20 @@ internal sealed class CatalogReplicaState
         {
             return false;
         }
+    }
+
+    private async Task<CatalogCheckpoint> ApplyNextAsync(FollowerLog log, CatalogCheckpoint previous, FollowerLogEntry entry, CancellationToken token)
+    {
+        var next = CatalogLogApply.Apply(previous, _genesis, in entry, true);
+        previous.ValidateSuccessor(next);
+        if (CatalogLogReplay.CanDefer(next))
+            CatalogCheckpointStore.ValidateDeferred(next);
+        else
+            await _store.WriteAsync(next, token).ConfigureAwait(false);
+
+        return await log.AcceptDurableProjectionAsync(next.Revision, token).ConfigureAwait(false)
+            ? next
+            : throw new InvalidDataException("Catalog log refused to advance past its committed state.");
     }
 
     private CatalogCheckpoint DecodeImage(in GroupSnapshot snapshot) => CatalogCheckpointStore.DecodeSnapshot(_genesis.Manifest, in snapshot, _store.RangeFormat);

@@ -178,6 +178,47 @@ public sealed class CatalogLogReplayTests
         _ = await Assert.That(MetadataLog.Matches(current!.MetadataVoting, final)).IsTrue();
     }
 
+    /// <summary>A published catalog revision survives restart without flushing a second copy of its applied marker.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task LiveCheckpointCarriesAppliedIndex(CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-live-marker");
+        var genesis = await CreateGenesisAsync(directory, token);
+        var store = new CatalogCheckpointStore(directory);
+        await using (var log = OpenLog(directory))
+        {
+            await log.OpenSeededAsync(token);
+            var replica = new CatalogReplicaState(store, genesis, log);
+            var first = Genesis(genesis, 1);
+            await AppendAsync(log, first, 0, token);
+            _ = await Assert.That((await log.AdvanceCommitAsync(1, token)).Success).IsTrue();
+            await replica.ApplyAsync(1, CatalogLogCodec.Encode(first), token);
+            var second = Admission(2, "d", 4);
+            await AppendAsync(log, second, 1, token);
+            _ = await Assert.That((await log.AdvanceCommitAsync(2, token)).Success).IsTrue();
+            var flushes = log.Metadata.FlushCount;
+            await replica.ApplyAsync(2, CatalogLogCodec.Encode(second), token);
+            _ = await Assert.That(log.Metadata.FlushCount).IsEqualTo(flushes);
+            _ = await Assert.That((await log.GetStatusAsync(token)).LastAppliedIndex).IsEqualTo(2UL);
+            _ = await Assert.That((await store.ReadAsync(token))!.Revision).IsEqualTo(2UL);
+        }
+
+        await using (var restarted = OpenLog(directory))
+        {
+            await restarted.OpenAsync(token);
+            var status = await restarted.GetStatusAsync(token);
+            _ = await Assert.That((status.CommitIndex, status.LastAppliedIndex)).IsEqualTo((2UL, 1UL));
+            var recovered = await store.ReplayCommittedAsync(restarted, genesis, token);
+            _ = await Assert.That(recovered!.Membership!.Contains("d")).IsTrue();
+            _ = await Assert.That((await restarted.GetStatusAsync(token)).LastAppliedIndex).IsEqualTo(2UL);
+        }
+
+        await using var reopened = OpenLog(directory);
+        await reopened.OpenAsync(token);
+        _ = await Assert.That((await reopened.GetStatusAsync(token)).LastAppliedIndex).IsEqualTo(2UL);
+    }
+
     /// <summary>Recovery repairs the applied marker when the checkpoint was already published before interruption.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

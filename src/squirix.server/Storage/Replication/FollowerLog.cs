@@ -613,6 +613,26 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
             : await GroupLogFrameReader.VisitAsync(_journal.LogPath, _journal.RecentCommittedFrames(_meta.CommitIndex, maxCount), visit, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Releases memory for a projection recoverable from a durable checkpoint and committed log frames.</summary>
+    /// <remarks>The next metadata write includes the index. Frame offsets remain available until a snapshot covers the prefix.</remarks>
+    /// <param name="index">Last applied index covered by the durable projection.</param>
+    /// <param name="cancellationToken">Cancels acquisition of the log gate.</param>
+    /// <returns>Whether the log can accept the durable boundary.</returns>
+    internal async ValueTask<bool> AcceptDurableProjectionAsync(ulong index, CancellationToken cancellationToken)
+    {
+        using var guard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
+        if (Refuses || index > _meta.CommitIndex || index > Metadata.DurableCommitIndex)
+            return false;
+
+        if (index > _meta.LastAppliedIndex)
+        {
+            _meta = _meta with { LastAppliedIndex = index };
+            _journal.ReleaseAppliedEntries(index);
+        }
+
+        return true;
+    }
+
     /// <summary>Records the configured topology in metadata that carries none yet, and refuses a log written for another topology.</summary>
     /// <param name="fingerprint">The configured topology fingerprint.</param>
     /// <param name="generation">The configured configuration generation.</param>

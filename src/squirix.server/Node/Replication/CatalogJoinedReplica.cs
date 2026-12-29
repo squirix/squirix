@@ -86,7 +86,9 @@ internal sealed class CatalogJoinedReplica
             return;
 
         previous?.ValidateSuccessor(checkpoint);
-        await _store.WriteAsync(checkpoint, token).ConfigureAwait(false);
+        if (!CanDeferCheckpoint(previous, checkpoint))
+            await _store.WriteAsync(checkpoint, token).ConfigureAwait(false);
+
         Volatile.Write(ref _current, checkpoint);
     }
 
@@ -107,6 +109,21 @@ internal sealed class CatalogJoinedReplica
         if (reply is { Status: CatalogJoinStatus.Accepted, Checkpoint.Length: > 0 })
             await InstallAsync(reply, token).ConfigureAwait(false);
         return reply.Status;
+    }
+
+    private bool CanDeferCheckpoint(CatalogCheckpoint? previous, CatalogCheckpoint next)
+    {
+        // A mirror has no local catalog log. It must persist every publication (including partial
+        // overlays), membership change and revision gap. After restart it must confirm admission
+        // with the catalog leader before serving the retained map.
+        if (previous?.Ranges == null || next.Ranges == null || next.Revision != previous.Revision + 1 ||
+            next.Ranges.Revision != previous.Ranges.Revision || next.Membership?.Revision != previous.Membership?.Revision ||
+            next.MetadataVoting?.Index != previous.MetadataVoting?.Index)
+            return false;
+
+        var node = _request.Node.NodeId;
+        var voter = next.MetadataVoting?.CanVote(node) ?? _manifest.IsVoter(node);
+        return !voter && CatalogLogReplay.CanDefer(next, true);
     }
 
     private void Validate(CatalogCheckpoint checkpoint)
