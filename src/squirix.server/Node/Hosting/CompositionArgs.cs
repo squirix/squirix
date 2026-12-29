@@ -32,12 +32,6 @@ internal sealed class CompositionArgs
     /// <summary>Gets or sets a value indicating whether the closed replication peer service is mapped for foundation tests.</summary>
     internal bool FoundationOnly { get; set; }
 
-    internal CommandAuthorizer? AuthorizeClusterCommand { get; set; }
-
-    internal ReadAuthorizer? AuthorizeClusterRead { get; set; }
-
-    internal bool EnableClusterEvents { get; set; }
-
     internal Uri? ManagementUri { get; set; }
 
     internal bool? MemoryAccountingEnabled { get; set; }

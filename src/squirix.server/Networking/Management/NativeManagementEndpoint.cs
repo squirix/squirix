@@ -41,8 +41,6 @@ internal sealed class NativeManagementEndpoint
     private static readonly ReadOnlyMemory<byte> UnhealthyBody = Encoding.UTF8.GetBytes(nameof(ReadinessStatus.Unhealthy));
     private readonly Func<string, CancellationToken, ValueTask<bool>> _authenticateBearer;
 
-    private readonly Func<string, string?, string?, CancellationToken, ValueTask<Response>>? _cluster;
-    private readonly Func<NativeClusterCommand, Stream, CancellationToken, ValueTask<Response>>? _commands;
     private readonly IServerLogger<NativeManagementEndpoint> _logger;
     private readonly MonitoringApiKey? _monitoringKey;
     private readonly PairingStore? _pairing;
@@ -53,20 +51,14 @@ internal sealed class NativeManagementEndpoint
         Func<string, CancellationToken, ValueTask<bool>> authenticateBearer,
         IServerLogger<NativeManagementEndpoint> logger,
         MonitoringApiKey? monitoringKey = null,
-        PairingStore? pairing = null,
-        Func<string, string?, string?, CancellationToken, ValueTask<Response>>? cluster = null,
-        Func<NativeClusterCommand, Stream, CancellationToken, ValueTask<Response>>? commands = null)
+        PairingStore? pairing = null)
     {
-        _cluster = cluster;
-        _commands = commands;
         _services = services;
         _pairing = pairing;
         _monitoringKey = monitoringKey;
         _logger = logger;
         _authenticateBearer = authenticateBearer;
     }
-
-    internal Func<Stream, string?, string?, string?, CancellationToken, Task<Response?>>? StreamEvents { get; init; }
 
     internal ValueTask<bool> CanAccessDetailsAsync(IPAddress? remote, string? bearer, CancellationToken cancellationToken, string? apiKey = null)
     {
@@ -86,49 +78,17 @@ internal sealed class NativeManagementEndpoint
         timeout.CancelAfter(RequestTimeout);
         var token = timeout.Token;
         var parsed = await ReadRequestAsync(stream, token).ConfigureAwait(false);
-        if (parsed.Response is { } responseOnly)
+        if (parsed.Error is { } error)
         {
-            await WriteAsync(stream, responseOnly, false, token).ConfigureAwait(false);
-            if (responseOnly.DrainBytes > 0)
-                await DrainAsync(stream, responseOnly.DrainBytes, token).ConfigureAwait(false);
-
+            await WriteAsync(stream, error, false, token).ConfigureAwait(false);
             return;
         }
 
         if (parsed.Request is not { } request)
             return;
-        LogRequest(_logger, request.Path.StartsWith("/cluster/", StringComparison.Ordinal) ? "/cluster/" : request.Path);
-        if (StreamEvents != null && request.Path.Equals("/cluster/v1/events", StringComparison.Ordinal))
-        {
-            await request.ServeEventsAsync(stream, this, timeout).ConfigureAwait(false);
-            return;
-        }
-
-        var response = request.Path.StartsWith("/cluster/", StringComparison.Ordinal)
-            ? await ReadClusterAsync(in request, token).ConfigureAwait(false)
-            : await ExecuteAsync(request, remote.Address, token).ConfigureAwait(false);
+        LogRequest(_logger, request.Path);
+        var response = await ExecuteAsync(request, remote.Address, token).ConfigureAwait(false);
         await WriteAsync(stream, response, request.Head, token).ConfigureAwait(false);
-    }
-
-    private static async Task DrainAsync(Stream stream, int remaining, CancellationToken token)
-    {
-        // Closing with unread TLS records can reset the connection before the client receives the rejection.
-        var buffer = ArrayPool<byte>.Shared.Rent(4096);
-        try
-        {
-            while (remaining > 0)
-            {
-                var read = await stream.ReadAsync(buffer.AsMemory(0, Math.Min(remaining, buffer.Length)), token).ConfigureAwait(false);
-                if (read == 0)
-                    break;
-
-                remaining -= read;
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer, true);
-        }
     }
 
     private static bool HasInvalidHeaderBytes(ReadOnlySpan<byte> bytes)
@@ -191,24 +151,51 @@ internal sealed class NativeManagementEndpoint
         if (!TryReadHeaders(lines, string.Equals(start[2], "HTTP/1.1", StringComparison.Ordinal), supportedMethod, out var bearer, out var apiKey))
             return (null, badRequest);
 
-        if (NativeClusterCommand.IsCommand(start))
-            return (new Request(start[1], bearer, null, false, null, CommandMethod: start[0]), null);
-
         if (!supportedMethod)
             return (null, Response.Empty("405 Method Not Allowed"));
 
-        return Request.Read(lines, start[1], bearer, apiKey, head);
+        var query = start[1].IndexOf('?', StringComparison.Ordinal);
+        var path = query < 0 ? start[1] : start[1][..query];
+        return (new Request(path, bearer, apiKey, head, null), null);
     }
 
-    private static bool RejectTrailingBytes(ReadOnlySpan<byte> header, int total) =>
-        total > header.Length + 4 && (header.StartsWith("POST /monitoring/pair "u8) || header.StartsWith("GET /cluster/"u8) || header.StartsWith("HEAD /cluster/"u8));
+    private static async Task<(Request? Request, Response? Error)> ReadRequestAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(MaxHeaderBytes);
+        try
+        {
+            var total = 0;
+            while (total < MaxHeaderBytes)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(total, MaxHeaderBytes - total), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                    return (null, null);
+                var previous = total;
+                total += read;
+                var searchStart = Math.Max(0, previous - 3);
+                var delimiter = buffer.AsSpan(searchStart, total - searchStart).IndexOf("\r\n\r\n"u8);
+                var headerSize = delimiter >= 0 ? searchStart + delimiter : total;
+                if (headerSize > previous && HasInvalidHeaderBytes(buffer.AsSpan(previous, headerSize - previous)))
+                    return (null, Response.Empty("400 Bad Request"));
+                if (delimiter >= 0 && total != headerSize + 4 && Encoding.ASCII.GetString(buffer, 0, headerSize).StartsWith("POST /monitoring/pair ", StringComparison.Ordinal))
+                    return (null, Response.Empty("400 Bad Request"));
+                if (delimiter >= 0)
+                    return ParseRequest(Encoding.ASCII.GetString(buffer, 0, headerSize));
+            }
+
+            return (null, Response.Empty("431 Request Header Fields Too Large"));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer, true);
+        }
+    }
 
     private static bool TryReadHeaders(string[] lines, bool requireHost, bool rejectBody, out string? bearer, out string? apiKey)
     {
         bearer = null;
         apiKey = null;
         var authorizationSeen = false;
-        var lengthSeen = false;
         var hostSeen = false;
         for (var i = 1; i < lines.Length; i++)
         {
@@ -218,8 +205,8 @@ internal sealed class NativeManagementEndpoint
                 return false;
 
             var name = line[..colon];
-            var value = line[(colon + 1)..].Trim(" \t");
-            if (!TryValidateHeader(name, value, rejectBody, ref hostSeen, ref lengthSeen))
+            var value = line[(colon + 1)..].Trim();
+            if (!TryValidateHeader(name, value, rejectBody, ref hostSeen))
                 return false;
 
             if (!name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
@@ -264,19 +251,8 @@ internal sealed class NativeManagementEndpoint
         return lengthSeen && ticket != null;
     }
 
-    private static bool TryValidateHeader(ReadOnlySpan<char> name, ReadOnlySpan<char> value, bool rejectBody, ref bool hostSeen, ref bool lengthSeen)
+    private static bool TryValidateHeader(ReadOnlySpan<char> name, ReadOnlySpan<char> value, bool rejectBody, ref bool hostSeen)
     {
-        if (value.ContainsAny('\r', '\n'))
-            return false;
-
-        if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
-        {
-            if (lengthSeen)
-                return false;
-
-            lengthSeen = true;
-        }
-
         if (rejectBody && HasUnsupportedBody(name, value))
             return false;
         if (!name.Equals("Host", StringComparison.OrdinalIgnoreCase))
@@ -296,8 +272,7 @@ internal sealed class NativeManagementEndpoint
         var policy = response.Status switch
         {
             "401 Unauthorized" => "WWW-Authenticate: Bearer realm=\"management\"\r\n",
-            "405 Method Not Allowed" => $"Allow: {response.Allow ?? "GET, HEAD"}\r\n",
-            "202 Accepted" when response.Location != null => $"Location: {response.Location}\r\n",
+            "405 Method Not Allowed" => "Allow: GET, HEAD\r\n",
             _ => string.Empty,
         };
         var header = string.Create(
@@ -306,51 +281,6 @@ internal sealed class NativeManagementEndpoint
         await stream.WriteAsync(Encoding.ASCII.GetBytes(header), cancellationToken).ConfigureAwait(false);
         if (!head && !response.Body.IsEmpty)
             await stream.WriteAsync(response.Body, cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task<(Request? Request, Response? Response)> ReadRequestAsync(Stream stream, CancellationToken cancellationToken)
-    {
-        var buffer = ArrayPool<byte>.Shared.Rent(MaxHeaderBytes);
-        try
-        {
-            var total = 0;
-            var headerSize = 0;
-            while (total < MaxHeaderBytes)
-            {
-                var read = await stream.ReadAsync(buffer.AsMemory(total, MaxHeaderBytes - total), cancellationToken).ConfigureAwait(false);
-                if (read == 0)
-                    return (null, null);
-                var previous = total;
-                total += read;
-                var searchStart = Math.Max(0, previous - 3);
-                var delimiter = buffer.AsSpan(searchStart, total - searchStart).IndexOf("\r\n\r\n"u8);
-                headerSize = delimiter >= 0 ? searchStart + delimiter : total;
-                if (headerSize > previous && HasInvalidHeaderBytes(buffer.AsSpan(previous, headerSize - previous)))
-                    return (null, Response.Empty("400 Bad Request"));
-                if (RejectTrailingBytes(buffer.AsSpan(0, headerSize), total))
-                    return (null, Response.Empty("400 Bad Request"));
-                if (delimiter >= 0)
-                    break;
-            }
-
-            if (headerSize == total)
-                return (null, Response.Empty("431 Request Header Fields Too Large"));
-
-            var headers = Encoding.ASCII.GetString(buffer, 0, headerSize);
-            var (request, error) = ParseRequest(headers);
-            if (request is not { CommandMethod: { } method } write)
-                return (request, error);
-            if (_commands == null)
-                return (null, Response.Empty("404 Not Found"));
-
-            var body = buffer.AsMemory(headerSize + 4, total - headerSize - 4);
-            var command = new NativeClusterCommand(method, write.Path, write.Bearer, headers, body);
-            return (null, await _commands(command, stream, cancellationToken).ConfigureAwait(false));
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer, true);
-        }
     }
 
     private bool AuthenticatePairing(string credential)
@@ -428,63 +358,11 @@ internal sealed class NativeManagementEndpoint
         }
     }
 
-    private ValueTask<Response> ReadClusterAsync(in Request request, CancellationToken token)
-    {
-        const string prefix = "/cluster/v1/";
-        return _cluster != null && request.Path.StartsWith(prefix, StringComparison.Ordinal)
-            ? _cluster(request.Path[prefix.Length..], request.Query, request.Bearer, token)
-            : ValueTask.FromResult(Response.Empty("404 Not Found"));
-    }
+    private readonly record struct Request(string Path, string? Bearer, string? ApiKey, bool Head, string? PairTicket);
 
-    internal readonly record struct Response(string Status, string? ContentType, ReadOnlyMemory<byte> Body, bool NoCache, string? Location = null, string? Allow = null)
+    private readonly record struct Response(string Status, string? ContentType, ReadOnlyMemory<byte> Body, bool NoCache)
     {
-        internal int DrainBytes { get; init; }
-
         internal static Response Empty(string status) => new(status, null, ReadOnlyMemory<byte>.Empty, false);
-    }
-
-    private readonly record struct Request(string Path, string? Bearer, string? ApiKey, bool Head, string? PairTicket, string? Query = null, string? CommandMethod = null)
-    {
-        internal string? LastEventId { get; init; }
-
-        internal static (Request? Request, Response? Error) Read(string[] lines, string target, string? bearer, string? apiKey, bool head)
-        {
-            var query = target.IndexOf('?', StringComparison.Ordinal);
-            var path = query < 0 ? target : target[..query];
-            var request = new Request(path, bearer, apiKey, head, null, query < 0 ? null : target[(query + 1)..]);
-            if (!path.Equals("/cluster/v1/events", StringComparison.Ordinal))
-                return (request, null);
-
-            string? lastId = null;
-            foreach (var header in lines.AsSpan(1))
-            {
-                if (!header.StartsWith("Last-Event-ID:", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if (lastId != null)
-                    return (null, Response.Empty("400 Bad Request"));
-
-                lastId = header["Last-Event-ID:".Length..].Trim();
-            }
-
-            return (request with { LastEventId = lastId }, null);
-        }
-
-        internal async Task ServeEventsAsync(Stream stream, NativeManagementEndpoint endpoint, CancellationTokenSource lifetime)
-        {
-            if (Head)
-            {
-                await WriteAsync(stream, Response.Empty("405 Method Not Allowed") with { Allow = "GET" }, true, lifetime.Token).ConfigureAwait(false);
-                return;
-            }
-
-            lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
-            var error = await endpoint.StreamEvents!(stream, Query, LastEventId, Bearer, lifetime.Token).ConfigureAwait(false);
-            if (error is { } response)
-            {
-                lifetime.CancelAfter(RequestTimeout);
-                await WriteAsync(stream, response, false, lifetime.Token).ConfigureAwait(false);
-            }
-        }
     }
 
     private static class Events

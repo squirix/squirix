@@ -20,7 +20,7 @@ internal sealed record PlacementEdit(
         return command == null ? new CommandResult(code, state.ClusterId, state.Revision) : null;
     }
 
-    internal static PlacementEdit From(RebalancingRequest request, bool paused) =>
+    internal static PlacementEdit From(PlacementRevision request, bool paused) =>
         new(request.ClusterId, request.ExpectedCatalogRevision, PolicyRevision: request.ExpectedPolicyRevision, Paused: paused);
 
     internal static PlacementEdit From(ApplyPlacementRequest request)

@@ -147,7 +147,7 @@ public sealed class PlacementEvaluationTests
         }
 
         var restored = PlacementSetup.Restore(state);
-        _ = await Assert.That(Request(restored).Prepare(restored, out _)!.Code).IsEqualTo(CommandCode.ChangeRefused);
+        _ = await Assert.That(Request(restored).Prepare(restored, out _)!.Code).IsEqualTo(CommandCode.HistoryFull);
         var retry = first.Prepare(restored, out _)!;
         _ = await Assert.That(retry.Operation!.Stage).IsEqualTo("NoAction");
         _ = await Assert.That(retry.Operation.PlacementOperationRef).IsNull();

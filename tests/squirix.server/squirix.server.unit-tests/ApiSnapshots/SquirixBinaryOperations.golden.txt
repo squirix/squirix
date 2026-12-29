@@ -16,3 +16,6 @@
 15 ClusterCall
 16 ClusterScan
 17 AtomicRemove
+18 ClusterRead
+19 ClusterCommand
+20 ClusterEvents

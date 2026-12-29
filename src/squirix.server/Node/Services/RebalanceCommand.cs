@@ -25,7 +25,7 @@ internal sealed record RebalanceCommand(RebalanceRequest Request) : ICatalogEdit
         if (metadata.PendingEvaluation != null || metadata.Removal != null)
             return GroupCommands.Refuse(state, CommandCode.PlacementBusy);
         if (metadata.Evaluations.Length >= PlacementEvaluation.Limit)
-            return GroupCommands.Refuse(state, CommandCode.ChangeRefused);
+            return GroupCommands.Refuse(state, CommandCode.HistoryFull);
 
         command = Entry(state, new PlacementEvaluation(Request.OperationId, Guid.NewGuid(), state.Revision, metadata.Policy.Revision));
         return null;

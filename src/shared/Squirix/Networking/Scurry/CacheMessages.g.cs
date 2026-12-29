@@ -28,6 +28,9 @@ internal enum BinaryOperation
     ClusterCall = 15,
     ClusterScan = 16,
     AtomicRemove = 17,
+    ClusterRead = 18,
+    ClusterCommand = 19,
+    ClusterEvents = 20,
 }
 
 internal abstract class CacheMutationRequest : WireMessage
@@ -1270,6 +1273,51 @@ internal sealed class AtomicRemoveResponse : WireMessage
     {
         var message = new AtomicRemoveResponse();
         message.Removed = reader.UInt32();
+        return message;
+    }
+}
+
+internal sealed class AdministrationRequest : WireMessage
+{
+    internal static WireParser<AdministrationRequest> Parser { get; } = new(Read);
+    internal uint Version { get; set; }
+    internal uint Method { get; set; }
+    internal ReadOnlyMemory<byte> Payload { get; set; }
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        writer.UInt32(Version);
+        writer.UInt32(Method);
+        writer.Bytes(Payload);
+    }
+
+    internal static AdministrationRequest Read(ref WireReader reader)
+    {
+        var message = new AdministrationRequest();
+        message.Version = reader.UInt32();
+        message.Method = reader.UInt32();
+        message.Payload = reader.Bytes(out _);
+        return message;
+    }
+}
+
+internal sealed class AdministrationResponse : WireMessage
+{
+    internal static WireParser<AdministrationResponse> Parser { get; } = new(Read);
+    internal uint Version { get; set; }
+    internal ReadOnlyMemory<byte> Payload { get; set; }
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        writer.UInt32(Version);
+        writer.Bytes(Payload);
+    }
+
+    internal static AdministrationResponse Read(ref WireReader reader)
+    {
+        var message = new AdministrationResponse();
+        message.Version = reader.UInt32();
+        message.Payload = reader.Bytes(out _);
         return message;
     }
 }

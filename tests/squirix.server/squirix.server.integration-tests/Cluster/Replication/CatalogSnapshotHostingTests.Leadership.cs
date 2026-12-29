@@ -1,9 +1,5 @@
 using System;
 using System.IO;
-using System.Net;
-using System.Net.Http;
-using System.Net.Http.Headers;
-using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -41,10 +37,10 @@ public sealed partial class CatalogSnapshotHostingTests
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            var a = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token, configuration: (null, null, null, Configure));
+            var a = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token);
             await using var aHandle = new SquirixServer.ApplicationHandle(a);
             await using var aServer = new SquirixServer(aHandle);
-            var b = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token, configuration: (null, null, null, Configure));
+            var b = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token);
             await using var bHandle = new SquirixServer.ApplicationHandle(b);
             await using var bServer = new SquirixServer(bHandle);
             var view = a.Services.Require<CatalogHostState>();
@@ -77,14 +73,6 @@ public sealed partial class CatalogSnapshotHostingTests
         {
             CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, genesis.Voters);
         }
-    }
-
-    private static void Configure(TestServiceCollection services)
-    {
-        _ = services.AddSingleton<CommandAuthorizer>(static (_, kind, bearer, _) => ValueTask.FromResult(
-            kind == CommandKind.TransferLeadership && string.Equals(bearer, "transfer", StringComparison.Ordinal)
-                ? CommandGrant.Administer(Id(720))
-                : CommandGrant.Forbidden));
     }
 
     private static async Task<CatalogCheckpoint> EnableElectionsAsync(ReplicaGroupCommitter metadata, CancellationToken token)
@@ -149,12 +137,12 @@ public sealed partial class CatalogSnapshotHostingTests
         _ = await Assert.That(pending.Ranges!.Metadata.Placement.Pending).IsEqualTo(plan);
     }
 
-    private async Task VerifyTransferRetryAsync(SquirixServer server, LeadershipReceipt receipt, CancellationToken token)
+    private static async Task VerifyTransferRetryAsync(SquirixServer server, LeadershipReceipt receipt, CancellationToken token)
     {
         var plan = receipt.Plan;
         var request = new TransferLeadershipRequest
         {
-            ClusterId = (await server.Cluster.GetPlacementAsync(token)).ClusterId,
+            ClusterId = (await server.Cluster.GetPlacementAsync(token)).Policy!.ClusterId,
             GroupId = plan.Group,
             OperationId = plan.Manual!.OperationId,
             Target = new NodeReference { NodeId = plan.Target, Incarnation = plan.Manual.TargetIncarnation },
@@ -165,17 +153,6 @@ public sealed partial class CatalogSnapshotHostingTests
         _ = await Assert.That(embedded.Code).IsEqualTo(CommandCode.Completed);
         _ = await Assert.That(embedded.Operation!.AcceptedRevision).IsEqualTo(receipt.Accepted);
         _ = await Assert.That(embedded.Operation.TerminalRevision).IsEqualTo(receipt.Completed);
-        var body = JsonSerializer.Serialize(request, ClusterCommandJson.Default.TransferLeadershipRequest);
-        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(server.ManagementUri, "/cluster/v1/leadership-transfers"))
-        {
-            Content = new StringContent(body, Encoding.UTF8, "application/json"),
-        };
-        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "transfer");
-        using var response = await HttpClient.SendAsync(message, token);
-        _ = await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
-        var result = document.RootElement;
-        _ = await Assert.That(result.GetProperty("operationRef").GetString()).IsEqualTo(embedded.Operation.OperationRef);
-        _ = await Assert.That(result.GetProperty("operation").GetProperty("winnerNodeId").GetString()).IsEqualTo(plan.Target);
+        _ = await Assert.That(embedded.Operation.WinnerNodeId).IsEqualTo(plan.Target);
     }
 }

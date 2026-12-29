@@ -40,17 +40,14 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            var checks = new ClusterEventChecks(HttpClient, GetAsync, AuthorizeAsync);
             var first = await VoterHost.StartBoundVoterAsync(
                 owned,
                 (nodes[0], peers, 3, null),
                 (path, Path.Join(root, "a")),
-                token,
-                security: (null, checks.AuthorizeAsync, true));
+                token);
             await using var firstHandle = new SquirixServer.ApplicationHandle(first);
             await using var a = new SquirixServer(firstHandle);
             await ClusterReadChecks.VerifyStartupAsync(a, token);
-            await VerifyDiscoveryAsync(a.ManagementUri, token);
             var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token);
             await using var secondHandle = new SquirixServer.ApplicationHandle(second);
             await using var b = new SquirixServer(secondHandle);
@@ -64,8 +61,7 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
                 TimeProvider.System,
                 token);
             await VerifyLocalAsync(left, manifest.Voters[0].Incarnation, token);
-            await VerifyHttpAsync(a, b, token);
-            await checks.VerifyEventsAsync(a, b, firstHandle.Placement().Events, token);
+            await ClusterEventChecks.VerifyWatchLimitAsync(a.Cluster, firstHandle.Placement().Events.Log, token);
             var one = await left.GetConfirmedTopologyAsync(manifest.ClusterId, token);
             var two = await right.GetConfirmedTopologyAsync(manifest.ClusterId, token);
             var (leader, follower) = one.IsSuccess ? (one, two) : (two, one);
@@ -122,13 +118,13 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
 
     private static async Task VerifyPagesAsync(Clustering.Cluster cluster, CancellationToken token)
     {
-        _ = await Assert.That(cluster.Capabilities.SupportsPaging).IsTrue();
+        _ = await Assert.That(cluster.Capabilities.SupportsDynamicCluster).IsTrue();
         var first = await cluster.GetRangesAsync(new PageQuery { Limit = 1 }, token);
         if (!first.IsSuccess)
             throw new InvalidOperationException($"Range page failed with {first.Status}.");
 
         _ = await Assert.That(first.IsConfirmed).IsFalse();
-        _ = await Assert.That(first.Ranges.Count).IsEqualTo(1);
+        _ = await Assert.That(first.Items.Count).IsEqualTo(1);
         _ = await Assert.That(first.Continuation).IsNotNull();
         var next = new PageQuery { Continuation = first.Continuation };
         var rest = await cluster.GetRangesAsync(next, token);
@@ -136,16 +132,16 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
             throw new InvalidOperationException($"Range continuation failed with {rest.Status}.");
 
         _ = await Assert.That(rest.CatalogRevision).IsEqualTo(first.CatalogRevision);
-        _ = await Assert.That(rest.Ranges.Count).IsEqualTo(2);
-        _ = await Assert.That(rest.Ranges[0].StartInclusive).IsEqualTo((ulong)first.Ranges[0].EndExclusive);
-        _ = await Assert.That(rest.Ranges[1].EndExclusive).IsEqualTo((UInt128)1 << 64);
+        _ = await Assert.That(rest.Items.Count).IsEqualTo(2);
+        _ = await Assert.That(rest.Items[0].StartInclusive).IsEqualTo((ulong)first.Items[0].EndExclusive);
+        _ = await Assert.That(rest.Items[1].EndExclusive).IsEqualTo((UInt128)1 << 64);
         _ = await Assert.That(rest.Continuation).IsNull();
         var invalid = await cluster.GetNodesAsync(next, token);
         _ = await Assert.That(invalid.Status).IsEqualTo(ReadStatus.InvalidPage);
-        _ = await Assert.That(invalid.Members).IsNull();
+        _ = await Assert.That(invalid.Items).IsNull();
         var stale = await cluster.GetRangesAsync(new PageQuery { ExpectedCatalogRevision = 0 }, token);
         _ = await Assert.That(stale.Status).IsEqualTo(ReadStatus.RevisionChanged);
-        _ = await Assert.That(stale.Ranges).IsNull();
+        _ = await Assert.That(stale.Items).IsNull();
         var query = new PageQuery { ExpectedCatalogRevision = first.CatalogRevision, Confirmed = true, Limit = 500 };
         var nodes = await cluster.GetNodesAsync(query, token);
         var groups = await cluster.GetGroupsAsync(query, token);
@@ -153,9 +149,9 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
             throw new InvalidOperationException($"Pinned read failed with {nodes.Status} and {groups.Status}.");
 
         _ = await Assert.That(nodes.IsConfirmed).IsTrue();
-        _ = await Assert.That(nodes.Members.Count).IsEqualTo(3);
-        _ = await Assert.That(groups.Groups.Count).IsEqualTo(4);
-        _ = await Assert.That(groups.Groups[0].GroupId).IsNull();
+        _ = await Assert.That(nodes.Items.Count).IsEqualTo(3);
+        _ = await Assert.That(groups.Items.Count).IsEqualTo(4);
+        _ = await Assert.That(groups.Items[0].GroupId).IsNull();
         _ = await Assert.That(groups.Continuation).IsNull();
     }
 
@@ -190,13 +186,13 @@ public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
             ClusterId = snapshot.ClusterId,
             OperationId = Id(503),
             ExpectedCatalogRevision = snapshot.CatalogRevision,
-            ExpectedPolicyRevision = snapshot.Placement.PolicyRevision,
+            ExpectedPolicyRevision = snapshot.Placement.Policy.PolicyRevision,
         };
         _ = await Assert.That(request.ClusterId).IsEqualTo(checkpoint.ClusterId);
         _ = await Assert.That(request.ExpectedCatalogRevision).IsEqualTo(checkpoint.Revision);
         _ = await Assert.That(request.ExpectedPolicyRevision).IsEqualTo(metadata.Policy.Revision);
         _ = await Assert.That(snapshot.EventCursor).IsNotNullOrEmpty();
-        _ = await Assert.That(snapshot.Placement.MaxConcurrentTransfers).IsEqualTo(metadata.Policy.Concurrency);
+        _ = await Assert.That(snapshot.Placement.Policy.MaxConcurrentTransfers).IsEqualTo(metadata.Policy.Concurrency);
         _ = await Assert.That(snapshot.Placement.Budget!.Hosts.Length).IsEqualTo(3);
         _ = await Assert.That(snapshot.Placement.Budget.MaxDataGroups).IsEqualTo(metadata.Budget!.GroupLimit);
         _ = await Assert.That(snapshot.ActiveRangeChanges.IsEmpty).IsTrue();

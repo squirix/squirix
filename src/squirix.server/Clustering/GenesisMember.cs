@@ -6,7 +6,7 @@ namespace Squirix.Server.Clustering;
 public sealed class GenesisMember
 {
     /// <summary>Gets the physical capacity.</summary>
-    public required GenesisResources Capacity { get; init; }
+    public required ResourceBudget Capacity { get; init; }
 
     /// <summary>Gets the failure domain.</summary>
     public required string FailureDomain { get; init; }
@@ -36,13 +36,13 @@ public sealed class GenesisMember
     public required Uri PeerAddress { get; init; }
 
     /// <summary>Gets the resource demand per replica including possible leadership.</summary>
-    public required GenesisResources ReplicaDemand { get; init; }
+    public required ResourceBudget ReplicaDemand { get; init; }
 
     /// <summary>Gets the replica limit for this host, from 1 to 64.</summary>
     public required int MaxReplicas { get; init; }
 
     /// <summary>Gets the resources reserved for other workloads, or null for zero.</summary>
-    public GenesisResources? ReservedResources { get; init; }
+    public ResourceBudget? ReservedResources { get; init; }
 
     /// <summary>Gets the secure RESP origin.</summary>
     public required Uri RespAddress { get; init; }

@@ -77,4 +77,7 @@
         <Compile Include="..\squirix.attributes\SquirixAttribute.cs" Link="Attributes\SquirixAttribute.cs"/>
         <Compile Include="..\squirix.attributes\ImmutableAttribute.cs" Link="Attributes\ImmutableAttribute.cs"/>
     </ItemGroup>
+    <ItemGroup>
+        <Compile Include="..\shared\Squirix\Clustering\*.cs" Link="Clustering\%(Filename)%(Extension)"/>
+    </ItemGroup>
 </Project>

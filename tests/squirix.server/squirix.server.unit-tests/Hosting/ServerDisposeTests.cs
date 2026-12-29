@@ -29,8 +29,8 @@ public sealed class ServerDisposeTests
         var cluster = new Clustering.Cluster(handle);
         await using (handle)
         {
-            _ = await Assert.That(cluster.Capabilities.SupportsPaging).IsFalse();
-            var page = await cluster.GetNodesAsync(new PageQuery(), token);
+            _ = await Assert.That(cluster.Capabilities.SupportsDynamicCluster).IsFalse();
+            var page = await cluster.GetNodesAsync(cancellationToken: token);
             _ = await Assert.That(page.Status).IsEqualTo(ReadStatus.DynamicClusterDisabled);
             _ = await Assert.That(page.IsSuccess).IsFalse();
             var result = await cluster.GetTopologyAsync(cancellationToken: token);

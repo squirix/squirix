@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -9,7 +7,6 @@ using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
-using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Services;
 
@@ -75,78 +72,6 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
             : null;
     }
 
-    internal async Task<bool> ApplyPolicyAsync(PlacementPolicy edit, CancellationToken token)
-    {
-        var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
-        if (edit.Update(state) is not { Policy: { } desired } update)
-            return false;
-        if (state.Ranges!.Metadata.Policy == desired)
-            return true;
-
-        var (_, matches) = await CommitPlacementAsync(leader, state, update, token).ConfigureAwait(false);
-        return matches;
-    }
-
-    internal async Task<SquirixNodeRemovalStatus> BeginRemovalAsync(CatalogRemovalRequest request, CancellationToken token)
-    {
-        var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
-        var removal = new RemoveNodeCommand(request, _catalog.Manifest);
-        if (removal.Prepare(state, out var command) is { } existing)
-            return existing.RemovalStatus!;
-
-        var applied = await leader.CommitCatalogAsync(command!, token).ConfigureAwait(false);
-        return removal.Evaluate(applied).RemovalStatus!;
-    }
-
-    internal async Task<Guid?> DeclareGroupAsync(Guid cluster, Guid operation, string preferred, IReadOnlyList<string> voters, CancellationToken token)
-    {
-        if (cluster == Guid.Empty || operation == Guid.Empty || voters.Count is < 3 or > 5)
-            return null;
-
-        CatalogGroupPlan plan;
-        try
-        {
-            plan = RangeGroupAllocation.CreateOnline(cluster, operation, preferred, [.. voters]);
-        }
-        catch (InvalidDataException)
-        {
-            return null;
-        }
-
-        var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
-        if (state.ClusterId != cluster)
-            return null;
-
-        if (state.Groups?.FindPlan(plan.GroupId) == null)
-        {
-            if (GroupCommands.Declare(state, plan) is not { } command)
-                return null;
-
-            // The replicated declaration rechecks admission against the state at its log index.
-            state = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
-        }
-
-        return state.Groups?.FindPlan(plan.GroupId)?.Matches(plan) == true && !RangeGroupLifecycle.IsDraining(state, plan.GroupId) ? plan.GroupId : null;
-    }
-
-    internal async Task<bool> ExpandAsync(PlacementPolicy snapshot, Guid target, CancellationToken token)
-    {
-        if (target == Guid.Empty)
-            return false;
-
-        var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
-        if (snapshot.ClusterId != state.ClusterId)
-            return false;
-        if (state.Ranges!.Metadata.Expansion is { } existing)
-            return existing.Target == target;
-        if (snapshot.CatalogRevision != state.Revision || snapshot.PolicyRevision != state.Ranges.Metadata.Policy.Revision ||
-            GroupCommands.Expand(state, target) is not { } command)
-            return false;
-
-        var applied = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
-        return applied.Ranges?.Metadata.Expansion?.Target == target;
-    }
-
     internal async Task ObserveAsync(CancellationToken token)
     {
         using var lease = await _evaluations.Gate.LockAsync(token).ConfigureAwait(false);
@@ -159,15 +84,8 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
         await ObservePeriodicAsync(token).ConfigureAwait(false);
     }
 
-    internal async Task<PlacementHost> ReadHostAsync(string nodeId, CancellationToken token)
+    internal PlacementPolicy ProjectPolicy(CatalogCheckpoint state)
     {
-        var (state, _) = await ReadCatalogAsync(token).ConfigureAwait(false);
-        return new PlacementHost(state, nodeId);
-    }
-
-    internal async Task<PlacementPolicy> ReadPolicyAsync(CancellationToken token)
-    {
-        var (state, _) = await ReadCatalogAsync(token).ConfigureAwait(false);
         var observation = "Unknown";
         if (Latest is { OldestSample: { } oldest } report && report.Revision == state.Revision && report.Term == Term() && RangePlacementFence.Fresh(_clock, oldest))
             observation = report.Admission?.ToString() ?? Enum.GetName(report.Status) ?? $"{report.Status:D}";
@@ -277,12 +195,6 @@ internal sealed partial class RangePlacementWorker : NodeWorkerBase
             // An ambiguous append is reconciled from the committed queue, never resubmitted from this sample.
             Volatile.Write(ref _latest, null);
         }
-    }
-
-    private async Task<(CatalogCheckpoint State, ReplicaGroupCommitter Leader)> ReadCatalogAsync(CancellationToken token)
-    {
-        return await ConfirmCatalogAsync(token).ConfigureAwait(false) ??
-               ThrowHelper.Throw<(CatalogCheckpoint, ReplicaGroupCommitter)>(new InvalidOperationException("Placement controls require the current catalog leader."));
     }
 
     private async Task<(CatalogCheckpoint State, ReplicaGroupCommitter Leader)?> ConfirmCatalogAsync(CancellationToken token)

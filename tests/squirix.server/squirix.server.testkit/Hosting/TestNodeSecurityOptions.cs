@@ -11,6 +11,9 @@ namespace Squirix.Server.TestKit.Hosting;
 [Immutable]
 public sealed class TestNodeSecurityOptions
 {
+    /// <summary>Gets a value indicating whether the test host accepts authenticated cluster administration.</summary>
+    public bool ClusterManagement { get; init; }
+
     /// <summary>Gets a value indicating whether non-HTTPS authority metadata is allowed (dev/test only).</summary>
     public bool JwtAllowHttpMetadata { get; init; }
 
@@ -43,6 +46,7 @@ public sealed class TestNodeSecurityOptions
 
     internal SecurityOptions ToServerOptions() => new()
     {
+        ClusterManagement = ClusterManagement,
         JwtAudience = JwtAudience,
         JwtIssuer = JwtIssuer,
         JwtSigningKey = JwtSigningKey,

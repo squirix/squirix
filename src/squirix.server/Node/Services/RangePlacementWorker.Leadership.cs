@@ -33,6 +33,9 @@ internal sealed partial class RangePlacementWorker
                     !await worker._peers.CheckLeadershipAsync(state, plan, token).ConfigureAwait(false))
                     return GroupCommands.Refuse(state, CommandCode.ChangeRefused);
 
+                if (!LeadershipReceipt.Fits(state.Ranges.Metadata.Transfers.Add(new LeadershipReceipt(plan, state.Revision + 1))))
+                    return GroupCommands.Refuse(state, CommandCode.HistoryFull);
+
                 var fence = new RangePlacementFence(tenure, state, worker._clock, RangePlacementFence.OldestSample(samples));
                 var command = new CatalogLogCommand(
                     CatalogLogCommand.RangeVersion,

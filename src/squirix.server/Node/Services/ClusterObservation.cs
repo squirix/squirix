@@ -11,6 +11,7 @@ namespace Squirix.Server.Node.Services;
 /// <param name="OperationId">Related request or handoff attempt.</param>
 /// <param name="RangeId">Affected range when known.</param>
 /// <param name="Term">Term reported by the source, if applicable.</param>
+/// <param name="OperationRef">Stable locator of the retained record, if any.</param>
 internal sealed record ClusterObservation(
     EventKind Kind,
     ulong? CatalogRevision,
@@ -18,4 +19,5 @@ internal sealed record ClusterObservation(
     string? NodeId = null,
     Guid? OperationId = null,
     Guid? RangeId = null,
-    ulong? Term = null);
+    ulong? Term = null,
+    string? OperationRef = null);

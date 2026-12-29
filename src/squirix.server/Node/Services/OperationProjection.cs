@@ -45,9 +45,9 @@ internal static class OperationProjection
         };
     }
 
-    internal static Operation Removal(CatalogCheckpoint state, in OperationKey key, CatalogRemoval removal, ulong? retired, out SquirixNodeRemovalStatus progress)
+    internal static Operation Removal(CatalogCheckpoint state, in OperationKey key, CatalogRemoval removal, ulong? retired, out NodeRemovalStatus progress)
     {
-        progress = retired == null ? removal.Progress(state) : new SquirixNodeRemovalStatus("Removed", string.Empty, 0, retired.Value);
+        progress = retired == null ? removal.Progress(state) : new NodeRemovalStatus("Removed", string.Empty, 0, retired.Value);
         var status = retired == null ? OperationState.Accepted : OperationState.Completed;
         return new Operation(in key, state.Revision, status, progress.Stage)
         {

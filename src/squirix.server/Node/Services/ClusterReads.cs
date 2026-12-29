@@ -9,7 +9,7 @@ namespace Squirix.Server.Node.Services;
 internal static class ClusterReads
 {
     internal static async Task<T> ReadPageAsync<T>(
-        this SquirixServer.ApplicationHandle handle,
+        this Clustering.Cluster handle,
         ClusterCollection collection,
         PageQuery query,
         Func<ClusterReadView, bool, T> project,
@@ -20,7 +20,7 @@ internal static class ClusterReads
     }
 
     internal static async Task<ClusterReadView> ReadViewAsync(
-        this SquirixServer.ApplicationHandle handle,
+        this Clustering.Cluster handle,
         ClusterCollection collection,
         Guid? expectedClusterId,
         bool confirmed,

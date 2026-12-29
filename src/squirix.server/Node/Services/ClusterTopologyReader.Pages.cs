@@ -126,7 +126,7 @@ internal static partial class ClusterTopologyReader
             if (result.Count == query.Limit)
                 break;
 
-            result.Add(ReadMember(member, state.Ranges?.Metadata.Removal?.Request.NodeId));
+            result.Add(ReadMember(member, state));
         }
 
         return new ClusterReadView(ReadStatus.Success, state)

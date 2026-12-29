@@ -14,9 +14,10 @@ public static class ExportedApiMetadata
 {
     /// <summary>Builds the set of stable exported public API identity strings used by broad public API snapshot tests.</summary>
     /// <param name="assemblyPath">Absolute path to the assembly under test.</param>
+    /// <param name="includeSignatureDetails">Include result types, parameter names and optional defaults for parity checks.</param>
     /// <returns>Normalized type and member identities, compared with <see cref="StringComparer.Ordinal" />.</returns>
     /// <exception cref="InvalidOperationException">Thrown when metadata cannot be loaded for <paramref name="assemblyPath" />.</exception>
-    public static HashSet<string> GetExportedApiIdentitySet(string assemblyPath)
+    public static HashSet<string> GetExportedApiIdentitySet(string assemblyPath, bool includeSignatureDetails = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(assemblyPath);
         try
@@ -38,6 +39,8 @@ public static class ExportedApiMetadata
                 var typeIdentity = ApiSignatureTypeProvider.GetTypeIdentity(reader, typeDef);
                 _ = identities.Add($"T:{typeIdentity}");
                 AddMemberIdentities(reader, provider, typeDef, typeIdentity, identities);
+                if (includeSignatureDetails)
+                    AddSignatures(reader, provider, typeDef, typeIdentity, identities);
             }
 
             return identities;
@@ -86,6 +89,65 @@ public static class ExportedApiMetadata
 
             _ = identities.Add($"F:{typeIdentity}::{name}");
         }
+    }
+
+    private static void AddSignatures(MetadataReader reader, ApiSignatureTypeProvider provider, TypeDefinition type, string name, HashSet<string> identities)
+    {
+        foreach (var handle in type.GetProperties())
+        {
+            var property = reader.GetPropertyDefinition(handle);
+            var getter = property.GetAccessors().Getter;
+            if (!getter.IsNil && FormatMethodIdentity(reader, provider, getter, name) is { } member)
+                _ = AddAnnotations(reader, property.GetCustomAttributes(), member, identities);
+        }
+
+        var context = AddAnnotations(reader, type.GetCustomAttributes(), name, identities);
+        foreach (var handle in type.GetMethods())
+        {
+            if (FormatMethodIdentity(reader, provider, handle, name) is not { } identity)
+                continue;
+
+            var method = reader.GetMethodDefinition(handle);
+            var signature = method.DecodeSignature(provider, null);
+            _ = identities.Add($"{identity}:{signature.ReturnType}:{signature.Header.IsInstance}");
+            var methodContext = AddAnnotations(reader, method.GetCustomAttributes(), identity, identities) ?? context;
+            _ = identities.Add($"{identity}:context:{methodContext.GetValueOrDefault()}");
+            foreach (var parameter in method.GetParameters())
+            {
+                var item = reader.GetParameter(parameter);
+                _ = AddAnnotations(reader, item.GetCustomAttributes(), $"{identity}:{item.SequenceNumber}", identities);
+                if (item.SequenceNumber == 0)
+                    continue;
+
+                var constant = item.GetDefaultValue();
+                var value = constant.IsNil ? string.Empty : Convert.ToHexString(reader.GetBlobBytes(reader.GetConstant(constant).Value));
+                _ = identities.Add($"{identity}:{item.SequenceNumber}:{reader.GetString(item.Name)}:{item.Attributes}:{value}");
+            }
+        }
+    }
+
+    private static byte? AddAnnotations(MetadataReader reader, CustomAttributeHandleCollection attributes, string identity, HashSet<string> identities)
+    {
+        byte? context = null;
+        foreach (var handle in attributes)
+        {
+            var attribute = reader.GetCustomAttribute(handle);
+            if (attribute.Constructor.Kind != HandleKind.MemberReference)
+                continue;
+
+            var type = reader.GetMemberReference((MemberReferenceHandle)attribute.Constructor).Parent;
+            if (type.Kind != HandleKind.TypeReference)
+                continue;
+
+            var name = reader.GetString(reader.GetTypeReference((TypeReferenceHandle)type).Name);
+            if (string.Equals(name, "NullableContextAttribute", StringComparison.Ordinal))
+                context = reader.GetBlobBytes(attribute.Value)[2];
+            else if (string.Equals(name, "NullableAttribute", StringComparison.Ordinal) ||
+                string.Equals(name, "MemberNotNullWhenAttribute", StringComparison.Ordinal) || string.Equals(name, "RequiredMemberAttribute", StringComparison.Ordinal))
+                _ = identities.Add($"{identity}:{name}:{Convert.ToHexString(reader.GetBlobBytes(attribute.Value))}");
+        }
+
+        return context;
     }
 
     private static void AddMemberIdentities(MetadataReader reader, ApiSignatureTypeProvider provider, TypeDefinition typeDef, string typeIdentity, HashSet<string> identities)

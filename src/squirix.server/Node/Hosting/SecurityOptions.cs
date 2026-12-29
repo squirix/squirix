@@ -9,6 +9,9 @@ namespace Squirix.Server.Node.Hosting;
 [Immutable]
 internal sealed record SecurityOptions
 {
+    /// <summary>Gets a value indicating whether authenticated cluster administration is enabled.</summary>
+    internal bool ClusterManagement { get; init; }
+
     /// <summary>Gets a value indicating whether non-HTTPS authority metadata is allowed (dev/test only).</summary>
     internal bool JwtAllowHttpMetadata { get; init; }
 

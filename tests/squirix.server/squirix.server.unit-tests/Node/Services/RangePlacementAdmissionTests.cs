@@ -146,6 +146,15 @@ public sealed class RangePlacementAdmissionTests
         var plan = TransferLeadershipCommand.PlanTransfer(state, request, samples, trace.Clock);
         _ = await Assert.That(plan?.SourceNode).IsEqualTo("a");
         _ = await Assert.That(plan!.Manual!.OperationId).IsEqualTo(request.OperationId);
+        var observed = new TransferLeadershipRequest
+        {
+            ClusterId = state.ClusterId,
+            GroupId = group,
+            Target = request.Target,
+            ExpectedVotingConfigurationIndex = request.ExpectedVotingConfigurationIndex,
+        };
+        var resolved = TransferLeadershipCommand.PlanTransfer(state, observed, samples, trace.Clock);
+        _ = await Assert.That(resolved?.LeaderTerm).IsEqualTo(7UL);
         var host = samples[1].Resources;
         samples[1] = samples[1] with { Resources = host with { Groups = [host.Groups[0] with { LagEntries = 1 }] } };
         _ = await Assert.That(TransferLeadershipCommand.PlanTransfer(state, request, samples, trace.Clock)).IsNull();

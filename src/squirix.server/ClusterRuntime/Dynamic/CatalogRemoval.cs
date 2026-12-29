@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
+using Squirix.Server.Clustering;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.ClusterRuntime.Dynamic;
@@ -109,7 +110,7 @@ internal sealed record CatalogRemoval(CatalogRemovalRequest Request, ulong Revis
             : null;
     }
 
-    internal SquirixNodeRemovalStatus Progress(CatalogCheckpoint state)
+    internal NodeRemovalStatus Progress(CatalogCheckpoint state)
     {
         for (var i = 0; i < Steps.Length; i++)
         {
@@ -125,10 +126,10 @@ internal sealed record CatalogRemoval(CatalogRemovalRequest Request, ulong Revis
                 { Proof: null } => "LearnerCatchUp",
                 _ => "FinalVoterConfiguration",
             };
-            return new SquirixNodeRemovalStatus(metadata ? "Catalog" : "Data", $"{wait} {step.GroupId:D} {step.CandidateNodeId}", Steps.Length - i, state.Revision);
+            return new NodeRemovalStatus(metadata ? "Catalog" : "Data", $"{wait} {step.GroupId:D} {step.CandidateNodeId}", Steps.Length - i, state.Revision);
         }
 
-        return new SquirixNodeRemovalStatus("Retiring", CanFinish(state) ? "CatalogCommit" : "ActiveReferences", 0, state.Revision);
+        return new NodeRemovalStatus("Retiring", CanFinish(state) ? "CatalogCommit" : "ActiveReferences", 0, state.Revision);
     }
 
     internal bool SameAs(CatalogRemoval? other) => other != null && other.Request == Request && other.Revision == Revision && Steps.AsSpan().SequenceEqual(other.Steps.AsSpan());

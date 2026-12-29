@@ -60,6 +60,10 @@ internal sealed record PlacementEvaluation(
         }
     }
 
+    internal static bool Fits(ImmutableArray<PlacementEvaluation> history) => history.IsDefaultOrEmpty ||
+        (history.Length <= Limit && JsonSerializer.SerializeToUtf8Bytes(history, RangeCatalogJsonContext.Default.Evaluations).Length <=
+            ByteLimit - (history[^1].Completed == 0 ? 4096 : 0));
+
     internal bool ValidCommand() => Completed == 0 && ValidIdentity() && (Accepted == 0
         ? Term == 0 && Result == EvaluationResult.Pending && Plan == null
         : Accepted > CatalogRevision && Term > 0 && Result != EvaluationResult.Pending && ValidResult());
@@ -110,10 +114,6 @@ internal sealed record PlacementEvaluation(
 
         return false;
     }
-
-    private static bool Fits(ImmutableArray<PlacementEvaluation> history) => history.IsDefaultOrEmpty ||
-        (history.Length <= Limit && JsonSerializer.SerializeToUtf8Bytes(history, RangeCatalogJsonContext.Default.Evaluations).Length <=
-            ByteLimit - (history[^1].Completed == 0 ? 4096 : 0));
 
     private PlacementEvaluation Claim() => this with { Result = EvaluationResult.Pending, Plan = null, Completed = 0 };
 

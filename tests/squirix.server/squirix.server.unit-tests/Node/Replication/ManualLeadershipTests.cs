@@ -199,6 +199,7 @@ public sealed class ManualLeadershipTests
         var restored = PlacementSetup.Restore(state);
         _ = await Assert.That(restored.Ranges!.Metadata.Transfers.Length).IsEqualTo(LeadershipReceipt.Limit);
         var extra = ManualPlan(state);
+        _ = await Assert.That(Transfer(restored, extra).Prepare(restored, out _)!.Code).IsEqualTo(CommandCode.HistoryFull);
         var command = new RangePlacementIntentCommand(state.Revision, extra, AfterCooldown: state.Revision);
         _ = await Assert.That(PlacementSetup.Replay(restored, genesis, command).Ranges!.Metadata.Placement.Pending).IsNull();
         var retry = Transfer(restored, first).Prepare(restored, out _)!;

@@ -599,20 +599,12 @@ public sealed class CatalogLogReplayTests
 
         internal static PlacementHost Enrollment(CatalogCheckpoint grown) => new(grown, "d")
         {
-            Host = "d",
-            Domain = "d",
-            ReplicaLimit = 64,
-            LeaderLimit = 32,
-            Capacity =
-            {
-                MemoryBytes = 1L << 30, DiskBytes = 2L << 30, CpuTicksPerSecond = TimeSpan.TicksPerSecond,
-                NetworkBytesPerSecond = 16L << 20, FlushTicks = 10000,
-            },
-            PerReplica =
-            {
-                MemoryBytes = 1L << 20, DiskBytes = 1L << 20, CpuTicksPerSecond = 1000,
-                NetworkBytesPerSecond = 1024, FlushTicks = 10,
-            },
+            HostId = "d",
+            FailureDomain = "d",
+            MaxReplicas = 64,
+            MaxPreferredLeaders = 32,
+            Capacity = new ResourceBudget(1L << 30, 2L << 30, TimeSpan.TicksPerSecond, 16L << 20, 10000),
+            ReplicaDemand = new ResourceBudget(1L << 20, 1L << 20, 1000, 1024, 10),
             DiskBytesPerSecond = 16L << 20,
             ReservedDiskBytesPerSecond = 1L << 20,
             ControlP99Ticks = 600000,
@@ -671,8 +663,8 @@ public sealed class CatalogLogReplayTests
             var edit = Enrollment(grown);
             _ = await Assert.That(edit.AdmissionId).IsEqualTo(join.OperationId);
             _ = await Assert.That(edit.Incarnation).IsEqualTo(join.Node.Incarnation);
-            _ = await Assert.That(edit.Enrolled).IsFalse();
-            var enroll = edit.Update(grown)!;
+            _ = await Assert.That(edit.IsEnrolled).IsFalse();
+            var enroll = RangePlacementIntentTests.EnrollmentSetup.Prepare(edit, grown)!;
             var host = enroll.Host!;
             var stale = enroll with { Host = host with { Incarnation = Id(4) } };
             _ = await Assert.That(RangeDecisionLedger.Apply(grown, stale, 15, 1) == grown).IsTrue();
@@ -682,9 +674,9 @@ public sealed class CatalogLogReplayTests
             var reopened = await new CatalogCheckpointStore(directory, rangeFormat: true).ReplayCommittedAsync(log, genesis, token);
             _ = await Assert.That(reopened!.Ranges!.Metadata.Budget!.AllowsLearner(reopened, learner)).IsTrue();
             var enrolled = await VerifyEnrolledAsync(reopened, edit);
-            _ = await Assert.That(PlacementHost.Confirmed(reopened, enroll)).IsTrue();
-            _ = await Assert.That(enrolled.Update(reopened)).IsNull();
-            _ = await Assert.That(edit.Update(reopened)).IsNull();
+            _ = await Assert.That(PlacementHost.ConfirmedRevision(reopened, enroll)).IsEqualTo(15UL);
+            _ = await Assert.That(RangePlacementIntentTests.EnrollmentSetup.Prepare(enrolled, reopened)).IsNull();
+            _ = await Assert.That(RangePlacementIntentTests.EnrollmentSetup.Prepare(edit, reopened)).IsNull();
             _ = await Assert.That(reopened.Groups!.Placements.Length).IsEqualTo(grown.Groups!.Placements.Length);
             _ = await Assert.That(RangeDecisionLedger.Apply(eligible!, enroll with { ExpectedRevision = 15 }, 16, 1) == eligible).IsTrue();
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws((eligible, grown), static item => item.eligible!.ValidateSuccessor(item.grown with { Revision = 16 }));
@@ -693,7 +685,7 @@ public sealed class CatalogLogReplayTests
         internal static async Task<PlacementHost> VerifyEnrolledAsync(CatalogCheckpoint reopened, PlacementHost edit)
         {
             var enrolled = new PlacementHost(reopened, "d");
-            _ = await Assert.That(enrolled.Enrolled).IsTrue();
+            _ = await Assert.That(enrolled.IsEnrolled).IsTrue();
             _ = await Assert.That(enrolled.Incarnation).IsEqualTo(edit.Incarnation);
             _ = await Assert.That(enrolled.Capacity.NetworkBytesPerSecond).IsEqualTo(edit.Capacity.NetworkBytesPerSecond);
             _ = await Assert.That(enrolled.ControlP99Ticks).IsEqualTo(edit.ControlP99Ticks);

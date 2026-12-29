@@ -12,10 +12,10 @@ public sealed partial class ClusterManagementTests
     private static async Task VerifyPlacementAsync(SquirixServer leader, SquirixServer follower, ClusterEventSource events, CancellationToken token)
     {
         var cluster = leader.Cluster;
-        _ = await Assert.That(cluster.Capabilities.SupportsPlacementChanges).IsTrue();
+        _ = await Assert.That(cluster.Capabilities.SupportsDynamicCluster).IsTrue();
         var snapshot = await cluster.GetSnapshotAsync(cancellationToken: token);
         _ = await Assert.That(snapshot.IsSuccess).IsTrue();
-        var original = await leader.Cluster.GetPlacementAsync(token);
+        var original = (await leader.Cluster.GetPlacementAsync(token)).Policy!;
         var request = Settings(original, 2345);
         var refused = await follower.Cluster.ApplyPlacementAsync(request, token);
         _ = await Assert.That(refused.Code).IsEqualTo(CommandCode.NotCatalogLeader);
@@ -26,20 +26,20 @@ public sealed partial class ClusterManagementTests
         _ = await Assert.That(winner.Code).IsEqualTo(CommandCode.Applied);
         _ = await Assert.That(loser.Outcome).IsEqualTo(CommandOutcome.Rejected);
         _ = await Assert.That(loser.ChangeRevision).IsNull();
-        var current = await leader.Cluster.GetPlacementAsync(token);
+        var current = (await leader.Cluster.GetPlacementAsync(token)).Policy!;
         _ = await Assert.That(winner.ChangeRevision).IsEqualTo(current.PolicyRevision);
         await VerifyReplayAsync(events, snapshot.Snapshot!.EventCursor, current.PolicyRevision, token);
-        _ = await Assert.That(current.Low).IsEqualTo(request.LowThresholdBasisPoints);
+        _ = await Assert.That(current.LowThresholdBasisPoints).IsEqualTo(request.LowThresholdBasisPoints);
         var stale = await cluster.ApplyPlacementAsync(request, token);
         _ = await Assert.That(stale.Code).IsEqualTo(CommandCode.RevisionChanged);
-        var unchanged = await cluster.ApplyPlacementAsync(Settings(current, current.Low), token);
+        var unchanged = await cluster.ApplyPlacementAsync(Settings(current, current.LowThresholdBasisPoints), token);
         _ = await Assert.That(unchanged.Code).IsEqualTo(CommandCode.Unchanged);
         _ = await Assert.That(unchanged.ChangeRevision).IsNull();
         _ = await Assert.That(unchanged.CatalogRevision).IsEqualTo(current.CatalogRevision);
         var competing = await Task.WhenAll(cluster.ApplyPlacementAsync(Settings(current, 3210), token), cluster.ApplyPlacementAsync(Settings(current, 3456), token));
         _ = await Assert.That(competing[0].IsSuccess).IsNotEqualTo(competing[1].IsSuccess);
-        var selected = await leader.Cluster.GetPlacementAsync(token);
-        _ = await Assert.That(selected.Low).IsEqualTo(competing[0].IsSuccess ? 3210 : 3456);
+        var selected = (await leader.Cluster.GetPlacementAsync(token)).Policy!;
+        _ = await Assert.That(selected.LowThresholdBasisPoints).IsEqualTo(competing[0].IsSuccess ? 3210 : 3456);
         await VerifyPauseAsync(leader, selected, token);
     }
 
@@ -72,7 +72,7 @@ public sealed partial class ClusterManagementTests
 
     private static async Task VerifyPauseAsync(SquirixServer leader, PlacementPolicy current, CancellationToken token)
     {
-        var pause = new RebalancingRequest
+        var pause = new PlacementRevision
         {
             ClusterId = current.ClusterId,
             ExpectedCatalogRevision = current.CatalogRevision,
@@ -80,11 +80,11 @@ public sealed partial class ClusterManagementTests
         };
         var paused = await leader.Cluster.PauseRebalancingAsync(pause, token);
         _ = await Assert.That(paused.Code).IsEqualTo(CommandCode.Applied);
-        var policy = await leader.Cluster.GetPlacementAsync(token);
-        _ = await Assert.That(policy.Paused).IsTrue();
-        _ = await Assert.That(policy.ObserveOnly).IsTrue();
-        _ = await Assert.That(policy.Replica).IsTrue();
-        var resume = new RebalancingRequest
+        var policy = (await leader.Cluster.GetPlacementAsync(token)).Policy!;
+        _ = await Assert.That(policy.IsPaused).IsTrue();
+        _ = await Assert.That(policy.IsObserveOnly).IsTrue();
+        _ = await Assert.That(policy.AllowsReplicaMoves).IsTrue();
+        var resume = new PlacementRevision
         {
             ClusterId = policy.ClusterId,
             ExpectedCatalogRevision = policy.CatalogRevision,
@@ -92,12 +92,12 @@ public sealed partial class ClusterManagementTests
         };
         var resumed = await leader.Cluster.ResumeRebalancingAsync(resume, token);
         _ = await Assert.That(resumed.Code).IsEqualTo(CommandCode.Applied);
-        var final = await leader.Cluster.GetPlacementAsync(token);
-        _ = await Assert.That(final.Paused).IsFalse();
-        _ = await Assert.That(final.ObserveOnly).IsTrue();
-        _ = await Assert.That(final.Low).IsEqualTo(current.Low);
-        _ = await Assert.That(final.Replica).IsTrue();
-        _ = await Assert.That(final.Merge).IsFalse();
+        var final = (await leader.Cluster.GetPlacementAsync(token)).Policy!;
+        _ = await Assert.That(final.IsPaused).IsFalse();
+        _ = await Assert.That(final.IsObserveOnly).IsTrue();
+        _ = await Assert.That(final.LowThresholdBasisPoints).IsEqualTo(current.LowThresholdBasisPoints);
+        _ = await Assert.That(final.AllowsReplicaMoves).IsTrue();
+        _ = await Assert.That(final.AllowsRangeMerges).IsFalse();
     }
 
     private static ApplyPlacementRequest Settings(PlacementPolicy policy, int low) => new()

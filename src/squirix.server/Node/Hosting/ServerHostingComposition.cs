@@ -295,10 +295,6 @@ internal static class ServerHostingComposition
             ExternalAccessSecurity.EnsureDataPlaneAuthenticatedForListenUri(respUri, authEnabled);
         _ = services.AddSquirixFrameworkServices();
         _ = services.Own(static sp => new LargeCacheRequests(sp.Require<FeatureState>().NetworkReplicationEnabled, sp.Require<PressureOptions>().MaxEstimatedCacheBytes));
-        if (args.AuthorizeClusterCommand != null)
-            _ = services.Use(args.AuthorizeClusterCommand);
-        if (args.AuthorizeClusterRead != null)
-            _ = services.Use(args.AuthorizeClusterRead);
 
         _ = services.Own(sp => new NativeClientService(
             sp,
@@ -306,8 +302,7 @@ internal static class ServerHostingComposition
             FeatureState.Resolve(cluster, args.FoundationOnly).NetworkReplicationEnabled,
             args.ManagementUri,
             args.ServerCertificate,
-            args.RespUri,
-            args.EnableClusterEvents));
+            args.RespUri));
         _ = services.RunService(static sp => sp.Require<NativeClientService>());
     }
 

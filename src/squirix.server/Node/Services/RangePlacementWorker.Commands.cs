@@ -8,29 +8,26 @@ namespace Squirix.Server.Node.Services;
 
 internal sealed partial class RangePlacementWorker
 {
-    internal static (CommandResult Result, bool Matches) EvaluatePlacement(CatalogCheckpoint applied, RangeCatalogCommand update, ulong index)
+    internal static CommandResult EvaluatePlacement(CatalogCheckpoint applied, RangeCatalogCommand update, ulong index)
     {
-        // Legacy boolean edits report a matching value. Only the stamped entry can prove which writer changed it.
-        bool matches;
         bool changed;
         if (update.Policy is { } desired)
         {
             var policy = applied.Ranges!.Metadata.Policy;
-            matches = policy.Revision > update.ExpectedRevision && policy == desired with { Revision = policy.Revision };
+            var matches = policy.Revision > update.ExpectedRevision && policy == desired with { Revision = policy.Revision };
             changed = matches && policy.Revision == index;
         }
         else
         {
             var enrollment = PlacementHost.ConfirmedRevision(applied, update);
-            matches = enrollment != null;
             changed = enrollment == index;
         }
 
         if (changed)
-            return (new CommandResult(CommandCode.Applied, applied.ClusterId, applied.Revision, index), true);
+            return new CommandResult(CommandCode.Applied, applied.ClusterId, applied.Revision, index);
 
         var code = applied.Revision == index ? CommandCode.ChangeRefused : CommandCode.Unknown;
-        return (new CommandResult(code, applied.ClusterId, applied.Revision), matches);
+        return new CommandResult(code, applied.ClusterId, applied.Revision);
     }
 
     internal Task<CommandResult> SubmitRemovalAsync(CatalogRemovalRequest request, CancellationToken token) =>
@@ -65,7 +62,7 @@ internal sealed partial class RangePlacementWorker
             return command switch
             {
                 { Operation: CatalogOperation.BeginRemoval } when edit is RemoveNodeCommand removal => removal.Evaluate(applied),
-                { Range: { Action: RangeCatalogAction.Policy or RangeCatalogAction.EnrollHost } update } => EvaluatePlacement(applied, update, index).Result,
+                { Range: { Action: RangeCatalogAction.Policy or RangeCatalogAction.EnrollHost } update } => EvaluatePlacement(applied, update, index),
                 _ => GroupCommands.Evaluate(applied, command!),
             };
         }
@@ -74,16 +71,5 @@ internal sealed partial class RangePlacementWorker
             token.ThrowIfCancellationRequested();
             return new CommandResult(code, cluster);
         }
-    }
-
-    private static async Task<(CommandResult Result, bool Matches)> CommitPlacementAsync(
-        ReplicaGroupCommitter leader,
-        CatalogCheckpoint state,
-        RangeCatalogCommand update,
-        CancellationToken token)
-    {
-        var command = GroupCommands.Range(state, update);
-        var (applied, index) = await leader.CommitStampedCatalogAsync(command, null, token).ConfigureAwait(false);
-        return EvaluatePlacement(applied, update, index);
     }
 }

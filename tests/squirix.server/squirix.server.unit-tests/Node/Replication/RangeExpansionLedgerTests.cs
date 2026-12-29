@@ -53,6 +53,10 @@ public sealed partial class RangeExpansionLedgerTests
         _ = await Assert.That(proposal).IsNull();
         _ = await Assert.That(stalled?.Code).IsEqualTo(CommandCode.Blocked);
         _ = await Assert.That(stalled?.Outcome).IsEqualTo(CommandOutcome.Accepted);
+        var cluster = new Clustering.Cluster(null, default);
+        var result = await cluster.WaitAsync(stalled!, default);
+        _ = await Assert.That(result.Code).IsEqualTo(CommandCode.Blocked);
+        _ = await Assert.That(result.Operation?.Reason).IsEqualTo("ExportFailures");
         _ = await Assert.That(GroupCommands.Expansion(state, owner.Owner)?.Code).IsEqualTo(CommandCode.OperationConflict);
         var blocked = new Snapshot(new Topology(), state, string.Empty, default).Expansion!;
         var query = new PageQuery { TargetGroupId = target.GroupId };

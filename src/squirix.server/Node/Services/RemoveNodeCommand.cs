@@ -65,7 +65,7 @@ internal sealed record RemoveNodeCommand(CatalogRemovalRequest Request, GenesisM
         };
         return new CommandResult(code, state.ClusterId, state.Revision)
         {
-            RemovalStatus = SquirixNodeRemovalStatus.Refused(refusal, state.Revision),
+            RemovalStatus = NodeRemovalStatus.Refused(refusal, state.Revision),
         };
     }
 

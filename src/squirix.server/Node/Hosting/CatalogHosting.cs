@@ -100,10 +100,9 @@ internal static class CatalogHosting
         if (!options.UsesClusterCatalog || options.Join != null)
             return default;
 
-        if (options.GenesisManifestPath is { } file)
+        if (options.Genesis != null || options.GenesisManifestPath != null)
         {
-            var directory = options.SettingsFilePath is { } settings ? Path.GetDirectoryName(settings)! : Directory.GetCurrentDirectory();
-            var manifest = await CatalogGenesisStore.ReadExplicitManifestAsync(Path.GetFullPath(file, directory), cancellationToken).ConfigureAwait(false);
+            var manifest = await ReadGenesisAsync(options, cancellationToken).ConfigureAwait(false);
             if (manifest.Version != GenesisManifest.RangeVersion)
                 throw new InvalidDataException("This manifest predates range placement. Configure a new data directory and a range genesis manifest.");
             _ = RangeGroupAdmission.Initial(manifest);
@@ -212,6 +211,15 @@ internal static class CatalogHosting
     {
         if (cluster is not { ReplicationEnabled: true, AutomaticFailoverEnabled: true, QuorumReadsEnabled: true, ReplicaCount: 3 or 4 or 5 })
             throw new InvalidOperationException("Joining requires RF3, RF4 or RF5 with replication, automatic failover and quorum reads.");
+    }
+
+    private static Task<GenesisManifest> ReadGenesisAsync(SquirixServerOptions options, CancellationToken cancellationToken)
+    {
+        if (options.Genesis is { } genesis)
+            return Task.FromResult(Clustering.Genesis.Build(genesis));
+
+        var directory = options.SettingsFilePath is { } settings ? Path.GetDirectoryName(settings)! : Directory.GetCurrentDirectory();
+        return CatalogGenesisStore.ReadExplicitManifestAsync(Path.GetFullPath(options.GenesisManifestPath!, directory), cancellationToken);
     }
 
     private static void RegisterWorkers(NodeServices services, GenesisManifest manifest, string localNodeId)

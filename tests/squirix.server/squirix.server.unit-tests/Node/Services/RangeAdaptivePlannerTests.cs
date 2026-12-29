@@ -273,19 +273,25 @@ public sealed class RangeAdaptivePlannerTests
     public async Task SnapshotBindsRevisionAndPolicy()
     {
         var state = new Trace().State;
-        var edit = new PlacementPolicy(state, "Unknown") { ObserveOnly = false, Leader = true };
+        var edit = new PlacementPolicy(state, "Unknown") { IsObserveOnly = false, AllowsLeaderTransfers = true };
         _ = await Assert.That(state.Ranges!.Metadata.Policy.ObserveOnly).IsTrue();
-        _ = await Assert.That(edit.Update(state with { ClusterId = Guid.NewGuid() })).IsNull();
-        edit.Concurrency = 0;
-        _ = await Assert.That(edit.Update(state)).IsNull();
-        edit.Concurrency = 1;
-        var next = RangeDecisionLedger.Apply(state, edit.Update(state)!, 6, 3);
-        _ = await Assert.That(edit.Update(next)).IsNull();
+        _ = await Assert.That(Prepare(state with { ClusterId = Guid.NewGuid() })).IsNull();
+        edit.MaxConcurrentTransfers = 0;
+        _ = await Assert.That(Prepare(state)).IsNull();
+        edit.MaxConcurrentTransfers = 1;
+        var next = RangeDecisionLedger.Apply(state, Prepare(state)!, 6, 3);
+        _ = await Assert.That(Prepare(next)).IsNull();
         var effective = new PlacementPolicy(next, "Unknown");
         _ = await Assert.That(effective.PolicyRevision).IsEqualTo(6UL);
         _ = await Assert.That(effective.CatalogRevision).IsEqualTo(6UL);
-        _ = await Assert.That(effective.ObserveOnly).IsFalse();
+        _ = await Assert.That(effective.IsObserveOnly).IsFalse();
         foreach (var kind in Enum.GetValues<RangePlacementKind>())
             _ = await Assert.That(next.Ranges!.Metadata.Policy.Execution.Allows(kind)).IsEqualTo(kind == RangePlacementKind.Leader);
+
+        RangeCatalogCommand? Prepare(CatalogCheckpoint checkpoint)
+        {
+            _ = Squirix.Server.Node.Services.PlacementEdit.From(edit.ToRequest()).Prepare(checkpoint, out var update);
+            return update;
+        }
     }
 }

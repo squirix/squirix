@@ -13,7 +13,7 @@ internal static class ClusterManagementExample
     {
         var cluster = server.Cluster;
         var read = await cluster.GetSnapshotAsync(cancellationToken: token).ConfigureAwait(false);
-        if (cluster.Capabilities.SupportsSnapshots || read.Status != ReadStatus.DynamicClusterDisabled || read.Snapshot != null)
+        if ((await cluster.GetCapabilitiesAsync(token).ConfigureAwait(false)).SupportsDynamicCluster || read.Status != ReadStatus.DynamicClusterDisabled || read.Snapshot != null)
             throw new InvalidOperationException("The standalone smoke host unexpectedly exposed a dynamic catalog.");
     }
 
@@ -34,7 +34,7 @@ internal static class ClusterManagementExample
             if (!page.IsSuccess)
                 throw new InvalidOperationException($"Discard this partial list and restart the read. Status {page.Status:G}.");
 
-            members.AddRange(page.Members);
+            members.AddRange(page.Items);
             next = page.Continuation;
         }
         while (next != null);
@@ -44,7 +44,7 @@ internal static class ClusterManagementExample
 
     internal static async Task<Snapshot> RefreshOnChangeAsync(SquirixServer server, Snapshot snapshot, CancellationToken token)
     {
-        var watch = new WatchQuery { Cursor = snapshot.EventCursor };
+        var watch = snapshot.EventCursor;
         var events = server.Cluster.WatchAsync(watch, token).GetAsyncEnumerator(token);
         await using var lifetime = events.ConfigureAwait(false);
         if (!await events.MoveNextAsync().ConfigureAwait(false))

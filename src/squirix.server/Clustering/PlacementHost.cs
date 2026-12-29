@@ -1,11 +1,9 @@
 using System;
 using Squirix.Server.ClusterRuntime.Dynamic;
-using Squirix.Server.Node.Services;
 
 namespace Squirix.Server.Clustering;
 
-/// <summary>A detached enrollment for one admitted node. Fill the declared limits and measured rates before submitting. Do not edit concurrently.</summary>
-public sealed class PlacementHost
+public sealed partial class PlacementHost
 {
     internal PlacementHost(CatalogCheckpoint state, string nodeId)
     {
@@ -18,72 +16,19 @@ public sealed class PlacementHost
         Incarnation = admission.Node.Incarnation;
         AdmissionId = admission.OperationId;
         var current = Find(budget, nodeId);
-        Enrolled = current != null;
-        Host = current?.Host ?? string.Empty;
-        Domain = current?.Domain ?? string.Empty;
-        ReplicaLimit = current?.ReplicaLimit ?? 0;
-        LeaderLimit = current?.LeaderLimit ?? 0;
-        Capacity = new PlacementResources(current?.Capacity ?? default);
-        Reserved = new PlacementResources(current?.Reserved ?? default);
-        PerReplica = new PlacementResources(current?.PerReplica ?? default);
+        Budget = current == null ? null : new PlacementHostBudget(current);
+        HostId = current?.Host ?? string.Empty;
+        FailureDomain = current?.Domain ?? string.Empty;
+        MaxReplicas = current?.ReplicaLimit ?? 0;
+        MaxPreferredLeaders = current?.LeaderLimit ?? 0;
+        Capacity = new ResourceBudget(current?.Capacity ?? default);
+        ReservedResources = new ResourceBudget(current?.Reserved ?? default);
+        ReplicaDemand = new ResourceBudget(current?.PerReplica ?? default);
         DiskBytesPerSecond = current?.Foreground?.DiskBytesPerSecond ?? 0;
         ReservedDiskBytesPerSecond = current?.Foreground?.ReservedDiskBytesPerSecond ?? 0;
         ControlP99Ticks = current?.Foreground?.ControlP99Ticks ?? 0;
         ControlRequestsPerSecond = current?.Foreground?.ControlRequestsPerSecond ?? 0;
     }
-
-    /// <summary>Gets the committed join operation identifier.</summary>
-    public Guid AdmissionId { get; }
-
-    /// <summary>Gets the sustainable host envelope to inspect or fill.</summary>
-    public PlacementResources Capacity { get; }
-
-    /// <summary>Gets the exact catalog revision for this edit.</summary>
-    public ulong CatalogRevision { get; }
-
-    /// <summary>Gets the catalog cluster identifier.</summary>
-    public Guid ClusterId { get; }
-
-    /// <summary>Gets or sets the measured foreground p99 latency at equal offered load in 100 ns ticks.</summary>
-    public long ControlP99Ticks { get; set; }
-
-    /// <summary>Gets or sets the measured foreground throughput at equal offered load in requests per second.</summary>
-    public long ControlRequestsPerSecond { get; set; }
-
-    /// <summary>Gets or sets the sustainable disk write rate in bytes per second.</summary>
-    public long DiskBytesPerSecond { get; set; }
-
-    /// <summary>Gets or sets the failure domain shared by correlated hosts.</summary>
-    public string Domain { get; set; }
-
-    /// <summary>Gets a value indicating whether the catalog already assigns this host a budget.</summary>
-    public bool Enrolled { get; }
-
-    /// <summary>Gets or sets the unique physical host identifier.</summary>
-    public string Host { get; set; }
-
-    /// <summary>Gets the admitted disk incarnation.</summary>
-    public Guid Incarnation { get; }
-
-    /// <summary>Gets or sets the planned leadership limit, from 1 to 32 and at most the replica limit.</summary>
-    public int LeaderLimit { get; set; }
-
-    /// <summary>Gets the authenticated node identifier.</summary>
-    public string NodeId { get; }
-
-    /// <summary>Gets the per-replica demand including promotion and recovery.</summary>
-    public PlacementResources PerReplica { get; }
-
-    /// <summary>Gets or sets the maximum hosted data groups, from 1 to 64.</summary>
-    public int ReplicaLimit { get; set; }
-
-    /// <summary>Gets the resources reserved for other work.</summary>
-    public PlacementResources Reserved { get; }
-
-    /// <summary>Gets or sets the disk write rate reserved for other work in bytes per second.</summary>
-    public long ReservedDiskBytesPerSecond { get; set; }
-
-    internal static bool Confirmed(CatalogCheckpoint applied, RangeCatalogCommand update) => ConfirmedRevision(applied, update) != null;
 
     internal static ulong? ConfirmedRevision(CatalogCheckpoint applied, RangeCatalogCommand update) =>
         update.Host is { } desired && applied.Ranges?.Metadata.Budget is { } budget && Find(budget, desired.NodeId) is { } recorded &&
@@ -100,19 +45,5 @@ public sealed class PlacementHost
         }
 
         return null;
-    }
-
-    internal RangeCatalogCommand? Update(CatalogCheckpoint current)
-    {
-        if (Enrolled)
-            return null;
-
-        var host = new RangePlacementBudgetHost(NodeId, Incarnation, Host, Domain, true, ReplicaLimit, LeaderLimit, Capacity.Snapshot(), Reserved.Snapshot(), PerReplica.Snapshot())
-        {
-            Foreground = new RangeForegroundBudget(DiskBytesPerSecond, ReservedDiskBytesPerSecond, ControlP99Ticks, ControlRequestsPerSecond),
-        };
-        var edit = new PlacementEdit(ClusterId, CatalogRevision, AdmissionId: AdmissionId, Host: host);
-        _ = edit.Prepare(current, out var update);
-        return update;
     }
 }

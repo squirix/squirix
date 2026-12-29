@@ -56,8 +56,9 @@ public sealed partial class CatalogSnapshotHostingTests
                 ExpectedCatalogRevision = state.Revision,
                 ExpectedPolicyRevision = state.Ranges!.Metadata.Policy.Revision,
             };
-            var accepted = await owner.Cluster.RebalanceAsync(request, token);
+            var accepted = await owner.Cluster.SubmitRebalanceAsync(request, token);
             _ = await Assert.That(accepted.Code).IsEqualTo(CommandCode.Accepted);
+            await CancelWaitAsync(owner, request, token);
             await leader.StopAsync(token);
             var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(root, "c"), token);
             await using var c = new SquirixServer.ApplicationHandle(third);
@@ -71,6 +72,14 @@ public sealed partial class CatalogSnapshotHostingTests
         }
     }
 
+    private static async Task CancelWaitAsync(SquirixServer owner, RebalanceRequest request, CancellationToken token)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var waiting = owner.Cluster.RebalanceAsync(request, stop.Token);
+        await stop.CancelAsync();
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(waiting, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+    }
+
     private static async Task VerifyInterruptedAsync(ServerApplication successor, SquirixServer server, RebalanceRequest request, Operation accepted, CancellationToken token)
     {
         var catalog = successor.Services.Require<CatalogHostState>();
@@ -80,6 +89,7 @@ public sealed partial class CatalogSnapshotHostingTests
             TimeProvider.System,
             token);
         var retry = await server.Cluster.RebalanceAsync(request, token);
+        _ = await Assert.That(retry.OperationId).IsEqualTo(request.OperationId);
         _ = await Assert.That(retry.Code).IsEqualTo(CommandCode.Unknown);
         _ = await Assert.That(retry.Operation!.OperationRef).IsEqualTo(accepted.OperationRef);
         _ = await Assert.That(retry.Operation.TerminalRevision).IsNotNull();

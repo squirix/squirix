@@ -76,10 +76,12 @@ public static class ReplicaDoctor
     {
         var node = options.NodeId;
         var digest = CatalogGenesisStore.ComputeDigest(manifest);
-        if (options.GenesisManifestPath is { } path)
+        if (options.Genesis != null || options.GenesisManifestPath != null)
         {
             var root = options.SettingsFilePath is { } settings ? Path.GetDirectoryName(settings)! : Directory.GetCurrentDirectory();
-            var supplied = await CatalogGenesisStore.ReadExplicitManifestAsync(Path.GetFullPath(path, root), cancellationToken).ConfigureAwait(false);
+            var supplied = options.Genesis is { } genesis
+                ? Clustering.Genesis.Build(genesis)
+                : await CatalogGenesisStore.ReadExplicitManifestAsync(Path.GetFullPath(options.GenesisManifestPath!, root), cancellationToken).ConfigureAwait(false);
             if (!string.Equals(digest, CatalogGenesisStore.ComputeDigest(supplied.Canonicalize()), StringComparison.Ordinal))
                 return new ReplicaDoctorReport(true, ["Genesis manifest differs from the durable identity."]);
         }

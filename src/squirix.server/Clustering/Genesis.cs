@@ -2,6 +2,8 @@ using System;
 using System.Collections.Immutable;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Replication;
 
@@ -12,10 +14,24 @@ public static class Genesis
 {
     /// <summary>Validates the complete founding placement and serializes the shared range manifest without starting a server.</summary>
     /// <param name="options">The founding identities, replication settings and resource budgets.</param>
-    /// <returns>Canonical UTF-8 JSON for <see cref="SquirixServerOptions.GenesisManifestPath"/> on every founding host.</returns>
+    /// <returns>Canonical JSON for <see cref="SquirixServerOptions.GenesisManifestPath"/> on every founding host.</returns>
     /// <exception cref="ArgumentNullException">The options are null.</exception>
     /// <exception cref="InvalidDataException">The manifest is invalid or the initial placement exceeds its budget.</exception>
-    public static byte[] CreateManifest(GenesisOptions options)
+    public static string CreateManifest(GenesisOptions options) =>
+        JsonSerializer.Serialize(Build(options), CatalogGenesisJsonContext.Default.GenesisManifest);
+
+    /// <summary>Validates the shared manifest before writing UTF-8 JSON.</summary>
+    /// <param name="path">Destination file.</param>
+    /// <param name="options">The same configuration used by all founding hosts.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    /// <returns>The file write.</returns>
+    public static Task SaveManifestAsync(string path, GenesisOptions options, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return File.WriteAllTextAsync(path, CreateManifest(options), cancellationToken);
+    }
+
+    internal static GenesisManifest Build(GenesisOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         if (options.Members.IsDefaultOrEmpty || options.Members.Length != options.ReplicaCount || options.ReplicaCount is < 3 or > 5)
@@ -49,7 +65,7 @@ public static class Genesis
         foreach (var member in manifest.Members)
             _ = CatalogGenesisStore.EncodeIdentity(new CatalogGenesisFile(member.NodeId, member.Incarnation, manifest, digest));
 
-        return JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest);
+        return manifest;
     }
 
     private static RangePlacementBudgetHost CreateHost(GenesisMember node)

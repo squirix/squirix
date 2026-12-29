@@ -6,6 +6,6 @@ internal sealed record Envelope(long Memory, long Disk, long Cpu, long Network, 
 {
     internal ResourceBudget ToBudget() => new(Memory, Disk, Cpu, Network, Flush);
 
-    internal bool Matches(PlacementResources resources) => Memory == resources.MemoryBytes && Disk == resources.DiskBytes && Cpu == resources.CpuTicksPerSecond &&
-                                                                  Network == resources.NetworkBytesPerSecond && Flush == resources.FlushTicks;
+    internal bool Matches(ResourceBudget resources) => Memory == resources.MemoryBytes && Disk == resources.DiskBytes && Cpu == resources.CpuTicksPerSecond &&
+                                                                  Network == resources.NetworkBytesPerSecond && Flush == resources.FlushDurationTicks;
 }

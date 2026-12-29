@@ -42,13 +42,13 @@ public sealed class PlacementCommandTests
         var index = state.Revision + 3;
         var applied = RangeDecisionLedger.Apply(state, update, index, 2);
         var later = applied with { Revision = index + 1 };
-        var winner = RangePlacementWorker.EvaluatePlacement(later, update, index).Result;
+        var winner = RangePlacementWorker.EvaluatePlacement(later, update, index);
         _ = await Assert.That(winner.ChangeRevision).IsEqualTo(index);
         _ = await Assert.That(winner.CatalogRevision).IsEqualTo(later.Revision);
-        var loser = RangePlacementWorker.EvaluatePlacement(later, update, later.Revision).Result;
+        var loser = RangePlacementWorker.EvaluatePlacement(later, update, later.Revision);
         _ = await Assert.That(loser.IsSuccess).IsFalse();
         _ = await Assert.That(loser.ChangeRevision).IsNull();
-        var overwritten = RangePlacementWorker.EvaluatePlacement(later, update, index - 1).Result;
+        var overwritten = RangePlacementWorker.EvaluatePlacement(later, update, index - 1);
         _ = await Assert.That(overwritten.Outcome).IsEqualTo(CommandOutcome.Unknown);
     }
 
@@ -61,16 +61,16 @@ public sealed class PlacementCommandTests
         var admitted = state with { Membership = state.Membership!.ApplyAdmission(join, "delta", 5).Membership, Revision = 5 };
         var edit = PlacementEdit.From(Request(admitted, join));
         _ = await Assert.That(edit.Prepare(admitted, out var update)).IsEqualTo(CommandCode.Applied);
-        _ = await Assert.That(update).IsEqualTo(EnrollmentSetup.Enrollment(admitted).Update(admitted));
+        _ = await Assert.That(update).IsEqualTo(EnrollmentSetup.Prepare(EnrollmentSetup.Enrollment(admitted), admitted));
         var stale = edit with { AdmissionId = Guid.NewGuid() };
         _ = await Assert.That(stale.Prepare(admitted, out _)).IsEqualTo(CommandCode.InvalidAdmission);
         var invalid = edit with { Host = edit.Host! with { ReplicaLimit = 0 } };
         _ = await Assert.That(invalid.Prepare(admitted, out _)).IsEqualTo(CommandCode.InvalidBudget);
 
         var applied = PlacementSetup.Restore(RangeDecisionLedger.Apply(admitted, update!, 6, 2));
-        var winner = RangePlacementWorker.EvaluatePlacement(applied, update!, 6).Result;
+        var winner = RangePlacementWorker.EvaluatePlacement(applied, update!, 6);
         _ = await Assert.That(winner.ChangeRevision).IsEqualTo(6UL);
-        var loser = RangePlacementWorker.EvaluatePlacement(applied with { Revision = 7 }, update!, 7).Result;
+        var loser = RangePlacementWorker.EvaluatePlacement(applied with { Revision = 7 }, update!, 7);
         _ = await Assert.That(loser.Outcome).IsEqualTo(CommandOutcome.Rejected);
         _ = await Assert.That(loser.ChangeRevision).IsNull();
         var retry = invalid with { Revision = applied.Revision };

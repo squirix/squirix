@@ -83,6 +83,57 @@ public sealed class BinaryMultiplexingTests
     [Arguments(true)]
     public async Task UnconfirmedMutationDoesNotRetry(bool closeConnection, CancellationToken cancellationToken)
     {
+        await WithPeerAsync(WriteAsync, cancellationToken);
+
+        async Task WriteAsync(ISquirixClient client, TcpClient socket, SslStream stream, CancellationToken token)
+        {
+            var cache = await client.GetCacheAsync<string>("default", token);
+
+            var write = cache.SetAsync("lost-reply", "written", cancellationToken: token);
+            var header = GC.AllocateUninitializedArray<byte>(Frames.RequestBytes);
+            await stream.ReadExactlyAsync(header, token);
+            var (_, size, control) = Frames.ReadRequest(header);
+            _ = await Assert.That(Frames.ReadOperationId(control)).IsEqualTo(Unsafe.BitCast<BinaryOperation, int>(BinaryOperation.SetEntry));
+            var body = GC.AllocateUninitializedArray<byte>(size);
+            await stream.ReadExactlyAsync(body, token);
+            var request = (control & Frames.TracedRequest) == 0
+                ? SetEntryAsyncRequest.Parser.ParseFrom(body)
+                : SetEntryAsyncRequest.Parser.ParseFrom(BinaryTracedRequest.Parser.ParseFrom(body).Payload.Span);
+            _ = await Assert.That(request.Key).IsEqualTo("lost-reply");
+            if (closeConnection)
+                socket.Close();
+
+            _ = await NodeAsyncAssert.ThrowsAsync<CommitOutcomeUnknownException>(write, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        }
+    }
+
+    /// <summary>A lost administration reply preserves the generated identity without replaying the command.</summary>
+    /// <param name="cancellationToken">Cancels the scheduled connection.</param>
+    [Test]
+    public Task LostRemovalReplyPreservesIdentity(CancellationToken cancellationToken)
+    {
+        return WithPeerAsync(
+            static async (client, socket, stream, token) =>
+            {
+                var request = new Clustering.RemoveNodeRequest { ClusterId = Guid.NewGuid(), NodeId = "n3", Incarnation = Guid.NewGuid() };
+                var pending = client.Cluster.RemoveNodeAsync(request, token);
+                var header = GC.AllocateUninitializedArray<byte>(Frames.RequestBytes);
+                await stream.ReadExactlyAsync(header, token);
+                var (_, size, control) = Frames.ReadRequest(header);
+                _ = await Assert.That(Frames.ReadOperationId(control)).IsEqualTo(Unsafe.BitCast<BinaryOperation, int>(BinaryOperation.ClusterCommand));
+                var body = new byte[size];
+                await stream.ReadExactlyAsync(body, token);
+                socket.Close();
+                var result = await pending;
+                _ = await Assert.That(result.Code).IsEqualTo(Clustering.CommandCode.Unknown);
+                _ = await Assert.That(result.OperationId).IsEqualTo(request.OperationId);
+                _ = await Assert.That(result.Operation).IsNull();
+            },
+            cancellationToken);
+    }
+
+    private static async Task WithPeerAsync(Func<ISquirixClient, TcpClient, SslStream, CancellationToken, Task> exercise, CancellationToken cancellationToken)
+    {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         var token = timeout.Token;
@@ -104,23 +155,7 @@ public sealed class BinaryMultiplexingTests
         await using var stream = new SslStream(socket.GetStream());
         await NegotiateAsync(stream, certificate, token);
         await using var client = await connecting;
-        var cache = await client.GetCacheAsync<string>("default", token);
-
-        var write = cache.SetAsync("lost-reply", "written", cancellationToken: token);
-        var header = GC.AllocateUninitializedArray<byte>(Frames.RequestBytes);
-        await stream.ReadExactlyAsync(header, token);
-        var (_, size, control) = Frames.ReadRequest(header);
-        _ = await Assert.That(Frames.ReadOperationId(control)).IsEqualTo(Unsafe.BitCast<BinaryOperation, int>(BinaryOperation.SetEntry));
-        var body = GC.AllocateUninitializedArray<byte>(size);
-        await stream.ReadExactlyAsync(body, token);
-        var request = (control & Frames.TracedRequest) == 0
-            ? SetEntryAsyncRequest.Parser.ParseFrom(body)
-            : SetEntryAsyncRequest.Parser.ParseFrom(BinaryTracedRequest.Parser.ParseFrom(body).Payload.Span);
-        _ = await Assert.That(request.Key).IsEqualTo("lost-reply");
-        if (closeConnection)
-            socket.Close();
-
-        _ = await NodeAsyncAssert.ThrowsAsync<CommitOutcomeUnknownException>(write, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        await exercise(client, socket, stream, token);
         _ = await Assert.That(listener.Pending()).IsFalse();
     }
 

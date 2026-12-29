@@ -27,6 +27,10 @@ internal sealed partial class RangePlacementWorker
             CancellationToken token)
         {
             var tenure = leader.Tenure;
+            if (worker._catalog.Current?.Ranges?.Metadata is { Evaluations.IsDefault: false } metadata &&
+                !PlacementEvaluation.Fits(metadata.Evaluations.Add(command.Evaluation! with { Accepted = edit.Request.ExpectedCatalogRevision + 1, Term = tenure?.Term ?? 0 })))
+                return new CommandResult(CommandCode.HistoryFull, edit.ClusterId, edit.Request.ExpectedCatalogRevision);
+
             try
             {
                 var (state, index) = await leader.CommitStampedCatalogAsync(command, null, token).ConfigureAwait(false);

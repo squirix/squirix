@@ -88,7 +88,7 @@ public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
         await using var handle = new SquirixServer.ApplicationHandle(leader);
         await using var server = new SquirixServer(handle);
         var cluster = server.Cluster;
-        _ = await Assert.That(cluster.Capabilities.SupportsNodeRemoval).IsTrue();
+        _ = await Assert.That(cluster.Capabilities.SupportsDynamicCluster).IsTrue();
         var input = ToRequest(request);
         _ = NodeExceptionAssert.For<OperationCanceledException>().Throws(
             (cluster, input),
@@ -98,12 +98,12 @@ public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(stale.Operation).IsNull();
 
         // Discard the first reply. Reconcile from the caller's original identity alone.
-        _ = await cluster.RemoveNodeAsync(input, token);
-        var result = await cluster.RemoveNodeAsync(input, token);
+        _ = await cluster.SubmitRemoveNodeAsync(input, token);
+        var result = await cluster.SubmitRemoveNodeAsync(input, token);
         _ = await Assert.That(result.Outcome).IsEqualTo(CommandOutcome.Accepted);
         _ = await Assert.That(result.Operation?.Stage).IsEqualTo("Data");
         _ = await Assert.That(result.RemovalStatus?.RemainingGroups).IsEqualTo(2);
-        var retry = await cluster.RemoveNodeAsync(input, token);
+        var retry = await cluster.SubmitRemoveNodeAsync(input, token);
         _ = await Assert.That(retry.Operation!.OperationRef).IsEqualTo(result.Operation!.OperationRef);
         _ = await Assert.That(retry.RemovalStatus?.RemainingGroups).IsEqualTo(2);
         await observer.WaitUntilAsync(static view => view.Current?.Groups?.Placements[0].Learner != null, ProgressTimeout, TimeProvider.System, token);
@@ -136,8 +136,8 @@ public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
             Confirmed = true,
         };
         var history = await cluster.GetOperationsAsync(query, token);
-        _ = await Assert.That(history.Operations!.Count).IsEqualTo(1);
-        var prior = history.Operations[0];
+        _ = await Assert.That(history.Items!.Count).IsEqualTo(1);
+        var prior = history.Items[0];
         _ = await Assert.That(prior.TerminalRevision).IsEqualTo(retirement);
         var result = await cluster.RemoveNodeAsync(ToRequest(removal.Request), token);
         _ = await Assert.That(result.Outcome).IsEqualTo(CommandOutcome.Completed);

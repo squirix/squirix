@@ -52,6 +52,8 @@ string[] cache =
     "ClusterScanResponse UInt64:Revision Bool:More String:AfterKey *String:Keys",
     "AtomicRemoveRequest String:CacheName *String:Keys ?OperationId:OperationId",
     "AtomicRemoveResponse UInt32:Removed",
+    "AdministrationRequest UInt32:Version UInt32:Method Bytes:Payload",
+    "AdministrationResponse UInt32:Version Bytes:Payload",
 ];
 string[] replication =
 [
@@ -174,7 +176,7 @@ static Task GenerateAsync(string[] schema, string messageNamespace, string path,
         output.AddRange(["internal enum NullValue : byte { NullValue }", string.Empty, "internal enum BinaryOperation", "{"]);
         string[] operations = [
             "Unspecified", "SetEntry", "GetEntry", "GetValue", "Remove", "TryAddEntry", "Touch", "RemoveExpiration", "Update",
-            "GetExpiration", "GetOrAdd", "SetDistributed", "GetDistributed", "RefreshDistributed", "ClusterTopology", "ClusterCall", "ClusterScan", "AtomicRemove",
+            "GetExpiration", "GetOrAdd", "SetDistributed", "GetDistributed", "RefreshDistributed", "ClusterTopology", "ClusterCall", "ClusterScan", "AtomicRemove", "ClusterRead", "ClusterCommand", "ClusterEvents",
         ];
         for (var i = 0; i < operations.Length; i++)
             output.Add(string.Create(CultureInfo.InvariantCulture, $"    {operations[i]} = {i},"));

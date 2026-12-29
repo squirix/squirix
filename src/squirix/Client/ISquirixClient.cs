@@ -12,6 +12,9 @@ namespace Squirix.Client;
 /// </summary>
 public interface ISquirixClient : IAsyncDisposable
 {
+    /// <summary>Gets the dynamic cluster controls for this authenticated session.</summary>
+    Clustering.Cluster Cluster { get; }
+
     /// <summary>Returns the primary <see cref="ICache{T}" /> facade for a logical cache name. This is the normal way to obtain a typed cache handle.</summary>
     /// <typeparam name="T">The value type stored in the cache instance.</typeparam>
     /// <param name="cacheName">Cache name.</param>

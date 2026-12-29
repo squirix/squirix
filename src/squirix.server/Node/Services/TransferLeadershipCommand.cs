@@ -22,6 +22,7 @@ internal sealed record TransferLeadershipCommand(TransferLeadershipRequest Reque
             { Transfers.IsDefault: true } => GroupCommands.Refuse(state, CommandCode.CapabilityUnavailable),
             _ when Resolve(state) is { } retained => retained,
             { Placement.Pending: not null } or { Removal: not null } or { Expansion.Completed: 0 } => GroupCommands.Refuse(state, CommandCode.PlacementBusy),
+            _ when metadata.Transfers.Length >= LeadershipReceipt.Limit => GroupCommands.Refuse(state, CommandCode.HistoryFull),
             _ => CheckTarget(state, target),
         };
     }
@@ -32,7 +33,7 @@ internal sealed record TransferLeadershipCommand(TransferLeadershipRequest Reque
         {
             var frame = new RangePlacementFrame();
             if (!RangeObservationSet.Valid(state, samples, clock) || !frame.TryLoad(state, samples) ||
-                frame.Leader(request.GroupId) is not { } source || frame.LeaderTerm(request.GroupId) != request.ExpectedTerm ||
+                frame.Leader(request.GroupId) is not { } source || (request.ExpectedTerm is { } expected && frame.LeaderTerm(request.GroupId) != expected) ||
                 state.Membership?.FindNode(source) is not { } leader)
                 return null;
 
@@ -54,7 +55,7 @@ internal sealed record TransferLeadershipCommand(TransferLeadershipRequest Reque
                 0,
                 0,
                 30,
-                request.ExpectedTerm)
+                frame.LeaderTerm(request.GroupId))
             {
                 Manual = new ManualLeadership(request.OperationId, leader.Incarnation, request.Target.Incarnation, request.ExpectedVotingConfigurationIndex),
             };
@@ -74,7 +75,7 @@ internal sealed record TransferLeadershipCommand(TransferLeadershipRequest Reque
         var status = receipt.Outcome?.Result switch
         {
             null => OperationState.Accepted,
-            RangeLeadershipResult.Elected => OperationState.Completed,
+            RangeLeadershipResult.Elected when string.Equals(receipt.Outcome.Winner, plan.Target, StringComparison.Ordinal) => OperationState.Completed,
             _ => OperationState.Rejected,
         };
         return new Operation(in key, state.Revision, status, receipt.Outcome is { } outcome ? Enum.GetName(outcome.Result)! : "Pending")
@@ -99,7 +100,7 @@ internal sealed record TransferLeadershipCommand(TransferLeadershipRequest Reque
             if (binding.OperationId != Request.OperationId)
                 continue;
 
-            var matches = plan.Group == Request.GroupId && plan.LeaderTerm == Request.ExpectedTerm && binding.Configuration == Request.ExpectedVotingConfigurationIndex &&
+            var matches = plan.Group == Request.GroupId && (Request.ExpectedTerm == null || plan.LeaderTerm == Request.ExpectedTerm) && binding.Configuration == Request.ExpectedVotingConfigurationIndex &&
                           binding.TargetIncarnation == Request.Target.Incarnation && string.Equals(plan.Target, Request.Target.NodeId, StringComparison.Ordinal);
             return matches
                 ? new CommandResult(Project(state, receipt))
@@ -115,7 +116,7 @@ internal sealed record TransferLeadershipCommand(TransferLeadershipRequest Reque
             : CheckConfiguration(state);
 
     private CommandResult? CheckConfiguration(CatalogCheckpoint state) =>
-        state.Ranges!.Metadata.Transfers.Length >= LeadershipReceipt.Limit || RangeDecisionLedger.Configuration(state, Request.GroupId) != Request.ExpectedVotingConfigurationIndex
+        RangeDecisionLedger.Configuration(state, Request.GroupId) != Request.ExpectedVotingConfigurationIndex
             ? GroupCommands.Refuse(state, CommandCode.ChangeRefused)
             : null;
 }

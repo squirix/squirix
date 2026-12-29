@@ -116,17 +116,26 @@ internal sealed record ExpansionRequest(
     private async Task<bool> ApplyAsync(SquirixServer server, CancellationToken token)
     {
         var cluster = server.Cluster;
-        var host = await cluster.GetPlacementHostAsync(Candidate, token).ConfigureAwait(false);
+        var enrollment = await cluster.GetPlacementHostAsync(Candidate, token).ConfigureAwait(false);
+        if (!enrollment.IsSuccess)
+            return false;
+
+        var host = enrollment.Host;
         if (host.ClusterId != ClusterId || host.Incarnation != Incarnation || host.AdmissionId != AdmissionId)
             throw new InvalidDataException("Expansion request does not match the admitted disk.");
 
-        var policy = await cluster.GetPlacementAsync(token).ConfigureAwait(false);
+        var read = await cluster.GetPlacementAsync(token).ConfigureAwait(false);
+        return read.IsSuccess && await ApplyPolicyAsync(cluster, host, read.Policy, token).ConfigureAwait(false);
+    }
+
+    private async Task<bool> ApplyPolicyAsync(Cluster cluster, PlacementHost host, PlacementPolicy policy, CancellationToken token)
+    {
         ValidatePolicy(policy);
         ValidateBudget(host);
         if (host.CatalogRevision != policy.CatalogRevision)
             return false;
 
-        if (!host.Enrolled && policy.ExpansionTarget == null)
+        if (!host.IsEnrolled && policy.ExpansionTarget == null)
         {
             _ = await cluster.EnrollPlacementHostAsync(Enrollment(host), token).ConfigureAwait(false);
             return false;
@@ -143,17 +152,17 @@ internal sealed record ExpansionRequest(
             return await ResumeAsync(cluster, policy, members, target, token).ConfigureAwait(false);
 
         // Only opt a pristine catalog into split and transfer. Never undo a subsequent operator pause.
-        if (policy.ObserveOnly)
+        if (policy.IsObserveOnly)
         {
-            policy.ObserveOnly = false;
-            policy.Replica = Replacement != null;
-            policy.Split = true;
-            policy.Transfer = true;
-            _ = await cluster.ApplyPlacementAsync(policy.ToRequest(), token).ConfigureAwait(false);
+            policy.IsObserveOnly = false;
+            policy.AllowsReplicaMoves = Replacement != null;
+            policy.AllowsRangeSplits = true;
+            policy.AllowsRangeTransfers = true;
+            _ = await cluster.ApplyPlacementAsync(policy, token).ConfigureAwait(false);
             return false;
         }
 
-        if (!policy.Split || !policy.Transfer || (Replacement != null && !policy.Replica))
+        if (!policy.AllowsRangeSplits || !policy.AllowsRangeTransfers || (Replacement != null && !policy.AllowsReplicaMoves))
             throw new InvalidDataException("The current policy disables split or transfer.");
         var expand = new ExpandRequest
         {
@@ -196,7 +205,7 @@ internal sealed record ExpansionRequest(
             if (!page.IsSuccess)
                 return null;
 
-            foreach (var member in page.Members)
+            foreach (var member in page.Items)
                 members.Add(member.NodeId, new NodeReference { NodeId = member.NodeId, Incarnation = member.Incarnation });
 
             cursor = page.Continuation;
@@ -214,7 +223,7 @@ internal sealed record ExpansionRequest(
             return true;
         if (!policy.ExpansionCompleted)
             return false;
-        if (policy.ObserveOnly || !policy.Replica)
+        if (policy.IsObserveOnly || !policy.AllowsReplicaMoves)
             throw new InvalidDataException("Replica changes are disabled.");
         if (!members.TryGetValue(Replacement.ReplacedNodeId, out var replaced))
             return false;
@@ -258,9 +267,9 @@ internal sealed record ExpansionRequest(
 
     private void ValidateBudget(PlacementHost host)
     {
-        if (host.Enrolled && (!string.Equals(host.Host, Host, StringComparison.Ordinal) || !string.Equals(host.Domain, Domain, StringComparison.Ordinal) ||
-                              host.ReplicaLimit != ReplicaLimit || host.LeaderLimit != LeaderLimit || !Capacity.Matches(host.Capacity) || !Reserved.Matches(host.Reserved) ||
-                              !PerReplica.Matches(host.PerReplica) || host.DiskBytesPerSecond != DiskBytesPerSecond ||
+        if (host.IsEnrolled && (!string.Equals(host.HostId, Host, StringComparison.Ordinal) || !string.Equals(host.FailureDomain, Domain, StringComparison.Ordinal) ||
+                              host.MaxReplicas != ReplicaLimit || host.MaxPreferredLeaders != LeaderLimit || !Capacity.Matches(host.Capacity) || !Reserved.Matches(host.ReservedResources) ||
+                              !PerReplica.Matches(host.ReplicaDemand) || host.DiskBytesPerSecond != DiskBytesPerSecond ||
                               host.ReservedDiskBytesPerSecond != ReservedDiskBytesPerSecond || host.ControlP99Ticks != ControlP99Ticks ||
                               host.ControlRequestsPerSecond != ControlRequestsPerSecond))
             throw new InvalidDataException("The admitted disk has a different placement budget.");
@@ -270,9 +279,9 @@ internal sealed record ExpansionRequest(
     {
         if (policy.ExpansionTarget != null && policy.ExpansionOperation != OperationId)
             throw new InvalidDataException("Another expansion owns this catalog.");
-        if (policy.ClusterId != ClusterId || policy.Paused || policy.ExpansionBlocked)
+        if (policy.ClusterId != ClusterId || policy.IsPaused || policy.ExpansionBlocked)
             throw new InvalidDataException("Foreign, paused or blocked expansion.");
-        if (policy.ObserveOnly && policy.PolicyRevision != 1)
+        if (policy.IsObserveOnly && policy.PolicyRevision != 1)
             throw new InvalidDataException("Expansion cannot override an edited observation policy.");
     }
 }

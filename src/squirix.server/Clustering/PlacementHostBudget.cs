@@ -1,10 +1,8 @@
-using System;
 using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Clustering;
 
-/// <summary>Resource limits for one enrolled host, including founding members.</summary>
-public sealed class PlacementHostBudget
+public sealed partial class PlacementHostBudget
 {
     internal PlacementHostBudget(RangePlacementBudgetHost host)
     {
@@ -30,40 +28,4 @@ public sealed class PlacementHostBudget
             };
         }
     }
-
-    /// <summary>Gets the enrollment index, or null for a founding host.</summary>
-    public ulong? EnrollmentRevision { get; }
-
-    /// <summary>Gets the admitted member identifier.</summary>
-    public string NodeId { get; }
-
-    /// <summary>Gets the admitted volume identity.</summary>
-    public Guid Incarnation { get; }
-
-    /// <summary>Gets the physical host identifier.</summary>
-    public string HostId { get; }
-
-    /// <summary>Gets the failure domain shared by correlated hosts.</summary>
-    public string FailureDomain { get; }
-
-    /// <summary>Gets a value indicating whether the budget enables placement on this host.</summary>
-    public bool IsEligible { get; }
-
-    /// <summary>Gets the replica limit.</summary>
-    public int MaxReplicas { get; }
-
-    /// <summary>Gets the preferred leader limit.</summary>
-    public int MaxPreferredLeaders { get; }
-
-    /// <summary>Gets the configured physical capacity.</summary>
-    public ResourceBudget Capacity { get; }
-
-    /// <summary>Gets the reservation for other workloads.</summary>
-    public ResourceBudget ReservedResources { get; }
-
-    /// <summary>Gets the projected demand of one replica.</summary>
-    public ResourceBudget ReplicaDemand { get; }
-
-    /// <summary>Gets the optional foreground measurements.</summary>
-    public ForegroundBudget? ForegroundBudget { get; }
 }

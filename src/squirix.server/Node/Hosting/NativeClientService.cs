@@ -35,7 +35,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
     private const string Localhost = "localhost";
     private readonly CancellationTokenSource _abort = new();
     private readonly CancellationTokenSource _graceful = new();
-    private readonly (Uri? Uri, bool Events) _management;
+    private readonly Uri? _managementUri;
     private readonly bool _mutationReplay;
     private readonly Uri? _respUri;
 
@@ -50,19 +50,12 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
     private long _respConnectionSequence;
     private Task _run = Task.CompletedTask;
 
-    internal NativeClientService(
-        IServiceProvider services,
-        TopologyOptions topology,
-        bool mutationReplay,
-        Uri? managementUri,
-        X509Certificate2? suppliedCertificate,
-        Uri? respUri,
-        bool enableClusterEvents)
+    internal NativeClientService(IServiceProvider services, TopologyOptions topology, bool mutationReplay, Uri? managementUri, X509Certificate2? suppliedCertificate, Uri? respUri)
     {
         _services = services;
         _topology = topology;
         _mutationReplay = mutationReplay;
-        _management = (managementUri, enableClusterEvents);
+        _managementUri = managementUri;
         _suppliedCertificate = suppliedCertificate;
         _respUri = respUri;
     }
@@ -100,7 +93,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         var monitoringKey = MonitoringApiKey.Load(Environment.GetEnvironmentVariable("SQUIRIX_MONITORING_API_KEY_FILE"));
         var publicTls = string.Equals(_topology.Uri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal);
-        var configuredManagement = _management.Uri ?? ReadManagementUri();
+        var configuredManagement = _managementUri ?? ReadManagementUri();
         SslServerAuthenticationOptions? tls = null;
         if (publicTls || string.Equals(configuredManagement?.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
         {
@@ -115,7 +108,12 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var pairing = LoadPairing(managementUri, monitoringKey);
         var logger = _services.Require<IServerLoggerFactory>().CreateLogger<NativeClientService>();
         _ = _services.Find<PrometheusMetricsScraper>();
-        var management = CreateManagementEndpoint(monitoringKey, pairing, managementUri);
+        var management = new NativeManagementEndpoint(
+            _services,
+            AuthenticateManagementAsync,
+            new CategoryLogger<NativeManagementEndpoint>(_services.Require<IServerLoggerFactory>().CreateLogger(NativeManagementEndpoint.LogCategory)),
+            monitoringKey,
+            pairing);
         var listeners = new List<(Socket Socket, TcpListenerHost Listener)>();
         var sessions = new List<Task>();
 
@@ -292,22 +290,6 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         ListenerBinding.Add(_respUri, socket => new TcpListenerHost(socket, tls, serve, logger, 64), listeners);
         if (listeners[index].Socket.LocalEndPoint is IPEndPoint bound)
             RespUri = new UriBuilder(_respUri) { Port = bound.Port }.Uri;
-    }
-
-    private NativeManagementEndpoint CreateManagementEndpoint(MonitoringApiKey? monitoringKey, PairingStore? pairing, Uri managementUri)
-    {
-        var reads = ClusterHttpReads.Create(_services, managementUri, _management.Events);
-        return new NativeManagementEndpoint(
-            _services,
-            AuthenticateManagementAsync,
-            new CategoryLogger<NativeManagementEndpoint>(_services.Require<IServerLoggerFactory>().CreateLogger(NativeManagementEndpoint.LogCategory)),
-            monitoringKey,
-            pairing,
-            reads == null ? null : reads.ReadAsync,
-            ClusterHttpCommands.Create(_services, managementUri))
-        {
-            StreamEvents = _management.Events ? reads!.StreamAsync : null,
-        };
     }
 
     private ValueTask<bool> AuthenticateManagementAsync(string bearer, CancellationToken cancellationToken)

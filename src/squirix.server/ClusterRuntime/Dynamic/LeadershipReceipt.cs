@@ -89,6 +89,10 @@ internal sealed record LeadershipReceipt(RangePlacementIntent Plan, ulong Accept
         }
     }
 
+    internal static bool Fits(ImmutableArray<LeadershipReceipt> history) => history.IsDefaultOrEmpty ||
+        (history.Length <= Limit && JsonSerializer.SerializeToUtf8Bytes(history, RangeCatalogJsonContext.Default.Transfers).Length <=
+            ByteLimit - (history[^1].Completed == 0 ? OutcomeReserve : 0));
+
     private static bool MatchesQueue(in RangePlacementQueue queue, LeadershipReceipt? active, LeadershipReceipt? closed)
     {
         var last = closed?.Completed ?? 0;
@@ -109,10 +113,6 @@ internal sealed record LeadershipReceipt(RangePlacementIntent Plan, ulong Accept
 
         return false;
     }
-
-    private static bool Fits(ImmutableArray<LeadershipReceipt> history) => history.IsDefaultOrEmpty ||
-        (history.Length <= Limit && JsonSerializer.SerializeToUtf8Bytes(history, RangeCatalogJsonContext.Default.Transfers).Length <=
-            ByteLimit - (history[^1].Completed == 0 ? OutcomeReserve : 0));
 
     private bool Valid(CatalogCheckpoint state, ulong previous)
     {

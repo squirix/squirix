@@ -1,11 +1,9 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using Squirix.Server.Node.Services;
 
 namespace Squirix.Server.Clustering;
 
-/// <summary>Outcome of a snapshot read that requires catalog quorum.</summary>
-public sealed class ConfirmedSnapshotResult
+public sealed partial class ConfirmedSnapshotResult
 {
     internal ConfirmedSnapshotResult(ClusterReadView view, CancellationToken token)
     {
@@ -26,17 +24,4 @@ public sealed class ConfirmedSnapshotResult
 
         Status = ReadStatus.CatalogNotReady;
     }
-
-    /// <summary>Gets the outcome of the quorum read.</summary>
-    public ReadStatus Status { get; }
-
-    /// <summary>Gets the catalog revision when available, including for oversized projections.</summary>
-    public ulong? CatalogRevision { get; }
-
-    /// <summary>Gets a value indicating whether the confirmed snapshot is available.</summary>
-    [MemberNotNullWhen(true, nameof(Snapshot))]
-    public bool IsSuccess => Snapshot != null;
-
-    /// <summary>Gets the confirmed snapshot on success or null on refusal.</summary>
-    public ConfirmedSnapshot? Snapshot { get; }
 }

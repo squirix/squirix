@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -299,21 +300,28 @@ internal static class CatalogTestHost
             async (pair, cancellation) =>
             {
                 var (host, leader) = CatalogLeader(pair);
-                if (leader?.Tenure is not { Authorized: true } tenure)
+                if (leader?.Tenure is not { Authorized: true } || leader.Applier.Catalog?.Current?.Membership is not { } membership)
                     return false;
 
-                try
+                var references = ImmutableArray.CreateBuilder<NodeReference>(voters.Length);
+                foreach (var voter in voters)
                 {
-                    result = await PlacementWorker(host).DeclareGroupAsync(cluster, operation, preferred, voters, cancellation);
-                    return true;
+                    if (membership.FindNode(voter) is not { } node)
+                        return true;
+
+                    references.Add(new NodeReference { NodeId = voter, Incarnation = node.Incarnation });
                 }
-                catch (InvalidOperationException exception) when (
-                    string.Equals(exception.Message, "Placement controls require the current catalog leader.", StringComparison.Ordinal) &&
-                    (!tenure.Authorized || !ReferenceEquals(leader.Tenure, tenure)))
+
+                var request = new DeclareGroupRequest
                 {
-                    // The read fence refused the command before append. Never retry an unknown commit here.
-                    return false;
-                }
+                    ClusterId = cluster,
+                    OperationId = operation,
+                    PreferredLeaderId = preferred,
+                    Voters = references.MoveToImmutable(),
+                };
+                var reply = await PlacementWorker(host).SubmitAsync(new DeclareGroupCommand(request), cancellation);
+                result = reply.Operation?.GroupId;
+                return reply.Code != CommandCode.NotCatalogLeader;
             },
             token);
         return result;
@@ -342,10 +350,10 @@ internal static class CatalogTestHost
             (JoinOptions? Settings, Guid Cluster)? joining = null,
             (Uri? Resp, MetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
                 configuration = default,
-            (MtlsOptions? ChildTls, ReadAuthorizer? AuthorizeReads, bool Events) security = default)
+            MtlsOptions? childTls = null)
         {
             var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = members.Replicas };
-            var mtls = security.ChildTls;
+            var mtls = childTls;
             MtlsCertificate? certificate;
             if (mtls == null)
                 (_, mtls, certificate, _, _) = await ClusterIdentity.ResolveForBindAsync(identity, topology, null, cancellationToken);
@@ -360,8 +368,6 @@ internal static class CatalogTestHost
                     options.Uri = members.Node.Uri;
                     options.GenesisManifestPath = paths.Path;
                     options.Join = joining?.Settings;
-                    options.AuthorizeClusterRead = security.AuthorizeReads;
-                    options.EnableClusterEvents = security.Events;
                     options.MetadataReplacement = configuration.Replacement;
                     options.ClusterId = joining?.Cluster.ToString("D") ?? "cluster";
                     options.ReplicaCount = members.Replicas;
@@ -390,7 +396,7 @@ internal static class CatalogTestHost
 
             // The parent releases the child voter’s manifest ports before launch. Opening a pool
             // in the child would claim an unrelated process slice just to release an unheld port.
-            if (security.ChildTls == null)
+            if (childTls == null)
             {
                 ListenPortPool.IntegrationTests.ReleasePort(topology.Uri.Port);
                 if (configuration.Resp is { } resp)

@@ -68,7 +68,7 @@ internal sealed record RemovalRequest(Guid ClusterId, Guid OperationId, string N
         while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false));
     }
 
-    private async Task<SquirixNodeRemovalStatus?> SubmitAsync(SquirixServer server, CancellationToken token)
+    private async Task<NodeRemovalStatus?> SubmitAsync(SquirixServer server, CancellationToken token)
     {
         try
         {

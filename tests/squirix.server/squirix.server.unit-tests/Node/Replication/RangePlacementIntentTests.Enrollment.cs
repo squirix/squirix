@@ -30,19 +30,19 @@ public sealed partial class RangePlacementIntentTests
         _ = await Assert.That(edit.ClusterId).IsEqualTo(state.ClusterId);
         _ = await Assert.That(edit.AdmissionId).IsEqualTo(join.OperationId);
         _ = await Assert.That(edit.Incarnation).IsEqualTo(delta.Incarnation);
-        _ = await Assert.That(edit.Update(Join(join with { OperationId = Guid.NewGuid() }))).IsNull();
-        _ = await Assert.That(edit.Update(Join(join with { Node = PlacementSetup.Node("delta") }))).IsNull();
-        _ = await Assert.That(edit.Update(admitted with { ClusterId = Guid.NewGuid() })).IsNull();
-        _ = await Assert.That(edit.Update(admitted with { Revision = 6 })).IsNull();
+        _ = await Assert.That(EnrollmentSetup.Prepare(edit, Join(join with { OperationId = Guid.NewGuid() }))).IsNull();
+        _ = await Assert.That(EnrollmentSetup.Prepare(edit, Join(join with { Node = PlacementSetup.Node("delta") }))).IsNull();
+        _ = await Assert.That(EnrollmentSetup.Prepare(edit, admitted with { ClusterId = Guid.NewGuid() })).IsNull();
+        _ = await Assert.That(EnrollmentSetup.Prepare(edit, admitted with { Revision = 6 })).IsNull();
 
-        var update = edit.Update(admitted)!;
+        var update = EnrollmentSetup.Prepare(edit, admitted)!;
         var competing = EnrollmentSetup.Enrollment(admitted);
-        competing.Host = "another-host";
-        var conflict = competing.Update(admitted)!;
-        edit.Capacity.DiskBytes = 1;
+        competing.HostId = "another-host";
+        var conflict = EnrollmentSetup.Prepare(competing, admitted)!;
+        edit.Capacity = edit.Capacity with { DiskBytes = 1 };
         var accepted = PlacementSetup.Restore(RangeDecisionLedger.Apply(admitted, update, 6, 2));
-        _ = await Assert.That(PlacementHost.Confirmed(accepted, update)).IsTrue();
-        _ = await Assert.That(PlacementHost.Confirmed(accepted, conflict)).IsFalse();
+        _ = await Assert.That(PlacementHost.ConfirmedRevision(accepted, update) != null).IsTrue();
+        _ = await Assert.That(PlacementHost.ConfirmedRevision(accepted, conflict) != null).IsFalse();
         _ = await Assert.That(ReferenceEquals(accepted, RangeDecisionLedger.Apply(accepted, conflict, 7, 3))).IsTrue();
         _ = await Assert.That(ReferenceEquals(accepted, RangeDecisionLedger.Apply(accepted, conflict with { ExpectedRevision = 6 }, 7, 3))).IsTrue();
         _ = await Assert.That(new PlacementHost(accepted, "delta").Capacity.DiskBytes).IsEqualTo(100L);
@@ -65,9 +65,9 @@ public sealed partial class RangePlacementIntentTests
         var (state, _) = PlacementSetup.Create();
         var request = CatalogJoinRequest.ForRange(state.ClusterId, Guid.NewGuid(), PlacementSetup.Node("delta"), 3);
         var admitted = state with { Membership = state.Membership!.ApplyAdmission(request, "delta", 5).Membership, Revision = 5 };
-        _ = await Assert.That(new PlacementHost(admitted, "delta").Update(admitted)).IsNull();
+        _ = await Assert.That(EnrollmentSetup.Prepare(new PlacementHost(admitted, "delta"), admitted)).IsNull();
         var allowed = EnrollmentSetup.Enrollment(admitted);
-        var update = allowed.Update(admitted)!;
+        var update = EnrollmentSetup.Prepare(allowed, admitted)!;
         var host = update.Host!;
         foreach (var invalid in new[]
                  {
@@ -93,20 +93,26 @@ public sealed partial class RangePlacementIntentTests
             });
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(malformed, static item => item.Validate());
         allowed.ControlRequestsPerSecond = 0;
-        _ = await Assert.That(allowed.Update(admitted)).IsNull();
+        _ = await Assert.That(EnrollmentSetup.Prepare(allowed, admitted)).IsNull();
     }
 
     internal static class EnrollmentSetup
     {
+        internal static RangeCatalogCommand? Prepare(PlacementHost host, CatalogCheckpoint state)
+        {
+            _ = Squirix.Server.Node.Services.PlacementEdit.From(host.ToRequest()).Prepare(state, out var update);
+            return update;
+        }
+
         internal static PlacementHost Enrollment(CatalogCheckpoint state) => new(state, "delta")
         {
-            Host = "delta",
-            Domain = "west",
-            ReplicaLimit = 3,
-            LeaderLimit = 1,
-            Capacity = { MemoryBytes = 100, DiskBytes = 100, CpuTicksPerSecond = 100, NetworkBytesPerSecond = 100, FlushTicks = 100 },
-            Reserved = { MemoryBytes = 2, DiskBytes = 1 },
-            PerReplica = { MemoryBytes = 1, DiskBytes = 1, CpuTicksPerSecond = 1, NetworkBytesPerSecond = 1, FlushTicks = 1 },
+            HostId = "delta",
+            FailureDomain = "west",
+            MaxReplicas = 3,
+            MaxPreferredLeaders = 1,
+            Capacity = new ResourceBudget(100, 100, 100, 100, 100),
+            ReservedResources = new ResourceBudget(2, 1, 0, 0, 0),
+            ReplicaDemand = new ResourceBudget(1, 1, 1, 1, 1),
             DiskBytesPerSecond = 100,
             ReservedDiskBytesPerSecond = 10,
             ControlP99Ticks = 100,

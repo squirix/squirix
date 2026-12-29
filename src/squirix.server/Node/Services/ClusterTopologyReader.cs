@@ -74,24 +74,24 @@ internal static partial class ClusterTopologyReader
         return ranges.MoveToImmutable();
     }
 
-    internal static Member ReadMember(CatalogAdmission member, string? removing) => new()
+    internal static Member ReadMember(CatalogAdmission member, CatalogCheckpoint state) => new()
     {
+        ClusterId = state.ClusterId,
         NodeId = member.Node.NodeId,
         Incarnation = member.Node.Incarnation,
         AdmissionId = member.OperationId,
-        IsDraining = string.Equals(member.Node.NodeId, removing, StringComparison.Ordinal),
+        IsDraining = string.Equals(member.Node.NodeId, state.Ranges?.Metadata.Removal?.Request.NodeId, StringComparison.Ordinal),
     };
 
     private static void AddNodes(ImmutableArray<Member>.Builder nodes, CatalogCheckpoint state, CatalogMembership members, CancellationToken token)
     {
-        var removing = state.Ranges?.Metadata.Removal?.Request.NodeId;
         foreach (var member in members.Admissions)
         {
             token.ThrowIfCancellationRequested();
             if (members.IsRetired(member.Node.NodeId))
                 continue;
 
-            nodes.Add(ReadMember(member, removing));
+            nodes.Add(ReadMember(member, state));
         }
     }
 
@@ -166,6 +166,9 @@ internal static partial class ClusterTopologyReader
             var local = voters.AsSpan().Contains(_local) || string.Equals(candidate, _local, StringComparison.Ordinal);
             return new ReplicaGroup
             {
+                ClusterId = _state.ClusterId,
+                CatalogRevision = _state.Revision,
+                PolicyRevision = _state.Ranges?.Metadata.Policy.Revision ?? 0,
                 GroupId = placement?.Plan.GroupId,
                 VotingConfigurationIndex = index,
                 VoterIds = [.. voters.AsSpan()],
