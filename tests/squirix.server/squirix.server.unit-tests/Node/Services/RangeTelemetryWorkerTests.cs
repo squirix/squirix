@@ -22,6 +22,14 @@ public sealed class RangeTelemetryWorkerTests
     private static readonly Guid Group = Guid.NewGuid();
     private static readonly Guid Range = Guid.NewGuid();
 
+    /// <summary>Checks the default sampling window and freshness limit without a process test override.</summary>
+    [Test]
+    public async Task DefaultSamplingWindow()
+    {
+        _ = await Assert.That(RangeSamplingPolicy.Duration).IsEqualTo(TimeSpan.FromSeconds(10));
+        _ = await Assert.That(RangeSamplingPolicy.MaximumAge).IsEqualTo(TimeSpan.FromSeconds(20));
+    }
+
     /// <summary>Checks that election and lost sample require new continuous windows.</summary>
     /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
