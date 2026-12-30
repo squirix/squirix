@@ -70,7 +70,8 @@ public sealed class LeaderStopSeriesTests
         {
             var (history, keys) = series[i];
             await FailoverSteps.ReadFinalAsync(history, reader, keys, cancellationToken);
-            _ = await Assert.That(history.Check(cancellationToken)).IsEmpty().Because($"stop {i + 1}: {history.Summary()}");
+            var errors = history.Check(cancellationToken);
+            _ = await Assert.That(errors).IsEmpty().Because(errors.Count == 0 ? string.Empty : $"stop {i + 1}: {history.Summary()}");
         }
     }
 
@@ -95,7 +96,6 @@ public sealed class LeaderStopSeriesTests
         long stopStarted,
         NodeStopPhases? phases)
     {
-        var dump = timeline.Dump() + Eventually.Dump(run.Attempts);
         var history = run.Workload.History;
         var stopDuration = Stopwatch.GetElapsedTime(stopStarted, run.Down).TotalMilliseconds;
         var sample = new FailoverSample(
@@ -119,16 +119,24 @@ public sealed class LeaderStopSeriesTests
         {
             StopTimestamp = stopStarted,
         };
-        _ = await Assert.That(run.Elapsed).IsLessThanOrEqualTo(FailoverSteps.RecoveryBound).Because(dump);
-        _ = await Assert.That(run.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
-        _ = await Assert.That(run.StoppedWhileAcked).IsTrue().Because(dump);
-        _ = await Assert.That(run.Acked.Term).IsGreaterThan(stop.FormerTerm).Because(dump);
-        _ = await Assert.That(stop.Survivors).Contains(run.Acked.NodeId).Because(dump);
-        _ = await Assert.That(history.Check(CancellationToken.None)).IsEmpty().Because(history.Summary() + dump);
-        _ = await Assert.That(FailoverFault.CoversAfter(history, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue().Because(history.Summary() + dump);
-        _ = await Assert.That(sample.RecoverySinceDownMs).IsGreaterThanOrEqualTo(0).Because(dump);
-        _ = await Assert.That(HasNegativePhase(sample)).IsFalse()
-                        .Because($"a phase was seen before the stop began: {FailoverEvidence.Describe(sample)}{Environment.NewLine}{dump}");
+        try
+        {
+            _ = await Assert.That(run.Elapsed).IsLessThanOrEqualTo(FailoverSteps.RecoveryBound);
+            _ = await Assert.That(run.Read).IsEqualTo(new CacheValueResult<long>(true, 1L));
+            _ = await Assert.That(run.StoppedWhileAcked).IsTrue();
+            _ = await Assert.That(run.Acked.Term).IsGreaterThan(stop.FormerTerm);
+            _ = await Assert.That(stop.Survivors).Contains(run.Acked.NodeId);
+            _ = await Assert.That(history.Check(CancellationToken.None)).IsEmpty();
+            _ = await Assert.That(FailoverFault.CoversAfter(history, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue();
+            _ = await Assert.That(sample.RecoverySinceDownMs).IsGreaterThanOrEqualTo(0);
+            _ = await Assert.That(HasNegativePhase(sample)).IsFalse().Because("a phase was seen before the stop began");
+        }
+        catch (AssertionException)
+        {
+            Write(FailoverEvidence.Describe(sample) + Environment.NewLine + history.Summary() + timeline.Dump() + Eventually.Dump(run.Attempts));
+            throw;
+        }
+
         return sample;
     }
 
@@ -174,7 +182,7 @@ public sealed class LeaderStopSeriesTests
 
                 samples.Add(sample with { ElectionCalls = [.. calls] });
                 series.Add((history, keys));
-                Write(FailoverEvidence.Describe(sample));
+                Write($"stop {i}: recovery {sample.RecoverySinceDownMs:F0} ms");
             }
 
             await AssertNothingLostAsync(cluster, series, cancellationToken);

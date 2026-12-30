@@ -144,12 +144,12 @@ internal static class DynamicMetadataReplacementScenario
             ["admissionLeaderAfterRestart"] = leaders.After,
             ["liveVotersAtAdmission"] = new JsonArray("n1", Candidate),
         };
-        var serialized = document.ToJsonString();
-        await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(serialized.AsMemory(), token);
         if (Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") is { Length: > 0 } results)
         {
             _ = Directory.CreateDirectory(results);
-            await File.WriteAllTextAsync(Path.Join(results, "rf3-metadata-replacement.json"), serialized, token);
+            await File.WriteAllTextAsync(Path.Join(results, "rf3-metadata-replacement.json"), document.ToJsonString(), token);
         }
+
+        TestContext.GetRequiredCurrent().Output.WriteLine($"Metadata voters replaced. Leader before restart={leaders.Before} after={leaders.After}");
     }
 }

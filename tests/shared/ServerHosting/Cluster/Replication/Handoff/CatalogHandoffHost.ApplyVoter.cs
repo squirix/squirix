@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.IO;
 using System.Threading;
@@ -98,21 +97,8 @@ internal static partial class CatalogHandoffHost
             await VerifyControlAsync(hosts, stationary, claim, token);
         }
 
-        internal static async Task RunInterruptedApplyAsync(int replicas, int prefix, CancellationToken token)
-        {
-            var ballots = new ConcurrentQueue<string>();
-            try
-            {
-                await TransferRunner.RunHandoffAsync(default, token, replicas: replicas, interruption: (RestartPoint.None, (prefix, ballots)));
-            }
-            catch (Exception)
-            {
-                foreach (var ballot in ballots)
-                    TestContext.GetRequiredCurrent().Output.WriteLine(ballot);
-
-                throw;
-            }
-        }
+        internal static Task RunInterruptedApplyAsync(int replicas, int prefix, CancellationToken token) =>
+            TransferRunner.RunHandoffAsync(default, token, replicas: replicas, interruption: (RestartPoint.None, prefix));
 
         private static async Task CaptureAsync(Authority target, CancellationToken token)
         {

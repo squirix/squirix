@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json.Nodes;
@@ -10,7 +11,7 @@ namespace Squirix.Testing.ClusterHosting.Cluster;
 internal sealed class DynamicProcessTiming : IDisposable
 {
     private readonly string _label;
-    private readonly JsonArray _phases = [];
+    private readonly List<(string Phase, double Duration)> _phases = [];
     private readonly long _start = Stopwatch.GetTimestamp();
     private string? _phase;
     private long _since;
@@ -38,7 +39,14 @@ internal sealed class DynamicProcessTiming : IDisposable
     internal JsonArray Snapshot()
     {
         Finish();
-        return _phases.DeepClone().AsArray();
+        var result = new JsonArray();
+        foreach (var (phase, duration) in _phases)
+        {
+            JsonNode sample = new JsonObject { ["phase"] = phase, ["durationMs"] = duration };
+            result.Add(sample);
+        }
+
+        return result;
     }
 
     private void Finish()
@@ -47,8 +55,7 @@ internal sealed class DynamicProcessTiming : IDisposable
             return;
 
         var duration = Stopwatch.GetElapsedTime(_since).TotalMilliseconds;
-        JsonNode sample = new JsonObject { ["phase"] = _phase, ["durationMs"] = duration };
-        _phases.Add(sample);
+        _phases.Add((_phase, duration));
         TestContext.GetRequiredCurrent().Output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{_label} {_phase} elapsed {duration:F0} ms"));
         _phase = null;
     }

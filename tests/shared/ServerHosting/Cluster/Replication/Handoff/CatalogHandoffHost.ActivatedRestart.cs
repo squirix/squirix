@@ -70,21 +70,34 @@ internal static partial class CatalogHandoffHost
                     await PutAsync(target, Primary, expected, token);
                 }
 
-                await TracePhysicalValuesAsync(hosts, $"before-restart attempt={id.Attempt:N} target={id.Target:N}", token);
                 control.EnableWorker(static _ => { }, 1);
                 await control.RestartWithoutGenesisAsync(token);
-                await VerifyRecoveryAsync(hosts, new Observation(before, metadata.Term, expected), token);
-                await TracePhysicalValuesAsync(hosts, $"after-restart attempt={id.Attempt:N}", token);
+                try
+                {
+                    await VerifyRecoveryAsync(hosts, new Observation(before, metadata.Term, expected), token);
+                }
+                catch
+                {
+                    await TracePhysicalValuesAsync(hosts, $"after-restart attempt={id.Attempt:N} target={id.Target:N}", token);
+                    throw;
+                }
             }
 
             private static async Task TracePhysicalValuesAsync((ServerApplication App, Uri Address)[] hosts, string phase, CancellationToken token)
             {
-                foreach (var (app, _) in hosts)
+                try
                 {
-                    var node = app.Services.Require<CatalogHostState>().LocalNodeId;
-                    var entry = app.Services.Require<ICacheRawReader<StoredValue>>().GetEntryRaw(new CacheKey(Cache, Primary), token);
-                    var value = entry?.ReplicaOrigin is { } origin ? $"{origin.Group:N}/{origin.Index}" : "missing";
-                    await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"HandoffRestartProbe {phase} node={node} entry={value}".AsMemory(), token);
+                    foreach (var (app, _) in hosts)
+                    {
+                        var node = app.Services.Require<CatalogHostState>().LocalNodeId;
+                        var entry = app.Services.Require<ICacheRawReader<StoredValue>>().GetEntryRaw(new CacheKey(Cache, Primary), token);
+                        var value = entry?.ReplicaOrigin is { } origin ? $"{origin.Group:N}/{origin.Index}" : "missing";
+                        await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"HandoffRestartProbe {phase} node={node} entry={value}".AsMemory(), token);
+                    }
+                }
+                catch (Exception error)
+                {
+                    TestContext.GetRequiredCurrent().Output.WriteLine($"Restart probe unavailable: {error}");
                 }
             }
         }

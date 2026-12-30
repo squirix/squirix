@@ -95,28 +95,22 @@ public sealed class FaultScheduleTests
         {
             for (var step = 1; step <= replicas * 4; step++)
             {
-                var (registers, keys, hitLeader) = await RunStepAsync(rig, step, trace, Context, cancellationToken);
+                var (registers, keys, hitLeader) = await RunStepAsync(rig, step, trace, cancellationToken);
                 history.Add((registers, keys));
                 leaderFaults += hitLeader ? 1 : 0;
             }
 
-            await FinishAsync(rig, nodes, history, Context, cancellationToken);
-            _ = await Assert.That(leaderFaults).IsGreaterThan(0).Because($"a schedule must fault a leader at least once; {Context()}");
+            await FinishAsync(rig, nodes, history, cancellationToken);
+            _ = await Assert.That(leaderFaults).IsGreaterThan(0).Because("a schedule must fault a leader at least once");
             var (acked, ambiguous, reads) = Totals(history);
             TestContext.Current?.Output.WriteLine(
-                $"{testName}: {trace.Count} steps, {leaderFaults} leader faults, {acked} acknowledged and {ambiguous} ambiguous writes, {reads} reads; {Context()}");
+                $"{testName}: {trace.Count} steps, {leaderFaults} leader faults, {acked} acknowledged and {ambiguous} ambiguous writes, {reads} reads");
         }
-        catch (Exception exception) when (exception is not AssertionException)
+        catch
         {
-            throw new InvalidOperationException($"The fault schedule failed: {exception.Message}{Environment.NewLine}{Context()}", exception);
-        }
-
-        return;
-
-        string Context()
-        {
-            return
-                $"seed {seed.ToString(CultureInfo.InvariantCulture)} (fixes the kinds of the steps; the victims depend on which node led), anchor {anchor}, initial leader {initialLeader}, steps: {string.Join(" -> ", trace)}";
+            TestContext.GetRequiredCurrent().Output.WriteLine(
+                $"seed {seed.ToString(CultureInfo.InvariantCulture)} (fixes the kinds of the steps; the victims depend on which node led), anchor {anchor}, initial leader {initialLeader}, steps: {string.Join(" -> ", trace)}");
+            throw;
         }
     }
 
@@ -149,14 +143,12 @@ public sealed class FaultScheduleTests
     /// <param name="rig">The cluster, the schedule and the clients.</param>
     /// <param name="nodes">The nodes of the cluster.</param>
     /// <param name="history">The history and the keys of every step's workload.</param>
-    /// <param name="context">Describes the seed and the steps run, for a failure message.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes once every history passed.</returns>
     private static async Task FinishAsync(
         Rig rig,
         string[] nodes,
         List<(RegisterHistory History, string[] Keys)> history,
-        Func<string> context,
         CancellationToken cancellationToken)
     {
         foreach (var step in rig.Schedule.Drain())
@@ -168,7 +160,8 @@ public sealed class FaultScheduleTests
         {
             var (registers, keys) = history[i];
             await FailoverSteps.ReadFinalAsync(registers, rig.Clients.Reader, keys, cancellationToken);
-            _ = await Assert.That(registers.Check(cancellationToken)).IsEmpty().Because($"step {i + 1}: {registers.Summary()}{Environment.NewLine}{context()}");
+            var errors = registers.Check(cancellationToken);
+            _ = await Assert.That(errors).IsEmpty().Because(errors.Count == 0 ? string.Empty : $"step {i + 1}: {registers.Summary()}");
         }
     }
 
@@ -176,14 +169,12 @@ public sealed class FaultScheduleTests
     /// <param name="rig">The cluster, the schedule and the clients.</param>
     /// <param name="index">The position of the step, from one.</param>
     /// <param name="trace">Receives a line for the step before it is applied.</param>
-    /// <param name="context">Describes the seed and the steps run so far, for a failure message.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The history and the keys of the workload of the step, and whether the step faulted the leader.</returns>
     private static async Task<(RegisterHistory History, string[] Keys, bool HitLeader)> RunStepAsync(
         Rig rig,
         int index,
         List<string> trace,
-        Func<string> context,
         CancellationToken cancellationToken)
     {
         var ledger = rig.Probe.Ledger(Group);
@@ -215,15 +206,18 @@ public sealed class FaultScheduleTests
             await FailoverSteps.ReadFinalAsync(registers.History, rig.Clients.Reader, keys, cancellationToken);
             _ = await GroupLogAudit.RunAsync(rig.Cluster.Cluster, Group, healthy, FailoverSteps.Bound, cancellationToken);
 
-            var dump = context() + Environment.NewLine + Eventually.Dump(attempts);
-            var summary = registers.History.Summary() + Environment.NewLine + context();
-            _ = await Assert.That(read).IsEqualTo(new CacheValueResult<long>(true, index)).Because(dump);
-            _ = await Assert.That(elapsed).IsLessThanOrEqualTo(FailoverSteps.RecoveryBound).Because(dump);
-            _ = await Assert.That(registers.History.Check(cancellationToken)).IsEmpty().Because(summary);
-            if (timeline != null)
+            try
             {
-                _ = await Assert.That(FailoverFault.CoversAfter(registers.History, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue()
-                                .Because(summary + Environment.NewLine + timeline.Dump());
+                _ = await Assert.That(read).IsEqualTo(new CacheValueResult<long>(true, index));
+                _ = await Assert.That(elapsed).IsLessThanOrEqualTo(FailoverSteps.RecoveryBound);
+                _ = await Assert.That(registers.History.Check(cancellationToken)).IsEmpty();
+                if (timeline != null)
+                    _ = await Assert.That(FailoverFault.CoversAfter(registers.History, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue();
+            }
+            catch (AssertionException)
+            {
+                TestContext.GetRequiredCurrent().Output.WriteLine(registers.History.Summary() + Environment.NewLine + Eventually.Dump(attempts) + timeline?.Dump());
+                throw;
             }
 
             return (registers.History, keys, step.HitsLeader);

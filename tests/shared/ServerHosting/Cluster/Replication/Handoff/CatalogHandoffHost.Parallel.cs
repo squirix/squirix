@@ -13,6 +13,7 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Diagnostics;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
@@ -239,8 +240,17 @@ internal static partial class CatalogHandoffHost
             }
         }
 
-        private Task AppendAsync(byte[] encoded, CancellationToken token) =>
-            _evidence == null ? Task.CompletedTask : File.AppendAllTextAsync(_evidence, Encoding.UTF8.GetString(encoded) + "\n", token);
+        private Task AppendAsync(MemoryStream bytes, CancellationToken token)
+        {
+            bytes.Write("\n"u8);
+            var data = bytes.GetBuffer().AsMemory(0, Convert.ToInt32(bytes.Length));
+            if (_evidence != null)
+                return File.AppendAllBytesAsync(_evidence, data, token);
+
+            var trace = FailureTrace<ReadOnlyMemory<byte>>.For(TestContext.GetRequiredCurrent(), static line => Encoding.UTF8.GetString(line.Span));
+            trace.Record(data);
+            return Task.CompletedTask;
+        }
 
         private async Task ColdRestartAsync(
             ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster,
@@ -343,20 +353,10 @@ internal static partial class CatalogHandoffHost
                 writer.WriteEndObject();
             }
 
-            var encoded = bytes.ToArray();
-            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(Encoding.UTF8.GetString(encoded).AsMemory(), token);
-            await AppendAsync(encoded, token);
+            await AppendAsync(bytes, token);
             var logs = metadata.App.Services.Require<ReplicaGroupRegistry>();
             foreach (var placement in view.Groups!.Placements)
-            {
-                var group = placement.Plan.GroupId.ToString("N");
-                _ = await Assert.That(logs.TryGetLog(group, out var log)).IsTrue();
-                var status = await log!.GetStatusAsync(token);
-                await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
-                    $"parallel-prefix phase={phase} revision={view.Revision} catalogTerm={metadata.Term} group={group} term={status.CurrentTerm} configuration={status.ConfigurationGeneration} commit={status.CommitIndex} applied={status.LastAppliedIndex}"
-                       .AsMemory(),
-                    token);
-            }
+                _ = await Assert.That(logs.TryGetLog(placement.StorageId, out _)).IsTrue();
         }
 
         private async Task FinishAsync(Authority metadata, ParallelBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
@@ -381,7 +381,7 @@ internal static partial class CatalogHandoffHost
                 writer.WriteEndObject();
             }
 
-            await AppendAsync(bytes.ToArray(), token);
+            await AppendAsync(bytes, token);
         }
 
         private async Task PublishAsync(Authority metadata, ParallelBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
@@ -613,6 +613,11 @@ internal static partial class CatalogHandoffHost
                     else
                         await scenario.RunAsync(hosts, control, reverse, schedule, token);
                 }
+                catch
+                {
+                    await TracePrefixesAsync(hosts, token);
+                    throw;
+                }
                 finally
                 {
                     foreach (var (app, _) in hosts)
@@ -622,6 +627,36 @@ internal static partial class CatalogHandoffHost
                     }
 
                     CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, voters);
+                }
+            }
+
+            private static async Task TracePrefixesAsync((ServerApplication App, Uri Address)[] hosts, CancellationToken token)
+            {
+                var output = TestContext.GetRequiredCurrent().Output;
+                foreach (var (app, address) in hosts)
+                {
+                    if (app == null || token.IsCancellationRequested)
+                        continue;
+
+                    try
+                    {
+                        var view = app.Services.Require<CatalogHostState>().Current;
+                        if (view?.Groups == null)
+                            continue;
+                        var logs = app.Services.Require<ReplicaGroupRegistry>();
+                        foreach (var placement in view.Groups.Placements)
+                        {
+                            if (!logs.TryGetLog(placement.StorageId, out var log))
+                                continue;
+                            var status = await log.GetStatusAsync(token);
+                            output.WriteLine($"parallel-prefix node={address} revision={view.Revision} group={placement.StorageId} term={status.CurrentTerm} " +
+                                             $"configuration={status.ConfigurationGeneration} commit={status.CommitIndex} applied={status.LastAppliedIndex}");
+                        }
+                    }
+                    catch (Exception error)
+                    {
+                        output.WriteLine($"Parallel prefix unavailable on {address}: {error}");
+                    }
                 }
             }
         }

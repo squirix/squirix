@@ -262,7 +262,7 @@ internal static partial class CatalogHandoffHost
                 Array.ConvertAll(Keys, key => value + key));
             var json = JsonSerializer.Serialize(witness, EvidenceJsonContext.Default.GeometryEvidence);
             await File.WriteAllTextAsync(Prefix + "." + witness.Operation + ".json", json, token);
-            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(("geometry-history " + json).AsMemory(), token);
+            TestContext.GetRequiredCurrent().Output.WriteLine($"geometry-history {witness.Operation} saved");
         }
     }
 }

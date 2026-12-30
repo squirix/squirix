@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -53,12 +52,7 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            var trace = new ConcurrentQueue<string>();
-            var rounds = new ElectionRoundCounter
-            {
-                Observe = (id, from, to, kind, round) => trace.Enqueue($"{kind} {id} {from}->{to} term={round}"),
-                ObserveBallot = trace.Enqueue,
-            };
+            var rounds = ElectionRoundCounter.Traced();
             await using var a = await CatalogTestHost.StartVoterAsync(
                 owned,
                 (nodes[0], peers),
@@ -88,7 +82,6 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
                 transfer,
                 (group.StorageId, term, applicant.NodeId),
                 [(a, nodes[0].Uri), (b, nodes[1].Uri), (d, nodes[3].Uri)],
-                trace,
                 token);
             await VerifyStartupTransferAsync((a, b, d), (nodes[0].Uri, group, unmoved, term, key), token);
         }
@@ -179,7 +172,6 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
         StartupTransferLog transfer,
         (string Group, ulong Term, string Applicant) expected,
         (ServerApplication App, Uri Address)[] hosts,
-        ConcurrentQueue<string> trace,
         CancellationToken token)
     {
         try
@@ -188,12 +180,6 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
         }
         catch (TimeoutException error)
         {
-            foreach (var line in trace)
-            {
-                if (line.Contains(expected.Group, StringComparison.Ordinal))
-                    await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(line.AsMemory(), token);
-            }
-
             var details = await CatalogElectionDiagnostics.DescribeAsync(hosts, expected.Group, null, token);
             throw new TimeoutException($"No processed transfer from term {expected.Term} to {expected.Applicant}. {details}", error);
         }

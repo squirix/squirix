@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
@@ -801,7 +800,7 @@ internal static partial class CatalogHandoffHost
             ReplicaNetworkFaults? network = null,
             int replicas = 3,
             CursorSchedule cursor = CursorSchedule.None,
-            (RestartPoint Point, (int Prefix, ConcurrentQueue<string> Ballots)? Apply) interruption = default,
+            (RestartPoint Point, int? Apply) interruption = default,
             Func<(ServerApplication App, Uri Address)[], CursorHosts, CancellationToken, Task>? probe = null)
         {
             var (restart, apply) = interruption;
@@ -825,7 +824,7 @@ internal static partial class CatalogHandoffHost
                 };
                 var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (restart == RestartPoint.SealingLeader || apply != null)
-                    FullRestart.DelayWorkers(control, handoff.Task, apply?.Ballots);
+                    FullRestart.DelayWorkers(control, handoff.Task, apply != null);
                 await control.StartAllAsync(token);
                 using var timing = new StageTiming("scenario");
                 if (probe != null)
@@ -840,7 +839,7 @@ internal static partial class CatalogHandoffHost
                     {
                         RestartPoint.SealingLeader => FullRestart.LoseSealingLeaderAsync(hosts, setup!, (directory, nodes, handoff), token),
                         RestartPoint.Activated or RestartPoint.Published => FullRestart.RangeRestart.ActivatedAsync(hosts, control, restart, token),
-                        RestartPoint.None when apply is { } stage => FullRestart.InterruptVoterAsync(hosts, control, handoff, stage.Prefix, token),
+                        RestartPoint.None when apply is { } stage => FullRestart.InterruptVoterAsync(hosts, control, handoff, stage, token),
                         RestartPoint.None => CursorHandoff.RunAsync(hosts, (setup!, control), cursor, token),
                         _ => throw new ArgumentOutOfRangeException(nameof(interruption)),
                     });
