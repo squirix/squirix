@@ -13,37 +13,52 @@ internal sealed class PreparedWalBlock
     internal const int MaxGroupBytes = 8 * 1024 * 1024;
     internal const int MaxRecords = 4096;
 
-    private readonly byte[] _prefix;
-    private readonly ReadOnlyMemory<byte> _tail;
     private readonly uint _checksum;
+    private ReadOnlyMemory<byte> _tail;
+    private ReadOnlyMemory<byte> _prefix;
+    private byte[]? _rented;
 
-    private PreparedWalBlock(byte[] prefix, ReadOnlyMemory<byte> tail, int count)
+    private PreparedWalBlock(byte[] prefix, int used, ReadOnlyMemory<byte> tail, int count, bool pooled)
     {
-        _prefix = prefix;
+        _prefix = prefix.AsMemory(0, used);
+        _rented = pooled ? prefix : null;
+        RetainedBytes = prefix.Length + tail.Length;
         _tail = tail;
         Count = count;
-        var crc = Crc32C.Append(Crc32C.InitialValue, prefix);
+        var crc = Crc32C.Append(Crc32C.InitialValue, _prefix.Span);
         _checksum = Crc32C.Finalize(Crc32C.Append(crc, tail.Span));
     }
 
     internal int Count { get; }
 
+    internal int RetainedBytes { get; }
+
     internal int TotalLength => WalBlockHeader.Size + _prefix.Length + _tail.Length + WalBlockHeader.TrailerSize;
 
-    internal static PreparedWalBlock Prepare(ReadOnlySpan<JournalRecord> records)
+    internal static PreparedWalBlock Prepare(ReadOnlySpan<JournalRecord> records) =>
+        Prepare(records, JournalSegmentLimits.MaxFramePayloadBytes, false, true);
+
+    internal static PreparedWalBlock Prepare(ReadOnlySpan<JournalRecord> records, int bound, bool pooled, bool borrowTail)
     {
         if (records.Length is < 1 or > MaxRecords)
             throw new InvalidDataException("Invalid WAL group count.");
 
         var contexts = ArrayPool<EncodeContext>.Shared.Rent(records.Length);
+        byte[]? rented = null;
         try
         {
             var length = Measure(records, contexts);
-            var writer = records.Length == 1 && records[0].Operation == JournalOperationKind.Put
+            if (length > bound)
+                throw new InvalidDataException("WAL block exceeds its reservation.");
+
+            var writer = borrowTail && records.Length == 1 && records[0].Operation == JournalOperationKind.Put
                 ? records[0].PutPayload.Segmented
                 : null;
             var tail = writer?.ImmutableTail ?? default;
-            var prefix = GC.AllocateUninitializedArray<byte>(length - tail.Length);
+            var used = length - tail.Length;
+            var prefix = pooled ? PayloadBuffer.Rent(used) : GC.AllocateUninitializedArray<byte>(used);
+            if (pooled)
+                rented = prefix;
             var offset = 0;
             for (var i = 0; i < records.Length; i++)
             {
@@ -52,11 +67,27 @@ internal sealed class PreparedWalBlock
                 offset += body.Length;
             }
 
-            return new PreparedWalBlock(prefix, tail, records.Length);
+            var block = new PreparedWalBlock(prefix, used, tail, records.Length, pooled);
+            rented = null;
+            return block;
         }
         finally
         {
-            ArrayPool<EncodeContext>.Shared.Return(contexts);
+            if (rented != null)
+                PayloadBuffer.Release(rented);
+
+            ArrayPool<EncodeContext>.Shared.ReturnCleared(contexts);
+        }
+    }
+
+    internal void Release()
+    {
+        var rented = System.Threading.Interlocked.Exchange(ref _rented, null);
+        if (rented != null)
+        {
+            _prefix = default;
+            _tail = default;
+            PayloadBuffer.Release(rented);
         }
     }
 
@@ -70,12 +101,13 @@ internal sealed class PreparedWalBlock
 
     internal void WriteTo(Stream stream, ulong firstSequence)
     {
+        ObjectDisposedException.ThrowIf(_prefix.IsEmpty, this);
         Span<byte> header = stackalloc byte[WalBlockHeader.Size];
         Span<byte> trailer = stackalloc byte[WalBlockHeader.TrailerSize];
         WalBlockHeader.Write(header, firstSequence, Count, _prefix.Length + _tail.Length, _checksum);
         WalBlockHeader.WriteTrailer(trailer, header);
         stream.Write(header);
-        stream.Write(_prefix);
+        stream.Write(_prefix.Span);
         if (!_tail.IsEmpty)
             stream.Write(_tail.Span);
         stream.Write(trailer);
