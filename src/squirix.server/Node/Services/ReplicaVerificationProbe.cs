@@ -98,7 +98,10 @@ internal sealed class ReplicaVerificationProbe
         // A commit may have moved the tail between the unguarded probe and the gate: the verdicts then describe
         // an older tail, so the slots that answered are probed again against the current one.
         if (current.LastLogIndex != status.LastLogIndex || current.LastLogTerm != status.LastLogTerm)
-            probed = await ProbeFollowersAsync(snapshot.Answered, snapshot.Members, snapshot.Header, in current, int.MaxValue, cancellationToken).ConfigureAwait(false);
+        {
+            var budget = new ReplicaProbeBudget(ProbeTimeout, int.MaxValue);
+            probed = await ProbeFollowersAsync(snapshot.Answered, snapshot.Members, snapshot.Header, in current, in budget, cancellationToken).ConfigureAwait(false);
+        }
 
         // StartAsync may have verified some of these slots while this call waited for the gate: an older verdict
         // must not demote them.
@@ -160,7 +163,9 @@ internal sealed class ReplicaVerificationProbe
         var eligibility = _registry.EligibilityFor(_groupId);
         var (status, canCommit) = await log.GetCommitReadinessAsync(leaderTerm == 0UL ? 1UL : leaderTerm, cancellationToken).ConfigureAwait(false);
         var table = Volatile.Read(ref _table);
-        if (!table.Matches(status.VotingConfiguration, eligibility.ReplicaCount))
+
+        // A replacement may reuse a slot without changing the table width. Publication can overlap a probe.
+        if (!table.Matches(status.VotingConfiguration, eligibility))
             return new ReplicaVerificationSnapshot(ReplicaVerification.Pending);
 
         if (BlockedVerdict(in status, leaderTerm) is { } blocked)
@@ -186,17 +191,11 @@ internal sealed class ReplicaVerificationProbe
 
         var members = table.Members;
         var header = HeaderFor(table, term);
-        var answersNeeded = untilMajority ? eligibility.AnswersForMajority(LeaderReplicaIndex) : int.MaxValue;
-        var probed = await ProbeFollowersAsync(
-            ReplicaReadinessProbe.NonReadyFollowers(eligibility, LeaderReplicaIndex),
-            members,
-            in header,
-            in status,
-            answersNeeded,
-            cancellationToken).ConfigureAwait(false);
+        var (candidates, budget) = ReplicaReadinessProbe.Plan(eligibility, table.SelfSlot, ProbeTimeout, untilMajority);
+        var probed = await ProbeFollowersAsync(candidates, members, in header, in status, in budget, cancellationToken).ConfigureAwait(false);
         var answered = new bool[probed.Length];
         var anyAnswered = false;
-        var slots = new ReplicaSlots(LeaderReplicaIndex);
+        var slots = new ReplicaSlots(table.SelfSlot);
         for (var i = 0; i < probed.Length; i++)
         {
             answered[i] = slots.IsFollower(i) && probed[i].Answered;
@@ -257,13 +256,13 @@ internal sealed class ReplicaVerificationProbe
         string[] members,
         in ReplicaRpcHeader header,
         in FollowerLogStatus leader,
-        int answersNeeded,
+        in ReplicaProbeBudget budget,
         CancellationToken cancellationToken) => ReplicaReadinessProbe.ProbeAllAsync(
         _gateway,
         (candidates, members),
         header,
         leader,
-        new ReplicaProbeBudget(ProbeTimeout, answersNeeded),
+        budget,
         _registry.StateFor(_groupId),
         cancellationToken);
 
@@ -312,6 +311,8 @@ internal sealed class ReplicaVerificationProbe
     {
         internal ReadOnlyMemory<byte> EffectiveVotingBytes { get; } = Configuration == null ? null : ReplicaVotingRecordCodec.Encode(Configuration);
 
-        internal bool Matches(ReplicaVotingRecord? voting, int width) => Members.Length == width && (voting == null || Configuration?.SameConfiguration(voting) == true);
+        internal bool Matches(ReplicaVotingRecord? voting, ReplicaEligibility eligibility) =>
+            Members.Length == eligibility.ReplicaCount && ReplicaVotingRecord.Matches(Configuration, voting) &&
+            ReplicaVotingRecord.Matches(Configuration, eligibility.Configuration);
     }
 }

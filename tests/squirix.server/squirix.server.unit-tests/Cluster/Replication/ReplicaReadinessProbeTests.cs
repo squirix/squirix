@@ -76,7 +76,7 @@ public sealed class ReplicaReadinessProbeTests
     {
         var eligibility = ReadyLeader(5);
 
-        _ = await Assert.That(eligibility.AnswersForMajority(0)).IsEqualTo(2);
+        _ = await Assert.That(QuickAnswers(eligibility)).IsEqualTo(2);
     }
 
     /// <summary>A recycled index in another term grants neither a contact nor a verified prefix.</summary>
@@ -153,7 +153,7 @@ public sealed class ReplicaReadinessProbeTests
         var eligibility = ReadyLeader(3);
         var leader = new FollowerLogStatus(GroupId, Fingerprint, 1, 1, string.Empty, 3, 1, 1, 0, FollowerLogReadiness.Ready, GroupMemberState.Complete);
 
-        var probing = ProbeAsync(followers, [false, true, true], eligibility.AnswersForMajority(0), CancellationToken.None);
+        var probing = ProbeAsync(followers, [false, true, true], QuickAnswers(eligibility), CancellationToken.None);
         var pendingBefore = !probing.IsCompleted;
         healthy.SetResult(new FollowerLogAppendResult(true, string.Empty, 1, 3));
         var results = await probing;
@@ -185,12 +185,12 @@ public sealed class ReplicaReadinessProbeTests
         var eligibility = new ReplicaEligibility(3);
         var leader = new FollowerLogStatus(GroupId, Fingerprint, 1, 1, string.Empty, 3, 1, 1, 0, FollowerLogReadiness.Ready, GroupMemberState.Complete);
         ReplicaReadinessProbe.MarkLeaderReady(eligibility, 0, in leader, Fingerprint, 1);
-        var onlyLeader = eligibility.AnswersForMajority(0);
+        var onlyLeader = QuickAnswers(eligibility);
 
         ReplicaReadinessProbe.ApplyAll(eligibility, 0, [default, new ReplicaProbeResult(ReplicaProbeKind.Accepted, 3), default], in leader, Fingerprint, 1, null);
 
         _ = await Assert.That(onlyLeader).IsEqualTo(1);
-        _ = await Assert.That(eligibility.AnswersForMajority(0)).IsEqualTo(int.MaxValue);
+        _ = await Assert.That(QuickAnswers(eligibility)).IsEqualTo(int.MaxValue);
     }
 
     /// <summary>
@@ -257,7 +257,7 @@ public sealed class ReplicaReadinessProbeTests
     {
         var eligibility = ReadyLeader(1);
 
-        _ = await Assert.That(eligibility.AnswersForMajority(0)).IsEqualTo(int.MaxValue);
+        _ = await Assert.That(QuickAnswers(eligibility)).IsEqualTo(int.MaxValue);
     }
 
     /// <summary>A majority of two replicas needs one follower answer beside the leader.</summary>
@@ -267,7 +267,7 @@ public sealed class ReplicaReadinessProbeTests
     {
         var eligibility = ReadyLeader(2);
 
-        _ = await Assert.That(eligibility.AnswersForMajority(0)).IsEqualTo(1);
+        _ = await Assert.That(QuickAnswers(eligibility)).IsEqualTo(1);
     }
 
     /// <summary>A leader slot that does not count in the quorum leaves one more answer to wait for.</summary>
@@ -278,7 +278,7 @@ public sealed class ReplicaReadinessProbeTests
         var counted = ReadyLeader(3);
         var uncounted = new ReplicaEligibility(3);
 
-        _ = await Assert.That((counted.AnswersForMajority(0), uncounted.AnswersForMajority(0))).IsEqualTo((1, 2));
+        _ = await Assert.That((QuickAnswers(counted), QuickAnswers(uncounted))).IsEqualTo((1, 2));
     }
 
     /// <summary>With no limit on the answers every follower is awaited and every verdict returned.</summary>
@@ -315,6 +315,8 @@ public sealed class ReplicaReadinessProbeTests
         _ = await Assert.That((results[1].Kind, results[2].Kind, results[3].Kind, results[4].Kind))
                         .IsEqualTo((ReplicaProbeKind.Accepted, ReplicaProbeKind.Unreachable, ReplicaProbeKind.Refused, ReplicaProbeKind.LogMismatch));
     }
+
+    private static int QuickAnswers(ReplicaEligibility eligibility) => ReplicaReadinessProbe.Plan(eligibility, 0, NeverTimeout, true).Budget.AnswersNeeded;
 
     private static ReplicaEligibility ReadyLeader(int replicaCount)
     {

@@ -46,7 +46,7 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
         var (refusal, leaveBehind) = await ReplicaLogCompactionStep.AdviseFollowersAsync(coordinator, eligibility, true, 5UL, TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(refusal).IsEqualTo(ReplicaLogCompactionOutcome.FollowerBehind);
-        _ = await Assert.That(leaveBehind).IsEqualTo(0);
+        _ = await Assert.That(leaveBehind).IsEqualTo(0UL);
     }
 
     /// <summary>
@@ -117,6 +117,68 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
         _ = await Assert.That(leaderAtZero).IsEqualTo(ReplicaLogCompactionOutcome.FollowerNotReady);
     }
 
+    /// <summary>A finalized replacement no longer retains the old log for the departed member.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task CompactionSkipsRetiredSlot(CancellationToken token)
+    {
+        var record = new ReplicaVotingRecord(3, 2, ["n1", "n2", "n3", "n4"], new ReplicaVotingConfiguration(4, 0b1011, 0b1011));
+        var eligibility = new ReplicaEligibility(record);
+        await using var coordinator = CreateCoordinator(eligibility);
+        var ready = new ReplicaProgress(5, 4, 4, 2, Fingerprint, 1);
+        foreach (var slot in new[] { 0, 1, 3 })
+        {
+            coordinator.AdmitReplica(slot, 4);
+            _ = await Assert.That(eligibility.TryMarkReady(slot, in ready)).IsTrue();
+        }
+
+        var status = new FollowerLogStatus("n1", Fingerprint, 1, 2, string.Empty, 4, 2, 4, 4, FollowerLogReadiness.Ready, GroupMemberState.Complete)
+        {
+            VotingConfiguration = record,
+        };
+        var log = IFollowerLog.Mock(MockBehavior.Strict);
+        _ = log.GetStatusAsync(token).ReturnsAsync(ValueTask.FromResult(status));
+        _ = log.AdvanceAppliedAsync(4UL, token).ReturnsAsync(Task.FromResult(new FollowerLogAppliedResult(true, string.Empty, 4)));
+        var result = await ReplicaLogCompactionStep.RunAsync(
+            log.Object,
+            coordinator,
+            (eligibility, false, ReplicaLogCompactionStep.NoSlots),
+            4,
+            OwnedLogTestKit.Durable(),
+            static (_, _) => Task.FromResult(GroupCompactionOutcome.Compacted),
+            token);
+
+        _ = await Assert.That(result).IsEqualTo(ReplicaLogCompactionOutcome.Compacted);
+        eligibility.Forget(3);
+        var refused = await ReplicaLogCompactionStep.AwaitFollowersAsync(coordinator, eligibility, false, 4, TimeProvider.System, token);
+        _ = await Assert.That(refused).IsEqualTo(ReplicaLogCompactionOutcome.FollowerNotReady);
+    }
+
+    /// <summary>Compaction may leave followers behind only when the retained slots cover both majorities.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task JointRetentionRequiresBothMajorities(CancellationToken token)
+    {
+        var record = new ReplicaVotingRecord(3, 2, ["n1", "n2", "n3", "n4"], new ReplicaVotingConfiguration(4, 0b0111, 0b1011));
+        var eligibility = new ReplicaEligibility(record);
+        await using var coordinator = CreateCoordinator(eligibility);
+        var ready = new ReplicaProgress(4, 3, 3, 2, Fingerprint, 1);
+        for (var slot = 0; slot < eligibility.ReplicaCount; slot++)
+            _ = await Assert.That(eligibility.TryMarkReady(slot, in ready)).IsTrue();
+
+        coordinator.AdmitReplica(0, 4);
+        coordinator.AdmitReplica(1, 4);
+        var (refusal, leaveBehind) = await ReplicaLogCompactionStep.AdviseFollowersAsync(coordinator, eligibility, true, 4, TimeProvider.System, token);
+        _ = await Assert.That(refusal).IsNull();
+        _ = await Assert.That(leaveBehind).IsEqualTo(0b1100UL);
+        _ = await Assert.That(eligibility.HasWriteMajority(excluded: 0b1010)).IsFalse();
+        _ = await Assert.That(eligibility.HasWriteMajority(excluded: 0b0110)).IsFalse();
+
+        var next = new ReplicaVotingRecord(4, 2, ["n1", "n2", "n5", "n4"], record.Voting);
+        var stale = await ReplicaLogCompactionStep.AwaitFollowersAsync(coordinator, new ReplicaEligibility(next), true, 4, TimeProvider.System, token);
+        _ = await Assert.That(stale).IsEqualTo(ReplicaLogCompactionOutcome.NotReady);
+    }
+
     /// <summary>A node leading a group it does not own takes its own slot and names itself, not the group, as leader and sender.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -176,6 +238,46 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
         }
     }
 
+    /// <summary>A reused slot must not inherit readiness from the preceding voter set during publication.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task ReusedSlotRequiresCurrentEligibility(CancellationToken token)
+    {
+        using var dir = new TempDirectory("squirix-reused-slot");
+        string[] groups = ["n1"];
+        await SeededLogs.SeedGroupsAsync(dir, groups, token);
+        await using var registry = new ReplicaGroupRegistry(
+            dir,
+            groups,
+            3,
+            Fingerprint,
+            1,
+            NullLoggerFactory.Instance,
+            new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
+        {
+            ElectionClock = new FakeTimeProvider(),
+        };
+        await registry.OpenAsync(token);
+        var previous = new ReplicaVotingRecord(3, 2, ["n1", "n2", "n3", "n4"], new ReplicaVotingConfiguration(4, 11, 11));
+        var eligibility = registry.ConfigureEligibility("n1", previous);
+        var progress = new ReplicaProgress(4, 3, 3, 2, Fingerprint, 1);
+        foreach (var slot in new[] { 0, 1, 3 })
+            _ = await Assert.That(eligibility.TryMarkReady(slot, in progress)).IsTrue();
+        _ = await Assert.That(eligibility.AllCanCountInWriteQuorum()).IsTrue();
+
+        var joint = new ReplicaVotingRecord(4, 2, ["n1", "n2", "n5", "n4"], new ReplicaVotingConfiguration(4, 11, 7));
+        var probe = new ReplicaVerificationProbe(registry, new FixedLocator(), new ScriptedGateway(), ("n1", "n2"), Fingerprint, 1, NullLogger.Instance);
+        probe.ConfigureVoting(joint);
+        var status = new FollowerLogStatus("n1", Fingerprint, 1, 2, string.Empty, 4, 2, 4, 4, FollowerLogReadiness.Ready, GroupMemberState.Complete)
+        {
+            VotingConfiguration = joint,
+        };
+        var log = IFollowerLog.Mock(MockBehavior.Strict);
+        _ = log.GetCommitReadinessAsync(2UL, token).ReturnsAsync(new ValueTask<(FollowerLogStatus Status, bool CanCommit)>((status, true)));
+        var result = await probe.ProbeAsync(log.Object, 2, false, token);
+        _ = await Assert.That(result.Verdict).IsEqualTo(ReplicaVerification.Pending);
+    }
+
     /// <summary>Periodic verification renews quorum contact before admitting any follower to the write quorum.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -225,6 +327,18 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
 
         _ = await Assert.That(gateway.Requests).IsEqualTo(4);
         _ = await Assert.That(state.HasQuorumContact(1, state.Options.ElectionTimeout)).IsFalse();
+    }
+
+    private static ReplicaCommitCoordinator CreateCoordinator(ReplicaEligibility eligibility)
+    {
+        var options = new ReplicaCommitCoordinatorOptions(eligibility.ReplicaCount, 0, 0, 2) { Voting = eligibility.Voting };
+        var idempotency = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
+        return new ReplicaCommitCoordinator(options, new IdlePipeline(), ReplicaFaultHooks.CreateNoOp(), idempotency, eligibility)
+        {
+            VotingRecord = eligibility.Configuration,
+            ObserveTimeProvider = TimeProvider.System,
+            BudgetTimeProvider = TimeProvider.System,
+        };
     }
 
     /// <summary>Places n1, n2 and n3 in slots 0, 1 and 2 of every group.</summary>

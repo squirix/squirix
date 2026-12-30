@@ -21,51 +21,32 @@ internal sealed class ReplicaEligibility
             throw new ArgumentOutOfRangeException(nameof(replicaCount), $"Replica count must be between 1 and {PolicyOptions.MaxReplicaCount + 1}.");
 
         ReplicaCount = replicaCount;
+        Voting = ReplicaVotingConfiguration.Stable(replicaCount);
         _progress = new ReplicaProgress[replicaCount];
         _states = new ReplicaParticipantState[replicaCount];
     }
 
+    /// <summary>Initializes a new instance of the <see cref="ReplicaEligibility" /> class for both voter sets.</summary>
+    /// <param name="configuration">The durable membership defining these slots.</param>
+    internal ReplicaEligibility(ReplicaVotingRecord configuration)
+        : this(configuration.Voting.SlotCount)
+    {
+        Configuration = configuration;
+        Voting = configuration.Voting;
+    }
+
+    /// <summary>Gets the membership verified by this table, or null for static slots.</summary>
+    internal ReplicaVotingRecord? Configuration { get; }
+
     /// <summary>Gets the fixed replica count.</summary>
     internal int ReplicaCount { get; }
 
-    /// <summary>Returns whether every slot, including the leader's own, may count in the write quorum.</summary>
-    /// <returns><see langword="true" /> when all slots are verified ready.</returns>
-    internal bool AllCanCountInWriteQuorum()
-    {
-        lock (_sync)
-        {
-            for (var i = 0; i < _states.Length; i++)
-            {
-                if (_states[i] != ReplicaParticipantState.Ready)
-                    return false;
-            }
-        }
+    /// <summary>Gets the voters sharing these slots, including both sets during a joint transition.</summary>
+    internal ReplicaVotingConfiguration Voting { get; }
 
-        return true;
-    }
-
-    /// <summary>
-    /// Returns how many probe answers complete a write majority together with the slots that already count. Only an accepted probe and a log
-    /// mismatch are such answers; an incomplete follower answered but cannot form a majority.
-    /// </summary>
-    /// <param name="leaderReplicaIndex">Zero-based slot of the leader.</param>
-    /// <returns>
-    /// The answers still needed, or <see cref="int.MaxValue" /> when the slots that count already form a majority, so the probes of the
-    /// remaining followers are all awaited.
-    /// </returns>
-    internal int AnswersForMajority(int leaderReplicaIndex)
-    {
-        var counting = CanCountInWriteQuorum(leaderReplicaIndex) ? 1 : 0;
-        var slots = new ReplicaSlots(leaderReplicaIndex);
-        for (var i = 0; i < ReplicaCount; i++)
-        {
-            if (slots.IsFollower(i) && CanCountInWriteQuorum(i))
-                counting++;
-        }
-
-        var needed = (ReplicaCount / 2) + 1 - counting;
-        return needed <= 0 ? int.MaxValue : needed;
-    }
+    /// <summary>Returns whether every current voter, including the leader, may count in the write quorum.</summary>
+    /// <returns>True when all voters are verified ready.</returns>
+    internal bool AllCanCountInWriteQuorum() => ReadyVoters() == Voting.Voters;
 
     /// <summary>Returns whether the participant may count toward a write quorum.</summary>
     /// <param name="replicaIndex">Zero-based replica slot.</param>
@@ -91,26 +72,15 @@ internal sealed class ReplicaEligibility
         }
     }
 
-    /// <summary>Returns whether a majority of the slots may count in the write quorum.</summary>
-    /// <param name="configuration">The effective voting configuration, if it differs from a stable full table.</param>
-    /// <returns><see langword="true" /> when the configured write majorities are verified ready.</returns>
-    internal bool HasWriteMajority(ReplicaVotingConfiguration? configuration = null)
+    /// <summary>Checks every required majority after excluding the specified slots.</summary>
+    /// <param name="configuration">The caller's voting configuration, when available.</param>
+    /// <param name="excluded">Slots to leave out of the readiness check.</param>
+    /// <returns>True when the remaining ready voters form all required majorities.</returns>
+    internal bool HasWriteMajority(ReplicaVotingConfiguration? configuration = null, ulong excluded = 0)
     {
-        var voting = configuration ?? ReplicaVotingConfiguration.Stable(ReplicaCount);
-        if (voting.SlotCount != ReplicaCount)
-            return false;
-
-        lock (_sync)
-        {
-            ulong ready = 0;
-            for (var slot = 0; slot < _states.Length; slot++)
-            {
-                if (_states[slot] == ReplicaParticipantState.Ready)
-                    ready |= 1UL << slot;
-            }
-
-            return voting.HasQuorum(ready);
-        }
+        var voting = configuration ?? Voting;
+        var matches = voting.SlotCount == ReplicaCount && (Configuration == null || voting == Voting);
+        return matches && voting.HasQuorum(ReadyVoters() & ~excluded);
     }
 
     /// <summary>Returns the state and the last retained progress report of a participant, read together.</summary>
@@ -217,11 +187,28 @@ internal sealed class ReplicaEligibility
         }
     }
 
+    /// <summary>Captures ready voters together, excluding any retained slots of departed members.</summary>
+    /// <returns>One bit per ready voter.</returns>
+    internal ulong ReadyVoters()
+    {
+        lock (_sync)
+        {
+            ulong ready = 0;
+            for (var slot = 0; slot < _states.Length; slot++)
+            {
+                if (_states[slot] == ReplicaParticipantState.Ready)
+                    ready |= 1UL << slot;
+            }
+
+            return ready & Voting.Voters;
+        }
+    }
+
     private bool IsReady(int replicaIndex)
     {
         ValidateIndex(replicaIndex);
         lock (_sync)
-            return _states[replicaIndex] == ReplicaParticipantState.Ready;
+            return Voting.Contains(replicaIndex) && _states[replicaIndex] == ReplicaParticipantState.Ready;
     }
 
     private void ValidateIndex(int replicaIndex)

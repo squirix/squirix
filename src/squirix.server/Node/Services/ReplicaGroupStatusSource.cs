@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
@@ -126,10 +127,13 @@ internal sealed class ReplicaGroupStatusSource : IReplicaStatusSource
             : Static(groupId, readyMembers * 2 > eligibility.ReplicaCount, status.CurrentTerm);
         var running = role is ReplicaElectionRole.Leader or ReplicaElectionRole.AuthorizedLeader ? _coordinators(groupId) : null;
         var participants = running?.Eligibility ?? eligibility;
+        var replicaCount = (running?.VotingRecord ?? status.VotingConfiguration) is { } configuration
+            ? BitOperations.PopCount(configuration.Voting.Voters)
+            : participants.ReplicaCount;
         return new ReplicaStatusSnapshot(
             _nodeId,
             groupId,
-            participants.ReplicaCount,
+            replicaCount,
             status.CurrentTerm,
             observedTerm,
             status.LastLogIndex,
@@ -168,7 +172,7 @@ internal sealed class ReplicaGroupStatusSource : IReplicaStatusSource
         var count = 0;
         for (var replica = 0; replica < members.Length; replica++)
         {
-            if (string.Equals(members[replica], _nodeId, StringComparison.Ordinal))
+            if (coordinator.VotingRecord?.Voting.Contains(replica) == false || string.Equals(members[replica], _nodeId, StringComparison.Ordinal))
                 continue;
 
             // The retained progress changes only on admission and demotion; the coordinator holds the acknowledgements of the entries since.

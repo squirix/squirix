@@ -65,6 +65,90 @@ public sealed class ReplicaGroupCopiesTests : ServerUnitTestBase
         _ = await Assert.That((leading.Peers.Count, leading.HasAuthority)).IsEqualTo((2, true));
     }
 
+    /// <summary>Leadership observations require both voter sets until finalization, then only the retained voters.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task ReadinessTracksReplacementVoters(CancellationToken token)
+    {
+        using var dir = new TempDirectory("squirix-copies-replacement");
+        await SeededLogs.SeedGroupsAsync(dir, ["node-a"], token);
+        var topology = CreateTopology(3);
+        await using var registry = CreateRegistry(dir, topology);
+        await registry.OpenAsync(token);
+        var progress = new ReplicaProgress(1, 0, 0, 0, registry.TopologyFingerprint, topology.ConfigurationGeneration);
+        var joint = new ReplicaVotingConfiguration(4, 0b0111, 0b1011);
+        var record = new ReplicaVotingRecord(1, 1, ["node-a", "node-b", "node-c", "node-d"], in joint);
+        var changing = registry.ConfigureEligibility("node-a", record);
+        foreach (var slot in new[] { 0, 1, 3 })
+            _ = await Assert.That(changing.TryMarkReady(slot, in progress)).IsTrue();
+        _ = await Assert.That(changing.AllCanCountInWriteQuorum()).IsFalse();
+        _ = await Assert.That(changing.TryMarkReady(2, in progress)).IsTrue();
+        _ = await Assert.That(changing.AllCanCountInWriteQuorum()).IsTrue();
+
+        var stable = new ReplicaVotingConfiguration(4, joint.NewVoters, joint.NewVoters);
+        var replacement = new ReplicaVotingRecord(2, 1, record.Members, in stable);
+        var final = registry.ConfigureEligibility("node-a", replacement);
+        _ = await Assert.That(final.TryMarkReady(0, in progress)).IsTrue();
+        _ = await Assert.That(final.TryMarkReady(1, in progress)).IsTrue();
+        _ = await Assert.That(final.HasWriteMajority(stable)).IsTrue();
+        _ = await Assert.That(final.AllCanCountInWriteQuorum()).IsFalse();
+        _ = await Assert.That(final.TryMarkReady(3, in progress)).IsTrue();
+        _ = await Assert.That(final.CanCountInWriteQuorum(2)).IsFalse();
+        _ = await Assert.That(registry.EligibilityFor("node-a").AllCanCountInWriteQuorum()).IsTrue();
+
+        await using var coordinator = new ReplicaCommitCoordinator(
+            new ReplicaCommitCoordinatorOptions(4, 0, 0, 2) { Voting = stable },
+            new FirstFollowerPipeline(),
+            ReplicaFaultHooks.CreateNoOp(),
+            new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System),
+            final)
+        {
+            ObserveTimeProvider = TimeProvider.System,
+            BudgetTimeProvider = TimeProvider.System,
+            VotingRecord = replacement,
+        };
+        var source = new ReplicaGroupStatusSource(registry, topology, new MtlsOptions(), new ThreeNodeGroupLocator(), _ => coordinator, "node-a");
+        var snapshot = (await source.GetSnapshotsAsync(token))[0];
+        _ = await Assert.That(snapshot.ReplicaCount).IsEqualTo(3);
+        await SequenceAssert.EqualAsync([new ReplicaPeerStatus("node-b", "ready", 0), new ReplicaPeerStatus("node-d", "ready", 0)], snapshot.Peers);
+    }
+
+    /// <summary>A former leader reports the durable voter count even with a spare slot in its local table.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task DemotedLeaderReportsDurableVoters(CancellationToken token)
+    {
+        using var dir = new TempDirectory("squirix-copies-demoted");
+        await SeededLogs.SeedGroupsAsync(dir, ["node-a"], token);
+        await using var registry = CreateRegistry(dir, CreateTopology(3));
+        await registry.OpenAsync(token);
+        _ = await Assert.That(registry.TryGetLog("node-a", out var log)).IsTrue();
+        var state = registry.StateFor("node-a");
+        state.SetElectionDriven(true);
+        state.ObserveHigherTerm(2UL);
+        _ = state.BecomeLeader(2UL);
+        _ = state.GrantAuthority(2UL);
+        var source = new ReplicaGroupStatusSource(registry, CreateTopology(3, true), new MtlsOptions(), new ThreeNodeGroupLocator(), static _ => null, "node-a");
+        ReplicaVotingRecord[] records =
+        [
+            new(1, 2, ["node-a", "node-b", "node-c"], ReplicaVotingConfiguration.Stable(3)),
+            new(2, 2, ["node-a", "node-b", "node-c", "node-d"], new ReplicaVotingConfiguration(4, 7, 11)),
+            new(3, 2, ["node-a", "node-b", "node-c", "node-d"], new ReplicaVotingConfiguration(4, 11, 11)),
+        ];
+        foreach (var record in records)
+        {
+            var entry = new FollowerLogEntry(record.Index, 2, ReplicaVotingRecordCodec.Encode(record));
+            var request = new FollowerLogAppendRequest("node-a", 2, record.Index - 1, record.Index == 1 ? 0UL : 2UL, record.Index - 1, new[] { entry });
+            _ = await Assert.That((await log!.AppendAsync(request, token)).Success).IsTrue();
+            _ = await Assert.That((await log.AdvanceCommitAsync(record.Index, token)).Success).IsTrue();
+            _ = registry.ConfigureEligibility("node-a", record);
+        }
+
+        state.ObserveHigherTerm(3UL);
+        var follower = (await source.GetSnapshotsAsync(token))[0];
+        _ = await Assert.That((follower.IsLeader, follower.ReportsCopies, follower.ReplicaCount)).IsEqualTo((false, false, 3));
+    }
+
     /// <summary>Reports the in-flight union and both ready majorities even while the catalog still names the old voters.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]

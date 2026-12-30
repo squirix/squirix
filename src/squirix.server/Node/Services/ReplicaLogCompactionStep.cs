@@ -16,7 +16,7 @@ namespace Squirix.Server.Node.Services;
 internal static class ReplicaLogCompactionStep
 {
     /// <summary>The slot mask that names no slot.</summary>
-    internal const int NoSlots = 0;
+    internal const ulong NoSlots = 0;
 
     private static readonly TimeSpan FollowerPoll = TimeSpan.FromMilliseconds(5);
 
@@ -38,7 +38,7 @@ internal static class ReplicaLogCompactionStep
     /// The refusal, or <see langword="null" /> with the mask of ready follower slots that stayed behind <paramref name="commit" /> and may be
     /// left behind; the mask is empty when none stayed behind or leaving them would cost the write majority.
     /// </returns>
-    internal static async Task<(ReplicaLogCompactionOutcome? Refusal, int LeaveBehind)> AdviseFollowersAsync(
+    internal static async Task<(ReplicaLogCompactionOutcome? Refusal, ulong LeaveBehind)> AdviseFollowersAsync(
         ReplicaCommitCoordinator coordinator,
         ReplicaEligibility eligibility,
         bool pastLimit,
@@ -51,7 +51,7 @@ internal static class ReplicaLogCompactionStep
             return (refusal, NoSlots);
 
         var behind = BehindFollowers(coordinator, eligibility, commit);
-        return KeepsWriteMajority(eligibility, behind) ? (null, behind) : (ReplicaLogCompactionOutcome.FollowerBehind, NoSlots);
+        return eligibility.HasWriteMajority(excluded: behind) ? (null, behind) : (ReplicaLogCompactionOutcome.FollowerBehind, NoSlots);
     }
 
     /// <summary>Waits, bounded, until every follower slot is ready and has durably acknowledged <paramref name="commit" />.</summary>
@@ -139,13 +139,16 @@ internal static class ReplicaLogCompactionStep
     internal static async Task<ReplicaLogCompactionOutcome> RunAsync(
         IFollowerLog log,
         ReplicaCommitCoordinator coordinator,
-        (ReplicaEligibility Eligibility, bool PastLimit, int LeaveBehind) slots,
+        (ReplicaEligibility Eligibility, bool PastLimit, ulong LeaveBehind) slots,
         ulong appliedIndex,
         IJournalDurabilityCoordinator durability,
         Func<ulong, CancellationToken, Task<GroupCompactionOutcome>> compact,
         CancellationToken cancellationToken)
     {
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        if (!ReplicaVotingRecord.Matches(status.VotingConfiguration, slots.Eligibility.Configuration))
+            return ReplicaLogCompactionOutcome.NotReady;
+
         var commit = status.CommitIndex;
         var refusal = (status.Readiness == FollowerLogReadiness.Ready, status.LastLogIndex == commit, !coordinator.HasPendingApply && appliedIndex == commit) switch
         {
@@ -222,20 +225,21 @@ internal static class ReplicaLogCompactionStep
     /// <param name="eligibility">The participation state of the owned group slots.</param>
     /// <param name="commit">The commit index.</param>
     /// <returns>The bit mask of slots, one bit per zero-based replica slot.</returns>
-    private static int BehindFollowers(ReplicaCommitCoordinator coordinator, ReplicaEligibility eligibility, ulong commit)
+    private static ulong BehindFollowers(ReplicaCommitCoordinator coordinator, ReplicaEligibility eligibility, ulong commit)
     {
         var slots = new ReplicaSlots(coordinator.LeaderReplicaIndex);
         var behind = NoSlots;
         for (var i = 0; i < eligibility.ReplicaCount; i++)
         {
             if (slots.IsFollower(i) && eligibility.CanCountInWriteQuorum(i) && coordinator.MatchIndexFor(i) < commit)
-                behind |= 1 << i;
+                behind |= 1UL << i;
         }
 
         return behind;
     }
 
-    private static bool CanLeaveBehind(ReplicaEligibility eligibility, int advised, int behind) => (behind & ~advised) == NoSlots && KeepsWriteMajority(eligibility, behind);
+    private static bool CanLeaveBehind(ReplicaEligibility eligibility, ulong advised, ulong behind) =>
+        (behind & ~advised) == NoSlots && eligibility.HasWriteMajority(excluded: behind);
 
     /// <summary>Returns why a follower slot cannot let the step go on, or <see langword="null" /> when it holds <paramref name="commit" />.</summary>
     /// <param name="coordinator">The running commit coordinator recording the follower acknowledgements.</param>
@@ -245,10 +249,14 @@ internal static class ReplicaLogCompactionStep
     /// <returns>The first refusal among the follower slots, or <see langword="null" />.</returns>
     private static ReplicaLogCompactionOutcome? FollowerRefusal(ReplicaCommitCoordinator coordinator, ReplicaEligibility eligibility, bool pastLimit, ulong commit)
     {
+        // The advisory pass can race a coordinator replacement, including reuse of a slot by a different member.
+        if (!ReplicaVotingRecord.Matches(coordinator.VotingRecord, eligibility.Configuration))
+            return ReplicaLogCompactionOutcome.NotReady;
+
         var slots = new ReplicaSlots(coordinator.LeaderReplicaIndex);
         for (var i = 0; i < eligibility.ReplicaCount; i++)
         {
-            if (!slots.IsFollower(i))
+            if (!slots.IsFollower(i) || !eligibility.Voting.Contains(i))
                 continue;
 
             if (!eligibility.CanCountInWriteQuorum(i))
@@ -275,7 +283,7 @@ internal static class ReplicaLogCompactionStep
         var slots = new ReplicaSlots(coordinator.LeaderReplicaIndex);
         for (var i = 0; i < eligibility.ReplicaCount; i++)
         {
-            if (slots.IsFollower(i) && !eligibility.CanCountInWriteQuorum(i))
+            if (slots.IsFollower(i) && eligibility.Voting.Contains(i) && !eligibility.CanCountInWriteQuorum(i))
                 return true;
         }
 
@@ -287,22 +295,6 @@ internal static class ReplicaLogCompactionStep
     /// <returns><see langword="true" /> when the log is ready and the copy is complete.</returns>
     private static bool IsReadyAndComplete(in FollowerLogStatus status) => status is { Readiness: FollowerLogReadiness.Ready, MemberState: GroupMemberState.Complete };
 
-    /// <summary>Tells whether the slots that count in the write quorum, without <paramref name="excluded" />, still form a write majority.</summary>
-    /// <param name="eligibility">The participation state of the owned group slots.</param>
-    /// <param name="excluded">The bit mask of slots to leave out.</param>
-    /// <returns><see langword="true" /> when more than half of the slots remain.</returns>
-    private static bool KeepsWriteMajority(ReplicaEligibility eligibility, int excluded)
-    {
-        var remaining = 0;
-        for (var i = 0; i < eligibility.ReplicaCount; i++)
-        {
-            if (eligibility.CanCountInWriteQuorum(i) && (excluded & (1 << i)) == NoSlots)
-                remaining++;
-        }
-
-        return remaining >= (eligibility.ReplicaCount / 2) + 1;
-    }
-
     /// <summary>Demotes the ready followers that stayed behind <paramref name="commit" /> when that is safe, and decides again.</summary>
     /// <param name="coordinator">The running commit coordinator.</param>
     /// <param name="eligibility">The participation state of the owned group slots.</param>
@@ -313,7 +305,7 @@ internal static class ReplicaLogCompactionStep
     /// the remaining slots would lose the write majority; otherwise the refusal after the demotion, which is <see langword="null" /> only when
     /// every follower still ready holds <paramref name="commit" />.
     /// </returns>
-    private static ReplicaLogCompactionOutcome? LeaveBehind(ReplicaCommitCoordinator coordinator, ReplicaEligibility eligibility, int advised, ulong commit)
+    private static ReplicaLogCompactionOutcome? LeaveBehind(ReplicaCommitCoordinator coordinator, ReplicaEligibility eligibility, ulong advised, ulong commit)
     {
         var behind = BehindFollowers(coordinator, eligibility, commit);
         if (!CanLeaveBehind(eligibility, advised, behind))
@@ -321,7 +313,7 @@ internal static class ReplicaLogCompactionStep
 
         for (var i = 0; i < eligibility.ReplicaCount; i++)
         {
-            if ((behind & (1 << i)) != NoSlots)
+            if ((behind & (1UL << i)) != NoSlots)
                 coordinator.Pipeline.RecordLaggingReplica(i, commit);
         }
 

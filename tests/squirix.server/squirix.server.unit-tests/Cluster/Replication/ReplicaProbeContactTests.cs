@@ -61,6 +61,55 @@ public sealed class ReplicaProbeContactTests
         _ = await Assert.That((results[1].Kind, state.HasQuorumContact(0, options.ElectionTimeout))).IsEqualTo((ReplicaProbeKind.Incomplete, expectedContact));
     }
 
+    /// <summary>A retired voter gets no RPC even when a live follower still needs verification.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task FinalizedProbeSkipsDepartedMember(CancellationToken token)
+    {
+        var voting = new ReplicaVotingConfiguration(4, 0b1011, 0b1011);
+        var record = new ReplicaVotingRecord(3, 2, ["n1", "n2", "n3", "n4"], in voting);
+        var eligibility = new ReplicaEligibility(record);
+        var leader = new FollowerLogStatus(GroupId, Fingerprint, 1, 2, string.Empty, 4, 2, 4, 4, FollowerLogReadiness.Ready, GroupMemberState.Complete)
+        {
+            VotingConfiguration = record,
+        };
+        ReplicaReadinessProbe.MarkLeaderReady(eligibility, 0, in leader, Fingerprint, 1);
+        var followers = new ScriptedFollowers();
+        var silent = followers.Hang("n2");
+        followers.Throw("n3");
+        followers.Answer("n4", new FollowerLogAppendResult(true, string.Empty, 2, 4));
+        var header = new ReplicaRpcHeader(GroupId, Fingerprint, 1, 2, "n1", "n1");
+        var (candidates, budget) = ReplicaReadinessProbe.Plan(eligibility, 0, NeverTimeout, true);
+
+        var round = ReplicaReadinessProbe.ProbeAllAsync(followers.Gateway, (candidates, [.. record.Members]), header, leader, budget, null, token);
+        var results = await round.WaitAsync(HangGuard, TimeProvider.System, token);
+        _ = await Assert.That(silent.Task.IsCanceled).IsTrue();
+        _ = await Assert.That(results[3].Kind).IsEqualTo(ReplicaProbeKind.Accepted);
+        ReplicaReadinessProbe.ApplyAll(eligibility, 0, results, in leader, Fingerprint, 1, null);
+
+        var (remaining, full) = ReplicaReadinessProbe.Plan(eligibility, 0, NeverTimeout, true);
+        _ = await Assert.That(remaining[1]).IsTrue();
+        _ = await Assert.That(remaining[2]).IsFalse();
+        _ = await Assert.That(full.IsComplete(0, voting.Voters)).IsFalse();
+    }
+
+    /// <summary>A shared vote completes both majorities, while either exclusive voter alone cannot.</summary>
+    [Test]
+    public async Task JointProbeCountsSharedVoterInBothSets()
+    {
+        var record = new ReplicaVotingRecord(3, 2, ["n1", "n2", "n3", "n4"], new ReplicaVotingConfiguration(4, 0b0111, 0b1011));
+        var eligibility = new ReplicaEligibility(record);
+        var ready = new ReplicaProgress(4, 3, 3, 2, Fingerprint, 1);
+        _ = await Assert.That(eligibility.TryMarkReady(0, in ready)).IsTrue();
+        var budget = ReplicaReadinessProbe.Plan(eligibility, 0, NeverTimeout, true).Budget;
+
+        _ = await Assert.That(budget.IsComplete(1, budget.AlreadyAnswered | 0b0100)).IsFalse();
+        _ = await Assert.That(budget.IsComplete(1, budget.AlreadyAnswered | 0b1000)).IsFalse();
+        _ = await Assert.That(budget.IsComplete(1, budget.AlreadyAnswered | 0b0010)).IsTrue();
+        var full = ReplicaReadinessProbe.Plan(eligibility, 0, NeverTimeout, false).Budget;
+        _ = await Assert.That(full.IsComplete(1, 0b0011)).IsFalse();
+    }
+
     /// <summary>A joint readiness probe waits for both voting sets and cancels an unneeded request.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -73,9 +122,11 @@ public sealed class ReplicaProbeContactTests
         var voting = new ReplicaVotingConfiguration(4, 0b0111, 0b1110);
         var header = new ReplicaRpcHeader("group", default, 1, 2, "n1", "n1");
         var leader = new FollowerLogStatus("group", default, 1, 2, string.Empty, 4, 2, 3, 3, FollowerLogReadiness.Ready, GroupMemberState.Complete);
-        var budget = new ReplicaProbeBudget(TimeSpan.FromSeconds(30), int.MaxValue, voting, 1);
+        var eligibility = new ReplicaEligibility(new ReplicaVotingRecord(3, 2, ["n1", "n2", "n3", "n4"], in voting));
+        ReplicaReadinessProbe.MarkLeaderReady(eligibility, 0, in leader, Fingerprint, 1);
+        var (candidates, budget) = ReplicaReadinessProbe.Plan(eligibility, 0, HangGuard, true);
 
-        var round = ReplicaReadinessProbe.ProbeAllAsync(followers.Gateway, ([false, true, true, true], ["n1", "n2", "n3", "n4"]), header, leader, budget, null, cancellationToken);
+        var round = ReplicaReadinessProbe.ProbeAllAsync(followers.Gateway, (candidates, ["n1", "n2", "n3", "n4"]), header, leader, budget, null, cancellationToken);
         _ = await Assert.That(round.IsCompleted).IsFalse();
         _ = await Assert.That(incoming.Task.IsCanceled).IsFalse();
         incoming.SetResult(new FollowerLogAppendResult(false, RefusalCodes.LogMismatch, 2, 3));
