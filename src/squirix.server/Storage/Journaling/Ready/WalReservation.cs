@@ -45,6 +45,8 @@ internal sealed class WalReservation
 
     internal ValueTask<ulong> Completion => new(_completion.Task);
 
+    internal long ReadyAt { get; private set; }
+
     internal ulong Dependency { get; private set; }
 
     internal static long MemoryBound(int payload, int records)
@@ -72,8 +74,8 @@ internal sealed class WalReservation
         }
 
         Transition(Writing, Finished);
-        FinishWrite(createdSegment ? 0 : WalBlockHeader.Segment.Length);
-        _completion.SetResult(lastSequence);
+        if (FinishWrite(createdSegment ? 0 : WalBlockHeader.Segment.Length))
+            _completion.SetResult(lastSequence);
     }
 
     internal void Fail(Exception error)
@@ -82,8 +84,8 @@ internal sealed class WalReservation
         ArgumentNullException.ThrowIfNull(error);
         Transition(Writing, Finished);
         _owner.Latch(error);
-        FinishWrite(_disk);
-        _completion.SetException(error);
+        if (FinishWrite(_disk))
+            _completion.SetException(error);
     }
 
     internal void Publish(ReadOnlySpan<JournalRecord> records, ulong dependency = 0, IDisposable? tailOwner = null)
@@ -103,6 +105,7 @@ internal sealed class WalReservation
             _memory = block.RetainedBytes;
             _disk = disk;
             Dependency = dependency;
+            ReadyAt = _owner.Clock.GetTimestamp();
         }
         catch
         {
@@ -115,21 +118,23 @@ internal sealed class WalReservation
 
         Volatile.Write(ref _phase, Published);
         _lane.Publish(this);
+        _owner.Notify();
     }
 
     internal void Select() => Transition(Published, Writing);
 
-    private void FinishWrite(int disk)
+    private bool FinishWrite(int disk)
     {
         try
         {
             Release(disk);
+            return true;
         }
         catch (Exception error)
         {
             _owner.Latch(error);
             _completion.SetException(error);
-            throw;
+            return false;
         }
     }
 

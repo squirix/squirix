@@ -80,6 +80,14 @@ internal sealed class PreparedWalBlock
         }
     }
 
+    internal void CopyTo(Span<byte> destination, ulong firstSequence)
+    {
+        var block = destination[..TotalLength];
+        Seal(firstSequence, block[..WalBlockHeader.Size], block[^WalBlockHeader.TrailerSize..]);
+        _prefix.Span.CopyTo(block[WalBlockHeader.Size..]);
+        _tail.Span.CopyTo(block[(WalBlockHeader.Size + _prefix.Length)..]);
+    }
+
     internal void Release()
     {
         var rented = System.Threading.Interlocked.Exchange(ref _rented, null);
@@ -99,13 +107,25 @@ internal sealed class PreparedWalBlock
             : TotalLength > capacity - used;
     }
 
-    internal void WriteTo(Stream stream, ulong firstSequence)
+    internal void WriteLarge(IJournalSegmentWriter file, long position, ulong firstSequence)
     {
-        ObjectDisposedException.ThrowIf(_prefix.IsEmpty, this);
         Span<byte> header = stackalloc byte[WalBlockHeader.Size];
         Span<byte> trailer = stackalloc byte[WalBlockHeader.TrailerSize];
-        WalBlockHeader.Write(header, firstSequence, Count, _prefix.Length + _tail.Length, _checksum);
-        WalBlockHeader.WriteTrailer(trailer, header);
+        Seal(firstSequence, header, trailer);
+        file.Write(header, position);
+        position += header.Length;
+        file.Write(_prefix.Span, position);
+        position += _prefix.Length;
+        if (!_tail.IsEmpty)
+            file.Write(_tail.Span, position);
+        file.Write(trailer, position + _tail.Length);
+    }
+
+    internal void WriteTo(Stream stream, ulong firstSequence)
+    {
+        Span<byte> header = stackalloc byte[WalBlockHeader.Size];
+        Span<byte> trailer = stackalloc byte[WalBlockHeader.TrailerSize];
+        Seal(firstSequence, header, trailer);
         stream.Write(header);
         stream.Write(_prefix.Span);
         if (!_tail.IsEmpty)
@@ -149,5 +169,12 @@ internal sealed class PreparedWalBlock
         }
 
         return total;
+    }
+
+    private void Seal(ulong firstSequence, Span<byte> header, Span<byte> trailer)
+    {
+        ObjectDisposedException.ThrowIf(_prefix.IsEmpty, this);
+        WalBlockHeader.Write(header, firstSequence, Count, _prefix.Length + _tail.Length, _checksum);
+        WalBlockHeader.WriteTrailer(trailer, header);
     }
 }

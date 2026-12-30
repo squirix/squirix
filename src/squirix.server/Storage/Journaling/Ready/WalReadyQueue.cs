@@ -14,18 +14,20 @@ internal sealed class WalReadyQueue
     private const int Stop = 1 << 30;
     private const int CountMask = Cut - 1;
 
+    private readonly object _wake = new();
     private readonly WalReadyLane[] _lanes;
     private readonly int _capacity;
     private readonly long _memoryLimit;
     private readonly long _diskLimit;
-    private readonly long _segmentSize;
     private long _memory;
     private long _disk;
+    private int _attached;
+    private int _armed;
     private int _state;
     private int _cursor;
     private Exception? _failure;
 
-    internal WalReadyQueue(int lanes, int depth, long memoryLimit, long diskLimit, long segmentSize)
+    internal WalReadyQueue(int lanes, int depth, long memoryLimit, long diskLimit, long segmentSize, TimeProvider clock)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(lanes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(depth);
@@ -40,8 +42,15 @@ internal sealed class WalReadyQueue
 
         _memoryLimit = memoryLimit;
         _diskLimit = diskLimit;
-        _segmentSize = segmentSize;
+        SegmentSize = segmentSize;
+        Clock = clock;
     }
+
+    internal TimeProvider Clock { get; }
+
+    internal bool Closing => Volatile.Read(ref _state) >= Cut;
+
+    internal long SegmentSize { get; }
 
     internal long DiskBytes => Volatile.Read(ref _disk);
 
@@ -55,9 +64,56 @@ internal sealed class WalReadyQueue
 
     internal bool Stopped => (Volatile.Read(ref _state) & Stop) != 0;
 
-    internal void BeginCut() => Interlocked.Or(ref _state, Cut);
+    internal void Arm() => Interlocked.Exchange(ref _armed, 1);
 
-    internal void Close() => Interlocked.Or(ref _state, Stop);
+    internal void Attach()
+    {
+        if (Interlocked.Exchange(ref _attached, 1) != 0)
+            throw new InvalidOperationException("WAL queue already has a writer.");
+    }
+
+    internal void BeginCut()
+    {
+        _ = Interlocked.Or(ref _state, Cut);
+        Notify();
+    }
+
+    internal void Close()
+    {
+        _ = Interlocked.Or(ref _state, Stop);
+        Notify();
+    }
+
+    internal void Notify()
+    {
+        if (Interlocked.Exchange(ref _armed, 0) == 0)
+            return;
+
+        lock (_wake)
+            Monitor.Pulse(_wake);
+    }
+
+    internal void Wait(TimeSpan timeout)
+    {
+        lock (_wake)
+        {
+            if (Volatile.Read(ref _armed) != 0)
+                _ = Monitor.Wait(_wake, timeout);
+        }
+
+        Volatile.Write(ref _armed, 0);
+    }
+
+    internal bool HasBlocked(ulong through)
+    {
+        foreach (var lane in _lanes)
+        {
+            if (lane.Blocked(through))
+                return true;
+        }
+
+        return false;
+    }
 
     internal void Latch(Exception error)
     {
@@ -102,7 +158,7 @@ internal sealed class WalReadyQueue
         // Include a potential segment roll before admitting the producer.
         var disk = payloadBound + Envelope + WalBlockHeader.Segment.Length;
         var memory = WalReservation.MemoryBound(payloadBound, recordBound);
-        if (disk > _segmentSize || memory > _memoryLimit || disk > _diskLimit)
+        if (disk > SegmentSize || memory > _memoryLimit || disk > _diskLimit)
             throw new InvalidOperationException("WAL request exceeds configured capacity.");
 
         if (Volatile.Read(ref _state) >= _capacity || !lane.TryEnter())
@@ -151,6 +207,8 @@ internal sealed class WalReadyQueue
     {
         Refund(memory, disk);
         _ = Interlocked.Decrement(ref _state);
+        if (Closing)
+            Notify();
     }
 
     internal void Refund(long memory, int disk)

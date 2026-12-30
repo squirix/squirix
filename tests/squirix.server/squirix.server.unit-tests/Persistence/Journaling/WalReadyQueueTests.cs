@@ -54,7 +54,7 @@ public sealed class WalReadyQueueTests
     [Test]
     public async Task FairSelection()
     {
-        var queue = new WalReadyQueue(2, 2, 4096, 4096, 4096);
+        var queue = new WalReadyQueue(2, 2, 4096, 4096, 4096, TimeProvider.System);
         var first = Take(queue, 0, CancellationToken.None);
         first.Publish([Remove()]);
         var second = Take(queue, 0, CancellationToken.None);
@@ -136,7 +136,7 @@ public sealed class WalReadyQueueTests
     public async Task LargeSegmentedBlock()
     {
         const int bound = PreparedWalBlock.MaxGroupBytes + 512;
-        var queue = new WalReadyQueue(1, 1, WalReservation.MemoryBound(bound, 1), bound + 41, bound + 41);
+        var queue = new WalReadyQueue(1, 1, WalReservation.MemoryBound(bound, 1), bound + 41, bound + 41, TimeProvider.System);
         var data = new byte[PreparedWalBlock.MaxGroupBytes + 1];
         data[^1] = 42;
         var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(data), 1);
@@ -166,7 +166,7 @@ public sealed class WalReadyQueueTests
     public async Task Limits()
     {
         var bound = WalReservation.MemoryBound(64, 1);
-        var queue = new WalReadyQueue(2, 1, bound + 32, 173, 105);
+        var queue = new WalReadyQueue(2, 1, bound + 32, 173, 105, TimeProvider.System);
         var first = Take(queue, 0, CancellationToken.None);
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(bound);
         _ = await Assert.That(queue.TryTake(1, 64, 1, default, out _)).IsFalse();
@@ -180,7 +180,7 @@ public sealed class WalReadyQueueTests
         _ = await Assert.That(queue.DiskBytes).IsEqualTo(63L);
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
         _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(queue, static q => q.TryTake(1, 65, 1, default, out _));
-        var quota = new WalReadyQueue(2, 1, 4096, 105, 105);
+        var quota = new WalReadyQueue(2, 1, 4096, 105, 105, TimeProvider.System);
         var taken = Take(quota, 0, CancellationToken.None);
         _ = await Assert.That(quota.TryTake(1, 64, 1, default, out _)).IsFalse();
         _ = await Assert.That(quota.MemoryBytes).IsEqualTo(bound);
@@ -222,7 +222,7 @@ public sealed class WalReadyQueueTests
     [Test]
     public async Task WrapAndDependencies()
     {
-        var queue = new WalReadyQueue(2, 2, 4096, 100000, 4096);
+        var queue = new WalReadyQueue(2, 2, 4096, 100000, 4096, TimeProvider.System);
         for (ulong i = 0; i < 100; i++)
         {
             var a = Take(queue, 0, CancellationToken.None);
@@ -259,7 +259,7 @@ public sealed class WalReadyQueueTests
         _ = await Assert.That(completion.Exception?.InnerException).IsTypeOf<IOException>();
     }
 
-    private static WalReadyQueue Create() => new(2, 1, 4096, 4096, 4096);
+    private static WalReadyQueue Create() => new(2, 1, 4096, 4096, 4096, TimeProvider.System);
 
     private static JournalRecord Remove() => new() { Operation = JournalOperationKind.Remove, Key = new CacheKey("n", "k") };
 

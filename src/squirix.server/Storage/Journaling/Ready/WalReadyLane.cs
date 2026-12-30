@@ -16,6 +16,8 @@ internal sealed class WalReadyLane
         _ring = new WalReservation[depth];
     }
 
+    internal bool Blocked(ulong through) => Volatile.Read(ref _ring[_read])?.Dependency > through;
+
     internal void Exit() => Volatile.Write(ref _busy, 0);
 
     internal void Publish(WalReservation item)
