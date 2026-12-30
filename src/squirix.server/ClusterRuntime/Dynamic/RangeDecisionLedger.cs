@@ -92,7 +92,7 @@ internal static class RangeDecisionLedger
 
         foreach (var record in state.Ranges.Metadata.Decisions)
         {
-            if (record.Released == 0 && record.Change.Plan != exceptPlan && (record.Change.Parents[0].Owner == group || record.Change.Successors[0].Owner == group))
+            if (record.Released == 0 && record.Change.Plan != exceptPlan && (record.Change.Parents[0].Owner == group || record.Change.Destination.Owner == group))
                 return true;
         }
 
@@ -117,6 +117,9 @@ internal static class RangeDecisionLedger
             if (record?.Change is not { } change || !ValidShape(change) || !attempts.Add(change.Attempt) || record.Reservation == 0 || record.Reservation > checkpoint.Revision ||
                 !ValidOrder(record, checkpoint.Revision) || !BindProofs(checkpoint, record, proofs))
                 throw new InvalidDataException("Inconsistent range decision history.");
+
+            if (change.IsSplitTransfer && ranges.Metadata.Expansion?.Plan != change.Plan)
+                throw new InvalidDataException("A combined transfer requires its expansion plan.");
 
             var replaced = record.Published != 0 && change.Through == null;
             ValidateIdentities(record, ranges, reservations, replaced);
@@ -193,7 +196,7 @@ internal static class RangeDecisionLedger
         }
 
         var source = decision.Change.Parents[0].Owner;
-        var target = decision.Change.Successors[0].Owner;
+        var target = decision.Change.Destination.Owner;
         return Accept(source, decision.Change.SourceConfiguration, decision.Barrier) && Accept(source, decision.Change.SourceConfiguration, decision.Cleanup) &&
                Accept(target, decision.Change.TargetConfiguration, decision.Ready) && Accept(target, decision.Change.TargetConfiguration, decision.Applied);
 
@@ -242,7 +245,7 @@ internal static class RangeDecisionLedger
     private static bool Ready(CatalogCheckpoint state, RangeChange change)
     {
         var source = change.Parents[0].Owner;
-        var target = change.Successors[0].Owner;
+        var target = change.Destination.Owner;
         return !RangeGroupLifecycle.IsRetired(state, source) && !RangeGroupLifecycle.IsDraining(state, target) && Configuration(state, source) == change.SourceConfiguration &&
                Configuration(state, target) == change.TargetConfiguration;
     }
@@ -279,7 +282,7 @@ internal static class RangeDecisionLedger
         metadata = metadata with { Decisions = records };
         if (command.Action == RangeCatalogAction.Release && metadata.Expansion is { Completed: 0 } expansion && change.Plan == expansion.Plan &&
             change is { IsTransfer: true, Through: null } && !records[found].Aborted &&
-            RangeExpansionProgress.Resolve(state, expansion.Target, out _, out _) == RangeExpansionProgress.Step.Done)
+            RangeExpansionProgress.Resolve(state with { Ranges = ranges with { Metadata = metadata } }, expansion.Target, out _, out _) == RangeExpansionProgress.Step.Done)
             metadata = metadata with { Expansion = expansion with { Completed = index } };
 
         var next = state with { Revision = index, Ranges = ranges with { Metadata = metadata } };
@@ -358,7 +361,7 @@ internal static class RangeDecisionLedger
 
         foreach (var (revision, change) in publications)
         {
-            if (!RangeRouteMap.TryInstall(ref map, cluster, map.Revision, revision, change.Parents.AsSpan(), change.Successors.AsSpan()))
+            if (!RangeRouteMap.TryInstall(ref map, cluster, map.Revision, revision, change.Parents.AsSpan(), change.Successors.AsSpan(), change.IsSplitTransfer))
                 throw new InvalidDataException("Committed publication does not match the previous owner.");
             foreach (var parent in change.Parents)
                 _ = retired.Add(parent.Id);
@@ -440,11 +443,12 @@ internal static class RangeDecisionLedger
         internal static bool CanReserve(CatalogCheckpoint state, RangeChange change, int found, ulong index)
         {
             var metadata = state.Ranges!.Metadata;
-            return metadata.Expansion?.CanReserve(state, change) != false && RangePlacementProgress.CanReserve(state, change) &&
-                   !RangeGrantLedger.Uses(metadata, change.Parents[0].Owner) && !RangeGrantLedger.Uses(metadata, change.Successors[0].Owner) &&
+            var allowed = !change.IsSplitTransfer || (metadata.Expansion is { Completed: 0 } && change.After == null && change.Through == null);
+            return allowed && metadata.Expansion?.CanReserve(state, change) != false && RangePlacementProgress.CanReserve(state, change) &&
+                   !RangeGrantLedger.Uses(metadata, change.Parents[0].Owner) && !RangeGrantLedger.Uses(metadata, change.Destination.Owner) &&
                    RangeGrantLedger.Find(metadata, change.Attempt) == null && found < 0 && TryReplace(state, change, index, out _) &&
                    RangeBatchLedger.CanContinue(metadata, change) && (!change.IsTransfer || metadata.Budget is not { } budget ||
-                                                                      budget.AllowsTransfer(state, change.Parents[0].Owner, change.Successors[0].Owner));
+                                                                      budget.AllowsTransfer(state, change.Parents[0].Owner, change.Destination.Owner));
         }
 
         internal static bool DecisionChanged(RangeDecision prior, RangeDecision item, ulong before)
@@ -546,7 +550,8 @@ internal static class RangeDecisionLedger
                     ranges.Revision,
                     index,
                     change.Parents.AsSpan(),
-                    change.Successors.AsSpan()))
+                    change.Successors.AsSpan(),
+                    change.IsSplitTransfer))
                 return false;
 
             var builder = ImmutableArray.CreateBuilder<RangeRoute>(map.Count);

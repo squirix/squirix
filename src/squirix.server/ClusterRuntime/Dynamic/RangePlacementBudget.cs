@@ -394,7 +394,7 @@ internal sealed record RangePlacementBudget(int Version, int ReplicaCount, int G
             {
                 foreach (var item in ranges.Metadata.Decisions)
                 {
-                    if (item is { Released: 0, Change.IsTransfer: true } && (!Copy(item.Change.Parents[0].Owner) || !Copy(item.Change.Successors[0].Owner) || !Spool()))
+                    if (item is { Released: 0, Change.IsTransfer: true } && (!Copy(item.Change.Parents[0].Owner) || !Copy(item.Change.Destination.Owner) || !Spool()))
                         return false;
                 }
             }

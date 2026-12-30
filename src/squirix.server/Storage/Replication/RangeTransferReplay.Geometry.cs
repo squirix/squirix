@@ -53,7 +53,7 @@ internal sealed partial class RangeTransferReplay
 
     internal void ValidateGeometry(RangeGroupImage image)
     {
-        if (_geometry.Count == 0)
+        if (_geometry.Count == 0 && !GeometryHistory.HasSplitTransfer(_latest.Values))
             return;
 
         // Walk changes backwards. A child absent from today's directory must have left through a
@@ -100,6 +100,17 @@ internal sealed partial class RangeTransferReplay
 
     private static class GeometryHistory
     {
+        internal static bool HasSplitTransfer(Dictionary<Guid, RangeTransferRecord>.ValueCollection records)
+        {
+            foreach (var transfer in records)
+            {
+                if (transfer.Identity.Start != transfer.Identity.Parent.Start && transfer.Step is RangeTransferStep.Publish or RangeTransferStep.Retire)
+                    return true;
+            }
+
+            return false;
+        }
+
         internal static void UndoChange(RangeGeometryRecord item, SortedSet<RangeRoute> owned, HashSet<Guid> identities)
         {
             var applied = item.Step is RangeGeometryStep.Apply or RangeGeometryStep.Release;
@@ -128,15 +139,22 @@ internal sealed partial class RangeTransferReplay
         internal static void UndoTransfer(RangeTransferRecord transfer, SortedSet<RangeRoute> owned, HashSet<Guid> identities)
         {
             var parent = transfer.Identity.Parent;
+            var start = transfer.Identity.Start;
+            var split = start != parent.Start;
             if (transfer.Step == RangeTransferStep.Retire)
             {
+                if (split && (!owned.TryGetValue(parent, out var left) || left.End != start || left.Owner != parent.Owner ||
+                              left.Epoch != parent.Epoch + 1 || !owned.Remove(left)))
+                    throw new InvalidDataException("A combined transfer lost the retained child.");
+
                 // The last route starting below the upper bound is the only predecessor we need to test.
                 var upper = parent with { Start = checked((ulong)(parent.End - 1)) };
                 if (owned.GetViewBetween(default, upper).Max.End > parent.Start)
                     throw new InvalidDataException("A retired interval was restored without a later publication.");
                 RestoreParent(in parent, owned, identities);
             }
-            else if (!owned.TryGetValue(parent, out var successor) || successor.End != parent.End || successor.Id == parent.Id || successor.Epoch <= parent.Epoch ||
+            else if (!owned.TryGetValue(parent with { Start = start }, out var successor) || successor.End != parent.End || successor.Id == parent.Id ||
+                     successor.Epoch <= parent.Epoch || (split && successor.Epoch != parent.Epoch + 2) ||
                      !owned.Remove(successor))
             {
                 throw new InvalidDataException("A published handoff lost its successor.");

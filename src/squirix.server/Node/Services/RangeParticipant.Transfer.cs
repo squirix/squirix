@@ -40,13 +40,13 @@ internal sealed partial class RangeParticipant
             }
             else if (record.Step == RangeTransferStep.Retire)
             {
-                image = Retire(owner, image, record, replay);
+                image = Retire(owner, image, record, replay, proof.Change);
                 if (!restoring)
                     await owner._payload.RetireAsync(record, IsCurrent, token).ConfigureAwait(false);
             }
             else if (record is { Step: RangeTransferStep.Publish, Identity.Through: null })
             {
-                image = RangeImageOwnership.Add(image, proof.Change.Successors[0]);
+                image = RangeImageOwnership.Add(image, proof.Change.Destination);
             }
 
             if (!restoring)
@@ -158,10 +158,18 @@ internal sealed partial class RangeParticipant
             return image;
         }
 
-        private static RangeGroupImage Retire(RangeParticipant owner, RangeGroupImage image, RangeTransferRecord record, RangeTransferReplay replay)
+        private static RangeGroupImage Retire(RangeParticipant owner, RangeGroupImage image, RangeTransferRecord record, RangeTransferReplay replay, RangeChange change)
         {
             image = RangePayloadEffects.Retire(image, record, replay, owner._log?.Idempotency);
-            return record.Identity.Through == null ? RangeImageOwnership.Remove(image, record.Identity.Parent) : image;
+            if (record.Identity.Through != null)
+                return image;
+
+            image = RangeImageOwnership.Remove(image, record.Identity.Parent);
+            if (!change.IsSplitTransfer)
+                return image;
+
+            image = RangeImageOwnership.SplitFloors(image, record.Identity.Start);
+            return RangeImageOwnership.Add(image, change.Successors[0]);
         }
     }
 }

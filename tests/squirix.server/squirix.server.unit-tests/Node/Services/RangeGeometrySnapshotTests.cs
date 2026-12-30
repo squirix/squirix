@@ -6,6 +6,7 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -46,6 +47,76 @@ public sealed class RangeGeometrySnapshotTests
         var reused = next with { Successors = aborted.Successors };
         var invalid = Snapshot([.. reused.Successors, Right], [.. image.History, .. SplitFrames(reused, 7)]);
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static input => Recover(input));
+    }
+
+    /// <summary>Restoring a frozen suffix blocks the first moved hash while its neighbor remains available.</summary>
+    [Test]
+    public async Task RecoveredSuffixFenceSparesNeighbor()
+    {
+        var (kept, moved) = RangePartitioner.Hash("a") < RangePartitioner.Hash("b") ? ("a", "b") : ("b", "a");
+        var start = RangePartitioner.Hash(moved);
+        var id = new RangeTransferIdentity(Cluster, Id(20), Id(21), Parent, start, Parent.End, Remote, 1, 1, null, null);
+        var position = new HandoffLogPosition(2, 2);
+        var freeze = new RangeTransferRecord(id, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
+        var image = Snapshot([Parent], [freeze.Encode()]) with { Quota = new RangeQuotaShare(10, 5) };
+        var frozen = Recover(image);
+        _ = await Assert.That(frozen.HasSourceFence("cache", moved)).IsTrue();
+        _ = await Assert.That(frozen.HasSourceFence("cache", kept)).IsFalse();
+        _ = await Assert.That(frozen.Covers(Cluster, 2, 1, 2, "cache", moved)).IsFalse();
+        _ = await Assert.That(frozen.Covers(Cluster, 2, 1, 2, "cache", kept)).IsTrue();
+
+        var release = freeze with { Position = new HandoffLogPosition(3, 3), Step = RangeTransferStep.ReleaseFence, Decision = new HandoffLogPosition(50, 3) };
+        var reopened = Recover(image with { Applied = release.Position, History = [.. image.History, release.Encode()] });
+        _ = await Assert.That(reopened.Covers(Cluster, 3, 1, 3, "cache", kept)).IsTrue();
+        _ = await Assert.That(reopened.Covers(Cluster, 3, 1, 3, "cache", moved)).IsTrue();
+    }
+
+    /// <summary>Replay of a combined retirement requires exactly the retained interval and its new generation.</summary>
+    [Test]
+    public async Task CombinedRetirementKeepsOnlyLeftChild()
+    {
+        var id = new RangeTransferIdentity(Cluster, Id(20), Id(21), Parent, Right.Start, Parent.End, Remote, 1, 1, null, null);
+        var position = new HandoffLogPosition(2, 2);
+        var freeze = new RangeTransferRecord(id, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
+        var retire = freeze with
+        {
+            Position = new HandoffLogPosition(3, 3),
+            Step = RangeTransferStep.Retire,
+            Seal = new HandoffLogPosition(7, 2),
+            Decision = new HandoffLogPosition(50, 2),
+            Publication = new HandoffLogPosition(51, 3),
+        };
+        var frozen = Snapshot([Parent], [freeze.Encode()]);
+        _ = await Assert.That(Recover(frozen).Image.Owned[0]).IsEqualTo(Parent);
+        await RefuseAsync(frozen, [Left]);
+        var retired = Snapshot([Left], [freeze.Encode(), retire.Encode()]) with { Applied = retire.Position };
+        var split = RangeImageOwnership.SplitFloors(retired with { Floors = [new RangeRejectionFloor(0, Parent.End, 42)] }, Right.Start);
+        var image = Recover(split).Image;
+        _ = await Assert.That(image.Owned[0]).IsEqualTo(Left);
+        _ = await Assert.That(image.Floors[0]).IsEqualTo(new RangeRejectionFloor(0, Left.End, 42));
+        _ = await Assert.That(image.Floors[1]).IsEqualTo(new RangeRejectionFloor(Right.Start, Parent.End, 42));
+        await RefuseAsync(retired, [Parent]);
+        await RefuseAsync(retired, []);
+        await RefuseAsync(retired, [Left, Right]);
+        await RefuseAsync(retired, [Left with { Epoch = 1 }]);
+        await RefuseAsync(retired, [Left with { End = 101 }]);
+    }
+
+    /// <summary>The target cannot recover authority for the neighbor outside its committed suffix.</summary>
+    [Test]
+    public async Task CombinedPublicationExcludesLeftChild()
+    {
+        var parent = Parent with { Owner = Remote };
+        var id = new RangeTransferIdentity(Cluster, Id(20), Id(21), parent, Right.Start, parent.End, Owner, 1, 1, null, null);
+        var position = new HandoffLogPosition(2, 2);
+        var seal = new RangeTransferRecord(id, position, RangeTransferStep.Seal, new HandoffLogPosition(5, 2), 0, ReplicaTargetStageDigest.Empty, Seal: position);
+        var activation = seal with { Position = new HandoffLogPosition(3, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(50, 2) };
+        var publish = activation with { Position = new HandoffLogPosition(4, 3), Step = RangeTransferStep.Publish, Publication = new HandoffLogPosition(51, 3) };
+        var moved = Right with { Epoch = 3 };
+        var image = Snapshot([moved], [seal.Encode(), activation.Encode(), publish.Encode()]) with { Applied = publish.Position };
+        _ = await Assert.That(Recover(image).Image.Owned[0]).IsEqualTo(moved);
+        await RefuseAsync(image, [moved with { Start = 0 }]);
+        await RefuseAsync(image, [Right]);
     }
 
     /// <summary>A completed release cannot be paired with the old parent, a missing child or a forged generation.</summary>

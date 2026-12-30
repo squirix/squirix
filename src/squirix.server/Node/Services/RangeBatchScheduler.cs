@@ -46,6 +46,28 @@ internal sealed class RangeBatchScheduler
 
     internal bool CanStart => _throttle.CanStart;
 
+    internal (int Keys, int Bytes) SplitBudget => _pressured
+        ? (CatalogHandoffThrottle.MinimumKeys, CatalogHandoffThrottle.MinimumBytes)
+        : (_throttle.KeyBudget, _throttle.ByteBudget);
+
+    internal static bool AllowsReservation(CatalogCheckpoint catalog, HandoffPressure pressure)
+    {
+        if (pressure == HandoffPressure.None)
+            return true;
+        if (CatalogHandoffThrottle.Admission.Blocked(pressure) || catalog.Ranges == null)
+            return false;
+
+        // Planning may outlast a healthy disk sample. Under soft pressure only the
+        // first paced reservation may proceed. Existing transfers still drain.
+        foreach (var item in catalog.Ranges.Metadata.Decisions)
+        {
+            if (item.Released == 0 && item.Change.IsTransfer)
+                return false;
+        }
+
+        return true;
+    }
+
     internal static Phase Classify(ulong? decisionIndex, bool continuation) => decisionIndex switch
     {
         > 0 => Phase.Decided,
@@ -53,13 +75,15 @@ internal sealed class RangeBatchScheduler
         _ => continuation ? Phase.Continuation : Phase.Fresh,
     };
 
-    internal void Observe(bool progress, HandoffPressure pressure)
+    internal void Observe(bool progress, HandoffPressure pressure, bool retry = false)
     {
         lock (_gate)
         {
-            _throttle.Observe(progress, pressure);
-            _pressured = pressure != HandoffPressure.None;
-            _rotate |= !progress && (pressure & HandoffPressure.Quorum) != HandoffPressure.None;
+            // A stale catalog revision can also require a retry. Skip that turn and
+            // rotate candidates, but only measured pressure starts a cooling window.
+            _throttle.Observe(progress && !retry, pressure);
+            _pressured = retry || pressure != HandoffPressure.None;
+            _rotate |= !progress && (retry || (pressure & HandoffPressure.Quorum) != HandoffPressure.None);
         }
     }
 
@@ -96,11 +120,11 @@ internal sealed class RangeBatchScheduler
         }
     }
 
-    internal bool TryStartSplit()
+    internal bool TryStartSplit(bool parallel = false)
     {
         lock (_gate)
         {
-            if (_active.Count != 0 || !_throttle.CanStart)
+            if (_active.Count != 0 || !_throttle.CanStart || (parallel && (_pressured || _throttle.Limit < 2)))
                 return false;
 
             _throttle.Started();
@@ -171,21 +195,25 @@ internal sealed class RangeBatchScheduler
     private bool Eligible(CatalogCheckpoint catalog, RangeCatalogState ranges, Work work)
     {
         var id = work.Identity;
-        if (id.Cluster != catalog.ClusterId || !id.IsValid() || id.Start != id.Parent.Start || id.End != id.Parent.End || !Ready(id.Parent.Owner, id.SourceConfiguration) ||
+        if (id.Cluster != catalog.ClusterId || !id.IsValid() || id.End != id.Parent.End || !Ready(id.Parent.Owner, id.SourceConfiguration) ||
             !Ready(id.Target, id.TargetConfiguration))
             return false;
 
+        var inbound = 0;
         foreach (var active in CollectionsMarshal.AsSpan(_active))
         {
             var other = active.Work.Identity;
             if (id.Attempt == other.Attempt || id.Parent.Id == other.Parent.Id || id.Overlaps(other))
+                return false;
+
+            if (id.Parent.Owner == other.Parent.Owner || (id.Target == other.Target && ++inbound >= RangeExpansion.TargetLimit))
                 return false;
         }
 
         // At most four permits globally, so even complete voter overlap respects the per-voter cap of four.
         return work.Phase is Phase.Decided or Phase.Frozen
             ? RangeHandoffProof.Find(catalog, id) is { Released: 0 } decision && decision.Decision != 0 == (work.Phase == Phase.Decided)
-            : CanPropose(catalog, ranges, in work);
+            : id.Start == id.Parent.Start && CanPropose(catalog, ranges, in work);
 
         bool Ready(Guid group, ulong configuration)
         {

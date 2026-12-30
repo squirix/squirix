@@ -10,7 +10,7 @@ namespace Squirix.Server.Node.Replication;
 /// <summary>Reads committed catalog records, including applied handoff steps between checkpoints.</summary>
 internal static class CatalogLogReplay
 {
-    /// <summary>One split and one single-batch transfer each take four catalog commands.</summary>
+    /// <summary>At most two four-command handoff decisions between periodic checkpoints.</summary>
     private const ulong CheckpointInterval = 8;
     private const int ReplayBatch = 64;
 

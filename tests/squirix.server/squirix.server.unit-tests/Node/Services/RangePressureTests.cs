@@ -18,6 +18,49 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Admission and durable progress under sustained pressure.</summary>
 public sealed class RangePressureTests
 {
+    /// <summary>A retry skips the current turn. A measured quorum loss also cools subsequent turns.</summary>
+    [Test]
+    public async Task RetryAloneDoesNotSignalQuorumLoss()
+    {
+        var clock = new FakeTimeProvider();
+        var scheduler = new RangeBatchScheduler(clock, 2);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        scheduler.Observe(true, HandoffPressure.None);
+        scheduler.Observe(false, HandoffPressure.None, true);
+        _ = await Assert.That(scheduler.TryStartSplit(true)).IsFalse();
+        scheduler.Observe(true, HandoffPressure.None);
+        _ = await Assert.That(scheduler.TryStartSplit(true)).IsTrue();
+        scheduler.Observe(false, HandoffPressure.Quorum, true);
+        _ = await Assert.That(scheduler.TryStartSplit()).IsFalse();
+        scheduler.Observe(true, HandoffPressure.None);
+        _ = await Assert.That(scheduler.TryStartSplit(true)).IsFalse();
+    }
+
+    /// <summary>Disk pressure permits slow serial progress but stops overlap until the healthy window recovers.</summary>
+    [Test]
+    public async Task DiskPressureStopsParallelAdmission()
+    {
+        var clock = new FakeTimeProvider();
+        var scheduler = new RangeBatchScheduler(clock, 2);
+        _ = await Assert.That(scheduler.TryStartSplit(true)).IsFalse();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        scheduler.Observe(true, HandoffPressure.None);
+        _ = await Assert.That(scheduler.TryStartSplit(true)).IsTrue();
+        scheduler.Observe(false, HandoffPressure.Storage);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        _ = await Assert.That(scheduler.TryStartSplit(true)).IsFalse();
+        _ = await Assert.That(scheduler.TryStartSplit()).IsTrue();
+        scheduler.Observe(true, HandoffPressure.None);
+        _ = await Assert.That(scheduler.TryStartSplit(true)).IsFalse();
+        clock.Advance(TimeSpan.FromSeconds(2));
+        scheduler.Observe(true, HandoffPressure.None);
+        _ = await Assert.That(scheduler.TryStartSplit(true)).IsTrue();
+        scheduler.Observe(true, HandoffPressure.StorageBlocked);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        _ = await Assert.That(scheduler.TryStartSplit()).IsFalse();
+        _ = await Assert.That(scheduler.TryStartSplit(true)).IsFalse();
+    }
+
     /// <summary>Compare both real admission paths with a fixed timeline, including late polls and hard vetoes.</summary>
     [Test]
     public async Task PressureTraceMatchesAdmissionModel()

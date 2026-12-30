@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -28,6 +29,21 @@ public sealed class RangePlanPeerTests
     private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
 
     private static readonly RangeTransferIdentity Interval = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Parent, 0, Parent.End, Guid.NewGuid(), 1, 1, null, null);
+
+    /// <summary>A suffix request retains both the exact parent and the separate transfer boundary over the wire.</summary>
+    [Test]
+    public async Task PreservesSuffixBoundary()
+    {
+        var suffix = Interval with { Start = 1UL << 63 };
+        var received = Wire(Frame(suffix));
+        _ = await Assert.That(received.IsRequest()).IsTrue();
+        _ = await Assert.That(received.Identity).IsEqualTo(suffix);
+        _ = await Assert.That(Wire(Frame(Interval)).Identity).IsEqualTo(Interval);
+        var truncated = Frame(suffix with { End = suffix.End - 1 });
+        _ = await Assert.That(truncated.IsRequest()).IsFalse();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(truncated, static frame => Wire(frame));
+        _ = await Assert.That(Frame(Interval with { Start = 1, After = HandoffBoundary.FromKey("a", "shared"u8) }).IsRequest()).IsFalse();
+    }
 
     /// <summary>Wrong group, recycled attempt, backwards cursor and forged budgets cannot advance the reservation.</summary>
     [Test]

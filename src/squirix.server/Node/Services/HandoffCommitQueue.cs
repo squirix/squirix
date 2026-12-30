@@ -40,6 +40,7 @@ internal sealed class HandoffCommitQueue<TCommand, TResult>
 
             batch.Commands.Add(command);
             batch.Bytes += bytes;
+            _ = batch.Partner?.TrySetResult();
             return (batch, offset, leads);
         }
     }
@@ -63,6 +64,19 @@ internal sealed class HandoffCommitQueue<TCommand, TResult>
         var waitToken = leads ? CancellationToken.None : token;
         var results = await batch.Completion.Task.WaitAsync(waitToken).ConfigureAwait(false);
         return results[offset];
+    }
+
+    internal Task WaitForPartnerAsync(Cohort batch, TimeSpan window, TimeProvider clock, CancellationToken token)
+    {
+        lock (_sync)
+        {
+            if (batch.Commands.Count > 1 || !ReferenceEquals(_pending, batch))
+                return Task.CompletedTask;
+
+            var partner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            batch.Partner = partner;
+            return Task.WhenAny(partner.Task, Task.Delay(window, clock, token));
+        }
     }
 
     private async Task LeadAsync(Cohort batch, Func<Cohort, CancellationToken, Task<TResult[]>> commit, TimeSpan duration, TimeProvider clock)
@@ -94,5 +108,7 @@ internal sealed class HandoffCommitQueue<TCommand, TResult>
         internal List<TCommand> Commands { get; } = [];
 
         internal TaskCompletionSource<TResult[]> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource? Partner { get; set; }
     }
 }

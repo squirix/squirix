@@ -41,6 +41,9 @@ internal sealed class RangeServingPrefix
 
     internal static bool Inside(RangeTransferIdentity transfer, ulong hash, string cache, string key)
     {
+        if (hash < transfer.Start || hash >= transfer.End)
+            return false;
+
         if (transfer.After == null && transfer.Through == null)
             return true;
 

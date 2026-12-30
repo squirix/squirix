@@ -66,7 +66,7 @@ internal sealed partial class RangeParticipant
         internal static bool CanPlan(CatalogCheckpoint? catalog, RangeTransferIdentity id)
         {
             if (catalog?.Ranges is not { Revision: > 0 } ranges || catalog.Groups == null || catalog.ClusterId != id.Cluster || !id.IsValid() || id.Through != null ||
-                id.Start != id.Parent.Start || id.End != id.Parent.End || !ranges.Routes.AsSpan().Contains(id.Parent) || id.Parent.Epoch == ulong.MaxValue ||
+                id.End != id.Parent.End || !ranges.Routes.AsSpan().Contains(id.Parent) || id.Parent.Epoch == ulong.MaxValue ||
                 ranges.Metadata.Policy is { Paused: true } or { ObserveOnly: true } || ranges.Metadata.Budget?.AllowsTransfer(catalog, id.Parent.Owner, id.Target) != true ||
                 RangeGroupLifecycle.IsDraining(catalog, id.Target) || !Ready(id.Parent.Owner, id.SourceConfiguration) || !Ready(id.Target, id.TargetConfiguration))
                 return false;
@@ -74,6 +74,9 @@ internal sealed partial class RangeParticipant
             if (ranges.Metadata.Expansion is { Completed: 0 } expansion && (expansion.Plan != id.Plan || expansion.ExportFailures(ranges.Metadata) >= 2 ||
                                                                             ranges.Metadata.Policy.Execution is not { Split: true, Transfer: true }))
                 return false;
+
+            if (id.Start != id.Parent.Start)
+                return ranges.Metadata.Expansion?.CanPlanSuffix(catalog, id) == true && Available(ranges.Metadata.Decisions.AsSpan(), id);
 
             var proposed = new RangeChange(
                 id.Plan,

@@ -16,7 +16,11 @@ internal sealed record RangeChange(
     [JsonInclude]
     internal HandoffBoundary? After { get; init; }
 
-    internal bool IsTransfer => Parents.Length == 1 && Successors.Length == 1;
+    internal bool IsSplitTransfer => Parents.Length == 1 && Successors.Length == 2 && Successors[1].Owner != Parents[0].Owner;
+
+    internal bool IsTransfer => (Parents.Length == 1 && Successors.Length == 1) || IsSplitTransfer;
+
+    internal RangeRoute Destination => Successors[^1];
 
     [JsonInclude]
     internal HandoffBoundary? Through { get; init; }

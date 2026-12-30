@@ -11,6 +11,9 @@ namespace Squirix.Server.ClusterRuntime.Transport;
 /// <summary>One authenticated request or its term-bound reply. The handoff operation has a distinct range envelope.</summary>
 internal sealed class RangePeerFrame : WireMessage
 {
+    private const byte SuffixVersion = 2;
+    private const byte WholeVersion = 1;
+
     internal static WireParser<RangePeerFrame> Parser { get; } = new(Read);
 
     internal required RangePeerAction Action { get; init; }
@@ -46,7 +49,10 @@ internal sealed class RangePeerFrame : WireMessage
     internal override void Encode(ref WireWriter writer)
     {
         writer.Raw("SQR3"u8);
-        writer.Byte(1);
+
+        // Keep whole-range messages byte-for-byte compatible. A suffix needs its own lower bound.
+        var suffix = Identity.Start != Identity.Parent.Start;
+        writer.Byte(suffix ? SuffixVersion : WholeVersion);
         writer.Byte(EncodeAction(Action));
         writer.Boolean(Precopy);
         WriteGuid(ref writer, Group);
@@ -54,20 +60,7 @@ internal sealed class RangePeerFrame : WireMessage
         writer.Unsigned(ulong.CreateChecked(Part));
         writer.Unsigned(ulong.CreateChecked(Length));
         WriteGuid(ref writer, Session);
-        var id = Identity;
-        WriteGuid(ref writer, id.Cluster);
-        WriteGuid(ref writer, id.Plan);
-        WriteGuid(ref writer, id.Attempt);
-        WriteGuid(ref writer, id.Parent.Id);
-        WriteGuid(ref writer, id.Parent.Owner);
-        WriteGuid(ref writer, id.Target);
-        writer.Unsigned(id.Parent.Epoch);
-        writer.Unsigned(id.Parent.Start);
-        writer.Unsigned(checked((ulong)(id.Parent.End - 1)));
-        writer.Unsigned(id.SourceConfiguration);
-        writer.Unsigned(id.TargetConfiguration);
-        WriteBoundary(ref writer, id.After);
-        WriteBoundary(ref writer, id.Through);
+        WriteIdentity(ref writer, Identity, suffix);
         if (Action == RangePeerAction.Plan)
         {
             writer.Unsigned(ulong.CreateChecked(MaximumKeys));
@@ -93,7 +86,7 @@ internal sealed class RangePeerFrame : WireMessage
         writer.Bytes(Bytes);
     }
 
-    internal bool IsRequest() => Identity.IsValid() && Identity.Start == Identity.Parent.Start && Identity.End == Identity.Parent.End && Through == null && PlannedKeys == 0 &&
+    internal bool IsRequest() => ValidInterval(Identity) && Through == null && PlannedKeys == 0 &&
                                  (Action == RangePeerAction.Plan || (MaximumKeys == 0 && ByteBudget == 0)) &&
                                  (!Precopy || (Action == RangePeerAction.Append && Record?.Step == RangeTransferStep.Freeze)) &&
                                  (Group == Identity.Parent.Owner || Group == Identity.Target) && Length == 0 && Bytes.IsEmpty && Action switch
@@ -124,8 +117,12 @@ internal sealed class RangePeerFrame : WireMessage
 
     private static RangePeerFrame Read(ref WireReader reader)
     {
-        if (reader.Remaining > ImageChunkBytes + 32768 || !HasMarker(reader.ReadBytes(4, out _).Span) || reader.Byte() != 1)
+        if (reader.Remaining > ImageChunkBytes + 32768 || !HasMarker(reader.ReadBytes(4, out _).Span))
             throw new InvalidDataException("Invalid range peer envelope.");
+
+        var version = reader.Byte();
+        if (version is not (WholeVersion or SuffixVersion))
+            throw new InvalidDataException("Invalid range peer version.");
 
         var action = ReadAction(reader.Byte());
         var precopy = reader.Boolean();
@@ -134,7 +131,7 @@ internal sealed class RangePeerFrame : WireMessage
         var part = int.CreateChecked(reader.Unsigned());
         var length = long.CreateChecked(reader.Unsigned());
         var session = ReadGuid(ref reader);
-        var id = ReadIdentity(ref reader);
+        var id = ReadIdentity(ref reader, version == SuffixVersion);
         var maximumKeys = action == RangePeerAction.Plan ? int.CreateChecked(reader.Unsigned()) : 0;
         var byteBudget = action == RangePeerAction.Plan ? int.CreateChecked(reader.Unsigned()) : 0;
         var plannedKeys = action == RangePeerAction.Plan ? int.CreateChecked(reader.Unsigned()) : 0;
@@ -174,7 +171,7 @@ internal sealed class RangePeerFrame : WireMessage
         _ => throw new InvalidDataException("Unknown range action tag."),
     };
 
-    private static RangeTransferIdentity ReadIdentity(ref WireReader reader)
+    private static RangeTransferIdentity ReadIdentity(ref WireReader reader, bool suffix)
     {
         var cluster = ReadGuid(ref reader);
         var plan = ReadGuid(ref reader);
@@ -185,12 +182,17 @@ internal sealed class RangePeerFrame : WireMessage
         var epoch = reader.Unsigned();
         var start = reader.Unsigned();
         var end = (UInt128)reader.Unsigned() + 1;
+        var lower = suffix ? reader.Unsigned() : start;
+        if (suffix && lower <= start)
+            throw new InvalidDataException("Invalid transfer boundary.");
+
+        var parent = new RangeRoute(range, start, end, owner, epoch);
         return new RangeTransferIdentity(
             cluster,
             plan,
             attempt,
-            new RangeRoute(range, start, end, owner, epoch),
-            start,
+            parent,
+            lower,
             end,
             target,
             reader.Unsigned(),
@@ -225,7 +227,32 @@ internal sealed class RangePeerFrame : WireMessage
                 ReadOptionalPosition(ref reader));
     }
 
-    private bool IsMalformed(int remaining) => !Identity.IsValid() || (Group != Identity.Parent.Owner && Group != Identity.Target) ||
+    private static bool ValidInterval(RangeTransferIdentity id) => id.IsValid() && id.End == id.Parent.End &&
+                                                                 (id.Start == id.Parent.Start || id is { After: null, Through: null });
+
+    private static void WriteIdentity(ref WireWriter writer, RangeTransferIdentity id, bool suffix)
+    {
+        if (id.End != id.Parent.End)
+            throw new InvalidDataException("A range transfer must end at the parent boundary.");
+
+        WriteGuid(ref writer, id.Cluster);
+        WriteGuid(ref writer, id.Plan);
+        WriteGuid(ref writer, id.Attempt);
+        WriteGuid(ref writer, id.Parent.Id);
+        WriteGuid(ref writer, id.Parent.Owner);
+        WriteGuid(ref writer, id.Target);
+        writer.Unsigned(id.Parent.Epoch);
+        writer.Unsigned(id.Parent.Start);
+        writer.Unsigned(checked((ulong)(id.Parent.End - 1)));
+        if (suffix)
+            writer.Unsigned(id.Start);
+        writer.Unsigned(id.SourceConfiguration);
+        writer.Unsigned(id.TargetConfiguration);
+        WriteBoundary(ref writer, id.After);
+        WriteBoundary(ref writer, id.Through);
+    }
+
+    private bool IsMalformed(int remaining) => !ValidInterval(Identity) || (Group != Identity.Parent.Owner && Group != Identity.Target) ||
                                                Action is < RangePeerAction.Read or > RangePeerAction.StageTooLarge ||
                                                (Action == RangePeerAction.Plan && (MaximumKeys is <= 0 or > MaximumPlannedKeys ||
                                                                                    ByteBudget is < ImageChunkBytes or > ReplicaTransferOptions.EntryBatchTargetBytes)) ||

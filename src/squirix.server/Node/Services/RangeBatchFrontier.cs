@@ -108,6 +108,9 @@ internal readonly record struct RangeBatchFrontier(HandoffBoundary? Through, int
             : AcorinRangePosition.For(new CacheKey(receipt.OperationScope, WireReader.Utf8.GetString(receipt.RoutingKey.Span)));
     }
 
+    internal bool FitsPlan(int keys, int bytes) => More == (Through != null) && Count >= 0 && Count <= keys && (!More || Count != 0) &&
+                                                  Bytes >= 0 && (Count <= 1 || Bytes <= bytes);
+
     private static RangeBatchFrontier SelectFrontier(RangeTransferIdentity interval, int maximumKeys, int byteBudget, SortedList<AcorinRangePosition, long> page)
     {
         long total = 0;

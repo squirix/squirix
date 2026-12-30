@@ -80,13 +80,16 @@ internal sealed class RangeHandoffWorker
             {
                 var (progress, retry) = await DrainAsync(active).ConfigureAwait(false);
                 var observed = pressure();
-                var load = observed.Pressure | (retry ? HandoffPressure.Quorum : HandoffPressure.None);
-                _scheduler.Observe(progress, load);
-                if (active.Count == 0 && _scheduler.CanStart && catalog.Ranges?.Metadata.Expansion?.Split(catalog) is { } split && _scheduler.TryStartSplit())
-                    active.Add(TryAdvanceAsync(catalog, [], token, split: split));
+                var load = observed.Pressure;
+                _scheduler.Observe(progress, load, retry);
                 var work = Pending(catalog);
                 if (!retry)
+                {
+                    var split = NextSplit(catalog, work, active.Count, preference);
                     await ScheduleAsync(catalog, work, active, preference, token).ConfigureAwait(false);
+                    if (split != null && active.Count < _maximum)
+                        active.Add(TryAdvanceAsync(catalog, work, token, split: split));
+                }
 
                 ReportExpansion(catalog, active.Count, work.Count, in observed, retry);
 
@@ -226,6 +229,24 @@ internal sealed class RangeHandoffWorker
         return null;
     }
 
+    private RangeCatalogCommand? NextSplit(CatalogCheckpoint catalog, IReadOnlyList<RangeBatchScheduler.Work> work, int active, Preference preference)
+    {
+        if (active != 0 || !_scheduler.CanStart || catalog.Ranges?.Metadata.Expansion is not { Completed: 0 } expansion)
+            return null;
+
+        // Try a single additional source alongside the first frozen turn. An oversized
+        // page or a busy host must leave the existing reservation free to finish.
+        var parallel = work.Count != 0;
+        if (parallel && (_maximum < 2 || work.Count != 1 || work[0].Phase != RangeBatchScheduler.Phase.Frozen ||
+                         work[0].Identity.Attempt == preference.Partner || work[0].Identity.Start == work[0].Identity.Parent.Start))
+            return null;
+        if (expansion.Split(catalog) is not { } split || !_scheduler.TryStartSplit(parallel))
+            return null;
+        if (parallel)
+            preference.Partner = work[0].Identity.Attempt;
+        return split;
+    }
+
     private void ReportExpansion(CatalogCheckpoint catalog, int active, int pending, in CatalogHandoffLoad.Sample pressure, bool retry)
     {
         if (_events == null || catalog.Ranges?.Metadata.Expansion is not { Completed: 0 })
@@ -312,6 +333,36 @@ internal sealed class RangeHandoffWorker
         }
     }
 
+    private async Task<bool> StartExpansionAsync(CatalogCheckpoint catalog, RangeCatalogCommand split, bool parallel, CancellationToken token)
+    {
+        var metadata = catalog.Ranges!.Metadata;
+        var expansion = metadata.Expansion!;
+
+        // A partial overlay covers a prefix of a published parent. Keep the two-step
+        // path for multiple pages and for a frozen export that exceeded the estimate.
+        if (_peers.PlanAsync != null && expansion.ExportFailures(metadata, split.Change!.Parents[0].Owner) == 0)
+        {
+            var combined = expansion.Combine(catalog, split.Change);
+            var id = RangeHandoffProof.Identity(catalog.ClusterId, combined);
+            if (!RangeParticipant.Planning.CanPlan(catalog, id))
+                return false;
+
+            var (keys, bytes) = _scheduler.SplitBudget;
+            var page = await _peers.PlanAsync(id, keys, bytes, token).ConfigureAwait(false);
+            if (!page.FitsPlan(keys, bytes))
+                return false;
+            if (!page.More)
+                return await _driver.ReserveTransferAsync(catalog, combined, token).ConfigureAwait(false);
+        }
+
+        if (parallel || _peers.CanReserve?.Invoke(catalog, expansion.Plan) == false)
+            return false;
+        var result = await _peers.DecideAsync(
+            new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: split),
+            token).ConfigureAwait(false);
+        return result.Revision > catalog.Revision;
+    }
+
     private async Task<bool> TryAdvanceAsync(
         CatalogCheckpoint catalog,
         IReadOnlyList<RangeBatchScheduler.Work> work,
@@ -323,15 +374,9 @@ internal sealed class RangeHandoffWorker
     {
         try
         {
-            if (split != null)
-            {
-                var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: split);
-                var result = await _peers.DecideAsync(command, token).ConfigureAwait(false);
-                return result.Revision > catalog.Revision;
-            }
-
             return grant switch
             {
+                _ when split != null => await StartExpansionAsync(catalog, split, work.Count != 0, token).ConfigureAwait(false),
                 { } pending => await RangeGrantDriver.AdvanceAsync(catalog, pending, _peers, token).ConfigureAwait(false),
                 _ when retirement is { } group => await RangeRetirementDriver.AdvanceAsync(catalog, group, _peers, token).ConfigureAwait(false),
                 _ when geometry != null => await RangeGeometryDriver.AdvanceAsync(catalog, geometry, _peers, token).ConfigureAwait(false),
@@ -374,6 +419,8 @@ internal sealed class RangeHandoffWorker
         internal bool Geometry { get; set; } = true;
 
         internal bool Grant { get; set; } = true;
+
+        internal Guid Partner { get; set; }
 
         internal bool Retirement { get; set; } = true;
     }

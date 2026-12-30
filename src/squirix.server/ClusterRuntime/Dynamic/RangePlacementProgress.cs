@@ -28,7 +28,7 @@ internal static class RangePlacementProgress
         if (queue.Completed?.Id == change.Plan)
             return false;
         if (queue.Pending is not { } intent || intent.Id != change.Plan)
-            return !queue.Pins(change.Parents[0].Owner) && !queue.Pins(change.Successors[0].Owner);
+            return !queue.Pins(change.Parents[0].Owner) && !queue.Pins(change.Destination.Owner);
         if (!IsRange(intent))
             return false;
 
