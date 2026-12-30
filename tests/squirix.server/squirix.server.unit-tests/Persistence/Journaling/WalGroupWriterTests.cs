@@ -64,12 +64,23 @@ public sealed class WalGroupWriterTests
         using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(2, 512));
         var first = Append(queue);
         _ = await Assert.That(queue.TryTake(1, 64, 1, token, out var second)).IsTrue();
-        second!.Publish([Remove()]);
+        second!.Publish([new JournalRecord { Operation = JournalOperationKind.Remove, Key = new CacheKey("n", "other") }]);
         var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var slow = first.ApplyAsync(release, static (source, _) => new ValueTask<int>(source.Task)).AsTask();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slow = first.ApplyAsync(
+            (entered, release),
+            static (state, _) =>
+            {
+                state.entered.SetResult();
+                return new ValueTask<int>(state.release.Task);
+            }).AsTask();
         var fast = second.ApplyAsync(2, static (value, _) => ValueTask.FromResult(value)).AsTask();
         _ = await Assert.That(fast.IsCompleted).IsFalse();
         _ = owner.Step();
+        await entered.Task.WaitAsync(token);
+        _ = await Assert.That(await first.Completion).IsEqualTo(1UL);
+        _ = await Assert.That(await second.Completion).IsEqualTo(2UL);
+        _ = await Assert.That(owner.WrittenThrough).IsEqualTo(2UL);
         _ = await Assert.That(await fast.WaitAsync(token)).IsEqualTo(2);
         _ = await Assert.That(slow.IsCompleted).IsFalse();
         _ = await Assert.That(owner.DurableThrough).IsEqualTo(2UL);
@@ -84,6 +95,7 @@ public sealed class WalGroupWriterTests
         release.SetResult(1);
         _ = await Assert.That(await slow.WaitAsync(token)).IsEqualTo(1);
         _ = await Assert.That(await cut.WaitAsync(token)).IsEqualTo((2UL, false));
+        _ = await Assert.That(window.Through).IsEqualTo(2UL);
         _ = await Assert.That(window.Available).IsEqualTo(2);
 
         _ = await Assert.That(queue.TryTake(0, 60, 2, token, out var next)).IsTrue();

@@ -173,6 +173,19 @@ public sealed class ReplicaReapplyDurabilityWaitTests : IsolatedStorageTestBase
             await owner.CommitSetAsync(NewOperationId(), "cache", "k4", Entry("k4"), cancellationToken).WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             _ = await Assert.That(journal.Journal.NextSequence).IsEqualTo(beforeFlush);
+            var checkpoint = owner.FlushAppliedAsync(journal.Journal, cancellationToken);
+            _ = await Assert.That(checkpoint.IsCompleted).IsFalse();
+            _ = await Assert.That(owner.Applier.AppliedIndex).IsEqualTo(4UL);
+            _ = await Assert.That((await StatusAsync(restarted, cancellationToken)).LastAppliedIndex).IsEqualTo(0UL);
+            journal.Writer.Flush.Release();
+            await checkpoint.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            var persisted = await StatusAsync(restarted, cancellationToken);
+            _ = await Assert.That(persisted.LastAppliedIndex).IsEqualTo(4UL);
+            _ = await Assert.That(journal.Journal.NextSequence).IsEqualTo(beforeFlush + 4);
+            _ = await Assert.That(restarted.TryGetLog("n1", out var log)).IsTrue();
+            await owner.Applier.CatchUpAsync(log!, persisted.LastAppliedIndex, persisted.CommitIndex, cancellationToken);
+            await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
+            _ = await Assert.That(journal.Journal.NextSequence).IsEqualTo(beforeFlush + 4);
         }
         finally
         {
