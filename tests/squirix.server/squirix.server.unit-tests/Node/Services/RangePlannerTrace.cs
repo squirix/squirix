@@ -58,6 +58,17 @@ internal static class RangePlannerTrace
 
         internal CatalogCheckpoint State { get; set; }
 
+        internal void AddFifthHost()
+        {
+            var initial = State;
+            var extra = Node("e", 15);
+            var membership = new CatalogMembership(initial.ClusterId, 5, initial.Membership!.Admissions.Add(new CatalogAdmission(extra, Guid.NewGuid(), 5)), true);
+            var ranges = initial.Ranges!;
+            var budget = ranges.Metadata.Budget!;
+            var metadata = ranges.Metadata with { Budget = budget with { Hosts = budget.Hosts.Add(Host(extra)) }, Transfers = [] };
+            State = initial with { Membership = membership, Revision = 5, Ranges = ranges with { Metadata = metadata } };
+        }
+
         internal RangeObservation[] MemoryWindow(bool tight = false, bool growing = true)
         {
             var windows = Next();

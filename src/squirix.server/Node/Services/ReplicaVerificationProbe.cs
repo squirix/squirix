@@ -160,7 +160,9 @@ internal sealed class ReplicaVerificationProbe
         var eligibility = _registry.EligibilityFor(_groupId);
         var (status, canCommit) = await log.GetCommitReadinessAsync(leaderTerm == 0UL ? 1UL : leaderTerm, cancellationToken).ConfigureAwait(false);
         var table = Volatile.Read(ref _table);
-        if (!table.Matches(status.VotingConfiguration, eligibility.ReplicaCount))
+
+        // A replacement may reuse a slot without changing the table width. Publication can overlap a probe.
+        if (!table.Matches(status.VotingConfiguration, eligibility))
             return new ReplicaVerificationSnapshot(ReplicaVerification.Pending);
 
         if (BlockedVerdict(in status, leaderTerm) is { } blocked)
@@ -312,6 +314,8 @@ internal sealed class ReplicaVerificationProbe
     {
         internal ReadOnlyMemory<byte> EffectiveVotingBytes { get; } = Configuration == null ? null : ReplicaVotingRecordCodec.Encode(Configuration);
 
-        internal bool Matches(ReplicaVotingRecord? voting, int width) => Members.Length == width && (voting == null || Configuration?.SameConfiguration(voting) == true);
+        internal bool Matches(ReplicaVotingRecord? voting, ReplicaEligibility eligibility) =>
+            Members.Length == eligibility.ReplicaCount && ReplicaVotingRecord.Matches(Configuration, voting) &&
+            ReplicaVotingRecord.Matches(Configuration, eligibility.Configuration);
     }
 }

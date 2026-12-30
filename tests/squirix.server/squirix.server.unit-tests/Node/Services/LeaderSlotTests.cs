@@ -176,6 +176,46 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
         }
     }
 
+    /// <summary>A reused slot must not inherit readiness from the preceding voter set during publication.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task ReusedSlotRequiresCurrentEligibility(CancellationToken token)
+    {
+        using var dir = new TempDirectory("squirix-reused-slot");
+        string[] groups = ["n1"];
+        await SeededLogs.SeedGroupsAsync(dir, groups, token);
+        await using var registry = new ReplicaGroupRegistry(
+            dir,
+            groups,
+            3,
+            Fingerprint,
+            1,
+            NullLoggerFactory.Instance,
+            new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
+        {
+            ElectionClock = new FakeTimeProvider(),
+        };
+        await registry.OpenAsync(token);
+        var previous = new ReplicaVotingRecord(3, 2, ["n1", "n2", "n3", "n4"], new ReplicaVotingConfiguration(4, 11, 11));
+        var eligibility = registry.ConfigureEligibility("n1", previous);
+        var progress = new ReplicaProgress(4, 3, 3, 2, Fingerprint, 1);
+        foreach (var slot in new[] { 0, 1, 3 })
+            _ = await Assert.That(eligibility.TryMarkReady(slot, in progress)).IsTrue();
+        _ = await Assert.That(eligibility.AllCanCountInWriteQuorum()).IsTrue();
+
+        var joint = new ReplicaVotingRecord(4, 2, ["n1", "n2", "n5", "n4"], new ReplicaVotingConfiguration(4, 11, 7));
+        var probe = new ReplicaVerificationProbe(registry, new FixedLocator(), new ScriptedGateway(), ("n1", "n2"), Fingerprint, 1, NullLogger.Instance);
+        probe.ConfigureVoting(joint);
+        var status = new FollowerLogStatus("n1", Fingerprint, 1, 2, string.Empty, 4, 2, 4, 4, FollowerLogReadiness.Ready, GroupMemberState.Complete)
+        {
+            VotingConfiguration = joint,
+        };
+        var log = IFollowerLog.Mock(MockBehavior.Strict);
+        _ = log.GetCommitReadinessAsync(2UL, token).ReturnsAsync(new ValueTask<(FollowerLogStatus Status, bool CanCommit)>((status, true)));
+        var result = await probe.ProbeAsync(log.Object, 2, false, token);
+        _ = await Assert.That(result.Verdict).IsEqualTo(ReplicaVerification.Pending);
+    }
+
     /// <summary>Periodic verification renews quorum contact before admitting any follower to the write quorum.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

@@ -25,18 +25,30 @@ internal sealed class ReplicaEligibility
         _states = new ReplicaParticipantState[replicaCount];
     }
 
+    /// <summary>Initializes a new instance of the <see cref="ReplicaEligibility" /> class for both voter sets.</summary>
+    /// <param name="configuration">The durable membership defining these slots.</param>
+    internal ReplicaEligibility(ReplicaVotingRecord configuration)
+        : this(configuration.Voting.SlotCount)
+    {
+        Configuration = configuration;
+    }
+
+    /// <summary>Gets the membership verified by this table, or null for static slots.</summary>
+    internal ReplicaVotingRecord? Configuration { get; }
+
     /// <summary>Gets the fixed replica count.</summary>
     internal int ReplicaCount { get; }
 
-    /// <summary>Returns whether every slot, including the leader's own, may count in the write quorum.</summary>
-    /// <returns><see langword="true" /> when all slots are verified ready.</returns>
+    /// <summary>Returns whether every current voter, including the leader, may count in the write quorum.</summary>
+    /// <returns><see langword="true" /> when all voters are verified ready.</returns>
     internal bool AllCanCountInWriteQuorum()
     {
         lock (_sync)
         {
             for (var i = 0; i < _states.Length; i++)
             {
-                if (_states[i] != ReplicaParticipantState.Ready)
+                // A finalized replacement retains the departed member's slot to keep voter indexes stable.
+                if (Configuration?.Voting.Contains(i) != false && _states[i] != ReplicaParticipantState.Ready)
                     return false;
             }
         }

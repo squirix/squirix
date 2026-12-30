@@ -453,7 +453,6 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         private readonly Lock _workerGate = new();
         private readonly List<Task> _workers = [];
         private Task? _close;
-        private ReplicaVotingRecord? _configuration;
         private Task? _drain;
         private ReplicaEligibility _eligibility;
 
@@ -505,11 +504,10 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         {
             lock (_configurationGate)
             {
-                if (_configuration?.SameConfiguration(configuration) == true)
+                if (_eligibility.Configuration?.SameConfiguration(configuration) == true)
                     return _eligibility;
 
-                var newEligibility = new ReplicaEligibility(configuration.Voting.SlotCount);
-                _configuration = configuration;
+                var newEligibility = new ReplicaEligibility(configuration);
                 Volatile.Write(ref _eligibility, newEligibility);
                 return newEligibility;
             }
