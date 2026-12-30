@@ -39,6 +39,10 @@ internal sealed class ConnectionHandler
 
     private readonly IDuplexPipe _transport;
     private Task _previousOrdered = Task.CompletedTask;
+
+    /// <summary>Reader-owned slot until dispatch or rejection, including across partial body reads.</summary>
+    private int _inputSlot = -1;
+
     private MultiplexedQueues? _queues;
 
     private ResponseBatch _ready;
@@ -64,6 +68,8 @@ internal sealed class ConnectionHandler
 #if SQUIRIX_RPC_TRACE
     internal int TracePort { get; set; }
 #endif
+
+    internal int OccupiedSlots => _queues == null ? 0 : MaxPending - Queues.Slots.Reader.Count;
 
     /// <summary>Gets the queues initialized by the reader before it starts concurrent dispatch.</summary>
     private MultiplexedQueues Queues => _queues!;
@@ -91,7 +97,7 @@ internal sealed class ConnectionHandler
             finally
             {
                 while (Queues.Outgoing.Reader.TryRead(out var pending))
-                    pending.Release();
+                    pending.Discard(Queues);
             }
 #pragma warning restore VSTHRD003
         }
@@ -123,6 +129,7 @@ internal sealed class ConnectionHandler
                     return null;
                 }
 
+                _inputSlot = slot;
                 var header = buffer;
                 buffer = buffer.Slice(Frames.RequestBytes);
                 consumed = examined = buffer.Start;
@@ -158,6 +165,7 @@ internal sealed class ConnectionHandler
 
     private void Dispatch(int slot, in RequestFrame frame, in FrameBody body, ref QueuedCall[]? batch, ref int count)
     {
+        _inputSlot = -1;
         var predecessor = _previousOrdered;
         TaskCompletionSource? completion = null;
         if (frame.RequiresMutationOrder)
@@ -182,7 +190,8 @@ internal sealed class ConnectionHandler
 
     private void DispatchInline(in QueuedCall call)
     {
-        var pending = ExecuteCallAsync(call, call.Body.Page != null);
+        var submitted = Submit(in call, call.Body.Page != null);
+        var pending = CompleteCallAsync(call, submitted);
         if (pending.IsCompletedSuccessfully)
         {
             Queues.Jobs[call.Slot] = Task.CompletedTask;
@@ -190,32 +199,51 @@ internal sealed class ConnectionHandler
             if (pending.Result is { } response)
 #pragma warning restore MA0045
                 Stage(in response, ref _ready);
+            else
+                Queues.ReturnSlot(call.Slot);
         }
         else
         {
             PublishReady();
-            _previousOrdered = Queues.Jobs[call.Slot] = PublishOnCompletionAsync(pending);
+            _previousOrdered = Queues.Jobs[call.Slot] = PublishOnCompletionAsync(call.Slot, pending);
         }
     }
 
-    private async ValueTask<PendingResponse?> ExecuteCallAsync(QueuedCall call, bool borrowUntilReturn = false)
+    private Submission Submit(in QueuedCall call, bool borrowed = false)
+    {
+        // Protocol processing starts here. Admission and execution can still be pending.
+        if (_connectionClosed.IsCancellationRequested)
+            return new Submission(null, borrowed);
+
+        ValueTask<BinaryResponse> completion;
+        try
+        {
+            var elapsed = _timeProvider.GetElapsedTime(call.Received);
+            completion = _process(call.Frame, call.Body.Bytes.AsMemory(call.Body.Offset, call.Frame.Size), elapsed, call.Predecessor);
+        }
+        catch (Exception error)
+        {
+            completion = ValueTask.FromException<BinaryResponse>(error);
+        }
+
+        // The reader may advance as soon as we hand an incomplete operation to its consumer.
+        if (borrowed && !completion.IsCompleted)
+        {
+            call.Body.Page!.Retain();
+            borrowed = false;
+        }
+
+        return new Submission(completion, borrowed);
+    }
+
+    private async ValueTask<PendingResponse?> CompleteCallAsync(QueuedCall call, Submission submitted)
     {
         try
         {
-            if (_connectionClosed.IsCancellationRequested)
+            if (submitted.Completion is not { } completion)
                 return null;
 
-            var elapsed = _timeProvider.GetElapsedTime(call.Received);
-            var pending = _process(call.Frame, call.Body.Bytes.AsMemory(call.Body.Offset, call.Frame.Size), elapsed, call.Predecessor);
-
-            // The reader still owns this page until inline dispatch returns to ConsumeBuffered.
-            if (borrowUntilReturn && !pending.IsCompleted)
-            {
-                call.Body.Page!.Retain();
-                borrowUntilReturn = false;
-            }
-
-            var response = await pending.ConfigureAwait(false);
+            var response = await completion.ConfigureAwait(false);
             return new PendingResponse(call.Slot, call.Frame.Id, response);
         }
         catch (OperationCanceledException) when (_connectionClosed.IsCancellationRequested)
@@ -233,7 +261,7 @@ internal sealed class ConnectionHandler
         {
             if (call.Frame.ValueBytes != null)
                 _largeRequests!.Release(call.Frame.Size);
-            else if (!borrowUntilReturn)
+            else if (!submitted.Borrowed)
                 call.Body.Release();
             if (call.Completion is { } completion)
             {
@@ -253,11 +281,14 @@ internal sealed class ConnectionHandler
             for (var i = 0; i < count; i++)
             {
                 var call = batch[i];
-                var pending = ExecuteCallAsync(call);
+                var submitted = Submit(in call);
+                var pending = CompleteCallAsync(call, submitted);
                 if (!pending.IsCompletedSuccessfully)
-                    (incomplete ??= []).Add(PublishOnCompletionAsync(pending));
+                    (incomplete ??= []).Add(PublishOnCompletionAsync(call.Slot, pending));
                 else if (await pending.ConfigureAwait(false) is { } response)
                     Stage(in response, ref ready);
+                else
+                    Queues.ReturnSlot(call.Slot);
             }
 
             Publish(ref ready);
@@ -266,14 +297,14 @@ internal sealed class ConnectionHandler
         }
         finally
         {
-            ready.Release();
+            ready.Discard(Queues);
             ArrayPool<QueuedCall>.Shared.Return(batch, true);
         }
     }
 
     private void HandOffPending(int slot, in RequestFrame frame, ValueTask<PendingResponse?> pending)
     {
-        var job = Queues.Jobs[slot] = PublishOnCompletionAsync(pending);
+        var job = Queues.Jobs[slot] = PublishOnCompletionAsync(slot, pending);
         if (frame.RequiresMutationOrder)
             _previousOrdered = job;
     }
@@ -284,7 +315,7 @@ internal sealed class ConnectionHandler
             return;
 
         if (!Queues.Outgoing.Writer.TryWrite(ready))
-            ready.Release();
+            ready.Discard(Queues);
         ready = default;
     }
 
@@ -294,10 +325,10 @@ internal sealed class ConnectionHandler
             PublishReady();
     }
 
-    private async Task PublishOnCompletionAsync(ValueTask<PendingResponse?> pending)
+    private async Task PublishOnCompletionAsync(int slot, ValueTask<PendingResponse?> pending)
     {
-        if (await pending.ConfigureAwait(false) is { } response)
-            _ = Queues.Outgoing.Writer.TryWrite(new ResponseBatch(in response));
+        if (await pending.ConfigureAwait(false) is not { } response || !Queues.Outgoing.Writer.TryWrite(new ResponseBatch(in response)))
+            Queues.ReturnSlot(slot);
     }
 
     private void PublishReady() => Publish(ref _ready);
@@ -353,6 +384,8 @@ internal sealed class ConnectionHandler
         }
         finally
         {
+            if (_inputSlot >= 0)
+                Queues.ReturnSlot(_inputSlot);
             PublishReady();
         }
     }
@@ -449,6 +482,8 @@ internal sealed class ConnectionHandler
 
     private readonly record struct QueuedCall(int Slot, RequestFrame Frame, FrameBody Body, long Received, Task Predecessor, TaskCompletionSource? Completion);
 
+    private readonly record struct Submission(ValueTask<BinaryResponse>? Completion, bool Borrowed);
+
     [Mutable]
     private readonly record struct ResponseBatch(PendingResponse First, PendingResponse[]? Remaining, int Count)
     {
@@ -482,6 +517,13 @@ internal sealed class ConnectionHandler
             var remaining = Remaining ?? ArrayPool<PendingResponse>.Shared.Rent(MaxPending - 1);
             remaining[Count - 1] = response;
             return new ResponseBatch(First, remaining, Count + 1);
+        }
+
+        internal void Discard(MultiplexedQueues queues, int index = 0)
+        {
+            for (; index < Count; index++)
+                queues.ReturnSlot(index == 0 ? First.Slot : Remaining![index - 1].Slot);
+            Release();
         }
 
         internal void Release()
@@ -565,7 +607,8 @@ internal sealed class ConnectionHandler
                     var body = new FrameBody(page.Bytes, offset + consumed + Frames.RequestBytes, page);
                     consumed += Frames.RequestBytes + frame.Size;
                     var call = new QueuedCall(0, frame, body, handler._timeProvider.GetTimestamp(), Task.CompletedTask, null);
-                    var pending = handler.ExecuteCallAsync(call, true);
+                    var submitted = handler.Submit(in call, true);
+                    var pending = handler.CompleteCallAsync(call, submitted);
                     if (!pending.IsCompletedSuccessfully)
                     {
                         handler._queues = new MultiplexedQueues(true);
@@ -718,6 +761,7 @@ internal sealed class ConnectionHandler
             var (size, valueBytes) = await ReadExtensionAsync(stream, cancellationToken).ConfigureAwait(false);
             if (admission.Admit(size, valueBytes) is { } refusal)
             {
+                handler._inputSlot = -1;
                 var response = new PendingResponse(partial.Slot, partial.Frame.Id, refusal);
                 _ = handler.Queues.Outgoing.Writer.TryWrite(new ResponseBatch(in response));
                 await SkipBodyAsync(stream, size, cancellationToken).ConfigureAwait(false);
@@ -791,8 +835,14 @@ internal sealed class ConnectionHandler
                     var size = WriteReady(connection, ref current, ref index, out var large);
                     if (size >= 0)
                     {
-                        await WriteLargeAsync(connection, writer, large, size, stop).ConfigureAwait(false);
-                        _ = connection.Queues.Slots.Writer.TryWrite(large.Slot);
+                        try
+                        {
+                            await WriteLargeAsync(connection, writer, large, size, stop).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            connection.Queues.ReturnSlot(large.Slot);
+                        }
                     }
 
                     var flush = await output.WriteAsync(writer).ConfigureAwait(false);
@@ -809,7 +859,7 @@ internal sealed class ConnectionHandler
             }
             finally
             {
-                current.Release();
+                current.Discard(connection.Queues, index);
             }
         }
 
@@ -865,36 +915,48 @@ internal sealed class ConnectionHandler
             var count = 0;
             var bytes = 0;
             var largeSize = -1;
+            var encoded = 0;
             large = default;
-            while (count < frames[..].Length && ResponseBatch.TryRead(connection.Queues.Outgoing.Reader, ref current, ref index, out var frame))
+            try
             {
-                var size = frame.Response.Payload?.CalculateSize() ?? 0;
-                if (size > Frames.MaxResponseBytes || size > (Frames.MaxBatch * Frames.MaxBatchBytes) - bytes - Frames.ReplyBytes)
+                while (count < frames[..].Length && ResponseBatch.TryRead(connection.Queues.Outgoing.Reader, ref current, ref index, out var frame))
                 {
-                    large = frame;
-                    largeSize = size;
-                    break;
+                    // Keep ownership even if measuring or encoding a payload fails.
+                    ref var entry = ref frames[count++];
+                    entry.Frame = frame;
+                    entry.Size = frame.Response.Payload?.CalculateSize() ?? 0;
+                    if (entry.Size > Frames.MaxResponseBytes || entry.Size > (Frames.MaxBatch * Frames.MaxBatchBytes) - bytes - Frames.ReplyBytes)
+                    {
+                        large = frame;
+                        largeSize = entry.Size;
+                        break;
+                    }
+
+                    bytes += Frames.ReplyBytes + entry.Size;
                 }
 
-                frames[count++] = (frame, size);
-                bytes += Frames.ReplyBytes + size;
-            }
+                if (bytes == 0)
+                    return largeSize;
+                var ready = largeSize < 0 ? count : count - 1;
+                var writer = connection._transport.Output;
+                var target = writer.GetSpan(bytes);
+                for (; encoded < ready; encoded++)
+                {
+                    ref var item = ref frames[encoded];
+                    EncodeResponse(target, in item.Frame, item.Size);
+                    target = target[(Frames.ReplyBytes + item.Size)..];
+                    connection.Queues.ReturnSlot(item.Frame.Slot);
+                }
 
-            if (count <= 0)
+                writer.Advance(bytes);
                 return largeSize;
-            var writer = connection._transport.Output;
-            var target = writer.GetSpan(bytes);
-            for (var i = 0; i < count; i++)
-            {
-                ref var item = ref frames[i];
-                EncodeResponse(target, in item.Frame, item.Size);
-                target = target[(Frames.ReplyBytes + item.Size)..];
-                _ = connection.Queues.Slots.Writer.TryWrite(item.Frame.Slot);
             }
-
-            writer.Advance(bytes);
-
-            return largeSize;
+            catch
+            {
+                for (; encoded < count; encoded++)
+                    connection.Queues.ReturnSlot(frames[encoded].Frame.Slot);
+                throw;
+            }
         }
     }
 
@@ -912,5 +974,7 @@ internal sealed class ConnectionHandler
         internal Channel<ResponseBatch> Outgoing { get; } = Channel.CreateBounded<ResponseBatch>(new BoundedChannelOptions(MaxPending) { SingleReader = true });
 
         internal Channel<int> Slots { get; } = Channel.CreateBounded<int>(MaxPending);
+
+        internal void ReturnSlot(int slot) => _ = Slots.Writer.TryWrite(slot);
     }
 }

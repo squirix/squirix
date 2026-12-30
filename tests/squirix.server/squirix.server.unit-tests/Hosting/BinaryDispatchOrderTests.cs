@@ -34,14 +34,19 @@ public sealed class BinaryDispatchOrderTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var observedValue = 0;
+        var bodyIntact = false;
         var value = 0;
         var handler = new ConnectionHandler(
             connection.Transport,
             connection.Abort,
-            async (frame, _, _, predecessor) =>
+            async (frame, body, _, predecessor) =>
             {
                 if (frame.Id == 1)
+                {
                     await release.Task.WaitAsync(stop.Token).ConfigureAwait(false);
+                    bodyIntact = body.Length == (fragmented ? (256 * 1024) + 1 : 2) && body.Span.IndexOfAnyExcept<byte>(42) < 0;
+                }
+
                 if (frame.Id == 2)
                     return new BinaryResponse(FrameStatus.InvalidArgument);
                 if (frame.Id == 4)
@@ -64,11 +69,13 @@ public sealed class BinaryDispatchOrderTests
 
             await prepared.Task.WaitAsync(stop.Token);
             _ = await Assert.That(observedValue).IsEqualTo(0);
+            _ = await Assert.That(value).IsEqualTo(0);
             release.SetResult();
             var output = connection.Outgoing.Reader;
             var replies = await output.ReadAtLeastAsync(4 * Frames.ReplyBytes, stop.Token);
             output.AdvanceTo(replies.Buffer.GetPosition(4 * Frames.ReplyBytes));
             _ = await Assert.That(observedValue).IsEqualTo(3);
+            _ = await Assert.That(bodyIntact).IsTrue();
             _ = await Assert.That(value).IsEqualTo(3);
         }
         finally
@@ -163,7 +170,7 @@ public sealed class BinaryDispatchOrderTests
         var write = (Unsafe.BitCast<BinaryOperation, int>(BinaryOperation.SetDistributed) << 16) | 5000;
         var read = (Unsafe.BitCast<BinaryOperation, int>(BinaryOperation.GetDistributed) << 16) | 5000;
         Frames.WriteRequest(bytes, 1, bodySize, write);
-        bytes.AsSpan(Frames.RequestBytes, bodySize).Clear();
+        bytes.AsSpan(Frames.RequestBytes, bodySize).Fill(42);
         Frames.WriteRequest(bytes.AsSpan(Frames.RequestBytes + bodySize), 2, 0, write);
         Frames.WriteRequest(bytes.AsSpan((2 * Frames.RequestBytes) + bodySize), 3, 0, write);
         Frames.WriteRequest(bytes.AsSpan((3 * Frames.RequestBytes) + bodySize), 4, 0, read);
