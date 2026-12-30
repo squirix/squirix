@@ -15,6 +15,7 @@ internal sealed class StallableJournalSegmentWriter : IJournalSegmentWriter
 {
     private readonly IJournalSegmentWriter _inner;
     private int _disposeCount;
+    private int _flushCount;
     private int _writeCount;
 
     /// <summary>Initializes a new instance of the <see cref="StallableJournalSegmentWriter" /> class over the default file writer.</summary>
@@ -38,6 +39,8 @@ internal sealed class StallableJournalSegmentWriter : IJournalSegmentWriter
 
     /// <summary>Gets how many times this writer was disposed.</summary>
     internal int DisposeCount => Volatile.Read(ref _disposeCount);
+
+    internal int FlushCount => Volatile.Read(ref _flushCount);
 
     /// <summary>Gets the stall switch applied to <see cref="IJournalSegmentWriter.FlushToDisk" />.</summary>
     internal Stall Flush { get; } = new();
@@ -63,6 +66,7 @@ internal sealed class StallableJournalSegmentWriter : IJournalSegmentWriter
     {
         Flush.BlockIfArmed();
         _inner.FlushToDisk();
+        _ = Interlocked.Increment(ref _flushCount);
     }
 
     void IJournalSegmentWriter.OpenSegment(string path, bool append) => _inner.OpenSegment(path, append);

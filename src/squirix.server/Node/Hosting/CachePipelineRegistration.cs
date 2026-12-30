@@ -151,6 +151,7 @@ internal static class CachePipelineRegistration
                 orderedReadCacheName,
                 UsesJournaledCapacity(sp) ? sp.Require<ICacheOwner<StoredValue>>() : null)
             {
+                CombineLocalWrites = !sp.Require<FeatureState>().NetworkReplicationEnabled,
                 ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),
             });
             _ = services.Own(static sp => new JournalPayloadPrepareCacheDecorator<StoredValue>(sp.Require<JournalLoggingCacheDecorator<StoredValue>>()));

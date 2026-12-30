@@ -18,6 +18,35 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 [Immutable]
 public sealed class BoundedJournalRingTests
 {
+    /// <summary>Reservations do not create a sequence hole or prevent control traffic.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ReservationLeavesControlSlot(CancellationToken token)
+    {
+        using var ring = new BoundedJournalRing(2);
+        await ring.ReserveAsync(static () => { }, token);
+        using var stop = new CancellationTokenSource();
+        var blocked = ring.ReserveAsync(static () => { }, stop.Token).AsTask();
+        _ = await Assert.That(blocked.IsCompleted).IsFalse();
+        var marker = JournalWorkItem.Shutdown();
+        await ring.EnqueueAsync(marker, token);
+        _ = await Assert.That(ring.TryDequeue(out var head)).IsTrue();
+        _ = await Assert.That(head).IsSameReferenceAs(marker);
+        await stop.CancelAsync();
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(blocked, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        ring.EndReservation(false);
+        await ring.ReserveAsync(static () => { }, token);
+        ring.EndReservation(true);
+        var item = JournalWorkItem.Append([1], 1);
+        ring.PublishReserved(item, null);
+        _ = await Assert.That(ring.TryDequeue(out var frame)).IsTrue();
+        _ = await Assert.That(frame).IsSameReferenceAs(item);
+        await ring.EnqueueAsync(item, token);
+        await ring.EnqueueAsync(marker, token);
+        _ = await Assert.That(ring.TryDequeue(out _)).IsTrue();
+        _ = await Assert.That(ring.TryDequeue(out _)).IsTrue();
+    }
+
     /// <summary>Dequeue clears the ring's reference without waiting for the slot to be reused.</summary>
     [Test]
     public async Task DequeueReleasesSlotReference()

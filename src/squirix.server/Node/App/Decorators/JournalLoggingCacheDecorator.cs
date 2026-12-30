@@ -51,7 +51,11 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
         DistributedAccess = new DistributedAccessOperations(this);
     }
 
+    internal bool CombineLocalWrites { private get; init; }
+
     internal ReplacementAdmission<T>? ReplacementAdmission { private get; init; }
+
+    private bool CanCombine => CombineLocalWrites && _capacityCache == null;
 
     private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
 
@@ -67,6 +71,12 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
         ReplicaEntryOrigin retiredThrough = default)
     {
         var ordered = string.Equals(cacheKey.Namespace, _orderedReadCacheName, StringComparison.Ordinal);
+        if (CanCombine && ordered && !replicaApply && !retiredThrough.IsKnown)
+        {
+            var command = new Mutation(this, cacheKey, Change.Delete, cancellationToken);
+            return Mutation.RunAsync(command, scope);
+        }
+
         return _executor.ExecuteAsync(
             cacheKey,
             ordered || retiredThrough.IsKnown ? EvaluateRemovePreconditionAsync : static (_, _) => ValueTask.FromResult(DurableMutationCondition<bool>.Apply()),
@@ -105,17 +115,19 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
 
     public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
-        return ExecuteDecidedUpsertAsync(
-            operationId,
-            cacheKey,
-            default(NoDecisionArgs),
-            static (current, _, _, _) => current.ExpiresUtc == null ? null : new NodeCacheEntry<T>(current.Value, current.Version, tags: current.Tags),
-            (null, request?.LogScope),
-            cancellationToken);
+        return CanCombine
+            ? Mutation.RunAsync(new Mutation(this, cacheKey, Change.Persist, cancellationToken), request?.LogScope)
+            : ExecuteDecidedUpsertAsync(
+                operationId,
+                cacheKey,
+                default(NoDecisionArgs),
+                static (current, _, _, _) => current.ExpiresUtc == null ? null : new NodeCacheEntry<T>(current.Value, current.Version, tags: current.Tags),
+                (null, request?.LogScope),
+                cancellationToken);
     }
 
     public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
-        SetEntryAsync(operationId, cacheKey, entry, null, (false, request?.LogScope), cancellationToken);
+        SetCoreAsync(operationId, cacheKey, entry, null, (false, request?.LogScope), cancellationToken, request);
 
     public ValueTask SetEntryAsync(
         string operationId,
@@ -123,26 +135,24 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
         NodeCacheEntry<T> entry,
         int? encodedLength,
         (bool ReplicaApply, object? Scope) mutation,
-        CancellationToken cancellationToken)
-    {
-        var durable = ResolveExpiration(entry);
-        var prepared = encodedLength is { } length && entry.Expiration == null ? JournalEntryPayload.PrepareEncode(durable, length) : JournalEntryPayload.PrepareEncode(durable);
-        return SetEntryWithPreparedPayloadAsync(operationId, cacheKey, durable, prepared, mutation, cancellationToken);
-    }
+        CancellationToken cancellationToken) =>
+        SetCoreAsync(operationId, cacheKey, entry, encodedLength, mutation, cancellationToken);
 
     public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
-        return ExecuteDecidedUpsertAsync(
-            operationId,
-            cacheKey,
-            expiration,
-            static (current, now, ttl, _) => new NodeCacheEntry<T>(
-                current.Value,
-                current.Version,
-                JournalEntryExpirationMaterializer.NormalizeDeadline(now.SaturatedAdd(ttl)),
-                tags: current.Tags),
-            (null, request?.LogScope),
-            cancellationToken);
+        return CanCombine
+            ? Mutation.RunAsync(new Mutation(this, cacheKey, Change.Touch, cancellationToken) { Ttl = expiration }, request?.LogScope)
+            : ExecuteDecidedUpsertAsync(
+                operationId,
+                cacheKey,
+                expiration,
+                static (current, now, ttl, _) => new NodeCacheEntry<T>(
+                    current.Value,
+                    current.Version,
+                    JournalEntryExpirationMaterializer.NormalizeDeadline(now.SaturatedAdd(ttl)),
+                    tags: current.Tags),
+                (null, request?.LogScope),
+                cancellationToken);
     }
 
     public ValueTask<bool> TryAddEntryAsync(
@@ -154,7 +164,9 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
     {
         var durable = ResolveExpiration(entry);
         var prepared = JournalEntryPayload.PrepareEncode(durable);
-        return TryAddEntryWithPreparedPayloadAsync(operationId, cacheKey, durable, prepared, request?.LogScope, cancellationToken);
+        return CanCombine && Mutation.IsPlain(entry)
+            ? Mutation.RunAsync(new Mutation(this, cacheKey, Change.Add, cancellationToken) { Entry = durable, Prepared = prepared, Request = request }, request?.LogScope)
+            : TryAddEntryWithPreparedPayloadAsync(operationId, cacheKey, durable, prepared, request?.LogScope, cancellationToken);
     }
 
     public ValueTask<bool> TryReplaceEntryAsync(
@@ -185,17 +197,19 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
     {
         // Normalize and validate before the mutation gate. Immutable JSON is already serialized; other values are snapshotted here.
         using var prepared = JournalEntryPayload.PrepareValue(value);
-        return await ExecuteDecidedUpsertAsync(
-            operationId,
-            cacheKey,
-            value,
-            static (current, _, replacement, _) => new NodeCacheEntry<T>(
-                replacement,
-                current.Version,
-                JournalEntryExpirationMaterializer.NormalizeDeadline(current.ExpiresUtc),
-                tags: current.Tags),
-            (prepared, request?.LogScope),
-            cancellationToken).ConfigureAwait(false);
+        return CanCombine
+            ? await Mutation.RunAsync(new Mutation(this, cacheKey, Change.Update, cancellationToken) { Value = value, PreparedValue = prepared }, request?.LogScope).ConfigureAwait(false)
+            : await ExecuteDecidedUpsertAsync(
+                operationId,
+                cacheKey,
+                value,
+                static (current, _, replacement, _) => new NodeCacheEntry<T>(
+                    replacement,
+                    current.Version,
+                    JournalEntryExpirationMaterializer.NormalizeDeadline(current.ExpiresUtc),
+                    tags: current.Tags),
+                (prepared, request?.LogScope),
+                cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -207,14 +221,23 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
     internal NodeCacheEntry<T> ResolveExpiration(NodeCacheEntry<T> entry) => JournalEntryExpirationMaterializer.ForDurableWrite(entry, UtcNow);
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    internal async ValueTask SetEntryWithPreparedPayloadAsync(
+    internal async ValueTask SetCoreAsync(
         string operationId,
         CacheKey cacheKey,
-        NodeCacheEntry<T> entry,
-        PreparedJournalEntryBase prepared,
+        NodeCacheEntry<T> original,
+        int? encodedLength,
         (bool ReplicaApply, object? Scope) mutation,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
+        var entry = ResolveExpiration(original);
+        var prepared = encodedLength is { } length && original.Expiration == null ? JournalEntryPayload.PrepareEncode(entry, length) : JournalEntryPayload.PrepareEncode(entry);
+        if (CanCombine && !mutation.ReplicaApply && Mutation.IsPlain(original))
+        {
+            _ = await Mutation.RunAsync(new Mutation(this, cacheKey, Change.Set, cancellationToken) { Entry = entry, Prepared = prepared, Request = request }, mutation.Scope).ConfigureAwait(false);
+            return;
+        }
+
         var payload = new JournalPutPayload(prepared);
         _ = await _executor.ExecuteAsync(
             cacheKey,

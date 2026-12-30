@@ -38,7 +38,7 @@ internal sealed class ConnectionHandler
     private readonly TimeProvider _timeProvider;
 
     private readonly IDuplexPipe _transport;
-    private Task? _previousSubmission;
+    private SessionWrite.Link? _previousSubmission;
     private Task _previousOrdered = Task.CompletedTask;
 
     /// <summary>Reader-owned slot until dispatch or rejection, including across partial body reads.</summary>
@@ -170,26 +170,27 @@ internal sealed class ConnectionHandler
     /// <param name="frame">The next complete request on this connection.</param>
     private RequestFrame Issue(in RequestFrame frame)
     {
-        if (!PipelineWrites || !frame.RequiresMutationOrder)
+        if (!PipelineWrites)
             return frame;
-        if (Unsafe.BitCast<int, BinaryOperation>(Frames.ReadOperationId(frame.Control)) is not (BinaryOperation.SetEntry or BinaryOperation.SetDistributed))
+        if (Unsafe.BitCast<int, BinaryOperation>(Frames.ReadOperationId(frame.Control)) is not (BinaryOperation.SetEntry or BinaryOperation.SetDistributed or BinaryOperation.TryAddEntry))
         {
             _previousSubmission = null;
             return frame;
         }
 
-        var write = new SessionWrite(_previousSubmission ?? _previousOrdered, frame.Size);
-        _previousSubmission = write.Submitted.Task;
+        var write = new SessionWrite(_previousSubmission?.Task ?? _previousOrdered, frame.Size, _previousSubmission);
+        _previousSubmission = write.Submitted;
         return frame with { Write = write };
     }
 
     private void Dispatch(int slot, in RequestFrame input, in FrameBody body, ref QueuedCall[]? batch, ref int count)
     {
         _inputSlot = -1;
+        var followsWrite = _previousSubmission != null;
         var frame = Issue(in input);
         var predecessor = _previousOrdered;
         TaskCompletionSource? completion = null;
-        if (frame.RequiresMutationOrder)
+        if (frame.RequiresMutationOrder || followsWrite)
         {
             if (frame.Size <= InlineRequestBytes && predecessor.IsCompletedSuccessfully)
             {

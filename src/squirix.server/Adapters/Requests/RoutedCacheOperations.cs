@@ -224,7 +224,8 @@ internal sealed class RoutedCacheOperations<T>
                 var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
                 SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
 
-                var added = await _cacheOperations.ForCache(cacheName).TryAddEntryAsync(operationId, request.Key, request.Entry.MapFromWire<T>(), cancellationToken, context)
+                var entry = (context as CacheRequestContext)?.Write?.Entry as NodeCacheEntry<T> ?? request.Entry.MapFromWire<T>();
+                var added = await _cacheOperations.ForCache(cacheName).TryAddEntryAsync(operationId, request.Key, entry, cancellationToken, context)
                                                   .ConfigureAwait(false);
                 return TryAddAsyncResponse.FromResult(added);
             }

@@ -64,6 +64,8 @@ internal sealed class CacheRequestContext : ICacheRequestContext
             ? _routedGroupId
             : null;
 
+    public void EnteredMutationQueue(CacheKey key) => Write?.HandOff(key);
+
     public bool IsAdmitted(object gate) => ReferenceEquals(Volatile.Read(ref _admissionGate), gate);
 
     public void RecordRoute(string cacheName, string key, ServerKeyValidationError? error, string? groupId)

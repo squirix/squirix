@@ -238,7 +238,7 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
     public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, CancellationToken cancellationToken) =>
         _appendPipeline.AppendRecordCoreAsync(
             _appendPipeline.AllocateRecord(ownership.Ownership, key, JournalOperationKind.Put, in entryBytes),
-            ownership.ReleaseAfterEnqueue,
+            ownership.Permit,
             cancellationToken);
 
     public ValueTask AppendPutWithEvictionAsync(
@@ -248,12 +248,12 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
         string evictedKey,
         CancellationToken cancellationToken) => _appendPipeline.AppendRecordCoreAsync(
         _appendPipeline.AllocateRecord(ownership.Ownership, key, JournalOperationKind.Put, in entryBytes, evictedKey),
-        ownership.ReleaseAfterEnqueue,
+        ownership.Permit,
         cancellationToken);
 
     public ValueTask AppendRemoveAsync(JournalAppendContext ownership, CacheKey key, CancellationToken cancellationToken) => _appendPipeline.AppendRecordCoreAsync(
         _appendPipeline.AllocateRecord(ownership.Ownership, key, JournalOperationKind.Remove),
-        ownership.ReleaseAfterEnqueue,
+        ownership.Permit,
         cancellationToken);
 
     public ValueTask AwaitDurabilityCommitAsync(CancellationToken cancellationToken)
@@ -440,7 +440,7 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
             return record;
         }
 
-        internal async ValueTask AppendRecordCoreAsync(JournalRecord record, Action? releaseAfterEnqueue, CancellationToken cancellationToken)
+        internal async ValueTask AppendRecordCoreAsync(JournalRecord record, JournalAppendContext.IPermit? permit, CancellationToken cancellationToken)
         {
             _owner.DurabilityPipeline.ThrowIfJournalThreadFailed();
             await _owner.StartupGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -457,7 +457,7 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
                 var appendAck = _owner.Options.IsJournalGroupCommitEnabled ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
                 var item = JournalAppendEncoder.EncodeAppend(record, in encode, appendAck);
                 var startedMs = Environment.TickCount64;
-                await EnqueueAppendAsync(item, releaseAfterEnqueue, cancellationToken).ConfigureAwait(false);
+                await EnqueueAppendAsync(item, permit, cancellationToken).ConfigureAwait(false);
 
                 _owner.RecordAppendMetrics(frameLen, startedMs);
             }
@@ -485,12 +485,12 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
             }
         }
 
-        private async ValueTask EnqueueAppendAsync(JournalWorkItem item, Action? releaseAfterEnqueue, CancellationToken cancellationToken)
+        private async ValueTask EnqueueAppendAsync(JournalWorkItem item, JournalAppendContext.IPermit? permit, CancellationToken cancellationToken)
         {
             var appendAck = item.Ack;
             try
             {
-                await EnqueueTrackedAppendAsync(item, item.FrameBytes!, item.FrameLength, appendAck, cancellationToken).ConfigureAwait(false);
+                await EnqueueTrackedAppendAsync(item, item.FrameBytes!, item.FrameLength, appendAck, permit, cancellationToken).ConfigureAwait(false);
             }
             catch
             {
@@ -505,7 +505,7 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
             if (appendAck != null)
             {
                 // The frame is on the ring in sequence order. Its key lease and in-flight slot remain held through apply.
-                releaseAfterEnqueue?.Invoke();
+                permit?.ReleaseGate();
                 await AwaitWriteAckAfterEnqueueAsync(appendAck).ConfigureAwait(false);
             }
         }
@@ -515,6 +515,7 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
             byte[] frameBytes,
             int frameLength,
             TaskCompletionSource? trackAck,
+            JournalAppendContext.IPermit? permit,
             CancellationToken cancellationToken)
         {
             // Increment first (as before): the slot is owned from admission, so a drain racing
@@ -542,7 +543,16 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
                 // Shutdown rejection lands in the same cleanup below: the frame never entered
                 // the ring, so the buffer and the queued-append slot are released here.
                 _producerGate.ThrowIfShutdownInitiated();
-                await _owner.Ring.EnqueueAsync(item, cancellationToken, _owner.DurabilityPipeline.ThrowIfJournalThreadFailedCheck).ConfigureAwait(false);
+                if (permit == null)
+                {
+                    await _owner.Ring.EnqueueAsync(item, cancellationToken, _owner.DurabilityPipeline.ThrowIfJournalThreadFailedCheck).ConfigureAwait(false);
+                }
+                else
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    permit.Consume();
+                    _owner.Ring.PublishReserved(item, _owner.DurabilityPipeline.ThrowIfJournalThreadFailedCheck);
+                }
             }
             catch when (_owner.PendingAppends.Untrack(item, out _))
             {
@@ -596,11 +606,13 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
     [Immutable]
     private sealed class JournalMutationBarrier
     {
+        private readonly Action _checkReservation;
         private readonly JournalCoordinator _owner;
 
         internal JournalMutationBarrier(JournalCoordinator owner)
         {
             _owner = owner;
+            _checkReservation = CheckReservation;
         }
 
         internal async ValueTask<TResult> ExecuteAppendBarrierAsync<TState, TResult>(
@@ -609,25 +621,12 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
             CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(action);
+            await _owner.StartupGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            using var permit = new AppendPermit(this);
+            await permit.ReserveAsync(cancellationToken).ConfigureAwait(false);
             var (guard, timestamp) = await EnterSnapshotBarrierAsync(cancellationToken).ConfigureAwait(false);
-            var released = false;
-            try
-            {
-                return await action(state, new JournalAppendContext(guard.Ownership, Release), cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                Release();
-            }
-
-            void Release()
-            {
-                if (released)
-                    return;
-
-                released = true;
-                ExitMutationGate(guard, timestamp, nameof(ExecuteAppendBarrierAsync));
-            }
+            permit.Attach(guard, timestamp);
+            return await action(state, new JournalAppendContext(guard.Ownership, permit), cancellationToken).ConfigureAwait(false);
         }
 
         internal async ValueTask<TResult> ExecuteUnderSnapshotBarrierAsync<TState, TResult>(
@@ -671,6 +670,13 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
             _owner._slowOperations.ReportMutationGateHold(acquiredTimestamp, operation);
         }
 
+        private void CheckReservation()
+        {
+            _owner.DurabilityPipeline.ThrowIfJournalThreadFailed();
+            ObjectDisposedException.ThrowIf(_owner.Ring.IsDisposed, _owner);
+            _owner._producerGate.ThrowIfShutdownInitiated();
+        }
+
         private async ValueTask<(AsyncLockHolder GateGuard, long AcquiredTimestamp)> EnterSnapshotBarrierAsync(CancellationToken cancellationToken)
         {
             _owner.DurabilityPipeline.ThrowIfJournalThreadFailed();
@@ -692,6 +698,87 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
             }
 
             return (gateGuard, _owner.StallProbe.GateAcquired(nameof(ExecuteUnderSnapshotBarrierAsync)));
+        }
+
+        [Mutable]
+        private sealed class AppendPermit : JournalAppendContext.IPermit, IDisposable
+        {
+            private readonly JournalMutationBarrier _barrier;
+            private readonly JournalCoordinator _journal;
+            private AsyncLockHolder? _guard;
+            private bool _reserved;
+            private long _timestamp;
+
+            internal AppendPermit(JournalMutationBarrier barrier)
+            {
+                _barrier = barrier;
+                _journal = barrier._owner;
+            }
+
+            public void Consume()
+            {
+                if (!_reserved)
+                    throw new InvalidOperationException("The append permit was already consumed.");
+
+                // The tracked enqueue has entered its own producer scope. From here the ring
+                // publishes or refunds the slot even if the failure check throws.
+                _reserved = false;
+                _journal.Ring.EndReservation(true);
+            }
+
+            public void Dispose()
+            {
+                ReleaseGate();
+                if (!_reserved)
+                    return;
+
+                _reserved = false;
+                _journal._producerGate.Enter();
+                try
+                {
+                    // A parked gate waiter can outlive the ring. Shutdown owns all remaining credits.
+                    if (!_journal._producerGate.IsShutdownInitiated)
+                        _journal.Ring.EndReservation(false);
+                }
+                finally
+                {
+                    _journal._producerGate.Exit();
+                }
+            }
+
+            public void ReleaseGate()
+            {
+                if (_guard is not { } guard)
+                    return;
+                _guard = null;
+                _barrier.ExitMutationGate(guard, _timestamp, nameof(ExecuteAppendBarrierAsync));
+            }
+
+            internal void Attach(AsyncLockHolder guard, long timestamp)
+            {
+                _guard = guard;
+                _timestamp = timestamp;
+            }
+
+            internal async ValueTask ReserveAsync(CancellationToken token)
+            {
+                // Quiesce the semaphore wait, never the subsequent wait for the mutation gate.
+                _journal._producerGate.Enter();
+                try
+                {
+                    _barrier.CheckReservation();
+                    await _journal.Ring.ReserveAsync(_barrier._checkReservation, token).ConfigureAwait(false);
+                    _reserved = true;
+                }
+                catch (ObjectDisposedException error) when (error is not JournalShutdownRefusedException)
+                {
+                    throw new InvalidOperationException("journal coordinator is disposed.", error);
+                }
+                finally
+                {
+                    _journal._producerGate.Exit();
+                }
+            }
         }
     }
 

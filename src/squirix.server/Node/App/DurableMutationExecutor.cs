@@ -31,6 +31,13 @@ internal sealed class DurableMutationExecutor
         _serializeNamespace = serializeNamespace;
     }
 
+    internal interface IGroup<TResult> : KeyedAsyncLock<CacheKey>.IWaiter
+    {
+        Task<TResult> Completion { get; }
+
+        void Queued();
+    }
+
     /// <summary>Gets the number of keys currently held or awaited by keyed cache operations.</summary>
     internal int HeldKeyCount => _keyLocks.Count;
 
@@ -40,7 +47,8 @@ internal sealed class DurableMutationExecutor
         DurableMutationPipeline<TState, TResult> pipeline,
         CancellationToken cancellationToken,
         bool replicaApply = false,
-        object? scope = null)
+        object? scope = null,
+        IGroup<TResult>? group = null)
     {
         ArgumentNullException.ThrowIfNull(precondition);
         ArgumentNullException.ThrowIfNull(pipeline.AppendJournal);
@@ -48,7 +56,7 @@ internal sealed class DurableMutationExecutor
 
         // A bounded durable put can write two keys. Keep its capacity decision stable until apply by serializing writes in its namespace.
         // The pre-apply durability wait still runs outside the global mutation gate and unrelated namespaces can share a flush.
-        return ExecuteKeyedAsync(MutationLockKey(conflictKey), precondition, pipeline, replicaApply, scope, cancellationToken);
+        return ExecuteKeyedAsync(MutationLockKey(conflictKey), precondition, pipeline, replicaApply, scope, group, cancellationToken);
     }
 
     internal async ValueTask<TResult> ReadUnderMutationLockAsync<TState, TResult>(
@@ -83,13 +91,19 @@ internal sealed class DurableMutationExecutor
         DurableMutationPipeline<TState, TResult> pipeline,
         bool replicaApply,
         object? scope,
+        IGroup<TResult>? group,
         CancellationToken cancellationToken)
     {
         await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
 
-        // Same-key mutations run one after another, as if they ran under one mutation gate: the next precondition sees the
-        // previous mutation applied. The key lock is taken before the gate and never under it, and is held until the apply, skip or rollback.
-        using var keyLease = await _keyLocks.LockAsync(conflictKey, cancellationToken).ConfigureAwait(false);
+        // A queued owner also serves followers. Cancellation is decided individually at take.
+        if (group != null)
+            cancellationToken = CancellationToken.None;
+        var acquisition = _keyLocks.LockAsync(conflictKey, cancellationToken, group);
+        group?.Queued();
+        using var keyLease = await acquisition.ConfigureAwait(false);
+        if (keyLease.Owner == null)
+            return await group!.Completion.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         while (true)
         {
             var state = new KeyedExecutionState { LogScope = scope };
@@ -106,8 +120,6 @@ internal sealed class DurableMutationExecutor
             if (!plan.ShouldApply)
                 return plan.SkipResult!;
 
-            // The apply and its durability wait run inline rather than in a method of their own: they suspend on every persisted write, and a
-            // separate async method would add a state machine allocation to each one.
             try
             {
                 // The frame is on the ring: from here only a journal failure or shutdown may stop the apply, never the caller. Memory is applied

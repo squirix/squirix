@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Core;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Journaling;
 
 namespace Squirix.Server.Node.App.Decorators;
 
@@ -15,7 +16,10 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
         CancellationToken cancellationToken,
         ICacheRequestContext? request = null)
     {
-        return await TryAddEntryAsync(operationId, cacheKey, entry, cancellationToken, request).ConfigureAwait(false)
+        // The fallback read is observable. Keep this operation outside projected prefixes.
+        var durable = ResolveExpiration(entry);
+        var prepared = JournalEntryPayload.PrepareEncode(durable);
+        return await TryAddEntryWithPreparedPayloadAsync(operationId, cacheKey, durable, prepared, request?.LogScope, cancellationToken).ConfigureAwait(false)
             ? new NodeCacheAddOrGetResult<T>(true, default)
             : new NodeCacheAddOrGetResult<T>(false, await GetValueAsync(cacheKey, cancellationToken, request).ConfigureAwait(false));
     }

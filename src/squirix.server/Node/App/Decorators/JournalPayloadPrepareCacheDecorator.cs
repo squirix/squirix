@@ -61,7 +61,7 @@ internal sealed class JournalPayloadPrepareCacheDecorator<T> : IRequestCache<T>,
         NodeCacheEntry<T> entry,
         int? encodedLength,
         CancellationToken cancellationToken,
-        ICacheRequestContext? request = null) => _journal.SetEntryAsync(operationId, cacheKey, entry, encodedLength, (false, request?.LogScope), cancellationToken);
+        ICacheRequestContext? request = null) => _journal.SetCoreAsync(operationId, cacheKey, entry, encodedLength, (false, request?.LogScope), cancellationToken, request);
 
     public ValueTask SetEntryAsync(
         string operationId,

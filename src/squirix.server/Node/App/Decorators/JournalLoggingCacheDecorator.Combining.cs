@@ -1,0 +1,203 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Attributes;
+using Squirix.Server.Core;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Journaling;
+using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Threading;
+using Squirix.Server.Utils;
+
+namespace Squirix.Server.Node.App.Decorators;
+
+internal sealed partial class JournalLoggingCacheDecorator<T>
+{
+    private enum Change
+    {
+        Set = 0,
+        Add = 1,
+        Update = 2,
+        Touch = 3,
+        Persist = 4,
+        Delete = 5,
+    }
+
+    /// <summary>Only a queued owner accepts followers. The key queue detaches the prefix before projection.</summary>
+    [Mutable]
+    private sealed class Mutation : DurableMutationExecutor.IGroup<bool>
+    {
+        private const int MaxCalls = 128;
+        private const int MaxBytes = 8 * 1024 * 1024;
+        private readonly JournalLoggingCacheDecorator<T> _cache;
+        private readonly Change _change;
+        private int _additionalBytes;
+        private int _count = 1;
+        private NodeCacheEntry<T>? _effect;
+        private Mutation? _next;
+        private PreparedJournalEntryBase? _payload;
+        private TaskCompletionSource<bool>? _reply;
+        private Mutation _tail;
+
+        internal Mutation(JournalLoggingCacheDecorator<T> cache, CacheKey key, Change change, CancellationToken token)
+        {
+            _cache = cache;
+            Key = key;
+            _change = change;
+            Token = token;
+            _tail = this;
+        }
+
+        Task<bool> DurableMutationExecutor.IGroup<bool>.Completion => _reply!.Task.WaitAsync(CancellationToken.None);
+
+        internal bool Cancelled { get; private set; }
+
+        internal NodeCacheEntry<T>? Entry { get; init; }
+
+        internal CacheKey Key { get; }
+
+        internal PreparedJournalEntryBase? Prepared { get; init; }
+
+        internal PreparedJournalValue? PreparedValue { get; init; }
+
+        internal ICacheRequestContext? Request { get; init; }
+
+        internal bool Result { get; private set; }
+
+        internal CancellationToken Token { get; }
+
+        internal TimeSpan Ttl { get; init; }
+
+        internal T? Value { get; init; }
+
+        private int Bytes => Prepared?.EncodedLength ?? PreparedValue?.EncodedLength ?? 0;
+
+        void DurableMutationExecutor.IGroup<bool>.Queued() => Request?.EnteredMutationQueue(Key);
+
+        bool KeyedAsyncLock<CacheKey>.IWaiter.TryAppend(KeyedAsyncLock<CacheKey>.IWaiter next)
+        {
+            if (next is not Mutation item || item._cache != _cache || item.Key != Key || _count >= MaxCalls || item.Bytes > MaxBytes - Bytes - _additionalBytes)
+                return false;
+
+            item._reply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _tail._next = item;
+            _tail = item;
+            _additionalBytes += item.Bytes;
+            _count++;
+            return true;
+        }
+
+        internal static bool IsPlain(NodeCacheEntry<T> entry) =>
+            !entry.ReplicaOrigin.IsKnown && entry.InheritedVersion == null && entry.ExpectedVersion == null && entry.PendingWrite == null;
+
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+        internal static async ValueTask<bool> RunAsync(Mutation command, object? scope)
+        {
+            try
+            {
+                _ = await command._cache._executor.ExecuteAsync(
+                    command.Key,
+                    static (head, ct) => ValueTask.FromResult(head.Project(ct)),
+                    new DurableMutationPipeline<Mutation, bool>(
+                        command,
+                        static (head, ownership, ct) => head.AppendAsync(in ownership, ct),
+                        static (head, ct) => head.ApplyAsync(ct)),
+                    command.Token,
+                    scope: scope,
+                    group: command).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                command.CompleteFollowers(error);
+                if (command.Cancelled)
+                    throw new OperationCanceledException(command.Token);
+                throw;
+            }
+
+            command.CompleteFollowers(null);
+            return command.Cancelled ? throw new OperationCanceledException(command.Token) : command.Result;
+        }
+
+        internal ValueTask AppendAsync(in JournalAppendContext ownership, CancellationToken token) => _payload == null
+            ? _cache._journal.AppendRemoveAsync(ownership, Key, token)
+            : _cache._journal.AppendPutAsync(ownership, Key, new JournalPutPayload(_payload), token);
+
+        internal async ValueTask<bool> ApplyAsync(CancellationToken token)
+        {
+            if (_effect == null)
+                _ = await _cache._inner.RemoveAsync(string.Empty, Key, token).ConfigureAwait(false);
+            else
+                await _cache._inner.SetEntryAsync(string.Empty, Key, _effect, _payload!.EncodedLength, token).ConfigureAwait(false);
+            return true;
+        }
+
+        internal void CompleteFollowers(Exception? error)
+        {
+            if (_reply != null)
+                return;
+
+            for (var item = _next; item != null; item = item._next)
+            {
+                if (item.Cancelled)
+                    item._reply!.SetCanceled(item.Token);
+                else if (error != null)
+                    item._reply!.SetException(error);
+                else
+                    item._reply!.SetResult(item.Result);
+            }
+        }
+
+        internal DurableMutationCondition<bool> Project(CancellationToken token)
+        {
+            // Snapshot every cancellation decision before consulting the cache or evaluating any condition.
+            for (var item = this; item != null; item = item._next)
+                item.Cancelled = item.Token.IsCancellationRequested;
+
+            var loaded = false;
+            var changed = false;
+            for (var item = this; item != null; item = item._next)
+            {
+                if (item.Cancelled)
+                    continue;
+                if (!loaded)
+                    _effect = item.Initial(token);
+                loaded = true;
+                var now = item._change == Change.Set ? default : _cache.UtcNow;
+                var current = _effect?.ExpiresUtc <= now ? null : _effect;
+                if (item._change == Change.Delete)
+                {
+                    item.Result = current != null;
+                    _effect = null;
+                    _payload = null;
+                    changed = true;
+                    continue;
+                }
+
+                if (item.Decide(current, now) is not { } entry)
+                    continue;
+                item.Result = true;
+                changed = true;
+                _effect = entry;
+                _payload = item.Encode(entry);
+            }
+
+            return changed ? DurableMutationCondition<bool>.Apply() : DurableMutationCondition<bool>.Skip(false);
+        }
+
+        private PreparedJournalEntryBase Encode(NodeCacheEntry<T> entry) =>
+            Prepared ?? (PreparedValue is { } value ? PreparedJournalEntryBase.WithValue(entry, value) : JournalEntryPayload.PrepareEncode(entry));
+
+        private NodeCacheEntry<T>? Initial(CancellationToken token) => _change == Change.Set ? null : _cache._rawReader.GetEntryRaw(Key, token);
+
+        private NodeCacheEntry<T>? Decide(NodeCacheEntry<T>? current, DateTime now) => _change switch
+        {
+            Change.Set => Entry,
+            Change.Add => current == null ? Entry : null,
+            Change.Update when current != null => new NodeCacheEntry<T>(Value, current.Version, current.ExpiresUtc, tags: current.Tags),
+            Change.Touch when current != null => new NodeCacheEntry<T>(current.Value, current.Version, JournalEntryExpirationMaterializer.NormalizeDeadline(now.SaturatedAdd(Ttl)), tags: current.Tags),
+            Change.Persist when current?.ExpiresUtc != null => new NodeCacheEntry<T>(current.Value, current.Version, tags: current.Tags),
+            _ => null,
+        };
+    }
+}

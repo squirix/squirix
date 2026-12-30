@@ -24,6 +24,11 @@ internal sealed class KeyedAsyncLock<TKey>
     private readonly Stack<Entry> _idleEntries = new(MaxPooledEntries);
     private readonly Lock _sync = new();
 
+    internal interface IWaiter
+    {
+        bool TryAppend(IWaiter next);
+    }
+
     /// <summary>Gets the number of keys currently held or awaited.</summary>
     internal int Count
     {
@@ -37,8 +42,9 @@ internal sealed class KeyedAsyncLock<TKey>
     /// <summary>Acquires the lock of <paramref name="key" />, waiting in FIFO order while another acquisition of the same key holds it.</summary>
     /// <param name="key">Key to lock.</param>
     /// <param name="cancellationToken">Cancels the wait while the acquisition is still queued.</param>
+    /// <param name="waiter">Optional compatible FIFO tail. A joined caller receives a default lease.</param>
     /// <returns>The lease that releases the key when disposed.</returns>
-    internal ValueTask<Lease> LockAsync(TKey key, CancellationToken cancellationToken)
+    internal ValueTask<Lease> LockAsync(TKey key, CancellationToken cancellationToken, IWaiter? waiter = null)
     {
         Entry entry;
         ValueTask<AsyncLockHolder> pending;
@@ -53,18 +59,35 @@ internal sealed class KeyedAsyncLock<TKey>
             }
 
             entry = existing;
+            if (waiter != null && entry.Tail?.TryAppend(waiter) == true)
+                return ValueTask.FromResult(default(Lease));
+
             entry.Users++;
             pending = entry.Lock.LockAsync(cancellationToken);
+
+            // Every unrelated acquisition closes the prefix, including an ordered read.
+            if (pending.IsCompleted)
+                waiter = null;
+            entry.Tail = waiter;
         }
 
-        return AwaitQueuedAsync(key, entry, pending);
+        return AwaitQueuedAsync(key, entry, pending, waiter);
     }
 
-    private async ValueTask<Lease> AwaitQueuedAsync(TKey key, Entry entry, ValueTask<AsyncLockHolder> pending)
+    private async ValueTask<Lease> AwaitQueuedAsync(TKey key, Entry entry, ValueTask<AsyncLockHolder> pending, IWaiter? waiter)
     {
         try
         {
             var holder = await pending.ConfigureAwait(false);
+            if (waiter != null)
+            {
+                lock (_sync)
+                {
+                    if (ReferenceEquals(entry.Tail, waiter))
+                        entry.Tail = null;
+                }
+            }
+
             return new Lease(this, key, entry, holder);
         }
         catch
@@ -112,6 +135,8 @@ internal sealed class KeyedAsyncLock<TKey>
     internal sealed class Entry : IDisposable
     {
         internal AsyncLock Lock { get; } = new();
+
+        internal IWaiter? Tail { get; set; }
 
         internal int Users { get; set; }
 

@@ -20,5 +20,9 @@ internal interface ICacheRequestContext : IRoutedKeyContext
 
     string? RequiredLocalGroup => null;
 
+    void EnteredMutationQueue(CacheKey key)
+    {
+    }
+
     bool IsAdmitted(object gate);
 }

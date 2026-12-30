@@ -16,6 +16,7 @@ internal sealed class BoundedJournalRing : IDisposable
     private readonly SemaphoreSlim _availableSlots;
     private readonly HighResolutionDeadlineWait _deadlineWait;
     private readonly int _mask;
+    private readonly SemaphoreSlim _reservations;
     private readonly int[] _published;
     private readonly JournalWorkItem?[] _slots;
     private readonly AutoResetEvent _workSignal = new(false);
@@ -33,8 +34,11 @@ internal sealed class BoundedJournalRing : IDisposable
         _published = new int[capacity];
         _mask = capacity - 1;
         _availableSlots = new SemaphoreSlim(capacity, capacity);
+        _reservations = new SemaphoreSlim(capacity - 1, capacity);
         _deadlineWait = new HighResolutionDeadlineWait(_workSignal, useHighResolutionTimer);
     }
+
+    internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     /// <summary>Gets a value indicating whether deadline waits run without the high-resolution timer. Written and read by the journal thread.</summary>
     internal bool IsHighResolutionTimerUnavailable => _deadlineWait.IsHighResolutionUnavailable;
@@ -47,6 +51,7 @@ internal sealed class BoundedJournalRing : IDisposable
         // Called only after the journal thread is joined (or never started), the one thread that touches the timer.
         _deadlineWait.Dispose();
         _availableSlots.Dispose();
+        _reservations.Dispose();
     }
 
     internal async ValueTask EnqueueAsync(JournalWorkItem item, CancellationToken cancellationToken, Action? throwIfFailed = null)
@@ -59,6 +64,18 @@ internal sealed class BoundedJournalRing : IDisposable
         while (!await _availableSlots.WaitAsync(FailurePollInterval, cancellationToken).ConfigureAwait(false))
             throwIfFailed?.Invoke();
 
+        PublishReserved(item, throwIfFailed);
+    }
+
+    internal void EndReservation(bool published)
+    {
+        if (!published)
+            _ = _availableSlots.Release();
+        _ = _reservations.Release();
+    }
+
+    internal void PublishReserved(JournalWorkItem item, Action? throwIfFailed)
+    {
         try
         {
             // Inside the try: the slot is already acquired here, so a throwing post-acquire
@@ -78,6 +95,26 @@ internal sealed class BoundedJournalRing : IDisposable
         catch
         {
             _ = _availableSlots.Release();
+            throw;
+        }
+    }
+
+    internal async ValueTask ReserveAsync(Action check, CancellationToken token)
+    {
+        // A reservation holds capacity only. Leave at least one slot for a checkpoint or a scalar
+        // producer that already owns the mutation gate. The ring tail advances only at publication.
+        if (_mask == 0)
+            throw new InvalidOperationException("A data reservation requires a separate control slot.");
+        while (!await _reservations.WaitAsync(FailurePollInterval, token).ConfigureAwait(false))
+            check();
+        try
+        {
+            while (!await _availableSlots.WaitAsync(FailurePollInterval, token).ConfigureAwait(false))
+                check();
+        }
+        catch
+        {
+            _ = _reservations.Release();
             throw;
         }
     }

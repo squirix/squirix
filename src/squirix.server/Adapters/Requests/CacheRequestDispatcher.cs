@@ -78,7 +78,7 @@ internal sealed class CacheRequestDispatcher
             await PrepareAsync(write, request, call).ConfigureAwait(false);
 
         // No backpressure permit or storage resource is held while waiting for the session prefix.
-        if (!context.Predecessor.IsCompletedSuccessfully)
+        if (!context.Predecessor.IsCompletedSuccessfully && write?.OrderedByKey != true)
             await context.Predecessor.WaitAsync(call.RequestAborted).ConfigureAwait(false);
         call.RequestAborted.ThrowIfCancellationRequested();
 
@@ -212,6 +212,7 @@ internal sealed class CacheRequestDispatcher
     {
         var key = request switch
         {
+            TryAddEntryAsyncRequest add => new CacheKey(add.CacheName, add.Key),
             SetEntryAsyncRequest set => new CacheKey(set.CacheName, set.Key),
             SetDistributedAsyncRequest distributed => new CacheKey(distributed.CacheName, distributed.Key),
             _ => throw new InvalidOperationException("Unexpected pipelined operation."),
@@ -220,9 +221,13 @@ internal sealed class CacheRequestDispatcher
             return;
 
         await write.AcquireAsync(Writes!, new CacheKey(canonical, key.Key), call.RequestAborted).ConfigureAwait(false);
-        write.Entry = request is SetDistributedAsyncRequest message
-            ? RoutedCacheOperations<StoredValue>.PrepareDistributed(message, message.Value, call)
-            : (request as SetEntryAsyncRequest)!.Entry.MapFromWire<StoredValue>();
+        write.Entry = request switch
+        {
+            SetEntryAsyncRequest entry => entry.Entry.MapFromWire<StoredValue>(),
+            TryAddEntryAsyncRequest insert => insert.Entry.MapFromWire<StoredValue>(),
+            SetDistributedAsyncRequest message => RoutedCacheOperations<StoredValue>.PrepareDistributed(message, message.Value, call),
+            _ => throw new InvalidOperationException("Unexpected pipelined operation."),
+        };
         _observer?.Prepared?.Invoke(key.Key);
     }
 
