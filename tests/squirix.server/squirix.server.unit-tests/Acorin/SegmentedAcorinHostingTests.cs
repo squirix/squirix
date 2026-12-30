@@ -4,12 +4,15 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Cache;
 using Squirix.Server.Acorin.Disk;
 using Squirix.Server.Acorin.Index;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Core;
+using Squirix.Server.Logging;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Testing;
 using TUnit.Assertions;
@@ -47,6 +50,67 @@ public sealed class SegmentedAcorinHostingTests
         var routes = FindRoutes(store);
         await SpillAcrossSegmentsAsync(cache, store, routes, cancellationToken);
         await CheckBlockedSegmentAsync(cache, routes[0], (routes[1], clock), stallFlush, cancellationToken);
+    }
+
+    /// <summary>A failed scratch append on one segment cannot block publication or change the charge on another.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    public async Task IndependentBatchSurvivesBlockedAppend(CancellationToken cancellationToken)
+    {
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
+        var store = storage.BackingStore!;
+        var routes = FindRoutes(store);
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, new EntrySizeEstimator<SlotValue>(), (storage, true));
+        var left = new SlotKey(routes[0].Key.Namespace, routes[0].Key.Key);
+        var right = new SlotKey(routes[1].Key.Namespace, routes[1].Key.Key);
+        var blocked = cache.MutationGroupIndex(left);
+        var independent = cache.MutationGroupIndex(right);
+        var peer = FindPeer(cache, right, independent);
+        var value = SlotValue.FromBinary(new byte[OffloadedBytes]);
+        var entry = new SlotEntry<SlotValue>(value, 7).ToEntryWrite();
+        using var pause = new BlockingPoint();
+        routes[0].Segment.BeforeHeadPublication = () =>
+        {
+            pause.SignalAndWait();
+            throw new ScratchCapacityException();
+        };
+
+        var stalled = StartAsync(() => cache.ApplyDecided(blocked, [new(left, entry)]));
+        var progressing = Task.CompletedTask;
+        try
+        {
+            await pause.Entered.WaitAsync(WaitTimeout, TimeProvider.System, cancellationToken);
+            progressing = StartAsync(() => cache.ApplyDecided(independent, [new(right, entry), new(peer, entry with { Value = SlotValue.FromInteger(42) })]));
+            await progressing.WaitAsync(WaitTimeout, TimeProvider.System, cancellationToken);
+            _ = await Assert.That(stalled.IsCompleted).IsFalse();
+            _ = await Assert.That(cache.GetEntry(right, cancellationToken)?.Value.Memory.Length).IsEqualTo(OffloadedBytes);
+            _ = await Assert.That(cache.GetEntry(peer, cancellationToken)?.Value.Integer).IsEqualTo(42L);
+        }
+        finally
+        {
+            pause.Release();
+            routes[0].Segment.BeforeHeadPublication = null;
+            _ = await NodeAsyncAssert.ThrowsAsync<PressureException>(stalled, WaitTimeout, TimeProvider.System, CancellationToken.None);
+            await progressing.WaitAsync(WaitTimeout, TimeProvider.System, CancellationToken.None);
+        }
+
+        _ = await Assert.That(cache.GetEntryRaw(left, cancellationToken)).IsNull();
+        _ = await Assert.That(cache.EntryCount).IsEqualTo(2);
+        _ = await Assert.That(cache.EstimatedBytes).IsGreaterThan(0L);
+        cache.ApplyDecided(independent, [new(right, null), new(peer, null)]);
+        _ = await Assert.That(cache.EstimatedBytes).IsEqualTo(0L);
+    }
+
+    private static SlotKey FindPeer(NodeCache<SlotValue> cache, SlotKey key, int group)
+    {
+        for (var i = 0; i < 65536; i++)
+        {
+            var candidate = new SlotKey(key.Namespace, "peer-" + i.ToString(CultureInfo.InvariantCulture));
+            if (cache.MutationGroupIndex(candidate) == group)
+                return candidate;
+        }
+
+        throw new InvalidOperationException("No second key in the independent group.");
     }
 
     private static async Task CheckBlockedSegmentAsync(

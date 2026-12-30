@@ -258,10 +258,16 @@ internal sealed partial class NodeCache<T>
 
     private KeyedSlotIndex<T>.EncodedKey PrepareMutation(SlotKey key, Span<byte> scratch, out Group<T> group, out PreparedAcorinKey prepared)
     {
-        var policyGroup = HasCapacity ? PolicyGroup(key.Namespace) : null;
+        var encoded = PrepareRoute(key, scratch, out var index, out prepared);
+        group = _groups[index];
+        return encoded;
+    }
+
+    private KeyedSlotIndex<T>.EncodedKey PrepareRoute(SlotKey key, Span<byte> scratch, out int index, out PreparedAcorinKey prepared)
+    {
         if (_backing == null)
         {
-            group = policyGroup ?? _groups[key.GetHashCode() & (_groups.Length - 1)];
+            index = HasCapacity ? PolicyGroupIndex(key.Namespace) : key.GetHashCode() & (_groups.Length - 1);
             prepared = default;
             return default;
         }
@@ -269,7 +275,7 @@ internal sealed partial class NodeCache<T>
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
         var encoded = new KeyedSlotIndex<T>.EncodedKey(in lookup, scratch);
         var hash = MemoryStore.OwnedRecords.Hash(_backing, encoded.Bytes);
-        group = policyGroup ?? _groups[MemoryStore.OwnedRecords.GroupFor(_backing, hash)];
+        index = HasCapacity ? PolicyGroupIndex(key.Namespace) : MemoryStore.OwnedRecords.GroupFor(_backing, hash);
         prepared = new PreparedAcorinKey(encoded.Bytes, hash, null);
         return encoded;
     }

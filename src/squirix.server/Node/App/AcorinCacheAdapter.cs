@@ -57,6 +57,8 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
 
     ICacheRawReader<T> ICacheOwner<T>.RawReader => this;
 
+    internal int MutationGroupCount => _storedCache?.Inventory.PartitionCount ?? _cache!.Inventory.PartitionCount;
+
     ReadOnlyMemory<byte>? ICacheOwner<T>.AccessDistributed(CacheKey key, bool refresh, CancellationToken cancellationToken) => Call(
         (this, key, refresh, cancellationToken),
         static s =>
@@ -342,6 +344,8 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
             var (adapter, cacheKey, cacheValue, token) = s;
             return adapter._storedCache?.Update(cacheKey.ToSlot(), adapter.ToStoredValue(cacheValue), token) ?? adapter._cache!.Update(cacheKey.ToSlot(), cacheValue, token);
         });
+
+    internal int MutationGroupIndex(CacheKey key) => _storedCache?.MutationGroupIndex(key.ToSlot()) ?? _cache!.MutationGroupIndex(key.ToSlot());
 
     private static TResult Call<TResult>(Func<TResult> action) => Call(action, static a => a());
 
