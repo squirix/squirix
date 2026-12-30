@@ -44,7 +44,7 @@ public sealed class JournalFootprintReplayTests : IsolatedStorageTestBase
                 var key = new CacheKey(CacheName, $"n{i}");
                 var entry = new NodeCacheEntry<object?>(values[i]);
                 written.Set(key, entry, cancellationToken);
-                await journal.AppendPutUnderGateAsync(key, JournalEntryPayloadKit.Encode(entry), cancellationToken);
+                await journal.AppendPutAsync(key, JournalEntryPayloadKit.Encode(entry), cancellationToken);
             }
 
             await journal.AwaitDurabilityCommitAsync(cancellationToken);

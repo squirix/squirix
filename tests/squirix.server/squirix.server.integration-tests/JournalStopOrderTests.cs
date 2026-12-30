@@ -49,7 +49,7 @@ public sealed class JournalStopOrderTests : NodeIntegrationTestBase
         await node.StopAsync(cancellationToken);
 
         _ = await Assert.That(probe.AppendedWhileStopping).IsEqualTo(2);
-        var rejected = journal.AppendPutUnderGateAsync(CacheKey.Default("after-stop"), StopProbe.Payload, cancellationToken);
+        var rejected = journal.AppendPutAsync(CacheKey.Default("after-stop"), StopProbe.Payload, cancellationToken);
         _ = await NodeAsyncAssert.ThrowsOneOfAsync<InvalidOperationException, ObjectDisposedException>(
             rejected.AsTask(),
             TimeSpan.FromSeconds(5),
@@ -112,7 +112,7 @@ public sealed class JournalStopOrderTests : NodeIntegrationTestBase
 
             public async Task StopAsync(CancellationToken cancellationToken)
             {
-                await _journal.AppendPutUnderGateAsync(_key, Payload, CancellationToken.None);
+                await _journal.AppendPutAsync(_key, Payload, CancellationToken.None);
                 _ = Interlocked.Increment(ref _probe._appended);
             }
         }

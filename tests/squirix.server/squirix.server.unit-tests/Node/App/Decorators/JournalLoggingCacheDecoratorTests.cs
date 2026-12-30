@@ -237,7 +237,7 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
         var calls = new InnerCalls();
         var inner = CreateInner(physical, calls);
         var executor = WalTestJournal.Executor(journal);
-        var cache = new JournalLoggingCacheDecorator<string>(inner, journal, executor, TimeProvider.System, physical.RawReader);
+        var cache = new JournalLoggingCacheDecorator<string>(inner, executor, TimeProvider.System, physical.RawReader);
         return new Harness(dir, manifestStore, journal, inner, calls, cache);
     }
 

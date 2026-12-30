@@ -60,7 +60,7 @@ public sealed class JournalDiskQuotaTests : NodeIntegrationTestBase
         // Node remains usable for another capacity-miss after the first rejection (pipeline not failed).
         var cacheKey = new CacheKey(ServerCacheNames.DefaultNamespace, "quota:again");
         var second = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
-            journal.AppendPutDurablyUnderGateAsync(cacheKey, new byte[FillBytes], cancellationToken),
+            journal.AppendPutAsync(cacheKey, new byte[FillBytes], cancellationToken),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
@@ -74,7 +74,7 @@ public sealed class JournalDiskQuotaTests : NodeIntegrationTestBase
         {
             try
             {
-                await journal.AppendPutDurablyUnderGateAsync(new CacheKey(ServerCacheNames.DefaultNamespace, $"quota:k{i}"), bytes, cancellationToken).ConfigureAwait(false);
+                await journal.AppendPutAsync(new CacheKey(ServerCacheNames.DefaultNamespace, $"quota:k{i}"), bytes, cancellationToken).ConfigureAwait(false);
             }
             catch (JournalCapacityExceededException ex)
             {

@@ -4,7 +4,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.ClusterRuntime.Replication;
-using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
@@ -182,6 +181,8 @@ public sealed class JournalLifetimeOwnerTests : NodeIntegrationTestBase
         internal IJournalCoordinator CreateJournal(IJournalCoordinator journal)
         {
             var expectations = IJournalCoordinator.Mock(MockBehavior.Strict);
+            _ = expectations.AppendTracer.Returns(() => journal.AppendTracer);
+            _ = expectations.ReadyQueue.Returns(() => journal.ReadyQueue);
             _ = expectations.AppendedBytes.Returns(() => journal.AppendedBytes);
             _ = expectations.AppendedOps.Returns(() => journal.AppendedOps);
             _ = expectations.CurrentSegmentIndex.Returns(() => journal.CurrentSegmentIndex);
@@ -192,9 +193,6 @@ public sealed class JournalLifetimeOwnerTests : NodeIntegrationTestBase
             _ = expectations.NextSequence.Returns(() => journal.NextSequence);
             _ = expectations.RecentAppendLatencyMs.Returns(() => journal.RecentAppendLatencyMs);
             _ = expectations.UsedBytes.Returns(() => journal.UsedBytes);
-            _ = expectations.AppendPutAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<JournalPutPayload>(), Arg.Any<CancellationToken>())
-                            .ReturnsAsync(journal.AppendPutAsync);
-            _ = expectations.AppendRemoveAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>()).ReturnsAsync(journal.AppendRemoveAsync);
             _ = expectations.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(journal.AwaitDurabilityCommitAsync);
             _ = expectations.FailJournalPipeline(Arg.Any<Exception>()).Callback(journal.FailJournalPipeline);
             _ = expectations.GetJournalThreadFailure().Returns(journal.GetJournalThreadFailure);

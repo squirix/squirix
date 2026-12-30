@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
@@ -40,7 +42,7 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
         await using var journal = new TracingJournalCoordinatorDecorator(core, CreateRecordingTracer(beginCalls));
 
         var payload = JournalEntryPayloadKit.EncodePut("v");
-        await journal.AppendPutUnderGateAsync(CacheKey.Default("trace-key"), payload, cancellationToken);
+        await ExecuteAsync(journal, CacheKey.Default("trace-key"), payload, cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
 
         var (_, context) = await Assert.That(beginCalls).HasSingleItem(static call => call.Kind is JournalOperationKind.Put);
@@ -68,23 +70,73 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
                 spans.Add(activity);
         };
         ActivitySource.AddActivityListener(listener);
-        var innerExpectations = IJournalCoordinator.Mock(MockBehavior.Strict);
-        _ = innerExpectations.IsJournalGroupCommitEnabled.Returns(false);
-        _ = innerExpectations.AppendPutAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<JournalPutPayload>(), Arg.Any<CancellationToken>())
-                             .ReturnsAsync(ValueTask.CompletedTask);
-        _ = innerExpectations.AppendRemoveAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
-        await using var journal = new TracingJournalCoordinatorDecorator(innerExpectations.Object, new OpenTelemetryJournalOperationTracer());
+        var options = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 16 };
+        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        await using var core = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
+        await using var journal = new TracingJournalCoordinatorDecorator(core, new OpenTelemetryJournalOperationTracer());
 
-        await journal.AppendPutAsync(default, key, payload, cancellationToken);
-        await journal.AppendRemoveAsync(default, key, cancellationToken);
+        await ExecuteAsync(journal, key, payload, cancellationToken, "victim");
+        var blockBytes = core.AppendedBytes;
+        await ExecuteAsync(journal, key, null, cancellationToken);
 
         Activity[] captured;
         lock (spansLock)
             captured = [.. spans];
 
         var put = await Assert.That(captured).HasSingleItem(static span => string.Equals(span.DisplayName, "journal.put", StringComparison.Ordinal));
+        _ = await Assert.That(put.GetTagItem("journal.block.total_bytes")).IsEqualTo(ActivityTagValues.Int32(Convert.ToInt32(blockBytes)));
         _ = await Assert.That(put.GetTagItem("journal.bytes_payload")).IsEqualTo(ActivityTagValues.Int32(payload.Length));
         _ = await Assert.That(captured).HasSingleItem(static span => string.Equals(span.DisplayName, "journal.remove", StringComparison.Ordinal));
+    }
+
+    /// <summary>The local WAL sync outlives replica apply and reports late errors independently.</summary>
+    /// <param name="fail">Whether to fail the local flush.</param>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReplicaSyncHasIndependentSpan(bool fail, CancellationToken cancellationToken)
+    {
+        var key = new CacheKey($"replica-{Guid.NewGuid():N}", "key");
+        var applied = new TaskCompletionSource<Activity>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var synced = new TaskCompletionSource<Activity>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listener = new ActivityListener();
+        listener.ShouldListenTo = static source => string.Equals(source.Name, ActivitySourceHolder.SourceName, StringComparison.Ordinal);
+        listener.Sample = static (ref _) => ActivitySamplingResult.AllData;
+        listener.ActivityStopped = activity =>
+        {
+            if (!string.Equals(activity.GetTagItem("journal.namespace") as string, key.Namespace, StringComparison.Ordinal))
+                return;
+
+            if (string.Equals(activity.DisplayName, "journal.replica_sync", StringComparison.Ordinal))
+                _ = synced.TrySetResult(activity);
+            if (string.Equals(activity.DisplayName, "journal.put", StringComparison.Ordinal))
+                _ = applied.TrySetResult(activity);
+        };
+        ActivitySource.AddActivityListener(listener);
+        await using var host = await StallableJournal.CreateAsync(Dir, true, cancellationToken);
+        await using var journal = new TracingJournalCoordinatorDecorator(host.Journal, new OpenTelemetryJournalOperationTracer());
+        var bound = TimeSpan.FromSeconds(10);
+        host.Writer.Flush.Arm();
+        try
+        {
+            await ExecuteAsync(journal, key, JournalEntryPayloadKit.EncodePut("value"), cancellationToken, replica: true).AsTask().WaitAsync(bound, TimeProvider.System, cancellationToken);
+            await host.Writer.Flush.Entered.WaitAsync(bound, TimeProvider.System, cancellationToken);
+            _ = await Assert.That(applied.Task.IsCompletedSuccessfully).IsTrue();
+            _ = await Assert.That(synced.Task.IsCompleted).IsFalse();
+            if (fail)
+                host.Writer.Flush.ReleaseWithFailure(new IOException("late sync failure"));
+        }
+        finally
+        {
+            host.Writer.ReleaseAll();
+        }
+
+        var apply = await applied.Task.WaitAsync(bound, TimeProvider.System, cancellationToken);
+        var sync = await synced.Task.WaitAsync(bound, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(sync.ParentSpanId).IsEqualTo(apply.SpanId);
+        _ = await Assert.That(apply.Status).IsEqualTo(ActivityStatusCode.Unset);
+        _ = await Assert.That(sync.Status).IsEqualTo(fail ? ActivityStatusCode.Error : ActivityStatusCode.Unset);
     }
 
     /// <summary>Without tracing, puts and removes reach the inner journal without a span and its fault passes through unchanged.</summary>
@@ -92,30 +144,24 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
     [Test]
     public async Task AppendsPassThroughWithoutTracing(CancellationToken cancellationToken)
     {
-        var calls = 0;
+        var options = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 16 };
+        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        await using var core = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
+        var tracer = IJournalOperationTracer.Mock(MockBehavior.Strict);
+        _ = tracer.IsEnabled.Returns(false);
+        await using var journal = new TracingJournalCoordinatorDecorator(core, tracer.Object);
+        var key = CacheKey.Default("k");
+        await ExecuteAsync(journal, key, JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
+        await ExecuteAsync(journal, key, null, cancellationToken);
+        _ = await Assert.That(core.AppendedOps).IsEqualTo(2L);
         var failure = new InvalidOperationException("append failed");
-        var tracerExpectations = IJournalOperationTracer.Mock(MockBehavior.Strict);
-        _ = tracerExpectations.IsEnabled.Returns(false);
-        var innerExpectations = IJournalCoordinator.Mock(MockBehavior.Strict);
-        _ = innerExpectations.AppendPutAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<JournalPutPayload>(), Arg.Any<CancellationToken>())
-                             .ReturnsAsync((_, _, _, _) =>
-                              {
-                                  calls++;
-                                  return ValueTask.CompletedTask;
-                              });
-        _ = innerExpectations.AppendRemoveAsync(Arg.Any<JournalAppendContext>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>())
-                             .ReturnsAsync((_, _, _) => ValueTask.FromException(failure));
-        await using var journal = new TracingJournalCoordinatorDecorator(innerExpectations.Object, tracerExpectations.Object);
-
-        await journal.AppendPutAsync(default, CacheKey.Default("k"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
+        core.FailJournalPipeline(failure);
         var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
-            journal.AppendRemoveAsync(default, CacheKey.Default("k"), cancellationToken),
+            ExecuteAsync(journal, key, null, cancellationToken),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
-
-        _ = await Assert.That(calls).IsEqualTo(1);
-        _ = await Assert.That(thrown).IsSameReferenceAs(failure);
+        _ = await Assert.That(thrown.InnerException).IsSameReferenceAs(failure);
     }
 
     /// <summary>A durability wait that finishes asynchronously leaves the caller's current activity as it was, not the closed wait span.</summary>
@@ -147,7 +193,7 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
         var journal = new TracingJournalCoordinatorDecorator(core, IJournalOperationTracer.Mock(MockBehavior.Strict).Object);
 
         await journal.DisposeAsync();
-        await core.AppendPutUnderGateAsync(CacheKey.Default("owner-key"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
+        await core.AppendPutAsync(CacheKey.Default("owner-key"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
         await core.AwaitDurabilityCommitAsync(cancellationToken);
 
         _ = await Assert.That(core.AppendedOps).IsEqualTo(1L);
@@ -170,7 +216,7 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
         core.OnAppended += (_, _) => appended.TrySetResult();
 
         await journal.DisposeAsync();
-        await core.AppendPutUnderGateAsync(CacheKey.Default("detached-key"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
+        await core.AppendPutAsync(CacheKey.Default("detached-key"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
         await appended.Task.WaitAsync(cancellationToken);
 
         _ = await Assert.That(Volatile.Read(ref forwarded)).IsEqualTo(0);
@@ -201,8 +247,8 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
         await using var core = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         await using var journal = new TracingJournalCoordinatorDecorator(core, new OpenTelemetryJournalOperationTracer());
 
-        await journal.AppendPutUnderGateAsync(key, JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
-        await journal.AppendRemoveUnderGateAsync(key, cancellationToken);
+        await ExecuteAsync(journal, key, JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
+        await ExecuteAsync(journal, key, null, cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
 
         Activity[] captured;
@@ -267,7 +313,8 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
         var options = new PersistenceOptions
         {
             DataDir = Dir,
-            JournalGroupCommitMaxWait = groupCommitEnabled ? TimeSpan.FromMilliseconds(groupCommitMaxWaitMilliseconds) : null,
+            JournalGroupCommitMaxWait = TimeSpan.FromMilliseconds(groupCommitMaxWaitMilliseconds),
+            JournalGroupCommitMaxBatch = groupCommitEnabled ? 32 : 1,
             JournalMaxSegmentMb = 16,
         };
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
@@ -276,7 +323,7 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
         await using var journal = new TracingJournalCoordinatorDecorator(core, CreateRecordingTracer(beginCalls));
 
         var payload = JournalEntryPayloadKit.EncodePut("v");
-        await journal.AppendPutUnderGateAsync(CacheKey.Default("trace-key"), payload, cancellationToken);
+        await ExecuteAsync(journal, CacheKey.Default("trace-key"), payload, cancellationToken);
         if (groupCommitEnabled)
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
 
@@ -306,5 +353,31 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
             return SharedScope;
         });
         return expectations.Object;
+    }
+
+    private static async ValueTask ExecuteAsync(TracingJournalCoordinatorDecorator journal, CacheKey key, byte[]? payload, CancellationToken token, string? victim = null, bool replica = false)
+    {
+        var executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance, victim != null)
+        {
+            Wal = new WalMutationRoute(journal.ReadyQueue!, static _ => 0),
+        };
+        _ = await executor.ExecuteAsync(
+            key,
+            static (_, _) => ValueTask.FromResult(DurableMutationCondition<int>.Apply()),
+            new DurableMutationPipeline<(CacheKey Key, byte[]? Payload, string? Victim), int>(
+                (key, payload, victim),
+                static (state, reservation) =>
+                {
+                    if (state.Payload == null)
+                        reservation.PublishRemove(state.Key);
+                    else if (state.Victim == null)
+                        reservation.PublishPut(state.Key, state.Payload);
+                    else
+                        reservation.PublishPutWithEviction(state.Key, state.Payload, state.Victim);
+                },
+                static (_, _) => ValueTask.FromResult(1),
+                entryBound: payload?.Length ?? 0),
+            token,
+            replica);
     }
 }

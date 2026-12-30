@@ -11,7 +11,7 @@ using Squirix.Server.Storage.Journaling.Codec;
 namespace Squirix.Server.Storage.Journaling.Ready;
 
 /// <summary>Each take creates a distinct generation. Ring reuse never revives a stale producer or writer.</summary>
-internal sealed class WalReservation : IJournalMutationAppender
+internal sealed class WalReservation
 {
     private const int Taken = 0;
     private const int Encoding = 1;
@@ -55,15 +55,9 @@ internal sealed class WalReservation : IJournalMutationAppender
 
     internal bool IsTaken => Volatile.Read(ref _phase) == Taken;
 
-    ValueTask IJournalMutationAppender.AppendPutAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, CancellationToken cancellationToken) =>
-        PublishEffectAsync(key, JournalOperationKind.Put, in entryBytes, null);
+    internal IJournalCoordinator? TraceSource { get; set; }
 
-    ValueTask IJournalMutationAppender.AppendPutWithEvictionAsync(
-        JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, string evictedKey, CancellationToken cancellationToken) =>
-        PublishEffectAsync(key, JournalOperationKind.Put, in entryBytes, evictedKey);
-
-    ValueTask IJournalMutationAppender.AppendRemoveAsync(JournalAppendContext ownership, CacheKey key, CancellationToken cancellationToken) =>
-        PublishEffectAsync(key, JournalOperationKind.Remove, default, null);
+    internal IJournalOperationTraceScope? TraceScope { get; private set; }
 
     internal static long MemoryBound(int payload, int records)
     {
@@ -71,6 +65,16 @@ internal sealed class WalReservation : IJournalMutationAppender
         var entries = BitOperations.RoundUpToPowerOf2(uint.CreateChecked(Math.Max(16, records)));
         return (2L * payload) + (entries * Unsafe.SizeOf<EncodeContext>());
     }
+
+    internal void PublishPut(CacheKey key, in JournalPutPayload entryBytes) =>
+        PublishEffect(key, JournalOperationKind.Put, in entryBytes, null);
+
+    internal void PublishPutWithEviction(
+        CacheKey key, in JournalPutPayload entryBytes, string evictedKey) =>
+        PublishEffect(key, JournalOperationKind.Put, in entryBytes, evictedKey);
+
+    internal void PublishRemove(CacheKey key) =>
+        PublishEffect(key, JournalOperationKind.Remove, default, null);
 
     internal void Abort()
     {
@@ -234,7 +238,7 @@ internal sealed class WalReservation : IJournalMutationAppender
         }
     }
 
-    private ValueTask PublishEffectAsync(CacheKey key, JournalOperationKind operation, in JournalPutPayload payload, string? victim)
+    private void PublishEffect(CacheKey key, JournalOperationKind operation, in JournalPutPayload payload, string? victim)
     {
         if (_owner.Failure is { } failure)
             throw new InvalidOperationException("WAL failed before publication.", failure);
@@ -247,8 +251,20 @@ internal sealed class WalReservation : IJournalMutationAppender
             record.UnixMs = _owner.Clock.GetUtcNow().ToUnixTimeMilliseconds();
             record.PutPayload = payload;
             record.EvictedKey = victim;
+            if (TraceSource is { AppendTracer: { } tracer } source)
+            {
+                JournalOperationTraceContext? context = new()
+                {
+                    ReplicaSync = _replica == null ? null : _completion.Task,
+                    Namespace = string.IsNullOrEmpty(key.Namespace) ? null : key.Namespace,
+                    PayloadBytes = operation == JournalOperationKind.Put ? payload.Length : null,
+                    BlockBytes = WalReadyQueue.Envelope + BinaryJournalCodec.PrepareEncode(record).BodyLength,
+                    GroupCommitEnabled = source.IsJournalGroupCommitEnabled,
+                };
+                TraceScope = tracer.Begin(operation, in context);
+            }
+
             Publish([record]);
-            return ValueTask.CompletedTask;
         }
         finally
         {

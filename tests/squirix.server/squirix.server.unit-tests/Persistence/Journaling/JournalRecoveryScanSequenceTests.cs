@@ -7,6 +7,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
@@ -28,17 +29,17 @@ public sealed class JournalRecoveryScanSequenceTests : IsolatedStorageTestBase
     [Test]
     public async Task ChecksumMismatchFailsScan(CancellationToken cancellationToken)
     {
-        WriteSegment(1, 3UL, 4UL);
+        WriteSegment(1, 1UL, 2UL, 3UL, 4UL);
         var path = BinaryJournalTestSegmentWriter.SegmentPath(Dir, 1);
         var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
-        bytes[^1] ^= 0xFF;
+        bytes[^(WalBlockHeader.TrailerSize + 1)] ^= 0xFF;
         await File.WriteAllBytesAsync(path, bytes, cancellationToken);
 
         var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
             (Manifest: NewManifest(1, 1), Persistence: NewPersistence()),
-            static state => _ = JournalRecoveryScan.DetermineNextSequence(state.Manifest, state.Persistence));
+            static state => _ = JournalCoordinatorFactory.PrepareHosted(state.Persistence, state.Manifest, [], CancellationToken.None));
 
-        _ = await Assert.That(failure.Message).Contains("journal segment corruption", StringComparison.Ordinal);
+        _ = await Assert.That(failure.Message).Contains("Invalid WAL payload checksum", StringComparison.Ordinal);
     }
 
     /// <summary>A directory without segments yields the manifest baseline.</summary>
@@ -46,21 +47,21 @@ public sealed class JournalRecoveryScanSequenceTests : IsolatedStorageTestBase
     [Test]
     public async Task EmptyJournalYieldsBaseline()
     {
-        var next = JournalRecoveryScan.DetermineNextSequence(NewManifest(1, 7), NewPersistence());
+        var next = JournalCoordinatorFactory.PrepareHosted(NewPersistence(), NewManifest(1, 1), [], CancellationToken.None).NextSequence;
 
-        _ = await Assert.That(next).IsEqualTo(7UL);
+        _ = await Assert.That(next).IsEqualTo(1UL);
     }
 
-    /// <summary>The largest sequence across several segments from the manifest journal on decides the result.</summary>
+    /// <summary>A continuous prefix across multiple published segments determines the next sequence.</summary>
     /// <returns>A task that completes when the assertion finishes.</returns>
     [Test]
     public async Task SeveralSegmentsYieldHighestSequence()
     {
-        WriteSegment(1, 40UL, 41UL);
+        WriteSegment(1, 1UL, 2UL, 3UL, 4UL);
         WriteSegment(2, 5UL, 6UL, 7UL);
-        WriteSegment(3, 9UL, 8UL);
+        WriteSegment(3, 8UL, 9UL);
 
-        var next = JournalRecoveryScan.DetermineNextSequence(NewManifest(2, 1), NewPersistence());
+        var next = JournalCoordinatorFactory.PrepareHosted(NewPersistence(), NewManifest(3, 1), [], CancellationToken.None).NextSequence;
 
         _ = await Assert.That(next).IsEqualTo(10UL);
     }
@@ -71,34 +72,42 @@ public sealed class JournalRecoveryScanSequenceTests : IsolatedStorageTestBase
     [Test]
     public async Task TornTailIsIgnored(CancellationToken cancellationToken)
     {
-        WriteSegment(1, 3UL, 4UL);
+        WriteSegment(1, 1UL, 2UL, 3UL, 4UL);
         var path = BinaryJournalTestSegmentWriter.SegmentPath(Dir, 1);
-        byte[] tornFrame = [10, 0, 0, 0, 1, 2];
+        var tornFrame = TornHeader();
         var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
         Array.Resize(ref bytes, bytes.Length + tornFrame.Length);
         tornFrame.CopyTo(bytes, bytes.Length - tornFrame.Length);
         await File.WriteAllBytesAsync(path, bytes, cancellationToken);
 
-        var next = JournalRecoveryScan.DetermineNextSequence(NewManifest(1, 1), NewPersistence());
+        var next = JournalCoordinatorFactory.PrepareHosted(NewPersistence(), NewManifest(1, 1), [], CancellationToken.None).NextSequence;
 
         _ = await Assert.That(next).IsEqualTo(5UL);
     }
 
     /// <summary>A frame with an unassigned opcode fails the scan with the segment read failure.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
     /// <returns>A task that completes when the assertion finishes.</returns>
     [Test]
-    public async Task UnassignedOpcodeFailsScan()
+    public async Task UnassignedOpcodeFailsScan(CancellationToken cancellationToken)
     {
-        BinaryJournalTestSegmentWriter.WriteRawOpcodeSegment(Dir, 1, UnassignedOpcode, "a", [BinaryJournalTestSegmentWriter.BuildPutRecord(2UL, "b", "v")]);
+        await WalTestJournal.WriteUnknownOpcodeAsync(Dir, UnassignedOpcode, cancellationToken, BinaryJournalTestSegmentWriter.BuildPutRecord(2, "b", "v"));
 
         var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
             (Manifest: NewManifest(1, 1), Persistence: NewPersistence()),
-            static state => _ = JournalRecoveryScan.DetermineNextSequence(state.Manifest, state.Persistence));
+            static state => _ = JournalCoordinatorFactory.PrepareHosted(state.Persistence, state.Manifest, [], CancellationToken.None));
 
-        _ = await Assert.That(failure.Message).Contains("failed reading journal segment", StringComparison.Ordinal);
+        _ = await Assert.That(failure.Message).Contains("Unknown journal opcode", StringComparison.Ordinal);
     }
 
     private static State NewManifest(int currentJournal, ulong nextSequence) => new() { CurrentJournal = currentJournal, NextSequence = nextSequence };
+
+    private static byte[] TornHeader()
+    {
+        Span<byte> header = stackalloc byte[WalBlockHeader.Size];
+        WalBlockHeader.Write(header, 5, 1, 64, 0);
+        return [.. header[..6]];
+    }
 
     private PersistenceOptions NewPersistence() => new() { DataDir = Dir, JournalMaxSegmentMb = 16 };
 
@@ -108,6 +117,6 @@ public sealed class JournalRecoveryScanSequenceTests : IsolatedStorageTestBase
         for (var i = 0; i < sequences.Length; i++)
             records[i] = BinaryJournalTestSegmentWriter.BuildPutRecord(sequences[i], "k" + i.ToString(CultureInfo.InvariantCulture), "v");
 
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, index, records);
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(Dir, index), records);
     }
 }

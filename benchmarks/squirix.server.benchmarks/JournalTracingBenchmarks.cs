@@ -3,11 +3,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Logging;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
@@ -20,6 +22,7 @@ public class JournalTracingBenchmarks
     private const int OperationsPerInvoke = 100_000;
     private readonly CacheKey _key = new("bench", "key");
     private TracingJournalCoordinatorDecorator? _decorated;
+    private DurableMutationExecutor? _executor;
     private JournalBenchmarkHost? _host;
     private byte[] _putPayload = [];
 
@@ -28,6 +31,9 @@ public class JournalTracingBenchmarks
     [GlobalCleanup]
     public async Task CleanupAsync()
     {
+        if (_decorated != null)
+            await _decorated.DisposeAsync().ConfigureAwait(false);
+        _executor = null;
         if (_host != null)
             await _host.DisposeAsync().ConfigureAwait(false);
         _host = null;
@@ -40,12 +46,9 @@ public class JournalTracingBenchmarks
     [Benchmark(OperationsPerInvoke = OperationsPerInvoke)]
     public async Task DecoratedAppendPutAsync()
     {
-        var coordinator = ThrowHelper.Required(_decorated, "Benchmark host was not initialized.");
+        var executor = ThrowHelper.Required(_executor, "Benchmark host was not initialized.");
         for (var i = 0; i < OperationsPerInvoke; i++)
-        {
-            await coordinator.AppendPutUnderGateAsync(_key, _putPayload, CancellationToken.None).ConfigureAwait(false);
-            await coordinator.AwaitDurabilityCommitAsync(CancellationToken.None).ConfigureAwait(false);
-        }
+            _ = await JournalBenchmarkHost.AppendPutAsync(executor, _key, _putPayload, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Creates the journal coordinator and its tracing decorator.</summary>
@@ -59,6 +62,7 @@ public class JournalTracingBenchmarks
         };
         _host = await JournalBenchmarkHost.CreateAsync("journal-tracing-bench", options, CancellationToken.None).ConfigureAwait(false);
         _decorated = new TracingJournalCoordinatorDecorator(_host.Coordinator, new NoListenerTracer());
+        _executor = new DurableMutationExecutor(_decorated, NullLogger<DurableMutationExecutor>.Instance) { Wal = _host.Executor.Wal };
         _putPayload = new byte[256];
         Array.Fill(_putPayload, Convert.ToByte('x'));
     }

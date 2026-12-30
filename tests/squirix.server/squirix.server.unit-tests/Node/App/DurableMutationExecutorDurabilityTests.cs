@@ -5,7 +5,6 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
@@ -34,7 +33,7 @@ public sealed class DurableMutationExecutorDurabilityTests : IsolatedStorageTest
         var timeout = TimeSpan.FromSeconds(10);
 
         journal.Writer.Flush.Arm();
-        var put = memory.PutAsync(executor, journal.Journal, "k", cancellationToken);
+        var put = memory.PutAsync(executor, "k", cancellationToken);
         try
         {
             await journal.Writer.Flush.Entered.WaitAsync(timeout, TimeProvider.System, cancellationToken);
@@ -66,7 +65,8 @@ public sealed class DurableMutationExecutorDurabilityTests : IsolatedStorageTest
         {
             DataDir = Dir,
             JournalMaxSegmentMb = 1,
-            JournalGroupCommitMaxWait = groupCommit ? TimeSpan.FromMilliseconds(5) : null,
+            JournalGroupCommitMaxWait = groupCommit ? TimeSpan.FromMilliseconds(5) : TimeSpan.Zero,
+            JournalGroupCommitMaxBatch = groupCommit ? 32 : 1,
         };
 
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
@@ -84,9 +84,9 @@ public sealed class DurableMutationExecutorDurabilityTests : IsolatedStorageTest
                 executor.ExecuteAsync(
                     CacheKey.Default("k"),
                     static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
-                    new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, ApplyCounter Apply), int>(
-                        (journal, CacheKey.Default("k"), JournalEntryPayloadKit.EncodePut("v"), applyState),
-                        static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
+                    new DurableMutationPipeline<(CacheKey Key, byte[] Payload, ApplyCounter Apply), int>(
+                        (CacheKey.Default("k"), JournalEntryPayloadKit.EncodePut("v"), applyState),
+                        static (s, reservation) => reservation.PublishPut(s.Key, s.Payload),
                         static (s, ct) => s.Apply.ApplyAsync(ct)),
                     cancellationToken),
                 TimeSpan.FromSeconds(30),
@@ -128,9 +128,9 @@ public sealed class DurableMutationExecutorDurabilityTests : IsolatedStorageTest
             var result = await executor.ExecuteAsync(
                 CacheKey.Default("skip-key"),
                 static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Skip(99)),
-                new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, ApplyCounter Apply), int>(
-                    (journal, CacheKey.Default("skip-key"), JournalEntryPayloadKit.EncodePut("v"), applyState),
-                    static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
+                new DurableMutationPipeline<(CacheKey Key, byte[] Payload, ApplyCounter Apply), int>(
+                    (CacheKey.Default("skip-key"), JournalEntryPayloadKit.EncodePut("v"), applyState),
+                    static (s, reservation) => reservation.PublishPut(s.Key, s.Payload),
                     static (s, ct) => s.Apply.ApplyAsync(ct)),
                 cancellationToken);
 

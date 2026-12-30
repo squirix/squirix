@@ -54,7 +54,7 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var failure = new IOException("fsync failed after the caller canceled");
 
-        var commit = journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), caller.Token).AsTask();
+        var commit = journal.Journal.AppendPutAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), caller.Token).AsTask();
         bool completedWhileStalled;
         try
         {
@@ -93,7 +93,7 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>
-    /// A group commit apply parked on the mutation gate after its durability ack is still applied when the gate frees up during disposal,
+    /// Disposal waits for the in-flight apply to finish after its durability acknowledgement,
     /// so the caller of an already durable write gets a definite success.
     /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -247,7 +247,7 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>
-    /// The pipeline failure latch that faults a caller whose frame is on the ring surfaces as the stable commit-unknown contract, with the
+    /// The pipeline failure latch that faults a caller whose frame is published to the WAL surfaces as the stable commit-unknown contract, with the
     /// latch reason logged as the cause at warning level.
     /// </summary>
     /// <param name="groupCommit">Whether the stuck fsync belongs to a taken group commit batch instead of a plain checkpoint.</param>
@@ -255,7 +255,7 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task PostRingLatchMapsToUnknown(bool groupCommit, CancellationToken cancellationToken)
+    public async Task PostPublicationLatchMapsToUnknown(bool groupCommit, CancellationToken cancellationToken)
     {
         var log = new LeakRecordingLogger();
         await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
@@ -285,7 +285,7 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>
-    /// A caller whose frame is on the ring and whose durability wait is faulted by disposal gets the stable commit-unknown contract (gRPC
+    /// A caller whose frame is published to the WAL and whose durability wait is faulted by disposal gets the stable commit-unknown contract (gRPC
     /// Unavailable with COMMIT_OUTCOME_UNKNOWN) instead of the raw shutdown fault, which is logged as the cause at warning level.
     /// </summary>
     /// <param name="groupCommit">Whether the stuck fsync belongs to a taken group commit batch instead of a plain checkpoint.</param>
@@ -293,7 +293,7 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task PostRingShutdownMapsToUnknown(bool groupCommit, CancellationToken cancellationToken)
+    public async Task PostPublicationShutdownMapsToUnknown(bool groupCommit, CancellationToken cancellationToken)
     {
         var log = new LeakRecordingLogger();
         await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, ShutdownBudget, NullLogger.Instance, cancellationToken);
@@ -317,7 +317,7 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>
-    /// A caller still parked on the mutation gate when disposal starts has no frame on the ring: it keeps the definite disposal failure, is
+    /// A caller still parked on admission when disposal starts has no published record: it keeps the definite disposal failure, is
     /// not reported as commit-unknown, and leaves nothing to replay.
     /// </summary>
     /// <param name="groupCommit">Whether journal group commit is enabled.</param>
@@ -325,7 +325,7 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task PreRingShutdownStaysDefinite(bool groupCommit, CancellationToken cancellationToken)
+    public async Task PrePublicationShutdownStaysDefinite(bool groupCommit, CancellationToken cancellationToken)
     {
         var log = new LeakRecordingLogger();
         await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
@@ -337,7 +337,7 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
         try
         {
             // The put parks on the gate held here, before its frame is encoded or enqueued.
-            var put = memory.PutAsync(WalTestJournal.Executor(journal.Journal, log), journal.Journal, "a", cancellationToken);
+            var put = memory.PutAsync(WalTestJournal.Executor(journal.Journal, log), "a", cancellationToken);
             await journal.ShutdownAsync().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(put, StallTimeout, TimeProvider.System, cancellationToken);
         }
@@ -439,7 +439,7 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
         object? scope = null)
     {
         journal.Writer.Flush.Arm();
-        return memory.PutAsync(WalTestJournal.Executor(journal.Journal, log), journal.Journal, "a", "a", cancellationToken, false, scope);
+        return memory.PutAsync(WalTestJournal.Executor(journal.Journal, log), "a", "a", cancellationToken, false, scope);
     }
 
     /// <summary>Maps a caller-visible failure to the gRPC status the transport boundary sends, or <see langword="null" /> when it is no stable contract.</summary>

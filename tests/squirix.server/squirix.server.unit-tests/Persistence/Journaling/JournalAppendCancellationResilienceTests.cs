@@ -53,7 +53,7 @@ public sealed class JournalAppendCancellationResilienceTests : IsolatedStorageTe
         var opsBefore = journal.AppendedOps;
 
         // The pool/counter must still be intact: a clean durable mutation completes promptly.
-        await journal.AppendPutDurablyUnderGateAsync(CacheKey.Default("final"), payload, cancellationToken).AsTask()
+        await journal.AppendPutAsync(CacheKey.Default("final"), payload, cancellationToken).AsTask()
                      .WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(journal.AppendedOps > opsBefore).IsTrue();
@@ -86,7 +86,7 @@ public sealed class JournalAppendCancellationResilienceTests : IsolatedStorageTe
         var deadline = Environment.TickCount64 + 30_000;
         for (var i = 0; pipelined.CurrentSegmentIndex == 1 && Environment.TickCount64 < deadline;)
         {
-            await journal.AppendPutUnderGateAsync(CacheKey.Default(NodeInvariantIndexStrings.Format(i)), payload, cancellationToken);
+            await journal.AppendPutAsync(CacheKey.Default(NodeInvariantIndexStrings.Format(i)), payload, cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
             i++;
         }
@@ -99,7 +99,7 @@ public sealed class JournalAppendCancellationResilienceTests : IsolatedStorageTe
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(cancelAfterMs));
         try
         {
-            await journal.AppendPutUnderGateAsync(key, payload, cts.Token);
+            await journal.AppendPutAsync(key, payload, cts.Token);
         }
         catch (OperationCanceledException ex)
         {

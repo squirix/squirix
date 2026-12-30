@@ -15,11 +15,11 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Persistence;
 
-/// <summary>Verifies journal snapshot cut error paths release the mutation gate.</summary>
+/// <summary>Verifies journal snapshot cut error paths release the snapshot barrier.</summary>
 [Immutable]
 public sealed class JournalSnapshotCutReleaseTests : IsolatedStorageTestBase
 {
-    /// <summary>Verifies durable memory applies can proceed while snapshot serialization runs outside the mutation gate.</summary>
+    /// <summary>Verifies durable memory applies can proceed while snapshot serialization runs outside the snapshot barrier.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CutBuildDoesNotBlockMutationBarrier(CancellationToken cancellationToken)
@@ -34,7 +34,6 @@ public sealed class JournalSnapshotCutReleaseTests : IsolatedStorageTestBase
         await using var journal = await WalTestJournal.OpenAsync(persistence, manifestStore, TimeProvider.System, cancellationToken);
         var buildStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseBuild = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var mutationEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var snapshotTask = AsSingleUseTaskAsync(
             journal.ExecuteSnapshotCutAsync(
@@ -53,22 +52,12 @@ public sealed class JournalSnapshotCutReleaseTests : IsolatedStorageTestBase
 
         await buildStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
 
-        var mutationTask = AsSingleUseTaskAsync(
-            journal.ExecuteUnderSnapshotBarrierAsync(
-                mutationEntered,
-                static async (entered, _, _) =>
-                {
-                    entered.SetResult();
-                    await Task.Yield();
-                    return 42;
-                },
-                cancellationToken));
+        var mutationTask = journal.AppendPutAsync(CacheKey.Default("during-build"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
 
         // The cut build stays parked on its gate until after this await, so the mutation can complete here only if the build does not
         // block it; the bound only stops a regression from hanging the run, it does not race the scheduler.
-        var mutation = await mutationTask.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(mutation).IsEqualTo(42);
-        _ = await Assert.That(mutationEntered.Task.IsCompletedSuccessfully).IsTrue();
+        await mutationTask.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(journal.AppendedOps).IsEqualTo(1);
         _ = await Assert.That(snapshotTask.IsCompleted).IsFalse();
 
         releaseBuild.SetResult();
@@ -90,7 +79,7 @@ public sealed class JournalSnapshotCutReleaseTests : IsolatedStorageTestBase
         await using var journal = await WalTestJournal.OpenAsync(persistence, manifestStore, TimeProvider.System, cancellationToken);
 
         var payload = JournalEntryPayloadKit.EncodePut("v");
-        await journal.AppendPutUnderGateAsync(CacheKey.Default("before"), payload, cancellationToken);
+        await journal.AppendPutAsync(CacheKey.Default("before"), payload, cancellationToken);
 
         _ = await NodeAsyncAssert.ThrowsAsync<IOException, SnapshotRef>(
             journal.ExecuteSnapshotCutAsync(
@@ -102,7 +91,7 @@ public sealed class JournalSnapshotCutReleaseTests : IsolatedStorageTestBase
             TimeProvider.System,
             cancellationToken);
 
-        await journal.AppendPutUnderGateAsync(CacheKey.Default("after"), payload, cancellationToken);
+        await journal.AppendPutAsync(CacheKey.Default("after"), payload, cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
 
         _ = await Assert.That(journal.AppendedOps).IsEqualTo(2);

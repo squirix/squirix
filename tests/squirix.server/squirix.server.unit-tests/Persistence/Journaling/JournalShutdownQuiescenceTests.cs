@@ -26,12 +26,12 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
 {
     /// <summary>
-    /// Appends issued after disposal fail explicitly instead of hanging or vanishing: the disposed mutation gate refuses them with the
+    /// Appends issued after disposal fail explicitly instead of hanging or vanishing: the stopped WAL refuses them with the
     /// <see cref="ObjectDisposedException" /> as the cause, and the durability wait throws it directly.
     /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task AppendAfterDisposeThrowsObjectDisposed(CancellationToken cancellationToken)
+    public async Task AppendAfterDisposeReportsDisposalCause(CancellationToken cancellationToken)
     {
         var options = new PersistenceOptions
         {
@@ -47,11 +47,12 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
         await journal.DisposeAsync();
 
         var payload = JournalEntryPayloadKit.EncodePut("v");
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
-            journal.AppendPutUnderGateAsync(CacheKey.Default("late"), payload, cancellationToken),
+        var rejected = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            journal.AppendPutAsync(CacheKey.Default("late"), payload, cancellationToken),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
+        _ = await Assert.That(rejected.InnerException).IsTypeOf<ObjectDisposedException>();
         _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
             journal.AwaitDurabilityCommitAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
@@ -123,7 +124,7 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
             var key = $"q{writer}-{i}";
             try
             {
-                await journal.AppendPutUnderGateAsync(CacheKey.Default(key), payload, CancellationToken.None);
+                await journal.AppendPutAsync(CacheKey.Default(key), payload, CancellationToken.None);
             }
             catch (ObjectDisposedException)
             {
@@ -145,7 +146,7 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
         {
             DataDir = dataDir,
             JournalMaxSegmentMb = 4,
-            JournalGroupCommitMaxWait = groupCommitMaxWait == TimeSpan.Zero ? null : groupCommitMaxWait,
+            JournalGroupCommitMaxWait = groupCommitMaxWait,
             JournalGroupCommitMaxBatch = 8,
         };
 

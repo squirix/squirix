@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -14,6 +15,7 @@ using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.Threading;
+using Squirix.Server.Utils;
 
 namespace Squirix.Server.UnitTests.Support;
 
@@ -70,5 +72,29 @@ internal static class WalTestJournal
             RandomAccess.Write(handle, bytes, offset);
             offset += bytes.Length;
         }
+    }
+
+    internal static async Task WriteUnknownOpcodeAsync(string directory, byte opcode, CancellationToken token, JournalRecord? following = null)
+    {
+        var path = JournalPaths.BuildSegmentPath(directory, 1);
+        var first = BinaryJournalTestSegmentWriter.BuildPutRecord(1, "a", "v");
+        if (following == null)
+            WriteSegment(path, first);
+        else
+            WriteSegment(path, first, following);
+
+        var bytes = await File.ReadAllBytesAsync(path, token);
+        SetOpcode(bytes, opcode);
+        await File.WriteAllBytesAsync(path, bytes, token);
+    }
+
+    private static void SetOpcode(byte[] bytes, byte opcode)
+    {
+        var block = bytes.AsSpan(WalBlockHeader.Segment.Length);
+        var length = BinaryPrimitives.ReadInt32LittleEndian(block[16..]);
+        var payload = block.Slice(WalBlockHeader.Size, length);
+        payload[sizeof(ulong) + sizeof(long)] = opcode;
+        WalBlockHeader.Write(block, 1, 1, length, Crc32C.Compute(payload));
+        WalBlockHeader.WriteTrailer(block[(WalBlockHeader.Size + length)..], block[..WalBlockHeader.Size]);
     }
 }

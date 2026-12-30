@@ -5,7 +5,7 @@ using Squirix.Server.Core;
 
 namespace Squirix.Server.Node.App;
 
-/// <summary>Checks the memory growth of a conditional replacement against the entry selected under its mutation gate.</summary>
+/// <summary>Checks the memory growth of a conditional replacement against the entry selected under its conflict lease.</summary>
 /// <typeparam name="T">The cache value type.</typeparam>
 [ThreadSafe]
 internal sealed class ReplacementAdmission<T>

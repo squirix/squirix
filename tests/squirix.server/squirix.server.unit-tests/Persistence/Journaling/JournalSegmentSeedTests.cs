@@ -3,8 +3,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Codec;
-using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -31,7 +31,7 @@ public sealed class JournalSegmentSeedTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
         var seeded = journal.Journal.UsedBytes;
 
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
+        await journal.Journal.AppendPutAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
         await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
 
         _ = await Assert.That(seeded).IsEqualTo(WalBlockHeader.Segment.Length);
@@ -48,8 +48,8 @@ public sealed class JournalSegmentSeedTests : IsolatedStorageTestBase
     {
         await using (var first = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken))
         {
-            await first.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
-            await first.Journal.AppendPutUnderGateAsync(CacheKey.Default("b"), JournalEntryPayloadKit.EncodePut("b"), cancellationToken);
+            await first.Journal.AppendPutAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
+            await first.Journal.AppendPutAsync(CacheKey.Default("b"), JournalEntryPayloadKit.EncodePut("b"), cancellationToken);
             await first.Journal.AwaitDurabilityCommitAsync(cancellationToken);
         }
 
@@ -60,5 +60,5 @@ public sealed class JournalSegmentSeedTests : IsolatedStorageTestBase
         _ = await Assert.That(onDisk).IsGreaterThan(WalBlockHeader.Segment.Length);
     }
 
-    private long SegmentLength(int segmentIndex) => new FileInfo(JournalReadPath.BuildSegmentPath(Dir, segmentIndex)).Length;
+    private long SegmentLength(int segmentIndex) => new FileInfo(JournalPaths.BuildSegmentPath(Dir, segmentIndex)).Length;
 }

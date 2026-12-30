@@ -48,7 +48,8 @@ internal sealed class JournalReplayKit
             DataDir = dir,
             JournalMaxSegmentMb = journalMaxSegmentMb,
             JournalMaxTotalBytesMb = journalMaxTotalBytesMb,
-            JournalGroupCommitMaxWait = groupCommit ? TimeSpan.FromMilliseconds(1) : null,
+            JournalGroupCommitMaxWait = groupCommit ? TimeSpan.FromMilliseconds(1) : TimeSpan.Zero,
+            JournalGroupCommitMaxBatch = groupCommit ? 32 : 1,
         };
     }
 
@@ -96,7 +97,6 @@ internal sealed class JournalReplayKit
         var physical = TestCache.Create<string>(clock);
         var cache = new JournalLoggingCacheDecorator<string>(
             new RequestCacheAdapter<string>(physical),
-            journal,
             WalTestJournal.Executor(journal),
             clock,
             physical.RawReader);

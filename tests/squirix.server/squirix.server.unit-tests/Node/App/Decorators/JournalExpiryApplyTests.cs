@@ -313,7 +313,6 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
 
         internal JournalLoggingCacheDecorator<string> CreateDecorator(IRequestCache<string> inner) => new(
             inner,
-            Journal,
             WalTestJournal.Executor(Journal),
             _clock,
             Physical.RawReader);

@@ -6,7 +6,6 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App;
-using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -28,13 +27,13 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
 
     private static readonly TimeSpan UnreachedBatchDeadline = TimeSpan.FromMinutes(10);
 
-    /// <summary>A memory apply that fails after its frame entered the ring latches the journal pipeline and surfaces the original error.</summary>
+    /// <summary>A memory apply that fails after its frame was published latches the journal pipeline and surfaces the original error.</summary>
     /// <param name="groupCommit">Whether journal group commit is enabled.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task ApplyErrorAfterRingEntryLatchesPipeline(bool groupCommit, CancellationToken cancellationToken)
+    public async Task ApplyErrorLatchesPipeline(bool groupCommit, CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
         var executor = WalTestJournal.Executor(journal.Journal);
@@ -45,9 +44,9 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
             executor.ExecuteAsync(
                 CacheKey.Default("a"),
                 static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
-                new DurableMutationPipeline<(IJournalCoordinator Journal, byte[] Payload, Exception Failure), int>(
-                    (journal.Journal, JournalEntryPayloadKit.EncodePut("a"), failure),
-                    static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, CacheKey.Default("a"), s.Payload, ct),
+                new DurableMutationPipeline<(byte[] Payload, Exception Failure), int>(
+                    (JournalEntryPayloadKit.EncodePut("a"), failure),
+                    static (s, reservation) => reservation.PublishPut(CacheKey.Default("a"), s.Payload),
                     static (s, _) => ValueTask.FromException<int>(s.Failure)),
                 cancellationToken).AsTask(),
             TimeSpan.FromSeconds(30),
@@ -55,7 +54,7 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
             cancellationToken);
         var latched = journal.Journal.GetJournalThreadFailure();
         var next = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
-            memory.PutAsync(executor, journal.Journal, "b", cancellationToken),
+            memory.PutAsync(executor, "b", cancellationToken),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
@@ -97,7 +96,7 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
         var memory = new AppliedKeys();
         using var caller = new CancellationTokenSource();
 
-        var put = memory.PutAsync(WalTestJournal.Executor(journal.Journal), journal.Journal, "a", caller.Token);
+        var put = memory.PutAsync(WalTestJournal.Executor(journal.Journal), "a", caller.Token);
         await CancelAfterAppendAsync(journal, caller, cancellationToken);
 
         // The batch deadline is never reached, so only a wait that honored the canceled caller would complete here.
@@ -109,7 +108,7 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
         _ = await Assert.That(memory.Snapshot).IsNotEmpty();
     }
 
-    /// <summary>A journal pipeline failure faults a durability wait the caller already canceled; the frame is on the ring, so the caller gets commit-unknown.</summary>
+    /// <summary>A journal pipeline failure faults a durability wait the caller already canceled; the frame is published to the WAL, so the caller gets commit-unknown.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PipelineFailureFaultsUncancellableWait(CancellationToken cancellationToken)
@@ -119,7 +118,7 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
         var reason = new IOException("journal device lost");
         using var caller = new CancellationTokenSource();
 
-        var put = memory.PutAsync(WalTestJournal.Executor(journal.Journal), journal.Journal, "a", caller.Token);
+        var put = memory.PutAsync(WalTestJournal.Executor(journal.Journal), "a", caller.Token);
         await CancelAfterAppendAsync(journal, caller, cancellationToken);
 
         // The batch deadline is never reached, so only a wait that honored the canceled caller would complete here.
@@ -132,13 +131,13 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
         _ = await Assert.That(memory.Snapshot).IsEmpty();
     }
 
-    /// <summary>After the frame entered the ring, a canceled caller keeps waiting for durability, then the apply runs on an uncanceled token.</summary>
+    /// <summary>After the frame was published, a canceled caller keeps waiting for durability, then the apply runs on an uncanceled token.</summary>
     /// <param name="groupCommit">Whether journal group commit is enabled.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task PostRingCancellationStillAppliesAndWaits(bool groupCommit, CancellationToken cancellationToken)
+    public async Task CancellationAfterPublishWaitsForApply(bool groupCommit, CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
         var executor = WalTestJournal.Executor(journal.Journal);
@@ -149,9 +148,9 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
         var put = executor.ExecuteAsync(
             CacheKey.Default("a"),
             static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
-            new DurableMutationPipeline<(IJournalCoordinator Journal, byte[] Payload, TaskCompletionSource<bool> Applied), int>(
-                (journal.Journal, JournalEntryPayloadKit.EncodePut("a"), applyObservedCancellation),
-                static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, CacheKey.Default("a"), s.Payload, ct),
+            new DurableMutationPipeline<(byte[] Payload, TaskCompletionSource<bool> Applied), int>(
+                (JournalEntryPayloadKit.EncodePut("a"), applyObservedCancellation),
+                static (s, reservation) => reservation.PublishPut(CacheKey.Default("a"), s.Payload),
                 static (s, ct) => ValueTask.FromResult(s.Applied.TrySetResult(ct.IsCancellationRequested) ? 1 : 0)),
             caller.Token).AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
@@ -176,7 +175,7 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
         var executor = await CancelDuringStalledFlushAsync(journal, memory, cancellationToken);
 
         // A cut stops one sequence short of the newest frame, so only a later frame makes it cover the canceled one.
-        _ = await memory.PutAsync(executor, journal.Journal, "b", cancellationToken);
+        _ = await memory.PutAsync(executor, "b", cancellationToken);
         var (sequence, captured) = await journal.Journal.ExecuteSnapshotCutAsync(
             memory,
             static (m, _, _) => ValueTask.FromResult(m.Snapshot),
@@ -199,8 +198,8 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
         var memory = new AppliedKeys();
         var executor = WalTestJournal.Executor(journal.Journal);
-        _ = await memory.PutAsync(executor, journal.Journal, "a", cancellationToken);
-        _ = await memory.PutAsync(executor, journal.Journal, "b", cancellationToken);
+        _ = await memory.PutAsync(executor, "a", cancellationToken);
+        _ = await memory.PutAsync(executor, "b", cancellationToken);
 
         // An unflushed frame makes the cut's checkpoint issue a real fsync; re-putting an applied key keeps memory and the WAL equal.
         journal.Writer.Flush.Arm();
@@ -211,8 +210,8 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
             static (_, cutSequence, snapshot, _) => ValueTask.FromResult((cutSequence, snapshot)),
             cancellationToken).AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        var remove = memory.RemoveAsync(executor, journal.Journal, "a", cancellationToken);
-        var put = memory.PutAsync(executor, journal.Journal, "c", cancellationToken);
+        var remove = memory.RemoveAsync(executor, "a", cancellationToken);
+        var put = memory.PutAsync(executor, "c", cancellationToken);
         journal.Writer.Flush.Release();
         var (sequence, captured) = await cut;
         _ = await remove;
@@ -238,7 +237,7 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
         journal.Writer.Flush.Arm();
         using var caller = new CancellationTokenSource();
 
-        var put = memory.PutAsync(executor, journal.Journal, "a", caller.Token);
+        var put = memory.PutAsync(executor, "a", caller.Token);
         await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
         await caller.CancelAsync();
 

@@ -95,7 +95,6 @@ public class JournalDecidedEntryContentionBenchmarks
         var cache = new StubCache(_largeValue);
         _decorator = new JournalLoggingCacheDecorator<string>(
             cache,
-            _host.Coordinator,
             _host.Executor,
             TimeProvider.System,
             cache);

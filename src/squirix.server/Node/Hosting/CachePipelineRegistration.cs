@@ -13,6 +13,8 @@ using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Ready;
+using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Hosting;
 
@@ -143,12 +145,13 @@ internal static class CachePipelineRegistration
                 var journal = sp.Require<IJournalCoordinator>();
                 return new DurableMutationExecutor(journal, sp.Require<IServerLoggerFactory>().CreateLogger<DurableMutationExecutor>(), UsesJournaledCapacity(sp))
                 {
-                    Wal = journal is IWalReadySource { ReadyQueue: { } queue } ? new WalMutationRoute(queue, sp.Require<AcorinCacheAdapter<StoredValue>>().MutationGroupIndex) : null,
+                    Wal = new WalMutationRoute(
+                        journal.ReadyQueue ?? ThrowHelper.Throw<WalReadyQueue>(new InvalidOperationException("Durable mutations require an active WAL queue.")),
+                        sp.Require<AcorinCacheAdapter<StoredValue>>().MutationGroupIndex),
                 };
             });
             _ = services.Own(sp => new JournalLoggingCacheDecorator<StoredValue>(
                 sp.Require<RequestCacheAdapter<StoredValue>>(),
-                sp.Require<IJournalCoordinator>(),
                 sp.Require<DurableMutationExecutor>(),
                 sp.Require<TimeProvider>(),
                 sp.Require<ICacheRawReader<StoredValue>>(),

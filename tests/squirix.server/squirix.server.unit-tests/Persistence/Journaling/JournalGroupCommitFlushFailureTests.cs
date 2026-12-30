@@ -40,7 +40,7 @@ public sealed class JournalGroupCommitFlushFailureTests : IsolatedStorageTestBas
         await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, NullLoggerFactory.Instance, TimeProvider.System, cancellationToken);
         var key = new CacheKey("ns", "k");
 
-        var first = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.AppendPutUnderGateAsync(key, Payload, cancellationToken), Bound, TimeProvider.System, cancellationToken);
+        var first = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.AppendPutAsync(key, Payload, cancellationToken), Bound, TimeProvider.System, cancellationToken);
         _ = await Assert.That(first).IsSameReferenceAs(writer.Failure);
 
         // The pipeline failure is latched before the batch acks fault, so the faulted waiter already observes it.
@@ -50,10 +50,7 @@ public sealed class JournalGroupCommitFlushFailureTests : IsolatedStorageTestBas
         _ = await Assert.That(writer.FlushCount).IsEqualTo(1);
     }
 
-    /// <summary>
-    /// An append too large for the write batch takes the unbatched path; its write ack completes and a failed group flush still latches the pipeline before the commit wait
-    /// faults.
-    /// </summary>
+    /// <summary>A large block bypasses the write buffer. A failed flush still latches the pipeline before completion.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OversizedAppendFlushFailureLatches(CancellationToken cancellationToken)
@@ -63,7 +60,7 @@ public sealed class JournalGroupCommitFlushFailureTests : IsolatedStorageTestBas
         using var writer = new FailOnceFsyncSegmentWriter();
         await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, NullLoggerFactory.Instance, TimeProvider.System, cancellationToken);
 
-        var thrown = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), Payload, cancellationToken), Bound, TimeProvider.System, cancellationToken);
+        var thrown = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.AppendPutAsync(new CacheKey("ns", "k"), Payload, cancellationToken), Bound, TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(thrown).IsSameReferenceAs(writer.Failure);
         _ = await Assert.That(journal.GetJournalThreadFailure()).IsSameReferenceAs(writer.Failure);
@@ -71,7 +68,7 @@ public sealed class JournalGroupCommitFlushFailureTests : IsolatedStorageTestBas
 
     private static async Task CommitAgainAsync(WalCoordinator journal, CacheKey key, CancellationToken cancellationToken)
     {
-        await journal.AppendPutUnderGateAsync(key, Payload, cancellationToken);
+        await journal.AppendPutAsync(key, Payload, cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
     }
 

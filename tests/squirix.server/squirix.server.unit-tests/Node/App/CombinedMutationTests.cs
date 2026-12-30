@@ -8,7 +8,9 @@ using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
+using Squirix.Server.Node.Observability;
 using Squirix.Server.Storage;
+using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Journaling.Ready;
@@ -85,7 +87,9 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
         using var ledger = CreateLedger(Dir);
         using var device = new StallableJournalSegmentWriter();
         await using var journal = await OpenAsync(Dir, ledger, device, token);
-        var state = new Fixture(journal, TimeProvider.System);
+        var trace = new WriteTrace();
+        await using var traced = new TracingJournalCoordinatorDecorator(journal, trace);
+        var state = new Fixture(traced, TimeProvider.System);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
         var pause = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var held = state.HoldAsync(pause, token);
@@ -97,6 +101,8 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
         try
         {
             await device.Flush.Entered.WaitAsync(Bound, TimeProvider.System, token);
+            _ = await Assert.That(trace.Started).IsEqualTo(1);
+            _ = await Assert.That(trace.Finished).IsEqualTo(0);
             await cancel.CancelAsync();
             _ = await Assert.That(set.IsCompleted).IsFalse();
             _ = await Assert.That(add.IsCompleted).IsFalse();
@@ -125,6 +131,10 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
             _ = await Assert.That(await add.WaitAsync(Bound, TimeProvider.System, token)).IsFalse();
             _ = await Assert.That(state.Read(token)?.Value).IsEqualTo("one");
         }
+
+        _ = await Assert.That(trace.Started).IsEqualTo(1);
+        _ = await Assert.That(trace.Finished).IsEqualTo(1);
+        _ = await Assert.That(trace.Failed).IsEqualTo(fail);
     }
 
     /// <summary>Remove cancelled submissions before deciding presence, then inherit the exact metadata.</summary>
@@ -494,11 +504,11 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
     {
         private readonly ICacheOwner<string> _physical;
 
-        internal Fixture(WalCoordinator journal, TimeProvider clock, bool combine = true, ICacheOwner<string>? physical = null, WalMutationRoute? route = null)
+        internal Fixture(IJournalCoordinator journal, TimeProvider clock, bool combine = true, ICacheOwner<string>? physical = null, WalMutationRoute? route = null)
         {
             _physical = physical ?? TestCache.Create<string>(clock);
-            Executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance) { Wal = route ?? new WalMutationRoute(journal.ReadyQueue, static _ => 0) };
-            Cache = new JournalLoggingCacheDecorator<string>(new RequestCacheAdapter<string>(_physical), journal, Executor, clock, _physical.RawReader, Key.Namespace)
+            Executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance) { Wal = route ?? new WalMutationRoute(journal.ReadyQueue!, static _ => 0) };
+            Cache = new JournalLoggingCacheDecorator<string>(new RequestCacheAdapter<string>(_physical), Executor, clock, _physical.RawReader, Key.Namespace)
             {
                 CombineLocalWrites = combine,
             };
@@ -538,5 +548,39 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
 
         private static NodeCacheEntry<string> Entry(string value, long version) =>
             new(value, version, tags: new Dictionary<string, string>(StringComparer.Ordinal) { ["source"] = value }.ToFrozenDictionary(StringComparer.Ordinal));
+    }
+
+    private sealed class WriteTrace : IJournalOperationTracer
+    {
+        public bool IsEnabled => true;
+
+        internal bool Failed { get; private set; }
+
+        internal int Finished { get; private set; }
+
+        internal int Started { get; private set; }
+
+        public IJournalOperationTraceScope? Begin(JournalOperationKind kind, in JournalOperationTraceContext? context)
+        {
+            if (kind != JournalOperationKind.Put)
+                return null;
+
+            Started++;
+            return new Scope(this);
+        }
+
+        private sealed class Scope : IJournalOperationTraceScope
+        {
+            private readonly WriteTrace _owner;
+
+            internal Scope(WriteTrace owner)
+            {
+                _owner = owner;
+            }
+
+            public void Dispose() => _owner.Finished++;
+
+            public void SetError() => _owner.Failed = true;
+        }
     }
 }

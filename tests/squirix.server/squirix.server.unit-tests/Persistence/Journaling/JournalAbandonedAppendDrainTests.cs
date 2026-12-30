@@ -45,7 +45,7 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
         var pipelined = (await Assert.That(journal).IsTypeOf<WalCoordinator>())!;
 
         var payload = JournalEntryPayloadKit.EncodePut("v");
-        await journal.AppendPutDurablyUnderGateAsync(CacheKey.Default("seed"), payload, cancellationToken);
+        await journal.AppendPutAsync(CacheKey.Default("seed"), payload, cancellationToken);
         var baseline = pipelined.ReadyQueue.Outstanding;
 
         var overflowPayload = new byte[LargePayloadSize];
@@ -56,7 +56,7 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
         // A disposed ledger refuses every queued roll, so the journal-triggered roll fails.
         ledger.Dispose();
 
-        var overflow = journal.AppendPutUnderGateAsync(overflowKey, overflowPayload, cancellationToken).AsTask();
+        var overflow = journal.AppendPutAsync(overflowKey, overflowPayload, cancellationToken).AsTask();
         var pending = StartDurableAppends(journal, payload, AppendDurableAsync, cancellationToken);
         pending.Add(overflow);
 
@@ -79,7 +79,7 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
     }
 
     private static Task AppendDurableAsync(IJournalCoordinator journal, CacheKey key, byte[] payload, CancellationToken cancellationToken) =>
-        journal.AppendPutUnderGateAsync(key, payload, cancellationToken).AsTask();
+        journal.AppendPutAsync(key, payload, cancellationToken).AsTask();
 
     private static PersistenceOptions CreateOptions(string dataDir) => new()
     {
@@ -103,7 +103,7 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
             if (journal.UsedBytes + fillFrameLen > maxBytes)
                 break;
 
-            await journal.AppendPutUnderGateAsync(fillKey, fillPayload, cancellationToken);
+            await journal.AppendPutAsync(fillKey, fillPayload, cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
         }
 

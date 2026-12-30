@@ -2,7 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
-using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Ready;
 
 namespace Squirix.Server.Node.App;
 
@@ -14,7 +14,7 @@ internal readonly record struct DurableMutationPipeline<TState, TResult>
 {
     internal DurableMutationPipeline(
         TState state,
-        Func<TState, JournalAppendContext, CancellationToken, ValueTask> appendJournal,
+        Action<TState, WalReservation> appendJournal,
         Func<TState, CancellationToken, ValueTask<TResult>> applyMemory,
         Action<TState, TResult>? afterApply = null,
         int? entryBound = null)
@@ -27,13 +27,12 @@ internal readonly record struct DurableMutationPipeline<TState, TResult>
     }
 
     /// <summary>
-    /// Gets the optional phase that runs right after the memory apply succeeded, with its actual result, never when the apply failed. It runs outside the
-    /// mutation gate while the apply slot is still held; a failure it throws propagates to the caller.
+    /// Gets the optional phase that runs right after the memory apply succeeded, with its actual result, never when the apply failed. It runs while the apply slot is still held; a failure it throws propagates to the caller.
     /// </summary>
     internal Action<TState, TResult>? AfterApply { get; }
 
-    /// <summary>Gets the journal append stage; it runs under the mutation gate and passes the given gate ownership to its journal append.</summary>
-    internal Func<TState, JournalAppendContext, CancellationToken, ValueTask> AppendJournal { get; }
+    /// <summary>Gets the stage that publishes the final effect into the reserved WAL slot.</summary>
+    internal Action<TState, WalReservation> AppendJournal { get; }
 
     internal Func<TState, CancellationToken, ValueTask<TResult>> ApplyMemory { get; }
 

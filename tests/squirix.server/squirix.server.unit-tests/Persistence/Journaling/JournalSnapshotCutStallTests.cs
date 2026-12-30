@@ -33,7 +33,7 @@ public sealed class JournalSnapshotCutStallTests : IsolatedStorageTestBase
             cancellationToken).AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
 
-        var mutation = journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("c"), JournalEntryPayloadKit.EncodePut("c"), cancellationToken).AsTask();
+        var mutation = journal.Journal.AppendPutAsync(CacheKey.Default("c"), JournalEntryPayloadKit.EncodePut("c"), cancellationToken).AsTask();
         _ = await Assert.That(mutation.IsCompleted).IsFalse();
         journal.Writer.Flush.Release();
         var watermark = await cut.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);

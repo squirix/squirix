@@ -31,7 +31,7 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
 
     private const int GateHeldLongEventId = 1013;
 
-    private const int RingCapacity = 4096;
+    private const int QueueCapacity = 4096;
 
     private const int WaitCanceledEventId = 1014;
 
@@ -53,7 +53,7 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         using var writer = new SleepingFsyncSegmentWriter(TimeSpan.Zero, holdWrite: true);
         await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, loggerFactory, clock, cancellationToken);
-        var append = journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), new byte[] { 1 }, cancellationToken).AsTask();
+        var append = journal.AppendPutAsync(new CacheKey("ns", "k"), new byte[] { 1 }, cancellationToken).AsTask();
         try
         {
             await writer.WriteEntered.Task.WaitAsync(EntryTimeout, TimeProvider.System, cancellationToken);
@@ -85,7 +85,7 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         using var writer = new SleepingFsyncSegmentWriter(TimeSpan.Zero, holdFsync: true);
         await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, loggerFactory, clock, cancellationToken);
-        var append = journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), new byte[] { 1 }, cancellationToken).AsTask();
+        var append = journal.AppendPutAsync(new CacheKey("ns", "k"), new byte[] { 1 }, cancellationToken).AsTask();
         try
         {
             using var waitBudget = new CancellationTokenSource();
@@ -120,7 +120,7 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         using var writer = new SleepingFsyncSegmentWriter(TimeSpan.Zero, holdWrite: true);
         await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, loggerFactory, clock, cancellationToken);
-        var append = journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), new byte[] { 1 }, cancellationToken).AsTask();
+        var append = journal.AppendPutAsync(new CacheKey("ns", "k"), new byte[] { 1 }, cancellationToken).AsTask();
         try
         {
             await writer.WriteEntered.Task.WaitAsync(EntryTimeout, TimeProvider.System, cancellationToken);
@@ -175,7 +175,7 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
         _ = await Assert.That(logger.Count(WaitCanceledEventId)).IsEqualTo(1);
         var warning = logger.Find(WaitCanceledEventId);
         _ = await Assert.That(warning["WaitingFor"] as string).IsEqualTo("journal barrier");
-        _ = await Assert.That(warning["Holder"] as string).IsEqualTo(nameof(WalCoordinator.ExecuteUnderSnapshotBarrierAsync));
+        _ = await Assert.That(warning["Holder"] as string).IsEqualTo(nameof(WalCoordinator.ExecuteSnapshotCutAsync));
         _ = await Assert.That(warning["HeldMs"] is long heldMs ? heldMs : -1).IsGreaterThanOrEqualTo(JournalSlowOperationReporter.WarningThresholdMs);
     }
 
@@ -189,13 +189,13 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         var options = CreateOptions() with
         {
-            JournalGroupCommitMaxWait = TimeSpan.FromMilliseconds(20),
-            JournalGroupCommitMaxBatch = 1,
+            JournalGroupCommitMaxWait = TimeSpan.Zero,
+            JournalGroupCommitMaxBatch = 2,
         };
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         using var writer = new SleepingFsyncSegmentWriter(TimeSpan.Zero, holdFsync: true);
         await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, loggerFactory, clock, cancellationToken);
-        var append = journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), new byte[] { 1 }, cancellationToken).AsTask();
+        var append = journal.AppendPutAsync(new CacheKey("ns", "k"), new byte[] { 1 }, cancellationToken).AsTask();
         try
         {
             using var waitBudget = new CancellationTokenSource();
@@ -215,7 +215,7 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
         await AssertIoStallReportedAsync(logger, "group commit", nameof(IJournalSegmentWriter.FlushToDisk));
     }
 
-    /// <summary>A durability wait parked at a full ring while the journal thread is stuck in a write reports the stall.</summary>
+    /// <summary>A durability wait parked at a full queue while the journal thread is stuck in a write reports the stall.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">Admission closed before the queue reached capacity.</exception>
     [Test]
@@ -229,11 +229,11 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
         using var writer = new SleepingFsyncSegmentWriter(TimeSpan.Zero, holdWrite: true);
         await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, loggerFactory, clock, cancellationToken);
         var pending = new List<Task>();
-        var append = journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), new byte[] { 1 }, cancellationToken).AsTask();
+        var append = journal.AppendPutAsync(new CacheKey("ns", "k"), new byte[] { 1 }, cancellationToken).AsTask();
         try
         {
             await writer.WriteEntered.Task.WaitAsync(EntryTimeout, TimeProvider.System, cancellationToken);
-            for (var i = 1; i < RingCapacity; i++)
+            for (var i = 1; i < QueueCapacity; i++)
             {
                 if (!journal.ReadyQueue.TryTake(0, 64, 1, cancellationToken, out var item))
                     throw new InvalidOperationException("WAL admission closed before the queue filled.");
@@ -288,7 +288,7 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
         var failure = new InvalidOperationException("action failed");
 
         var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
-            journal.ExecuteUnderSnapshotBarrierAsync(
+            journal.CaptureSnapshotAsync(
                 (Failure: failure, Clock: clock),
                 static (state, _, _) =>
                 {
@@ -304,7 +304,7 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
         _ = await Assert.That(logger.Count(GateHeldLongEventId)).IsEqualTo(1);
     }
 
-    /// <summary>A mutation gate held past the threshold logs a long-hold warning.</summary>
+    /// <summary>A snapshot barrier held past the threshold logs a long-hold warning.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LongGateHoldWarns(CancellationToken cancellationToken)
@@ -317,7 +317,7 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
         using var writer = new SleepingFsyncSegmentWriter(TimeSpan.Zero);
         await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, loggerFactory, clock, cancellationToken);
 
-        await journal.ExecuteUnderSnapshotBarrierAsync(
+        await journal.CaptureSnapshotAsync(
             clock,
             static (c, _, _) =>
             {
@@ -368,12 +368,12 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
     private static Task WaitForCommitAsync(WalCoordinator journal, CancellationToken token) => journal.AwaitDurabilityCommitAsync(token).AsTask();
 
     private static Task HoldGateAsync(WalCoordinator journal, CancellationToken cancellationToken) => journal
-                                                                                                         .ExecuteUnderSnapshotBarrierAsync(
+                                                                                                         .CaptureSnapshotAsync(
                                                                                                               0,
                                                                                                               static (_, _, _) => ValueTask.CompletedTask,
                                                                                                               cancellationToken).AsTask();
 
-    private static Task HoldGateUntilReleasedAsync(WalCoordinator journal, GateHold gate, CancellationToken cancellationToken) => journal.ExecuteUnderSnapshotBarrierAsync(
+    private static Task HoldGateUntilReleasedAsync(WalCoordinator journal, GateHold gate, CancellationToken cancellationToken) => journal.CaptureSnapshotAsync(
         gate,
         static async (hold, _, ct) =>
         {
@@ -384,6 +384,7 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
 
     private PersistenceOptions CreateOptions() => new()
     {
+        JournalGroupCommitMaxBatch = 1,
         DataDir = Dir,
         JournalMaxSegmentMb = 4,
     };

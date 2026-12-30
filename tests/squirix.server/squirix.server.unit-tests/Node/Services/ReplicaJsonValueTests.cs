@@ -89,7 +89,6 @@ public sealed class ReplicaJsonValueTests : IsolatedStorageTestBase
         var physical = TestCache.CreateStoredValue(clock);
         var cache = new JournalLoggingCacheDecorator<StoredValue>(
             new RequestCacheAdapter<StoredValue>(physical),
-            journal,
             WalTestJournal.Executor(journal),
             clock,
             physical.RawReader);

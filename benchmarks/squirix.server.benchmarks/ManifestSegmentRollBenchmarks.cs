@@ -46,11 +46,11 @@ public class ManifestSegmentRollBenchmarks
         long start = 0;
         for (var i = 0; i < _rollsPerInvoke; i++)
         {
-            await FillActiveSegmentNearCapacityAsync(coordinator, start, overflowFrameLen, CancellationToken.None).ConfigureAwait(false);
+            await FillActiveSegmentNearCapacityAsync(host, start, overflowFrameLen, CancellationToken.None).ConfigureAwait(false);
             start = coordinator.AppendedBytes;
             var segment = coordinator.CurrentSegmentIndex;
-            await coordinator.AppendPutUnderGateAsync(_overflowKey, overflowPayload, CancellationToken.None).ConfigureAwait(false);
-            await coordinator.AwaitDurabilityCommitAsync(CancellationToken.None).ConfigureAwait(false);
+            _ = await JournalBenchmarkHost.AppendPutAsync(host.Executor, _overflowKey, overflowPayload, CancellationToken.None).ConfigureAwait(false);
+
             if (coordinator.CurrentSegmentIndex != segment + 1)
                 throw new InvalidOperationException("Overflow append did not roll exactly one WAL segment.");
         }
@@ -60,17 +60,15 @@ public class ManifestSegmentRollBenchmarks
     [IterationSetup]
     public void Setup() => CreateHostAsync().GetAwaiter().GetResult();
 
-    private static async Task FillActiveSegmentNearCapacityAsync(WalCoordinator pipelined, long start, int overflowFrameLen, CancellationToken cancellationToken)
+    private static async Task FillActiveSegmentNearCapacityAsync(JournalBenchmarkHost host, long start, int overflowFrameLen, CancellationToken cancellationToken)
     {
         var fillPayload = new byte[FillPayloadBytes];
         Array.Fill(fillPayload, Convert.ToByte('x'));
         var fillKey = new CacheKey("bench", "fill");
         const long maxBytes = 1024L * 1024L;
 
-        while (pipelined.AppendedBytes - start + WalBlockHeader.Segment.Length + overflowFrameLen <= maxBytes)
-            await pipelined.AppendPutUnderGateAsync(fillKey, fillPayload, cancellationToken).ConfigureAwait(false);
-
-        await pipelined.AwaitDurabilityCommitAsync(cancellationToken).ConfigureAwait(false);
+        while (host.Coordinator.AppendedBytes - start + WalBlockHeader.Segment.Length + overflowFrameLen <= maxBytes)
+            _ = await JournalBenchmarkHost.AppendPutAsync(host.Executor, fillKey, fillPayload, cancellationToken).ConfigureAwait(false);
     }
 
     private static int FrameLength(ReadOnlyMemory<byte> payload, CacheKey key)

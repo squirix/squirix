@@ -80,7 +80,6 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
         var physical = TestCache.CreateStoredValue(clock);
         var cache = new JournalLoggingCacheDecorator<StoredValue>(
             new RequestCacheAdapter<StoredValue>(physical),
-            journal,
             WalTestJournal.Executor(journal),
             clock,
             physical.RawReader);

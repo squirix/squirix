@@ -57,7 +57,7 @@ public sealed class ReplicaReapplyDurabilityWaitTests : IsolatedStorageTestBase
             journal.Writer.Flush.Release();
             await flush.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             flushed = new FlushState(flush.IsCompleted, (await StatusAsync(registry, cancellationToken)).LastAppliedIndex);
-            frames = journal.ReadStampedPuts(cancellationToken);
+            frames = journal.ReadPutKeys(cancellationToken);
         }
         finally
         {
@@ -198,7 +198,7 @@ public sealed class ReplicaReapplyDurabilityWaitTests : IsolatedStorageTestBase
         {
             Wal = new WalMutationRoute(queue, static _ => 0),
         };
-        var local = new JournalLoggingCacheDecorator<StoredValue>(memory, journal.Journal, executor, TimeProvider.System, memory);
+        var local = new JournalLoggingCacheDecorator<StoredValue>(memory, executor, TimeProvider.System, memory);
         await using var registry = await OpenRegistryAsync(GroupDir(), token);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, NullLogger<ReplicaGroupCommitter>.Instance);
         var path = Path.Join(Dir, "replica.wal");
@@ -240,7 +240,6 @@ public sealed class ReplicaReapplyDurabilityWaitTests : IsolatedStorageTestBase
 
     private static JournalLoggingCacheDecorator<StoredValue> CreateJournaledCache(StallableJournal journal, StubCache memory) => new(
         memory,
-        journal.Journal,
         WalTestJournal.Executor(journal.Journal),
         TimeProvider.System,
         memory);
@@ -270,7 +269,7 @@ public sealed class ReplicaReapplyDurabilityWaitTests : IsolatedStorageTestBase
         var journal = await StallableJournal.CreateAsync(Directory.CreateDirectory(Path.Join(Dir, "node")).FullName, groupCommit, cancellationToken);
         try
         {
-            await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
+            await journal.Journal.AppendPutAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
             await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
             return journal;
         }

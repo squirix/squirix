@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
@@ -228,11 +228,11 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
 
     private static void WriteTornSegment(string path)
     {
-        Span<byte> segment = stackalloc byte[JournalFraming.FileHeaderSize + 3];
-        JournalFraming.WriteFileHeader(segment[..JournalFraming.FileHeaderSize]);
-        segment[JournalFraming.FileHeaderSize] = 0x01;
-        segment[JournalFraming.FileHeaderSize + 1] = 0x02;
-        segment[JournalFraming.FileHeaderSize + 2] = 0x03;
+        Span<byte> segment = stackalloc byte[WalBlockHeader.Segment.Length + 3];
+        WalBlockHeader.Segment.CopyTo(segment);
+        segment[WalBlockHeader.Segment.Length] = 0x01;
+        segment[WalBlockHeader.Segment.Length + 1] = 0x02;
+        segment[WalBlockHeader.Segment.Length + 2] = 0x03;
         File.WriteAllBytes(path, segment);
     }
 }

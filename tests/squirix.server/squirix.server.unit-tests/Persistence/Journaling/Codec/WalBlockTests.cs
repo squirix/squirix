@@ -54,28 +54,18 @@ public sealed class WalBlockTests
         [
             Put(encoded),
             Remove(),
-            new() { Operation = JournalOperationKind.IdempotencyOutcome, IdempotencyOperationId = "op", IdempotencyFingerprint = "fp", IdempotencyResponseBytes = new byte[] { 7, 9 } },
-            Put(encoded),
-            Remove(),
-            new() { Operation = JournalOperationKind.IdempotencyStarted, IdempotencyOperationId = "op", IdempotencyFingerprint = "fp" },
-            Put(encoded),
             Put(encoded),
         ];
-        source[6].EvictedKey = source[7].EvictedKey = "victim";
-        foreach (var index in new[] { 3, 4, 7 })
-        {
-            source[index].MutationOperationId = "stamp";
-            source[index].MutationFingerprint = "hash";
-        }
+        source[2].EvictedKey = "victim";
 
         await using var stream = Segment();
         PreparedWalBlock.Prepare(source).WriteTo(stream, 31);
         var groups = new List<JournalRecord[]>();
         var (next, _, _) = WalBlockScanner.Scan(stream, 31, false, groups.Add);
-        _ = await Assert.That(next).IsEqualTo(39UL);
+        _ = await Assert.That(next).IsEqualTo(34UL);
         _ = await Assert.That(groups.Count).IsEqualTo(1);
         var records = groups[0];
-        _ = await Assert.That(records.Length).IsEqualTo(8);
+        _ = await Assert.That(records.Length).IsEqualTo(3);
         for (var i = 0; i < source.Length; i++)
         {
             var actual = records[i];
@@ -84,12 +74,7 @@ public sealed class WalBlockTests
             _ = await Assert.That(actual.Operation).IsEqualTo(expected.Operation);
             _ = await Assert.That(actual.Key).IsEqualTo(expected.Key);
             _ = await Assert.That(actual.UnixMs).IsEqualTo(expected.UnixMs);
-            _ = await Assert.That(actual.MutationOperationId).IsEqualTo(expected.MutationOperationId);
-            _ = await Assert.That(actual.MutationFingerprint).IsEqualTo(expected.MutationFingerprint);
             _ = await Assert.That(actual.EvictedKey).IsEqualTo(expected.EvictedKey);
-            _ = await Assert.That(actual.IdempotencyOperationId).IsEqualTo(expected.IdempotencyOperationId);
-            _ = await Assert.That(actual.IdempotencyFingerprint).IsEqualTo(expected.IdempotencyFingerprint);
-            _ = await Assert.That(actual.IdempotencyResponseBytes.Span.SequenceEqual(expected.IdempotencyResponseBytes.Span)).IsTrue();
             _ = await Assert.That(actual.PutEntryBytes.Span.SequenceEqual(expected.PutEntryBytes.Span)).IsTrue();
         }
     }

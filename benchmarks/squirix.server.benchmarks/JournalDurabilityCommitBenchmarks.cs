@@ -10,7 +10,7 @@ using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
 
-/// <summary>Durability-commit allocation and throughput benchmarks for the plain completion-source model.</summary>
+/// <summary>Sequential and concurrent durable WAL writes.</summary>
 [MemoryDiagnoser]
 [SimpleJob(warmupCount: 1, iterationCount: 3)]
 public class JournalDurabilityCommitBenchmarks
@@ -18,11 +18,12 @@ public class JournalDurabilityCommitBenchmarks
     private const int ConcurrentWriters = 8;
     private const int OperationsPerSequentialInvoke = 1_000;
     private const int OperationsPerWriter = 250;
+    private readonly CacheKey[] _keys = new CacheKey[ConcurrentWriters];
     private JournalBenchmarkHost? _host;
     private CacheKey _key = new("bench", "key");
     private byte[] _putPayload = new byte[256];
 
-    /// <summary>Gets group-commit max wait values (zero selects the strict fsync path).</summary>
+    /// <summary>Gets group-commit max wait values (zero drains the ready backlog without waiting).</summary>
     public static IEnumerable<TimeSpan> GroupCommitMaxWaitValues
     {
         get
@@ -36,43 +37,32 @@ public class JournalDurabilityCommitBenchmarks
     [ParamsSource(nameof(GroupCommitMaxWaitValues))]
     public TimeSpan GroupCommitMaxWait { get; set; }
 
-    /// <summary>Appends PUT operations, each followed by a durability commit wait under the mutation gate.</summary>
+    /// <summary>Writes one durable PUT at a time.</summary>
     /// <returns>A task that completes when all operations finish.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the benchmark host was not initialized.</exception>
     [Benchmark(OperationsPerInvoke = OperationsPerSequentialInvoke)]
     public async Task AppendPutAndAwaitDurabilityAsync()
     {
-        var coordinator = ThrowHelper.Required(_host, "Benchmark host was not initialized.").Coordinator;
+        var executor = ThrowHelper.Required(_host, "Benchmark host was not initialized.").Executor;
         for (var i = 0; i < OperationsPerSequentialInvoke; i++)
-            await coordinator.AppendPutDurablyUnderGateAsync(_key, _putPayload, CancellationToken.None).ConfigureAwait(false);
+            _ = await JournalBenchmarkHost.AppendPutAsync(executor, _key, _putPayload, CancellationToken.None).ConfigureAwait(false);
     }
 
-    /// <summary>Awaits durability commits from concurrent writers (shared group-commit batches).</summary>
+    /// <summary>Writes independent keys concurrently so the WAL can share flushes.</summary>
     /// <returns>A task that completes when all operations finish.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the benchmark host was not initialized.</exception>
     [Benchmark(OperationsPerInvoke = ConcurrentWriters * OperationsPerWriter)]
-    public Task AwaitDurabilityCommitConcurrentAsync()
+    public Task AppendConcurrentAsync()
     {
-        var coordinator = ThrowHelper.Required(_host, "Benchmark host was not initialized.").Coordinator;
+        var executor = ThrowHelper.Required(_host, "Benchmark host was not initialized.").Executor;
         return Parallel.ForEachAsync(
-            new int[ConcurrentWriters],
+            _keys,
             new ParallelOptions { MaxDegreeOfParallelism = ConcurrentWriters },
-            async (_, cancellationToken) =>
+            async (key, cancellationToken) =>
             {
                 for (var i = 0; i < OperationsPerWriter; i++)
-                    await coordinator.AwaitDurabilityCommitAsync(cancellationToken).ConfigureAwait(false);
+                    _ = await JournalBenchmarkHost.AppendPutAsync(executor, key, _putPayload, cancellationToken).ConfigureAwait(false);
             });
-    }
-
-    /// <summary>Awaits durability commits sequentially (one flush or batch wait per operation).</summary>
-    /// <returns>A task that completes when all operations finish.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the benchmark host was not initialized.</exception>
-    [Benchmark(OperationsPerInvoke = OperationsPerSequentialInvoke)]
-    public async Task AwaitDurabilityCommitSequentialAsync()
-    {
-        var coordinator = ThrowHelper.Required(_host, "Benchmark host was not initialized.").Coordinator;
-        for (var i = 0; i < OperationsPerSequentialInvoke; i++)
-            await coordinator.AwaitDurabilityCommitAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Disposes the journal coordinator created during setup.</summary>
@@ -92,7 +82,7 @@ public class JournalDurabilityCommitBenchmarks
     {
         var options = new PersistenceOptions
         {
-            JournalGroupCommitMaxWait = GroupCommitMaxWait == TimeSpan.Zero ? null : GroupCommitMaxWait,
+            JournalGroupCommitMaxWait = GroupCommitMaxWait,
             JournalGroupCommitMaxBatch = 32,
             JournalMaxSegmentMb = 64,
         };
@@ -100,5 +90,7 @@ public class JournalDurabilityCommitBenchmarks
         _putPayload = new byte[256];
         Array.Fill(_putPayload, Convert.ToByte('x'));
         _key = new CacheKey("bench", "durability");
+        for (var i = 0; i < _keys.Length; i++)
+            _keys[i] = new CacheKey("bench", i.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 }

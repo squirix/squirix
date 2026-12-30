@@ -32,7 +32,7 @@ internal sealed class WalMutationRoute
             var keys = checked(Encoding.UTF8.GetByteCount(key.Namespace) + Encoding.UTF8.GetByteCount(key.Key));
             var minimum = checked(BinaryJournalCodec.FixedPrefixSize + keys + bytes);
             if (minimum > maximum)
-                throw new JournalCapacityExceededException();
+                throw new JournalCapacityExceededException("WAL request exceeds the configured segment size or record limit.");
 
             bound = Math.Min(bound, checked(minimum + victim));
         }

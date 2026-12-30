@@ -48,7 +48,7 @@ internal sealed class JournalSlowOperationReporter
         _ = Isolated.Run((Logger: _logger, ElapsedMs: elapsedMs), static state => StorageLog.JournalFsyncSlow(state.Logger, state.ElapsedMs));
     }
 
-    /// <summary>Warns when a mutation gate held since <paramref name="acquiredTimestamp" /> exceeded the threshold; never throws.</summary>
+    /// <summary>Warns when a snapshot barrier held since <paramref name="acquiredTimestamp" /> exceeded the threshold; never throws.</summary>
     /// <param name="acquiredTimestamp">The <see cref="GetTimestamp" /> value taken after the gate was acquired.</param>
     /// <param name="holder">The gate holder site.</param>
     internal void ReportMutationGateHold(long acquiredTimestamp, string holder)

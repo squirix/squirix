@@ -8,6 +8,8 @@ namespace Squirix.Server.Storage.Journaling.Read;
 /// <summary>Bounded sequential input over a stable file extent or a caller-owned stream.</summary>
 internal sealed class WalInput : IDisposable
 {
+    private const int WindowSize = 256 * 1024;
+
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2213", Justification = "The caller retains ownership of the supplied stream.")]
     private readonly Stream? _source;
     private readonly SafeFileHandle? _handle;
@@ -27,7 +29,7 @@ internal sealed class WalInput : IDisposable
         try
         {
             Length = RandomAccess.GetLength(_handle);
-            _buffer = ArrayPool<byte>.Shared.Rent(Convert.ToInt32(Math.Min(Length, JournalFrameWindowReader.DefaultWindowSize)));
+            _buffer = ArrayPool<byte>.Shared.Rent(Convert.ToInt32(Math.Min(Length, WindowSize)));
         }
         catch
         {

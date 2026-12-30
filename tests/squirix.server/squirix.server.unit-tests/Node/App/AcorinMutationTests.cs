@@ -54,7 +54,7 @@ public sealed class AcorinMutationTests
             Wal = new WalMutationRoute(queue, adapter.MutationGroupIndex),
         };
         var cacheLayer = new JournalLoggingCacheDecorator<StoredValue>(
-            new RequestCacheAdapter<StoredValue>(adapter), journal.Journal, executor, TimeProvider.System, adapter);
+            new RequestCacheAdapter<StoredValue>(adapter), executor, TimeProvider.System, adapter);
         var path = Path.Join(dir, "isolated.wal");
         using var device = JournalSegmentWriterFactory.Create();
         using var owner = new WalGroupWriter(queue, device, _ => path, new WalFlushWindow(8, 512));

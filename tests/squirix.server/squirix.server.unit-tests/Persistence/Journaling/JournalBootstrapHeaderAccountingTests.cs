@@ -38,7 +38,7 @@ public sealed class JournalBootstrapHeaderAccountingTests : ServerUnitTestBase
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
 
-        await journal.AppendPutDurablyUnderGateAsync(new CacheKey(ServerCacheNames.DefaultNamespace, "k"), SamplePayload, cancellationToken);
+        await journal.AppendPutAsync(new CacheKey(ServerCacheNames.DefaultNamespace, "k"), SamplePayload, cancellationToken);
 
         _ = await Assert.That(journal.UsedBytes).IsGreaterThan(Convert.ToInt64(WalBlockHeader.Segment.Length));
         _ = await Assert.That(journal.UsedBytes).IsEqualTo(JournalReader.GetOnDiskSegmentStats(options.DataDir).TotalBytes);

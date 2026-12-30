@@ -41,7 +41,7 @@ internal sealed class JournalingCache : IRequestCache<StoredValue>
     {
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
-        return _journal.AppendPutUnderGateAsync(new CacheKey(cacheName, key), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
+        return _journal.AppendPutAsync(new CacheKey(cacheName, key), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
     }
 
     public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
@@ -56,7 +56,7 @@ internal sealed class JournalingCache : IRequestCache<StoredValue>
     {
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
-        await _journal.AppendPutUnderGateAsync(new CacheKey(cacheName, key), JournalEntryPayloadKit.EncodePut("v"), cancellationToken).ConfigureAwait(false);
+        await _journal.AppendPutAsync(new CacheKey(cacheName, key), JournalEntryPayloadKit.EncodePut("v"), cancellationToken).ConfigureAwait(false);
         return true;
     }
 

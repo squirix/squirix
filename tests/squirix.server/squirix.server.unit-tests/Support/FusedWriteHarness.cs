@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -56,7 +57,7 @@ internal sealed class FusedWriteHarness
         Clock = JournalReplayKit.CreateWriteClock(TimeSpan.Zero);
         Physical = TestCache.CreateStoredValue(Clock);
         Executor = WalTestJournal.Executor(journal.Journal);
-        Cache = new JournalLoggingCacheDecorator<StoredValue>(innerOverride ?? new RequestCacheAdapter<StoredValue>(Physical), journal.Journal, Executor, Clock, Physical.RawReader)
+        Cache = new JournalLoggingCacheDecorator<StoredValue>(innerOverride ?? new RequestCacheAdapter<StoredValue>(Physical), Executor, Clock, Physical.RawReader)
         {
             ReplacementAdmission = replacementAdmission?.Invoke(Physical),
         };
@@ -154,7 +155,7 @@ internal sealed class FusedWriteHarness
         while (records.MoveNext())
         {
             var record = records.Current;
-            frames.Add(new Frame(record.Sequence, record.Operation, record.MutationOperationId, record.IdempotencyOperationId, record.IdempotencyResponseBytes.ToArray()));
+            frames.Add(new Frame(record.Sequence, record.Operation));
         }
 
         return frames;
@@ -214,9 +215,7 @@ internal sealed class FusedWriteHarness
     /// <summary>A journal frame as the segments hold it.</summary>
     /// <param name="Sequence">Journal sequence.</param>
     /// <param name="Operation">Operation kind.</param>
-    /// <param name="MutationOperationId">Operation id a mutation frame is stamped with.</param>
-    /// <param name="OutcomeOperationId">Operation id an outcome frame belongs to.</param>
-    /// <param name="OutcomeBytes">Response bytes of an outcome frame.</param>
     [Immutable]
-    internal readonly record struct Frame(ulong Sequence, JournalOperationKind Operation, string? MutationOperationId, string? OutcomeOperationId, byte[] OutcomeBytes);
+    [StructLayout(LayoutKind.Auto)]
+    internal readonly record struct Frame(ulong Sequence, JournalOperationKind Operation);
 }

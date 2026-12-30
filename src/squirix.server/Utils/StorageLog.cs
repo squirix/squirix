@@ -30,12 +30,6 @@ internal static class StorageLog
             Events.DurableMutationOutcomeUnknownEvent.Write(logger, ServerLogLevel.Warning, exception, ValueTuple.Create(), scope);
     }
 
-    internal static void JournalAbandonedAppendsDrained(IServerLogger logger, int count, long bytes)
-    {
-        if (logger.IsEnabled(ServerLogLevel.Warning))
-            Events.JournalAbandonedAppendsDrainedEvent.Write(logger, ServerLogLevel.Warning, null, (count, bytes));
-    }
-
     internal static void JournalFsyncSlow(IServerLogger logger, long elapsedMs)
     {
         if (logger.IsEnabled(ServerLogLevel.Warning))
@@ -116,12 +110,7 @@ internal static class StorageLog
         internal static readonly LogEvent DurableMutationOutcomeUnknownEvent = new(
             1015,
             nameof(DurableMutationOutcomeUnknown),
-            "Durable mutation outcome is unknown after its journal frame entered the ring; the cause is reported here and the caller gets COMMIT_OUTCOME_UNKNOWN");
-
-        internal static readonly LogEvent JournalAbandonedAppendsDrainedEvent = new(
-            1011,
-            nameof(JournalAbandonedAppendsDrained),
-            "Journal failure drained {Count} abandoned appends; {Bytes} bytes quarantined until the I/O thread joins");
+            "Durable mutation outcome is unknown after WAL publication; the cause is reported here and the caller gets COMMIT_OUTCOME_UNKNOWN");
 
         internal static readonly LogEvent JournalFsyncSlowEvent = new(1012, nameof(JournalFsyncSlow), "Journal fsync took {ElapsedMs} ms");
 
@@ -133,7 +122,7 @@ internal static class StorageLog
         internal static readonly LogEvent JournalMutationGateHeldLongEvent = new(
             1013,
             nameof(JournalMutationGateHeldLong),
-            "Journal mutation gate held for {HeldMs} ms by {Holder}");
+            "Journal snapshot barrier held for {HeldMs} ms by {Holder}");
 
         internal static readonly LogEvent JournalSegmentLeavesNoHeadroomEvent = new(
             1026,
@@ -153,7 +142,7 @@ internal static class StorageLog
         internal static readonly LogEvent JournalWaitCanceledWhileStalledEvent = new(
             1014,
             nameof(JournalWaitCanceledWhileStalled),
-            "Journal wait for {WaitingFor} canceled while stalled: journal I/O {Operation} in progress for {IoMs} ms, mutation gate held by {Holder} for {HeldMs} ms");
+            "Journal wait for {WaitingFor} canceled while stalled: journal I/O {Operation} in progress for {IoMs} ms, snapshot barrier held by {Holder} for {HeldMs} ms");
 
         internal static readonly LogEvent ManifestRetentionCleanupFailedEvent = new(
             1009,

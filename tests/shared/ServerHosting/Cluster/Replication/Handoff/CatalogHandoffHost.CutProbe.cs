@@ -78,7 +78,7 @@ internal static partial class CatalogHandoffHost
             }
 
             private static Task HoldApplyAsync(Authority leader, TaskCompletionSource entered, TaskCompletionSource release, CancellationToken token) =>
-                leader.App.Services.Require<IJournalCoordinator>().ExecuteUnderSnapshotBarrierAsync(
+                leader.App.Services.Require<IJournalCoordinator>().CaptureSnapshotAsync(
                     (Entered: entered, Release: release),
                     static (gate, _, stopping) =>
                     {

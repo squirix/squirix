@@ -30,7 +30,7 @@ public sealed class FrameClockTests : IsolatedStorageTestBase
         using var store = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         await using (var journal = await WalTestJournal.OpenAsync(persistence, store, clock, cancellationToken))
         {
-            await journal.AppendPutUnderGateAsync(CacheKey.Default("k"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
+            await journal.AppendPutAsync(CacheKey.Default("k"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
         }
 

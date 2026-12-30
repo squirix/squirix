@@ -35,7 +35,7 @@ public sealed class JournalCheckpointFsyncFailureTests : IsolatedStorageTestBase
         using var writer = new FailingFsyncSegmentWriter(true);
         await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, NullLoggerFactory.Instance, TimeProvider.System, cancellationToken);
         using var waiterCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var pending = journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), Payload, waiterCancellation.Token).AsTask();
+        var pending = journal.AppendPutAsync(new CacheKey("ns", "k"), Payload, waiterCancellation.Token).AsTask();
         try
         {
             await writer.FsyncEntered.Task.WaitAsync(Bound, TimeProvider.System, cancellationToken);
@@ -61,7 +61,7 @@ public sealed class JournalCheckpointFsyncFailureTests : IsolatedStorageTestBase
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         using var writer = new FailingFsyncSegmentWriter(false);
         await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, NullLoggerFactory.Instance, TimeProvider.System, cancellationToken);
-        var thrown = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), Payload, cancellationToken), Bound, TimeProvider.System, cancellationToken);
+        var thrown = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.AppendPutAsync(new CacheKey("ns", "k"), Payload, cancellationToken), Bound, TimeProvider.System, cancellationToken);
 
         // The pipeline failure is latched before the checkpoint ack faults, so the faulted waiter already observes it.
         _ = await Assert.That(thrown).IsSameReferenceAs(writer.Failure);

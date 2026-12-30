@@ -35,7 +35,7 @@ public sealed class BinaryJournalCacheNameTests
         var prepared = BinaryJournalCodec.PrepareEncode(record);
         var bytes = BufferKit.ToOwnedBytes(prepared.BodyLength, (record, prepared), static (ctx, body) => _ = BinaryJournalCodec.Encode(ctx.record, body, in ctx.prepared));
 
-        var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static value => _ = BinaryJournalCodec.Decode(value, value.Length));
+        var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static value => _ = BinaryJournalCodec.DecodeBlockRecord(value, 0, value.Length, 1));
         _ = await Assert.That(ex.Message).Contains("cache name", StringComparison.Ordinal);
     }
 }

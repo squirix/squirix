@@ -73,8 +73,8 @@ internal sealed class StallableJournal : IAsyncDisposable
     /// <returns>The started journal.</returns>
     internal static Task<StallableJournal> CreateAsync(string dataDir, bool groupCommit, CancellationToken cancellationToken) => CreateAsync(
         dataDir,
-        groupCommit ? TimeSpan.FromMilliseconds(20) : null,
-        1,
+        TimeSpan.Zero,
+        groupCommit ? 32 : 1,
         cancellationToken);
 
     /// <summary>Creates a journal over a fresh stallable writer whose stall probe measures with <paramref name="clock" />; group commit is off.</summary>
@@ -84,7 +84,7 @@ internal sealed class StallableJournal : IAsyncDisposable
     /// <returns>The started journal.</returns>
     internal static Task<StallableJournal> CreateAsync(string dataDir, TimeProvider clock, CancellationToken cancellationToken) => CreateCoreAsync(
         dataDir,
-        null,
+        TimeSpan.Zero,
         1,
         null,
         DefaultLimits(JournalSegmentLimits.DefaultMaxTotalBytesMb),
@@ -93,11 +93,11 @@ internal sealed class StallableJournal : IAsyncDisposable
 
     /// <summary>Creates a journal over a fresh stallable writer with explicit group commit batching.</summary>
     /// <param name="dataDir">Empty journal data directory.</param>
-    /// <param name="groupCommitMaxWait">Optional group commit window. A zero window makes pending batches immediately eligible for flush.</param>
+    /// <param name="groupCommitMaxWait">Group commit window. A zero window makes pending batches immediately eligible for flush.</param>
     /// <param name="groupCommitMaxBatch">Waiter count that makes a group commit batch due before its deadline.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The started journal.</returns>
-    internal static Task<StallableJournal> CreateAsync(string dataDir, TimeSpan? groupCommitMaxWait, int groupCommitMaxBatch, CancellationToken cancellationToken) =>
+    internal static Task<StallableJournal> CreateAsync(string dataDir, TimeSpan groupCommitMaxWait, int groupCommitMaxBatch, CancellationToken cancellationToken) =>
         CreateCoreAsync(dataDir, groupCommitMaxWait, groupCommitMaxBatch, null, DefaultLimits(JournalSegmentLimits.DefaultMaxTotalBytesMb), TimeProvider.System, cancellationToken);
 
     /// <summary>Creates a journal over a fresh stallable writer whose on-disk journal is capped at <paramref name="maxTotalBytesMb" />.</summary>
@@ -108,8 +108,8 @@ internal sealed class StallableJournal : IAsyncDisposable
     /// <returns>The started journal.</returns>
     internal static Task<StallableJournal> CreateAsync(string dataDir, bool groupCommit, int maxTotalBytesMb, CancellationToken cancellationToken) => CreateCoreAsync(
         dataDir,
-        groupCommit ? TimeSpan.FromMilliseconds(20) : null,
-        1,
+        TimeSpan.Zero,
+        groupCommit ? 32 : 1,
         null,
         DefaultLimits(maxTotalBytesMb),
         TimeProvider.System,
@@ -131,8 +131,8 @@ internal sealed class StallableJournal : IAsyncDisposable
         int maxSegmentCount,
         CancellationToken cancellationToken) => CreateCoreAsync(
         dataDir,
-        groupCommit ? TimeSpan.FromMilliseconds(20) : null,
-        1,
+        TimeSpan.Zero,
+        groupCommit ? 32 : 1,
         null,
         (maxTotalBytesMb, maxSegmentMb, maxSegmentCount),
         TimeProvider.System,
@@ -167,8 +167,8 @@ internal sealed class StallableJournal : IAsyncDisposable
         IServerLogger log,
         CancellationToken cancellationToken) => CreateCoreAsync(
         dataDir,
-        groupCommit ? TimeSpan.FromMilliseconds(20) : null,
-        1,
+        TimeSpan.Zero,
+        groupCommit ? 32 : 1,
         (shutdownBudget, graceJoinFloor, log),
         DefaultLimits(JournalSegmentLimits.DefaultMaxTotalBytesMb),
         TimeProvider.System,
@@ -211,11 +211,11 @@ internal sealed class StallableJournal : IAsyncDisposable
 
     /// <summary>
     /// Lists the put frames the segments hold right now, as a crash at this point would leave them for replay; readable while the journal
-    /// thread is stalled. A frame stamped with an idempotency operation id is listed as <c language="text">key#operationId</c>.
+    /// thread is stalled.
     /// </summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The put frames in <see cref="Describe" /> form.</returns>
-    internal string ReadStampedPuts(CancellationToken cancellationToken)
+    internal string ReadPutKeys(CancellationToken cancellationToken)
     {
         var puts = new List<string>();
         using var records = WalTestJournal.Replay(_dataDir, cancellationToken).GetEnumerator();
@@ -223,7 +223,7 @@ internal sealed class StallableJournal : IAsyncDisposable
         {
             var record = records.Current;
             if (record.Operation == JournalOperationKind.Put)
-                puts.Add(record.MutationOperationId is { } operationId ? $"{record.Key}#{operationId}" : record.Key.ToString());
+                puts.Add(record.Key.ToString());
         }
 
         return Describe(puts);
@@ -299,7 +299,7 @@ internal sealed class StallableJournal : IAsyncDisposable
 
     private static async Task<StallableJournal> CreateCoreAsync(
         string dataDir,
-        TimeSpan? groupCommitMaxWait,
+        TimeSpan groupCommitMaxWait,
         int groupCommitMaxBatch,
         (TimeSpan Budget, TimeSpan GraceFloor, IServerLogger Log)? shutdown,
         (int TotalMb, int SegmentMb, int SegmentCount) limits,

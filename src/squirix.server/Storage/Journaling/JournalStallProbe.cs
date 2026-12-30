@@ -5,7 +5,7 @@ using Squirix.Server.Logging;
 
 namespace Squirix.Server.Storage.Journaling;
 
-/// <summary>Tracks the journal I/O in progress and the mutation gate holder, and reports a stalled journal when a wait on it is canceled.</summary>
+/// <summary>Tracks the journal I/O in progress and the snapshot barrier holder, and reports a stalled journal when a wait on it is canceled.</summary>
 [ThreadSafe]
 internal sealed class JournalStallProbe
 {
@@ -27,7 +27,7 @@ internal sealed class JournalStallProbe
         _reporter = new JournalSlowOperationReporter(log, timeProvider);
     }
 
-    /// <summary>Records that the mutation gate was acquired by <paramref name="holder" />.</summary>
+    /// <summary>Records that the snapshot barrier was acquired by <paramref name="holder" />.</summary>
     /// <param name="holder">The gate holder site.</param>
     /// <returns>The acquisition timestamp, taken from the probe clock.</returns>
     internal long GateAcquired(string holder) => _gate.Begin(holder, _timeProvider.GetTimestamp());
@@ -42,7 +42,7 @@ internal sealed class JournalStallProbe
             _reporter.ReportFsync(started);
     }
 
-    /// <summary>Records that the mutation gate was released.</summary>
+    /// <summary>Records that the snapshot barrier was released.</summary>
     internal void GateReleased() => _gate.End();
 
     /// <summary>Records that the journal segment I/O operation finished.</summary>

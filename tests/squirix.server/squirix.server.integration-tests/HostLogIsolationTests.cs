@@ -8,7 +8,7 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
@@ -124,7 +124,7 @@ public sealed class HostLogIsolationTests : NodeIntegrationTestBase
         var manifest = await ledger.ReadCurrentOrDefaultAsync(cancellationToken);
         var path = PathKit.Combine(node.DataDir, $"{FilePrefixes.Journal}{NodeInvariantIndexStrings.FormatD6(manifest.CurrentJournal)}{FileExtensions.Journal}");
         var intact = await File.ReadAllBytesAsync(path, cancellationToken);
-        byte[] torn = [.. intact, .. intact.AsSpan(JournalFraming.FileHeaderSize, 3)];
+        byte[] torn = [.. intact, .. intact.AsSpan(WalBlockHeader.Segment.Length, 3)];
         await File.WriteAllBytesAsync(path, torn, cancellationToken);
         return path;
     }

@@ -115,10 +115,10 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
         _ = await Assert.That(journal.Writer.DisposeCount).IsEqualTo(1);
     }
 
-    /// <summary>A refusal thrown by the producer gate during the stop is the shutdown itself, so the stop still succeeds.</summary>
+    /// <summary>Closing admission rejects new reservations without faulting the orderly stop.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task ProducerGateRefusalIsNotRethrown(CancellationToken cancellationToken)
+    public async Task ClosedAdmissionDoesNotFaultStop(CancellationToken cancellationToken)
     {
         var log = new EventRecordingLogger();
         await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(10), log, cancellationToken);

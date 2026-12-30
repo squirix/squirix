@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
-using Squirix.Server.Storage.Journaling.Abstractions;
 
 namespace Squirix.Server.Benchmarks;
 
@@ -35,7 +34,6 @@ internal sealed class TailWriters
     internal async Task RunAsync(int writerId, LatencySamples samples, CancellationToken cancellationToken)
     {
         await Task.Yield();
-        var journal = _host.Journal;
         var sequence = 0L;
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -44,9 +42,9 @@ internal sealed class TailWriters
             _ = await _host.Executor.ExecuteAsync(
                 key,
                 static (_, _) => ValueTask.FromResult(DurableMutationCondition<int>.Apply()),
-                new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, ReadOnlyMemory<byte> Payload), int>(
-                    (journal, key, _payload),
-                    static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
+                new DurableMutationPipeline<(CacheKey Key, ReadOnlyMemory<byte> Payload), int>(
+                    (key, _payload),
+                    static (s, reservation) => reservation.PublishPut(s.Key, s.Payload),
                     static (_, _) => new ValueTask<int>(1),
                     entryBound: _payload.Length),
                 CancellationToken.None).ConfigureAwait(false);

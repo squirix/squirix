@@ -7,7 +7,6 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App;
-using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -72,7 +71,7 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
         _ = await Assert.That(captured.Watermark).IsGreaterThanOrEqualTo(sequences[KeyA]);
     }
 
-    /// <summary>A write of another key is admitted while a write is stalled in its flush, so distinct keys share flushes instead of queueing behind the mutation gate.</summary>
+    /// <summary>A write of another key is admitted while a write is stalled in its flush, so distinct keys share flushes without serializing unrelated keys.</summary>
     /// <param name="groupCommit">Whether journal group commit is enabled.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -154,7 +153,7 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
 
         _ = await Assert.That((await put.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken)).Added).IsTrue();
         _ = await Assert.That(target.Memory.Snapshot).IsEqualTo(KeyA);
-        _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(KeyA);
+        _ = await Assert.That(journal.ReadPutKeys(cancellationToken)).IsEqualTo(KeyA);
     }
 
     /// <summary>While the flush that covers the frame is stalled, the frame is in the file but memory does not hold the value yet.</summary>
@@ -176,7 +175,7 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
             var put = target.PutAsync("a", cancellationToken);
             await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             visibleDuringStall = target.Memory.Snapshot;
-            framesDuringStall = journal.ReadStampedPuts(cancellationToken);
+            framesDuringStall = journal.ReadPutKeys(cancellationToken);
             journal.Writer.Flush.Release();
             response = await put.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
         }
@@ -245,7 +244,7 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
             var add = target.AddAsync("a", preconditionRan, cancellationToken);
             pendingDuringStall = await PendingProbe.StaysPendingAsync(add);
             preconditionRanDuringStall = preconditionRan.Task.IsCompleted;
-            framesDuringStall = journal.ReadStampedPuts(cancellationToken);
+            framesDuringStall = journal.ReadPutKeys(cancellationToken);
             journal.Writer.Flush.Release();
             first = await put.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             second = await add.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
@@ -262,7 +261,7 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
         _ = await Assert.That(framesDuringStall).IsEqualTo(StallableJournal.Describe([KeyA, KeyW]));
         _ = await Assert.That(first.Added).IsTrue();
         _ = await Assert.That(second.Added).IsFalse();
-        _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyA, KeyW]));
+        _ = await Assert.That(journal.ReadPutKeys(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyA, KeyW]));
     }
 
     private static ValueTask<(ulong Watermark, string Memory)> CaptureAsync(AppliedKeys memory, TaskCompletionSource captureRan, ulong watermark)
@@ -272,7 +271,7 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
     }
 
     private static Task<int> ReplicatedPutAsync(Target target, string key, CancellationToken cancellationToken) =>
-        target.Memory.PutAsync(target.Executor, target.Journal.Journal, key, key, cancellationToken, true);
+        target.Memory.PutAsync(target.Executor, key, key, cancellationToken, true);
 
     /// <summary>Creates a journal whose segment header and a first frame are already durable, so later stalls catch only the frames under test.</summary>
     /// <param name="groupCommit">Whether journal group commit is enabled.</param>
@@ -283,7 +282,7 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
         var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
         try
         {
-            await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
+            await journal.Journal.AppendPutAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
             await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
             return journal;
         }
@@ -331,11 +330,11 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
         /// <returns>The RPC response.</returns>
         internal async Task<TryAddAsyncResponse> PutAsync(string key, CancellationToken cancellationToken)
         {
-            var applied = await Memory.PutAsync(Executor, Journal.Journal, key, cancellationToken).ConfigureAwait(false);
+            var applied = await Memory.PutAsync(Executor, key, cancellationToken).ConfigureAwait(false);
             return new TryAddAsyncResponse { Added = applied == 1 };
         }
 
-        /// <summary>Runs one unstamped put of <paramref name="key" /> whose precondition signals <paramref name="preconditionRan" />; it applies nothing to <see cref="Memory" />.</summary>
+        /// <summary>Runs one put of <paramref name="key" /> whose precondition signals <paramref name="preconditionRan" />; it applies nothing to <see cref="Memory" />.</summary>
         /// <param name="key">Default-namespace key to put.</param>
         /// <param name="preconditionRan">Completed when the precondition runs.</param>
         /// <param name="cancellationToken">Caller cancellation token.</param>
@@ -346,9 +345,9 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
             return Executor.ExecuteAsync(
                 cacheKey,
                 static (s, _) => SignalPreconditionRanAsync(s.Ran),
-                new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, TaskCompletionSource Ran), int>(
-                    (Journal.Journal, cacheKey, JournalEntryPayloadKit.EncodePut(key), preconditionRan),
-                    static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
+                new DurableMutationPipeline<(CacheKey Key, byte[] Payload, TaskCompletionSource Ran), int>(
+                    (cacheKey, JournalEntryPayloadKit.EncodePut(key), preconditionRan),
+                    static (s, reservation) => reservation.PublishPut(s.Key, s.Payload),
                     static (_, _) => ValueTask.FromResult(1)),
                 cancellationToken).AsTask();
         }
@@ -371,9 +370,9 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
             return Executor.ExecuteAsync(
                 cacheKey,
                 static (s, _) => SkipWhenMemoryHoldsKeyAsync(s.Ran, s.Memory),
-                new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, TaskCompletionSource Ran, AppliedKeys Memory), int>(
-                    (Journal.Journal, cacheKey, JournalEntryPayloadKit.EncodePut(key), preconditionRan, Memory),
-                    static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
+                new DurableMutationPipeline<(CacheKey Key, byte[] Payload, TaskCompletionSource Ran, AppliedKeys Memory), int>(
+                    (cacheKey, JournalEntryPayloadKit.EncodePut(key), preconditionRan, Memory),
+                    static (s, reservation) => reservation.PublishPut(s.Key, s.Payload),
                     static (_, _) => ValueTask.FromResult(1)),
                 cancellationToken).AsTask();
         }

@@ -49,7 +49,7 @@ public sealed class DurableMutationCutStressTests : IsolatedStorageTestBase
         using var stop = new CancellationTokenSource();
         var writers = new List<Task>(WriterCount);
         for (var i = 0; i < WriterCount; i++)
-            writers.Add(WriteUntilStoppedAsync(memory, executor, journal, string.Create(CultureInfo.InvariantCulture, $"key-{i}"), stop.Token));
+            writers.Add(WriteUntilStoppedAsync(memory, executor, string.Create(CultureInfo.InvariantCulture, $"key-{i}"), stop.Token));
 
         var completed = 0;
         var timedOut = 0;
@@ -96,9 +96,9 @@ public sealed class DurableMutationCutStressTests : IsolatedStorageTestBase
         _ = await Assert.That(capturedWithPending).IsEqualTo(0);
     }
 
-    private static async Task WriteUntilStoppedAsync(AppliedKeys memory, DurableMutationExecutor executor, StallableJournal journal, string key, CancellationToken stopped)
+    private static async Task WriteUntilStoppedAsync(AppliedKeys memory, DurableMutationExecutor executor, string key, CancellationToken stopped)
     {
         while (!stopped.IsCancellationRequested)
-            _ = await memory.PutAsync(executor, journal.Journal, key, CancellationToken.None);
+            _ = await memory.PutAsync(executor, key, CancellationToken.None);
     }
 }

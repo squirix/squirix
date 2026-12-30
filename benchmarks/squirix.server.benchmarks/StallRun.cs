@@ -9,7 +9,6 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App;
-using Squirix.Server.Storage.Journaling.Abstractions;
 
 namespace Squirix.Server.Benchmarks;
 
@@ -169,11 +168,11 @@ internal sealed class StallRun
                     s.Run.Admit(s.Op);
                     return ValueTask.FromResult(DurableMutationCondition<int>.Apply());
                 },
-                new DurableMutationPipeline<(StallRun Run, StallOp Op, IJournalCoordinator Journal, CacheKey Key, byte[] Payload), int>(
-                    (this, op, _host.Journal, key, _payload),
-                    static async (s, ownership, ct) =>
+                new DurableMutationPipeline<(StallRun Run, StallOp Op, CacheKey Key, byte[] Payload), int>(
+                    (this, op, key, _payload),
+                    static (s, reservation) =>
                     {
-                        await ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct).ConfigureAwait(false);
+                        reservation.PublishPut(s.Key, s.Payload);
                         s.Run.AppendReturned(s.Op);
                     },
                     static (_, _) => new ValueTask<int>(1),

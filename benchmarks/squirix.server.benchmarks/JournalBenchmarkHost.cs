@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
@@ -39,6 +40,17 @@ internal sealed class JournalBenchmarkHost : IAsyncDisposable
         _manifestStore.Dispose();
         _dir.Dispose();
     }
+
+    internal static ValueTask<int> AppendPutAsync(DurableMutationExecutor executor, CacheKey key, ReadOnlyMemory<byte> payload, CancellationToken token) =>
+        executor.ExecuteAsync(
+            key,
+            static (_, _) => ValueTask.FromResult(DurableMutationCondition<int>.Apply()),
+            new DurableMutationPipeline<(CacheKey Key, ReadOnlyMemory<byte> Payload), int>(
+                (key, payload),
+                static (state, reservation) => reservation.PublishPut(state.Key, state.Payload),
+                static (_, _) => ValueTask.FromResult(1),
+                entryBound: payload.Length),
+            token);
 
     internal static async Task<JournalBenchmarkHost> CreateAsync(string tempDirectoryPrefix, PersistenceOptions options, CancellationToken cancellationToken = default)
     {

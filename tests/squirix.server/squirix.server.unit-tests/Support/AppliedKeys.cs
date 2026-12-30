@@ -6,7 +6,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
-using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.TestKit;
 
 namespace Squirix.Server.UnitTests.Support;
@@ -35,36 +34,33 @@ internal sealed class AppliedKeys
 
     /// <summary>Runs one add-if-absent through <paramref name="executor" />: the precondition skips with 0 when the key is already applied, otherwise the put is journaled and applied.</summary>
     /// <param name="executor">Executor under test.</param>
-    /// <param name="journal">Journal the executor writes to.</param>
     /// <param name="key">Default-namespace key to add.</param>
     /// <param name="cancellationToken">Caller cancellation token.</param>
     /// <returns>The mutation task; 1 when the key was added, 0 when it was already present.</returns>
-    internal Task<int> AddIfAbsentAsync(DurableMutationExecutor executor, IJournalCoordinator journal, string key, CancellationToken cancellationToken)
+    internal Task<int> AddIfAbsentAsync(DurableMutationExecutor executor, string key, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(executor);
         var cacheKey = CacheKey.Default(key);
         return executor.ExecuteAsync(
             cacheKey,
             static (s, _) => new ValueTask<DurableMutationCondition<int>>(s.Memory.Contains(s.Key) ? DurableMutationCondition<int>.Skip(0) : DurableMutationCondition<int>.Apply()),
-            new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, AppliedKeys Memory), int>(
-                (journal, cacheKey, JournalEntryPayloadKit.EncodePut(key), this),
-                static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
+            new DurableMutationPipeline<(CacheKey Key, byte[] Payload, AppliedKeys Memory), int>(
+                (cacheKey, JournalEntryPayloadKit.EncodePut(key), this),
+                static (s, reservation) => reservation.PublishPut(s.Key, s.Payload),
                 static (s, _) => s.Memory.ApplyAsync(s.Key)),
             cancellationToken).AsTask();
     }
 
     /// <summary>Runs one put through <paramref name="executor" />: journal append of <paramref name="key" />, then its memory apply.</summary>
     /// <param name="executor">Executor under test.</param>
-    /// <param name="journal">Journal the executor writes to.</param>
     /// <param name="key">Default-namespace key to put.</param>
     /// <param name="cancellationToken">Caller cancellation token.</param>
     /// <returns>The mutation task.</returns>
-    internal Task<int> PutAsync(DurableMutationExecutor executor, IJournalCoordinator journal, string key, CancellationToken cancellationToken) =>
-        PutAsync(executor, journal, key, key, cancellationToken);
+    internal Task<int> PutAsync(DurableMutationExecutor executor, string key, CancellationToken cancellationToken) =>
+        PutAsync(executor, key, key, cancellationToken);
 
     /// <summary>Runs one put of <paramref name="value" /> under <paramref name="key" /> through <paramref name="executor" />.</summary>
     /// <param name="executor">Executor under test.</param>
-    /// <param name="journal">Journal the executor writes to.</param>
     /// <param name="key">Default-namespace key to put.</param>
     /// <param name="value">Cache value encoded into the put frame.</param>
     /// <param name="cancellationToken">Caller cancellation token.</param>
@@ -73,7 +69,6 @@ internal sealed class AppliedKeys
     /// <returns>The mutation task.</returns>
     internal Task<int> PutAsync(
         DurableMutationExecutor executor,
-        IJournalCoordinator journal,
         string key,
         string value,
         CancellationToken cancellationToken,
@@ -86,9 +81,9 @@ internal sealed class AppliedKeys
         return executor.ExecuteAsync(
             cacheKey,
             static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
-            new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, AppliedKeys Memory), int>(
-                (journal, cacheKey, payload, this),
-                static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
+            new DurableMutationPipeline<(CacheKey Key, byte[] Payload, AppliedKeys Memory), int>(
+                (cacheKey, payload, this),
+                static (s, reservation) => reservation.PublishPut(s.Key, s.Payload),
                 static (s, _) => s.Memory.ApplyAsync(s.Key),
                 entryBound: payload.Length),
             cancellationToken,
@@ -98,20 +93,19 @@ internal sealed class AppliedKeys
 
     /// <summary>Runs one remove through <paramref name="executor" />: journal append of the removal, then its memory apply.</summary>
     /// <param name="executor">Executor under test.</param>
-    /// <param name="journal">Journal the executor writes to.</param>
     /// <param name="key">Default-namespace key to remove.</param>
     /// <param name="cancellationToken">Caller cancellation token.</param>
     /// <returns>The mutation task.</returns>
-    internal Task<int> RemoveAsync(DurableMutationExecutor executor, IJournalCoordinator journal, string key, CancellationToken cancellationToken)
+    internal Task<int> RemoveAsync(DurableMutationExecutor executor, string key, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(executor);
         var cacheKey = CacheKey.Default(key);
         return executor.ExecuteAsync(
             cacheKey,
             static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
-            new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, AppliedKeys Memory), int>(
-                (journal, cacheKey, this),
-                static (s, ownership, ct) => ownership.Target(s.Journal).AppendRemoveAsync(ownership, s.Key, ct),
+            new DurableMutationPipeline<(CacheKey Key, AppliedKeys Memory), int>(
+                (cacheKey, this),
+                static (s, reservation) => reservation.PublishRemove(s.Key),
                 static (s, _) => s.Memory.UnapplyAsync(s.Key)),
             cancellationToken).AsTask();
     }

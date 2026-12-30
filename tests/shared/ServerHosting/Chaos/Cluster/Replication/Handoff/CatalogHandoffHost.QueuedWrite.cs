@@ -249,7 +249,7 @@ internal static partial class CatalogHandoffHost
         }
 
         private static Task HoldSnapshotAsync(ServerApplication candidate, TaskCompletionSource entered, TaskCompletionSource release, CancellationToken token) => candidate
-           .Services.Require<IJournalCoordinator>().ExecuteUnderSnapshotBarrierAsync(
+           .Services.Require<IJournalCoordinator>().CaptureSnapshotAsync(
                 (Entered: entered, Release: release),
                 static (gate, _, stopping) =>
                 {
@@ -312,7 +312,7 @@ internal static partial class CatalogHandoffHost
             var journal = source.App.Services.Require<IJournalCoordinator>();
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var barrier = journal.ExecuteUnderSnapshotBarrierAsync(
+            var barrier = journal.CaptureSnapshotAsync(
                 (Entered: entered, Release: release),
                 static (gate, _, stopping) =>
                 {

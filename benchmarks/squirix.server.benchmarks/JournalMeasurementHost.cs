@@ -69,8 +69,8 @@ internal sealed class JournalMeasurementHost : IAsyncDisposable
         var options = new PersistenceOptions
         {
             DataDir = dataDir,
-            JournalGroupCommitMaxWait = groupCommit ? TimeSpan.FromMilliseconds(1) : null,
-            JournalGroupCommitMaxBatch = 32,
+            JournalGroupCommitMaxWait = groupCommit ? TimeSpan.FromMilliseconds(1) : TimeSpan.Zero,
+            JournalGroupCommitMaxBatch = groupCommit ? 32 : 1,
             JournalMaxSegmentMb = 64,
             JournalMaxTotalBytesMb = 32768,
             JournalMaxSegmentCount = 1024,

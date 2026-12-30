@@ -39,7 +39,7 @@ public sealed class CutRecoveryConsistencyTests : DisposableServerUnitTestBase
 
     /// <summary>
     /// When a segment roll happens during the slow snapshot build phase, recovery must still replay journal tail
-    /// records from the closed segment. Replay-from segment and next sequence are frozen at flush time under the mutation gate.
+    /// records from the closed segment. Replay-from segment and next sequence are frozen at flush time under the snapshot barrier.
     /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -58,7 +58,7 @@ public sealed class CutRecoveryConsistencyTests : DisposableServerUnitTestBase
         var overflowPayload = JournalEntryPayloadKit.EncodePut(new string('y', RollOverflowChars));
         var overflowFrameLen = PutFrameLength(overflowPayload, OverflowKey);
 
-        await journal.AppendPutUnderGateAsync(BaseKey, JournalEntryPayloadKit.EncodePut("base"), cancellationToken);
+        await journal.AppendPutAsync(BaseKey, JournalEntryPayloadKit.EncodePut("base"), cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
         await FillSegmentOneForRollAsync(coordinator, overflowFrameLen, cancellationToken);
 
@@ -111,8 +111,8 @@ public sealed class CutRecoveryConsistencyTests : DisposableServerUnitTestBase
             cancellationToken).AsTask();
 
         await buildStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
-        await journal.AppendPutUnderGateAsync(TailKey, JournalEntryPayloadKit.EncodePut("tail"), cancellationToken);
-        await journal.AppendPutUnderGateAsync(OverflowKey, overflowPayload, cancellationToken);
+        await journal.AppendPutAsync(TailKey, JournalEntryPayloadKit.EncodePut("tail"), cancellationToken);
+        await journal.AppendPutAsync(OverflowKey, overflowPayload, cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
         _ = await Assert.That(journal.CurrentSegmentIndex >= 2).IsTrue();
         releaseBuild.SetResult();
@@ -128,7 +128,7 @@ public sealed class CutRecoveryConsistencyTests : DisposableServerUnitTestBase
         while (journal.CurrentSegmentIndex == 1 && journal.UsedBytes + overflowFrameLen <= maxSegmentBytes &&
                journal.UsedBytes + fillFrameLen <= maxSegmentBytes)
         {
-            await journal.AppendPutUnderGateAsync(FillKey, fillPayload, cancellationToken);
+            await journal.AppendPutAsync(FillKey, fillPayload, cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
         }
 

@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
-using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -61,12 +60,12 @@ public sealed class DurableMutationPhasesTests : IsolatedStorageTestBase
         return executor.ExecuteAsync(
             Key,
             static (s, _) => ValueTask.FromResult(s.Condition),
-            new DurableMutationPipeline<(IJournalCoordinator Journal, List<string> Log, bool Fail, DurableMutationCondition<int> Condition), int>(
-                (journal.Journal, log, fail, condition),
-                static (s, ownership, ct) =>
+            new DurableMutationPipeline<(List<string> Log, bool Fail, DurableMutationCondition<int> Condition), int>(
+                (log, fail, condition),
+                static (s, reservation) =>
                 {
                     s.Log.Add("append");
-                    return ownership.Target(s.Journal).AppendPutAsync(ownership, Key, JournalEntryPayloadKit.EncodePut("a"), ct);
+                    reservation.PublishPut(Key, JournalEntryPayloadKit.EncodePut("a"));
                 },
                 static (s, _) =>
                 {

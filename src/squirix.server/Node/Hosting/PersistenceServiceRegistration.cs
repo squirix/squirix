@@ -17,6 +17,7 @@ using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Snapshot;
 using Squirix.Server.Storage.Snapshot.Binary;
 using Squirix.Server.Threading;
+using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Hosting;
 
@@ -81,7 +82,7 @@ internal static class PersistenceServiceRegistration
             },
             sp.Find<INodeLifetime>())
         {
-            Wal = sp.Require<JournalCoordinatorHost>().Recovery,
+            Wal = ThrowHelper.Required(sp.Require<JournalCoordinatorHost>().Recovery, "WAL recovery must be prepared before starting replay."),
         });
 
         _ = services.Own(static sp =>

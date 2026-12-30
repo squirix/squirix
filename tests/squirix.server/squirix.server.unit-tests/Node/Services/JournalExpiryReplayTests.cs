@@ -66,8 +66,8 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
         using (var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance))
         {
             await using var journal = await WalTestJournal.OpenAsync(persistence, manifestStore, TimeProvider.System, cancellationToken);
-            await journal.AppendPutUnderGateAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(new NodeCacheEntry<object?>("earlier")), cancellationToken);
-            await journal.AppendPutUnderGateAsync(
+            await journal.AppendPutAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(new NodeCacheEntry<object?>("earlier")), cancellationToken);
+            await journal.AppendPutAsync(
                 new CacheKey(CacheName, Key),
                 JournalEntryPayloadKit.Encode(new NodeCacheEntry<object?>("later", expiresUtc: deadline)),
                 cancellationToken);
@@ -107,8 +107,8 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
             await using var journal = await WalTestJournal.OpenAsync(persistence, manifestStore, TimeProvider.System, cancellationToken);
             var live = new NodeCacheEntry<object?>("earlier");
             var expired = new NodeCacheEntry<object?>("later", expiresUtc: Restart.UtcDateTime.AddMinutes(-1));
-            await journal.AppendPutUnderGateAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(live), cancellationToken);
-            await journal.AppendPutUnderGateAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(expired), cancellationToken);
+            await journal.AppendPutAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(live), cancellationToken);
+            await journal.AppendPutAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(expired), cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
         }
 
@@ -127,7 +127,7 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
         {
             await using var journal = await WalTestJournal.OpenAsync(persistence, manifestStore, TimeProvider.System, cancellationToken);
             var expired = new NodeCacheEntry<object?>("v", expiresUtc: Restart.UtcDateTime.AddMinutes(-1));
-            await journal.AppendPutUnderGateAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(expired), cancellationToken);
+            await journal.AppendPutAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(expired), cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
         }
 

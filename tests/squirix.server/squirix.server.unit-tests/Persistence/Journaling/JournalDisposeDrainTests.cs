@@ -17,7 +17,7 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.Persistence.Journaling;
 
 /// <summary>
-/// Disposing the coordinator must drain every append already enqueued to the journal ring before
+/// Disposing the coordinator must drain every append already enqueued to the WAL queue before
 /// the journal thread stops, so an abrupt shutdown never silently drops acknowledged mutations.
 /// </summary>
 [Immutable]

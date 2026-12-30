@@ -87,7 +87,7 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
         await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
-        await traced.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
+        await traced.AppendPutAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
         await traced.AwaitDurabilityCommitAsync(cancellationToken);
 
         var result = await CreateCheck(traced).CheckHealthAsync(cancellationToken);
@@ -103,7 +103,7 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
         await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
         journal.Writer.Flush.Arm();
-        var commit = traced.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
+        var commit = traced.AppendPutAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(Bound, TimeProvider.System, cancellationToken);
         journal.Journal.FailJournalPipeline(new InvalidOperationException("memory apply failed"));
 
@@ -123,7 +123,7 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
         await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
         journal.Writer.Flush.Arm();
-        var commit = traced.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
+        var commit = traced.AppendPutAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(Bound, TimeProvider.System, cancellationToken);
         journal.Writer.Flush.ReleaseWithFailure(new IOException(FsyncFailureMessage));
         _ = await NodeAsyncAssert.ThrowsAsync<IOException>(commit, Bound, TimeProvider.System, cancellationToken);
@@ -144,7 +144,7 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
         await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
         journal.Writer.Flush.Arm();
-        var commit = traced.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
+        var commit = traced.AppendPutAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(Bound, TimeProvider.System, cancellationToken);
 
         var result = await CreateCheck(traced, null, new ShiftedClock(Threshold)).CheckHealthAsync(cancellationToken);
@@ -163,7 +163,7 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, clock, cancellationToken);
         await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
         journal.Writer.Flush.Arm();
-        var commit = traced.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
+        var commit = traced.AppendPutAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(Bound, TimeProvider.System, cancellationToken);
 
         clock.Advance(Threshold / 2);
@@ -184,7 +184,7 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
         await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
         var check = CreateCheck(traced, journal.Journal.StallProbe, clock);
         journal.Writer.Flush.Arm();
-        var commit = traced.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
+        var commit = traced.AppendPutAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(Bound, TimeProvider.System, cancellationToken);
 
         var fresh = await check.CheckHealthAsync(cancellationToken);
@@ -206,7 +206,7 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
         await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
         var check = CreateCheck(traced, journal.Journal.StallProbe, new ShiftedClock(Threshold));
         journal.Writer.Flush.Arm();
-        var commit = traced.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
+        var commit = traced.AppendPutAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(Bound, TimeProvider.System, cancellationToken);
 
         var stalled = await check.CheckHealthAsync(cancellationToken);
@@ -228,10 +228,7 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
         await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
         var check = CreateCheck(traced, journal.Journal.StallProbe, new ShiftedClock(Threshold));
         journal.Writer.Write.Arm();
-        var append = traced.AppendAdmittedUnderGateAsync(
-            CacheKey.Default("a"),
-            static (appender, key, ownership, ct) => appender.AppendPutAndAwaitCommitAsync(ownership, key, JournalEntryPayloadKit.EncodePut("a"), ct),
-            cancellationToken);
+        var append = traced.AppendPutAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken).AsTask();
         await journal.Writer.Write.Entered.WaitAsync(Bound, TimeProvider.System, cancellationToken);
 
         var stalled = await check.CheckHealthAsync(cancellationToken);

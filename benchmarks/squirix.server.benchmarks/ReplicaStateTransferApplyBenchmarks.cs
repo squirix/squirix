@@ -110,7 +110,6 @@ public class ReplicaStateTransferApplyBenchmarks
         var client = new RequestCacheAdapter<StoredValue>(physical);
         var logging = new JournalLoggingCacheDecorator<StoredValue>(
             client,
-            _host.Coordinator,
             _host.Executor,
             TimeProvider.System,
             physical.RawReader);

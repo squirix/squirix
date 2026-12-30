@@ -48,7 +48,7 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
             {
                 var key = $"queued-{i}";
                 keys[i] = CacheKey.Default(key).ToString();
-                requests[i] = memory.PutAsync(executor, journal.Journal, key, cancellationToken);
+                requests[i] = memory.PutAsync(executor, key, cancellationToken);
                 if (i == 0)
                     await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             }
@@ -81,7 +81,7 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
         try
         {
             // The first write also writes the segment header: warm up so an armed write stall catches the frame under test.
-            await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
+            await journal.Journal.AppendPutAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
             return journal;
         }
         catch

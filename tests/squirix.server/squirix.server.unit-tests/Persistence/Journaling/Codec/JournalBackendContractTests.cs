@@ -27,7 +27,7 @@ public sealed class JournalBackendContractTests
         await using var context = await CreateCoordinatorAsync();
         var key = new CacheKey("ns", "k1");
         var payload = JournalEntryPayloadKit.EncodePut(1);
-        await context.Coordinator.AppendPutUnderGateAsync(key, payload, CancellationToken.None);
+        await context.Coordinator.AppendPutAsync(key, payload, CancellationToken.None);
         await context.Coordinator.AwaitDurabilityCommitAsync(CancellationToken.None);
 
         var last = await ReadLastRecordAsync(context);
@@ -41,7 +41,7 @@ public sealed class JournalBackendContractTests
     {
         await using var context = await CreateCoordinatorAsync();
         var key = new CacheKey("ns", "remove-key");
-        await context.Coordinator.AppendRemoveUnderGateAsync(key, CancellationToken.None);
+        await context.Coordinator.AppendRemoveAsync(key, CancellationToken.None);
         await context.Coordinator.AwaitDurabilityCommitAsync(CancellationToken.None);
 
         var last = await ReadLastRecordAsync(context);

@@ -8,7 +8,6 @@ using Squirix.Server.Logging;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.Replication;
@@ -18,7 +17,7 @@ namespace Squirix.Server.UnitTests.Support;
 /// <summary>Logger double recording the event id, level, exception and formatted message of every entry.</summary>
 [ThreadSafe]
 internal sealed class EventRecordingLogger : IServerLogger<DurableMutationExecutor>, IServerLogger<FollowerLog>, IServerLogger<Ledger>, IServerLogger<ReplicaGroupCommitter>,
-    IServerLogger<ServerClientPool>, IServerLogger<RingAgreement>, IServerLogger<JournalEventLoop>, IServerLogger<ReplicaApplyService>, IServerLogger<ReplicaLogCompactionService>,
+    IServerLogger<ServerClientPool>, IServerLogger<RingAgreement>, IServerLogger<ReplicaApplyService>, IServerLogger<ReplicaLogCompactionService>,
     IServerLogger<ReplicaExpirationSweepService>, IServerLogger<LocalExpirationSweepService>, IServerLogger<ReplicaGroupReadinessService>, IServerLogger<ReplicaElectionService>,
     IServerLogger<ReplicaGroupBootstrapService>, IServerLogger<ReplicaGroupAppliers>, IServerLogger<RecoveryService<object?>>, IServerLogger<ReplicaTransferReceiver>,
     IServerLogger<ReplicaStateTransfers>

@@ -1,6 +1,5 @@
 using System;
 using System.Buffers;
-using System.Buffers.Binary;
 using System.IO;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Utils;
@@ -146,10 +145,6 @@ internal sealed class PreparedWalBlock
             if (writer.WritePrefix(body[offset..]) != body.Length - offset)
                 throw new InvalidDataException("Incorrect WAL entry prefix size.");
         }
-
-        // Sequence is implicit in block order. Reuse the sequence slot without changing the source.
-        BinaryPrimitives.WriteInt32LittleEndian(body, context.BodyLength);
-        BinaryPrimitives.WriteInt32LittleEndian(body[4..], ~context.BodyLength);
     }
 
     private static int Measure(ReadOnlySpan<JournalRecord> records, Span<EncodeContext> contexts)

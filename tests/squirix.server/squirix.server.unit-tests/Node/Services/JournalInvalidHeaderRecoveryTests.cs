@@ -45,7 +45,7 @@ public sealed class JournalInvalidHeaderRecoveryTests : DisposableServerUnitTest
 
         await using (var journal = await WalTestJournal.OpenAsync(persistence, manifestStore, TimeProvider.System, cancellationToken))
         {
-            await journal.AppendPutUnderGateAsync(CacheKey.Default("k"), BuildPutPayload("v"), cancellationToken);
+            await journal.AppendPutAsync(CacheKey.Default("k"), BuildPutPayload("v"), cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
         }
 
@@ -74,14 +74,21 @@ public sealed class JournalInvalidHeaderRecoveryTests : DisposableServerUnitTest
 
         var gate = new AsyncManualResetEvent();
         var persistence = new PersistenceOptions { DataDir = scenario.DataDir, JournalMaxSegmentMb = 16 };
-        var recovery = new RecoveryService<object?>(
-            new RecoveryOptions { BlockOnStart = true },
-            NullLogger<RecoveryService<object?>>.Instance,
-            new RecoveryDependencies<object?>(persistence, scenario.Ledger, scenario.Cache, gate, StoreFactory.CreateReader(), TimeProvider.System));
+        async Task RecoverAsync()
+        {
+            var recovery = new RecoveryService<object?>(
+                new RecoveryOptions { BlockOnStart = true },
+                NullLogger<RecoveryService<object?>>.Instance,
+                new RecoveryDependencies<object?>(persistence, scenario.Ledger, scenario.Cache, gate, StoreFactory.CreateReader(), TimeProvider.System))
+            {
+                Wal = await WalTestJournal.PrepareAsync(persistence, scenario.Ledger, cancellationToken),
+            };
+            await recovery.StartAsync(cancellationToken);
+        }
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(recovery.StartAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(RecoverAsync(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
-        _ = await Assert.That(ex.Message).Contains("invalid or missing journal file header", StringComparison.Ordinal);
+        _ = await Assert.That(ex.Message).Contains("Invalid WAL segment", StringComparison.Ordinal);
 
         using var gateWait = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
         _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(gate.WaitAsync(gateWait.Token), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);

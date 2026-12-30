@@ -30,7 +30,7 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
     {
         using var scenario = RecoveryScenarioBuilder.Create("squirix-recovery-expired-put");
         var expired = BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "gone", new NodeCacheEntry<object?> { Value = "x", ExpiresUtc = DateTime.UtcNow.AddMinutes(-5) });
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 1, expired);
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1), expired);
         await scenario.Ledger.WriteAsync(new State { CurrentJournal = 1, NextSequence = 2 }, cancellationToken);
 
         await RunRecoveryAsync(scenario, cancellationToken);
@@ -47,7 +47,7 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
         var victim = BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "victim", "old");
         var expired = BinaryJournalTestSegmentWriter.BuildPutRecord(2UL, "replacement", new NodeCacheEntry<object?> { Value = "new", ExpiresUtc = DateTime.UtcNow.AddMinutes(-5) });
         expired.EvictedKey = victim.Key.Key;
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 1, [victim, expired]);
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1), victim, expired);
         await scenario.Ledger.WriteAsync(new State { CurrentJournal = 1, NextSequence = 3 }, cancellationToken);
 
         await RunRecoveryAsync(scenario, cancellationToken);
@@ -64,7 +64,7 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
         using var scenario = RecoveryScenarioBuilder.Create("squirix-recovery-future-then-past");
         var future = BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "a", new NodeCacheEntry<object?> { Value = "old", ExpiresUtc = DateTime.UtcNow.AddHours(1) });
         var past = BinaryJournalTestSegmentWriter.BuildPutRecord(2UL, "a", new NodeCacheEntry<object?> { Value = "new", ExpiresUtc = DateTime.UtcNow.AddMinutes(-5) });
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 1, [future, past]);
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1), future, past);
         await scenario.Ledger.WriteAsync(new State { CurrentJournal = 1, NextSequence = 3 }, cancellationToken);
 
         await RunRecoveryAsync(scenario, cancellationToken);
@@ -72,26 +72,25 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
         _ = await Assert.That(scenario.Cache.GetValue(CacheKey.Default("a"), cancellationToken).Found).IsFalse();
     }
 
-    /// <summary>Restores older mutation frames while skipping their recorded outcomes.</summary>
+    /// <summary>Relative deadlines and trailing entry bytes must fail WAL replay.</summary>
+    /// <param name="relative">Use a relative TTL instead of extra bytes.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task LegacyOutcomeFramesPreserveCacheData(CancellationToken cancellationToken)
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task RejectsInvalidEntry(bool relative, CancellationToken cancellationToken)
     {
-        using var scenario = RecoveryScenarioBuilder.Create("squirix-recovery-legacy-outcome");
-        const string operationId = "0123456789abcdef0123456789abcdef";
-        var put = BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "legacy", "initial");
-        put.MutationOperationId = operationId;
-        put.MutationFingerprint = "fingerprint";
-        var outcome = BinaryJournalTestSegmentWriter.BuildIdempotencyRecord(operationId, "fingerprint", [], 0, 2UL);
-        var update = BinaryJournalTestSegmentWriter.BuildPutRecord(3UL, "legacy", "current");
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 1, [put, outcome, update]);
-        await scenario.Ledger.WriteAsync(new State { CurrentJournal = 1, NextSequence = 4 }, cancellationToken);
+        using var scenario = RecoveryScenarioBuilder.Create("squirix-recovery-invalid-entry");
+        var put = BinaryJournalTestSegmentWriter.BuildInvalidPut(relative);
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1), put);
+        await scenario.Ledger.WriteAsync(new State { CurrentJournal = 1, NextSequence = 2 }, cancellationToken);
 
-        await RunRecoveryAsync(scenario, cancellationToken);
-
-        var value = scenario.Cache.GetValue(CacheKey.Default("legacy"), cancellationToken);
-        _ = await Assert.That(value.Found).IsTrue();
-        _ = await Assert.That(value.Value).IsEqualTo("current");
+        var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            RunRecoveryAsync(scenario, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await Assert.That(error.Message).Contains("undecodable entry payload", StringComparison.Ordinal);
     }
 
     /// <summary>A segment written with an earlier file format version fails recovery loudly and is left untouched.</summary>
@@ -102,10 +101,12 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
     [Arguments(2)]
     [Arguments(3)]
     [Arguments(4)]
+    [Arguments(5)]
+    [Arguments(6)]
     public async Task OldFormatVersionFailsRecovery(int version, CancellationToken cancellationToken)
     {
         using var scenario = RecoveryScenarioBuilder.Create("squirix-recovery-old-version");
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 1, BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "a", "v"));
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1), BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "a", "v"));
         var path = BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1);
         BinaryJournalTestSegmentWriter.SetHeaderVersion(path, Convert.ToByte(version));
         var lengthBefore = new FileInfo(path).Length;
@@ -117,7 +118,7 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
             TimeProvider.System,
             cancellationToken);
 
-        _ = await Assert.That(failure.Message).Contains($"version {version}", StringComparison.Ordinal);
+        _ = await Assert.That(failure.Message).Contains("Unsupported WAL segment signature or version", StringComparison.Ordinal);
         _ = await Assert.That(new FileInfo(path).Length).IsEqualTo(lengthBefore);
     }
 
@@ -130,7 +131,7 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
         var deadline = DateTime.UtcNow.AddHours(1);
         var past = BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "a", new NodeCacheEntry<object?> { Value = "old", ExpiresUtc = DateTime.UtcNow.AddMinutes(-5) });
         var future = BinaryJournalTestSegmentWriter.BuildPutRecord(2UL, "a", new NodeCacheEntry<object?> { Value = "new", ExpiresUtc = deadline });
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 1, [past, future]);
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1), past, future);
         await scenario.Ledger.WriteAsync(new State { CurrentJournal = 1, NextSequence = 3 }, cancellationToken);
 
         await RunRecoveryAsync(scenario, cancellationToken);
@@ -151,7 +152,7 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
         var persistent = BinaryJournalTestSegmentWriter.BuildPutRecord(3UL, "a", "v");
         var remove = BinaryJournalTestSegmentWriter.BuildRemoveRecord(4UL, "a");
         var putB = BinaryJournalTestSegmentWriter.BuildPutRecord(5UL, "b", "vb");
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 1, [put, extended, persistent, remove, putB]);
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1), put, extended, persistent, remove, putB);
         await scenario.Ledger.WriteAsync(new State { CurrentJournal = 1, NextSequence = 6 }, cancellationToken);
 
         await RunRecoveryAsync(scenario, cancellationToken);
@@ -168,7 +169,7 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
     public async Task StartupScanKeepsOldFormatSegment(CancellationToken cancellationToken)
     {
         using var scenario = RecoveryScenarioBuilder.Create("squirix-startup-old-version");
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 1, BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "a", "v"));
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1), BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "a", "v"));
         var path = BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1);
         BinaryJournalTestSegmentWriter.SetHeaderVersion(path, 1);
         var lengthBefore = new FileInfo(path).Length;
@@ -177,7 +178,7 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
 
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
             (manifest, persistence),
-            static state => JournalRecoveryScan.PrepareActiveSegmentForSequenceScan(state.manifest, state.persistence));
+            static state => JournalCoordinatorFactory.PrepareHosted(state.persistence, state.manifest, [], CancellationToken.None));
 
         _ = await Assert.That(new FileInfo(path).Length).IsEqualTo(lengthBefore);
         await scenario.Ledger.WriteAsync(manifest, cancellationToken);
@@ -190,7 +191,7 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
     {
         using var scenario = RecoveryScenarioBuilder.Create("squirix-recovery-unassigned-then-valid");
         var valid = BinaryJournalTestSegmentWriter.BuildPutRecord(2UL, "b", "vb");
-        BinaryJournalTestSegmentWriter.WriteRawOpcodeSegment(scenario.DataDir, 1, 10, "a", [valid]);
+        await WalTestJournal.WriteUnknownOpcodeAsync(scenario.DataDir, 10, cancellationToken, valid);
         await scenario.Ledger.WriteAsync(new State { CurrentJournal = 1, NextSequence = 3 }, cancellationToken);
 
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
@@ -205,13 +206,18 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Arguments(0)]
+    [Arguments(3)]
+    [Arguments(4)]
+    [Arguments(5)]
+    [Arguments(6)]
+    [Arguments(8)]
     [Arguments(9)]
     [Arguments(10)]
     [Arguments(255)]
     public async Task UnassignedOpcodeFailsRecovery(int opcodeWire, CancellationToken cancellationToken)
     {
         using var scenario = RecoveryScenarioBuilder.Create("squirix-recovery-unassigned-opcode");
-        BinaryJournalTestSegmentWriter.WriteRawOpcodeSegment(scenario.DataDir, 1, Convert.ToByte(opcodeWire), "a");
+        await WalTestJournal.WriteUnknownOpcodeAsync(scenario.DataDir, Convert.ToByte(opcodeWire), cancellationToken);
         await scenario.Ledger.WriteAsync(new State { CurrentJournal = 1, NextSequence = 2 }, cancellationToken);
 
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
@@ -227,8 +233,8 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
     public async Task UnassignedOpcodeInEarlierSegmentFails(CancellationToken cancellationToken)
     {
         using var scenario = RecoveryScenarioBuilder.Create("squirix-recovery-unassigned-earlier-segment");
-        BinaryJournalTestSegmentWriter.WriteRawOpcodeSegment(scenario.DataDir, 1, 9, "a");
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 2, BinaryJournalTestSegmentWriter.BuildPutRecord(2UL, "b", "vb"));
+        await WalTestJournal.WriteUnknownOpcodeAsync(scenario.DataDir, 9, cancellationToken);
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 2), BinaryJournalTestSegmentWriter.BuildPutRecord(2UL, "b", "vb"));
         await scenario.Ledger.WriteAsync(new State { CurrentJournal = 2, NextSequence = 3 }, cancellationToken);
 
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
@@ -238,13 +244,15 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
             cancellationToken);
     }
 
-    private static RecoveryService<object?> CreateRecovery(RecoveryScenarioBuilder scenario)
+    private static async Task RunRecoveryAsync(RecoveryScenarioBuilder scenario, CancellationToken cancellationToken)
     {
         var persistence = new PersistenceOptions { DataDir = scenario.DataDir, JournalMaxSegmentMb = 16 };
         var reader = StoreFactory.CreateReader();
         var recoveryDependencies = new RecoveryDependencies<object?>(persistence, scenario.Ledger, scenario.Cache, new AsyncManualResetEvent(true), reader, TimeProvider.System);
-        return new RecoveryService<object?>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<object?>>.Instance, recoveryDependencies);
+        var recovery = new RecoveryService<object?>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<object?>>.Instance, recoveryDependencies)
+        {
+            Wal = await WalTestJournal.PrepareAsync(persistence, scenario.Ledger, cancellationToken),
+        };
+        await recovery.StartAsync(cancellationToken);
     }
-
-    private static Task RunRecoveryAsync(RecoveryScenarioBuilder builder, CancellationToken cancellationToken) => CreateRecovery(builder).StartAsync(cancellationToken);
 }

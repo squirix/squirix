@@ -72,11 +72,9 @@ public sealed class ReplicaCommitApplyStallTests : IsolatedStorageTestBase
     {
         private readonly TaskCompletionSource _applyBudgetExpired = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly DurableMutationExecutor _executor;
-        private readonly WalCoordinator _journal;
 
         internal JournalApplyPipeline(WalCoordinator journal)
         {
-            _journal = journal;
             _executor = WalTestJournal.Executor(journal);
         }
 
@@ -102,7 +100,7 @@ public sealed class ReplicaCommitApplyStallTests : IsolatedStorageTestBase
                         _ = signal.TrySetResult();
                 },
                 _applyBudgetExpired);
-            _ = await Memory.PutAsync(_executor, _journal, AppliedKey, cancellationToken);
+            _ = await Memory.PutAsync(_executor, AppliedKey, cancellationToken);
         }
 
         public void RecordLaggingReplica(int replicaIndex, ulong logIndex)

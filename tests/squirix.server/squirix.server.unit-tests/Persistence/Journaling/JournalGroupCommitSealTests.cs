@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
@@ -34,15 +33,20 @@ public sealed class JournalGroupCommitSealTests : IsolatedStorageTestBase
     public async Task EarlierFailureStaysUnknown(CancellationToken cancellationToken)
     {
         var options = CreateOptions();
-        var groupCommit = new JournalDurabilityGroupCommit(static () => { }, static () => { }, static _ => { }, options, TimeProvider.System);
-        var parked = groupCommit.AwaitCommitAsync(CancellationToken.None).AsTask();
+        using var ledger = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        await using var journal = await WalTestJournal.OpenAsync(options, ledger, TimeProvider.System, cancellationToken);
+        var item = await journal.ReadyQueue.TakeAsync(0, 64, cancellationToken);
+        var parked = journal.AwaitDurabilityCommitAsync(CancellationToken.None).AsTask();
         var failure = new IOException("pipeline failed");
+        journal.FailJournalPipeline(failure);
+        item.Abort();
 
-        _ = await Assert.That(groupCommit.CancelPending(failure)).IsEqualTo(0);
-        _ = await Assert.That(groupCommit.SealAfterFinalFlush()).IsEqualTo(0);
-
-        _ = await Assert.That(await NodeAsyncAssert.ThrowsAsync<IOException>(parked, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken)).IsSameReferenceAs(failure);
-        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(groupCommit.AwaitCommitAsync(CancellationToken.None), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var stopped = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.StopAsync(), Bound, TimeProvider.System, cancellationToken);
+        var earlier = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(parked, Bound, TimeProvider.System, cancellationToken);
+        var later = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(journal.AwaitDurabilityCommitAsync(cancellationToken), Bound, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(stopped).IsSameReferenceAs(failure);
+        _ = await Assert.That(earlier.InnerException).IsSameReferenceAs(failure);
+        _ = await Assert.That(later.InnerException).IsSameReferenceAs(failure);
     }
 
     /// <summary>A failed final flush at shutdown leaves the parked waiter faulted, never completed.</summary>
@@ -54,7 +58,7 @@ public sealed class JournalGroupCommitSealTests : IsolatedStorageTestBase
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         using var writer = new FlushSegmentWriter(new IOException("simulated fsync failure")) { InitialLength = WalBlockHeader.Segment.Length };
         await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, NullLoggerFactory.Instance, TimeProvider.System, cancellationToken);
-        var parked = journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), Payload, cancellationToken).AsTask();
+        var parked = journal.AppendPutAsync(new CacheKey("ns", "k"), Payload, cancellationToken).AsTask();
 
         var error = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.StopAsync(), Bound, TimeProvider.System, cancellationToken);
         _ = await Assert.That(journal.GetJournalThreadFailure()).IsSameReferenceAs(error);
@@ -72,7 +76,7 @@ public sealed class JournalGroupCommitSealTests : IsolatedStorageTestBase
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         using var writer = new FlushSegmentWriter { InitialLength = WalBlockHeader.Segment.Length };
         await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, NullLoggerFactory.Instance, TimeProvider.System, cancellationToken);
-        var parked = journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), Payload, cancellationToken).AsTask();
+        var parked = journal.AppendPutAsync(new CacheKey("ns", "k"), Payload, cancellationToken).AsTask();
         _ = await Assert.That(parked.IsCompleted).IsFalse();
 
         await journal.StopAsync();

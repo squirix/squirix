@@ -1,12 +1,9 @@
 using System;
 using System.Runtime.ExceptionServices;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Core;
 using Squirix.Server.Logging;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Threading;
@@ -15,7 +12,7 @@ using Squirix.Server.Utils;
 namespace Squirix.Server.Storage.Journaling.Ready;
 
 /// <summary>Owns the hosted WAL from its verified recovery prefix through the final apply.</summary>
-internal sealed class WalCoordinator : IJournalCoordinator, IJournalCoordinatorShutdown, IWalReadySource, IJournalStallProbeSource
+internal sealed class WalCoordinator : IJournalCoordinator, IJournalCoordinatorShutdown, IJournalStallProbeSource
 {
     private readonly AsyncLock _barrier = new();
     private readonly TaskCompletionSource _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -50,7 +47,7 @@ internal sealed class WalCoordinator : IJournalCoordinator, IJournalCoordinatorS
         var memory = Math.Max(WalReservation.MemoryBound(JournalSegmentLimits.MaxFramePayloadBytes, 1), 2L * options.JournalWriteBatch);
         ReadyQueue = new WalReadyQueue(lanes, depth, memory, MaxBytes, _policy.MaxSegmentBytes, clock, apply) { StallProbe = StallProbe };
         _store = new WalSegmentStore(options.DataDir, ledger, ReadyQueue, startup.Recovery) { MaxSegments = _policy.MaxSegmentCount, Committed = Record };
-        var window = new WalFlushWindow(options.JournalGroupCommitMaxBatch, options.JournalWriteBatch, options.JournalGroupCommitMaxWait.GetValueOrDefault());
+        var window = new WalFlushWindow(options.JournalGroupCommitMaxBatch, options.JournalWriteBatch, options.JournalGroupCommitMaxWait);
         var file = new ProbedJournalSegmentWriter(device ?? JournalSegmentWriterFactory.Create(), StallProbe);
         try
         {
@@ -104,15 +101,6 @@ internal sealed class WalCoordinator : IJournalCoordinator, IJournalCoordinatorS
     internal int LargestBatch => Volatile.Read(ref _largest);
 
     internal WalRecovery Recovery => _store.Recovery;
-
-    public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, CancellationToken cancellationToken) =>
-        AppendAsync(ownership, key, entryBytes, null, JournalOperationKind.Put, cancellationToken);
-
-    public ValueTask AppendPutWithEvictionAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, string evictedKey, CancellationToken cancellationToken) =>
-        AppendAsync(ownership, key, entryBytes, evictedKey, JournalOperationKind.Put, cancellationToken);
-
-    public ValueTask AppendRemoveAsync(JournalAppendContext ownership, CacheKey key, CancellationToken cancellationToken) =>
-        AppendAsync(ownership, key, default, null, JournalOperationKind.Remove, cancellationToken);
 
     public async ValueTask AwaitDurabilityCommitAsync(CancellationToken cancellationToken)
     {
@@ -174,28 +162,6 @@ internal sealed class WalCoordinator : IJournalCoordinator, IJournalCoordinatorS
         }
 
         return await buildOutsideBarrier(state, prefix, captured, cancellationToken).ConfigureAwait(false);
-    }
-
-    public ValueTask<TResult> ExecuteUnderSnapshotBarrierAsync<TResult>(
-        Func<AsyncLockOwnership, CancellationToken, ValueTask<TResult>> action,
-        CancellationToken cancellationToken) => ExecuteUnderSnapshotBarrierAsync(action, static (handler, ownership, token) => handler(ownership, token), cancellationToken);
-
-    public async ValueTask<TResult> ExecuteUnderSnapshotBarrierAsync<TState, TResult>(
-        TState state,
-        Func<TState, AsyncLockOwnership, CancellationToken, ValueTask<TResult>> action,
-        CancellationToken cancellationToken)
-    {
-        using var lease = await EnterBarrierAsync(nameof(ExecuteUnderSnapshotBarrierAsync), cancellationToken).ConfigureAwait(false);
-        return await action(state, lease.Ownership, cancellationToken).ConfigureAwait(false);
-    }
-
-    public async ValueTask ExecuteUnderSnapshotBarrierAsync<TState>(
-        TState state,
-        Func<TState, AsyncLockOwnership, CancellationToken, ValueTask> action,
-        CancellationToken cancellationToken)
-    {
-        using var lease = await EnterBarrierAsync(nameof(ExecuteUnderSnapshotBarrierAsync), cancellationToken).ConfigureAwait(false);
-        await action(state, lease.Ownership, cancellationToken).ConfigureAwait(false);
     }
 
     public void FailJournalPipeline(Exception reason)
@@ -279,26 +245,6 @@ internal sealed class WalCoordinator : IJournalCoordinator, IJournalCoordinatorS
         }
     }
 
-    private async ValueTask AppendAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload payload, string? victim, JournalOperationKind operation, CancellationToken token)
-    {
-        ObjectDisposedException.ThrowIf(ReadyQueue.Stopped && ReadyQueue.Failure == null, this);
-        ownership.Ownership.ThrowIfNotHeld(_barrier, "Direct WAL append requires the snapshot barrier.");
-        await WaitForStartupAsync(token).ConfigureAwait(false);
-        var bound = checked(BinaryJournalCodec.FixedPrefixSize + Encoding.UTF8.GetByteCount(key.Namespace) + Encoding.UTF8.GetByteCount(key.Key) +
-            payload.Length + (victim == null ? 0 : sizeof(ushort) + Encoding.UTF8.GetByteCount(victim)));
-        var reservation = await ReadyQueue.TakeAsync(0, bound, token).ConfigureAwait(false);
-        var record = new JournalRecord
-        {
-            Key = key,
-            Operation = operation,
-            UnixMs = ReadyQueue.Clock.GetUtcNow().ToUnixTimeMilliseconds(),
-            PutPayload = payload,
-            EvictedKey = victim,
-        };
-        reservation.Publish([record]);
-        _ = await reservation.ApplyAsync(0, static (value, _) => ValueTask.FromResult(value)).ConfigureAwait(false);
-    }
-
     private void Record(int records, int bytes, double milliseconds)
     {
         Volatile.Write(ref _records, _records + records);
@@ -327,8 +273,6 @@ internal sealed class WalCoordinator : IJournalCoordinator, IJournalCoordinatorS
 
     private readonly record struct BarrierLease(AsyncLockHolder Lease, JournalStallProbe Probe, string Holder, long Started) : IDisposable
     {
-        internal AsyncLockOwnership Ownership => Lease.Ownership;
-
         public void Dispose()
         {
             Probe.GateReleased();

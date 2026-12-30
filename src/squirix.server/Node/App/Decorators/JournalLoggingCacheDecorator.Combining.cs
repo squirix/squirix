@@ -7,6 +7,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Threading;
 using Squirix.Server.Utils;
 
@@ -120,7 +121,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
                     static (head, ct) => ValueTask.FromResult(head.Project(ct)),
                     new DurableMutationPipeline<Mutation, bool>(
                         command,
-                        static (head, ownership, ct) => head.AppendAsync(in ownership, ct),
+                        static (head, reservation) => head.Publish(reservation),
                         static (head, ct) => head.ApplyAsync(ct)),
                     command.Token,
                     scope: scope,
@@ -138,9 +139,13 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
             return command.Cancelled ? throw new OperationCanceledException(command.Token) : command.Result;
         }
 
-        internal ValueTask AppendAsync(in JournalAppendContext ownership, CancellationToken token) => _payload == null
-            ? ownership.Target(_cache._journal).AppendRemoveAsync(ownership, Key, token)
-            : ownership.Target(_cache._journal).AppendPutAsync(ownership, Key, new JournalPutPayload(_payload), token);
+        internal void Publish(WalReservation reservation)
+        {
+            if (_payload == null)
+                reservation.PublishRemove(Key);
+            else
+                reservation.PublishPut(Key, new JournalPutPayload(_payload));
+        }
 
         internal async ValueTask<bool> ApplyAsync(CancellationToken token)
         {

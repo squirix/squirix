@@ -77,6 +77,37 @@ public sealed class SnapshotRetentionCrashTests : DisposableServerUnitTestBase
         _ = await Assert.That(Found(scenario, TailKey, cancellationToken)).IsTrue();
     }
 
+    /// <summary>Without the covered prefix, an unavailable snapshot must fail before applying the tail.</summary>
+    /// <param name="damaged">Corrupt the snapshot instead of removing it.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task LostSnapshotAfterRetentionFails(bool damaged, CancellationToken cancellationToken)
+    {
+        using var scenario = CreateJournal("squirix-retention-lost-snapshot");
+        await WriteSnapshotFileAsync(scenario, cancellationToken);
+        await PublishManifestWithoutRetentionAsync(scenario, cancellationToken);
+        File.Delete(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1));
+        var snapshot = SnapshotFileName.BuildPath(scenario.DataDir, 1);
+        if (damaged)
+            await File.WriteAllBytesAsync(snapshot, [1, 2, 3], cancellationToken);
+        else
+            File.Delete(snapshot);
+
+        using var ledger = CreateRecoveryLedger(scenario, out var passes);
+        var error = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            RunRecoveryAsync(scenario, ledger, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(error.Message).Contains("cannot determine a valid replay start", StringComparison.Ordinal);
+        _ = await Assert.That(Found(scenario, SnapshotKey, cancellationToken)).IsFalse();
+        _ = await Assert.That(Found(scenario, TailKey, cancellationToken)).IsFalse();
+        _ = await Assert.That(passes.IsEmpty).IsTrue();
+    }
+
     /// <summary>After retention deleted the covered segment, recovery restores the same state from the snapshot and the tail.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -139,8 +170,13 @@ public sealed class SnapshotRetentionCrashTests : DisposableServerUnitTestBase
     private static RecoveryScenarioBuilder CreateJournal(string prefix)
     {
         var scenario = RecoveryScenarioBuilder.Create(prefix);
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 1, BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, CoveredKey, "old"));
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 2, BinaryJournalTestSegmentWriter.BuildPutRecord(5UL, TailKey, "new"));
+        WalTestJournal.WriteSegment(
+            BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1),
+            BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, CoveredKey, "old"),
+            BinaryJournalTestSegmentWriter.BuildPutRecord(2UL, CoveredKey, "old"),
+            BinaryJournalTestSegmentWriter.BuildPutRecord(3UL, CoveredKey, "old"),
+            BinaryJournalTestSegmentWriter.BuildPutRecord(4UL, CoveredKey, "old"));
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 2), BinaryJournalTestSegmentWriter.BuildPutRecord(5UL, TailKey, "new"));
         return scenario;
     }
 
@@ -180,7 +216,7 @@ public sealed class SnapshotRetentionCrashTests : DisposableServerUnitTestBase
             cancellationToken);
     }
 
-    private static Task RunRecoveryAsync(RecoveryScenarioBuilder scenario, Ledger ledger, CancellationToken cancellationToken)
+    private static async Task RunRecoveryAsync(RecoveryScenarioBuilder scenario, Ledger ledger, CancellationToken cancellationToken)
     {
         var dependencies = new RecoveryDependencies<object?>(
             OptionsOf(scenario),
@@ -189,7 +225,11 @@ public sealed class SnapshotRetentionCrashTests : DisposableServerUnitTestBase
             new AsyncManualResetEvent(true),
             StoreFactory.CreateReader(),
             TimeProvider.System);
-        return new RecoveryService<object?>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<object?>>.Instance, dependencies).StartAsync(cancellationToken);
+        var recovery = new RecoveryService<object?>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<object?>>.Instance, dependencies)
+        {
+            Wal = await WalTestJournal.PrepareAsync(OptionsOf(scenario), ledger, cancellationToken),
+        };
+        await recovery.StartAsync(cancellationToken);
     }
 
     /// <summary>Waits a bounded real-time window for a retention pass; the window only bounds how long the test waits for a pass that must not come.</summary>

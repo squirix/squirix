@@ -45,7 +45,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
                 static (s, ct) => PrepareDistributedAccessAsync(s, ct),
                 new DurableMutationPipeline<DistributedAccessState, ValueTuple<ReadOnlyMemory<byte>?>>(
                     state,
-                    static (s, ownership, ct) => ownership.Target(s.Self._journal).AppendPutAsync(ownership, s.CacheKey, s.Upsert.Payload, ct),
+                    static (s, reservation) => reservation.PublishPut(s.CacheKey, s.Upsert.Payload),
                     static (s, ct) => ApplyDistributedAccessAsync(s, ct)),
                 cancellationToken,
                 false,

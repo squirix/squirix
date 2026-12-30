@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading;
 using BenchmarkDotNet.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
@@ -48,7 +49,7 @@ public class JournalReplayBenchmarks
         _dataDir = Path.Join(Path.GetTempPath(), "journal-replay-" + Guid.NewGuid().ToString("N"));
         _ = Directory.CreateDirectory(_dataDir);
         using var writer = JournalSegmentWriterFactory.Create();
-        writer.OpenSegment(JournalReadPath.BuildSegmentPath(_dataDir, SegmentIndex), false);
+        writer.OpenSegment(JournalPaths.BuildSegmentPath(_dataDir, SegmentIndex), false);
 
         var header = WalBlockHeader.Segment;
         writer.Write(header, 0);

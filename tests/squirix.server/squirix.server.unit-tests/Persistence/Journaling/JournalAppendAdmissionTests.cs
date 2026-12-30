@@ -8,7 +8,6 @@ using Squirix.Server.Errors;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
-using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
@@ -18,10 +17,7 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Persistence.Journaling;
 
-/// <summary>
-/// Append admission: a plain append has no write ack, so a frame the journal thread might reject for capacity is refused to
-/// its caller before it enters the ring, from producer-side reads of the journal thread's counters.
-/// </summary>
+/// <summary>Admission reserves capacity for outstanding WAL writes before publishing a record.</summary>
 [Immutable]
 public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
 {
@@ -56,7 +52,7 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
         var bigFrame = FrameLength("big", bigPayload);
 
         _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
-            journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("big"), new byte[bigPayload], cancellationToken),
+            journal.Journal.AppendPutAsync(CacheKey.Default("big"), new byte[bigPayload], cancellationToken),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
@@ -105,7 +101,7 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
         _ = await Assert.That(pendingCount).IsEqualTo(40);
         _ = await Assert.That(segmentIndex).IsEqualTo(2);
         _ = await Assert.That(failed).IsFalse();
-        _ = await Assert.That(JournalReadPath.EnumerateSegments(Dir, 1).Length).IsEqualTo(2);
+        _ = await Assert.That(JournalReader.EnumerateSegments(Dir, 1).Length).IsEqualTo(2);
         _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(Keys(keys));
     }
 
@@ -122,7 +118,7 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
         {
             await AppendDurablyAsync(first, "a", SmallPayload, cancellationToken);
             _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
-                first.Journal.AppendPutUnderGateAsync(CacheKey.Default("big"), new byte[MaxBytes + 1024L], cancellationToken),
+                first.Journal.AppendPutAsync(CacheKey.Default("big"), new byte[MaxBytes + 1024L], cancellationToken),
                 TimeSpan.FromSeconds(30),
                 TimeProvider.System,
                 cancellationToken);
@@ -163,7 +159,7 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
         await AppendDurablyAsync(journal, "a", SmallPayload, cancellationToken);
 
         var refused = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
-            journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("big"), new byte[MaxBytes + 1024L], cancellationToken),
+            journal.Journal.AppendPutAsync(CacheKey.Default("big"), new byte[MaxBytes + 1024L], cancellationToken),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
@@ -173,7 +169,7 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
 
         _ = await Assert.That(refused.Message).Contains("segment size");
         _ = await Assert.That(failed).IsFalse();
-        _ = await Assert.That(JournalReadPath.EnumerateSegments(Dir, 1).Length).IsEqualTo(1);
+        _ = await Assert.That(JournalReader.EnumerateSegments(Dir, 1).Length).IsEqualTo(1);
         _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(Keys("a", "b"));
     }
 
@@ -197,7 +193,7 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
 
         _ = await Assert.That(failed).IsFalse();
         _ = await Assert.That(restarted.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(Keys("fill", "fits"));
-        _ = await Assert.That(JournalReadPath.EnumerateSegments(Dir, 1).Length).IsEqualTo(1);
+        _ = await Assert.That(JournalReader.EnumerateSegments(Dir, 1).Length).IsEqualTo(1);
     }
 
     /// <summary>
@@ -212,7 +208,7 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
         await using (var first = await StallableJournal.CreateAsync(Dir, false, JournalSegmentLimits.DefaultMaxTotalBytesMb, 1, 2, cancellationToken))
             await FillSegmentAsync(first, cancellationToken);
 
-        WriteHeaderOnlySegment(JournalReadPath.BuildSegmentPath(Dir, 2));
+        WriteHeaderOnlySegment(JournalPaths.BuildSegmentPath(Dir, 2));
 
         await using var restarted = await StallableJournal.CreateAsync(Dir, false, JournalSegmentLimits.DefaultMaxTotalBytesMb, 1, 2, cancellationToken);
         await AppendDurablyAsync(restarted, "roll", (2 * FillPayload) + 1024, cancellationToken);
@@ -246,7 +242,7 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
 
         _ = await Assert.That(failed).IsFalse();
         _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(Keys("fill", "fits"));
-        _ = await Assert.That(JournalReadPath.EnumerateSegments(Dir, 1).Length).IsEqualTo(1);
+        _ = await Assert.That(JournalReader.EnumerateSegments(Dir, 1).Length).IsEqualTo(1);
     }
 
     /// <summary>
@@ -263,7 +259,7 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
         await journal.EnqueueAsync(CacheKey.Default("s"), new byte[SmallPayload], cancellationToken);
         await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
 
-        var oversized = journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("big"), new byte[MaxBytes + 1024L], cancellationToken).AsTask();
+        var oversized = journal.Journal.AppendPutAsync(CacheKey.Default("big"), new byte[MaxBytes + 1024L], cancellationToken).AsTask();
         _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(oversized, StallTimeout, TimeProvider.System, cancellationToken);
         var queued = journal.Journal.ReadyQueue.Outstanding;
         var pendingCount = journal.Journal.ReadyQueue.Outstanding;
@@ -280,7 +276,7 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
 
     private static async Task AppendDurablyAsync(StallableJournal journal, string key, int payloadLength, CancellationToken cancellationToken)
     {
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default(key), new byte[payloadLength], cancellationToken);
+        await journal.Journal.AppendPutAsync(CacheKey.Default(key), new byte[payloadLength], cancellationToken);
         await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
     }
 
@@ -327,7 +323,7 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
     private static async Task<bool> RefuseRollThenFitAsync(StallableJournal journal, CancellationToken cancellationToken)
     {
         var refused = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
-            journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("roll"), new byte[(2 * FillPayload) + 1024], cancellationToken),
+            journal.Journal.AppendPutAsync(CacheKey.Default("roll"), new byte[(2 * FillPayload) + 1024], cancellationToken),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);

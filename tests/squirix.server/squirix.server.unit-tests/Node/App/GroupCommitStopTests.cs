@@ -4,7 +4,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
-using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
@@ -53,7 +52,7 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
         var applied = 0;
         await stallable.ShutdownAsync();
 
-        var late = ExecutePutAsync(WalTestJournal.Executor(journal, log), journal, "late", () => Interlocked.Increment(ref applied));
+        var late = ExecutePutAsync(WalTestJournal.Executor(journal, log), "late", () => Interlocked.Increment(ref applied));
         var refused = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(late, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(refused.InnerException).IsTypeOf<ObjectDisposedException>();
@@ -72,7 +71,7 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
         var log = new EventRecordingLogger();
         var applied = 0;
         var executor = WalTestJournal.Executor(journal, log);
-        var mutation = ExecutePutAsync(executor, journal, "k", () => Interlocked.Increment(ref applied));
+        var mutation = ExecutePutAsync(executor, "k", () => Interlocked.Increment(ref applied));
 
         // The idle journal thread waits without a timeout until a waiter registers in the batch, so this pins the parked path.
         await journal.WaitUntilAsync(static j => j.ReadyQueue.Outstanding != 0, Bound, TimeProvider.System, cancellationToken);
@@ -96,7 +95,7 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
         await using var stallable = await StallableJournal.CreateAsync(Dir, true, TimeSpan.FromMilliseconds(250), NullLogger.Instance, cancellationToken);
         var journal = stallable.Journal;
         stallable.Writer.Flush.Arm();
-        var parked = journal.AppendPutUnderGateAsync(CacheKey.Default("k"), Payload, cancellationToken).AsTask();
+        var parked = journal.AppendPutAsync(CacheKey.Default("k"), Payload, cancellationToken).AsTask();
         await stallable.Writer.Flush.Entered.WaitAsync(Bound, TimeProvider.System, cancellationToken);
 
         // The fsync blocks; the stop gives up, faults the reachable waiters and reports the stuck thread.
@@ -112,12 +111,12 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
 
     private static Task CommitAsync(WalCoordinator journal) => journal.AwaitDurabilityCommitAsync(CancellationToken.None).AsTask();
 
-    private static Task<int> ExecutePutAsync(DurableMutationExecutor executor, IJournalCoordinator journal, string key, Func<int> apply) => executor.ExecuteAsync(
+    private static Task<int> ExecutePutAsync(DurableMutationExecutor executor, string key, Func<int> apply) => executor.ExecuteAsync(
         CacheKey.Default(key),
         static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
-        new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, Func<int> Apply), int>(
-            (journal, CacheKey.Default(key), apply),
-            static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, Payload, ct),
+        new DurableMutationPipeline<(CacheKey Key, Func<int> Apply), int>(
+            (CacheKey.Default(key), apply),
+            static (s, reservation) => reservation.PublishPut(s.Key, Payload),
             static (s, _) => ValueTask.FromResult(s.Apply())),
         CancellationToken.None).AsTask();
 }

@@ -150,7 +150,7 @@ internal sealed class WalRecovery
         for (var i = 0; i < segments.Length; i++)
         {
             var segment = segments[i];
-            if (segment.Index != Convert.ToInt64(floor) + i || !string.Equals(segment.Path, JournalReadPath.BuildSegmentPath(directory, segment.Index), StringComparison.Ordinal))
+            if (segment.Index != Convert.ToInt64(floor) + i || !string.Equals(segment.Path, JournalPaths.BuildSegmentPath(directory, segment.Index), StringComparison.Ordinal))
                 throw new InvalidDataException("Non-contiguous or noncanonical WAL segment.");
         }
 

@@ -49,7 +49,7 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
         var opt = ServerJsonSerializer.Deserialize<TriggerOptions>("""{"minGapBetweenSnapshots":"00:00:00","snapshotEveryNOps":1}""")!;
         var deps = new CoordinatorDependencies(capture.Object, StoreFactory.CreateWriter(journal.Options), journal.Ledger, "n", NoOpSnapshotTelemetry.Instance);
         var snapshots = new Coordinator(opt, journal.Journal, deps, TimeProvider.System);
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
+        await journal.Journal.AppendPutAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
 
         _ = await snapshots.SnapshotAsync(journal.Journal, cancellationToken);
 
@@ -135,7 +135,7 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
         cache.Set(CacheKey.Default("k"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v")), cancellationToken);
         var pressure = new CriticalMemoryPressureReader(new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 1 }), new MemoryUsageAccounting(cache));
         var snapshots = CreateCoordinator(journal, cache);
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("k"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
+        await journal.Journal.AppendPutAsync(CacheKey.Default("k"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
 
         _ = await Assert.That(await snapshots.SnapshotAsync(journal.Journal, cancellationToken)).IsTrue();
 
@@ -162,7 +162,7 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
 
     private static async Task StallNextFlushAsync(StallableJournal journal, CancellationToken cancellationToken)
     {
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
+        await journal.Journal.AppendPutAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
         journal.Writer.Flush.Arm();
         await journal.EnqueueAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
     }

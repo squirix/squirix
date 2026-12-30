@@ -67,7 +67,7 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
         bool admittedAfterCancel;
         try
         {
-            var first = memory.PutAsync(executor, journal.Journal, "a", cancellationToken);
+            var first = memory.PutAsync(executor, "a", cancellationToken);
             await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             var cutTask = journal.Journal.ExecuteSnapshotCutAsync(
                 0,
@@ -109,7 +109,7 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
         (ulong Watermark, ulong LastAllocated, string AppliedAtCapture, bool Pending) cut;
         try
         {
-            var first = memory.PutAsync(executor, journal.Journal, "a", cancellationToken);
+            var first = memory.PutAsync(executor, "a", cancellationToken);
             await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             var cutTask = journal.Journal.ExecuteSnapshotCutAsync(
                 (Memory: memory, journal.Journal),
@@ -118,7 +118,7 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
                 static (_, _, barrier, _) => new ValueTask<(ulong Watermark, ulong LastAllocated, string AppliedAtCapture, bool Pending)>(barrier),
                 cancellationToken).AsTask();
             var allocatedBefore = journal.Journal.NextSequence;
-            var second = memory.PutAsync(executor, journal.Journal, "b", cancellationToken);
+            var second = memory.PutAsync(executor, "b", cancellationToken);
             lateWriterPending = await PendingProbe.StaysPendingAsync(second);
             lateWriterAllocated = journal.Journal.NextSequence != allocatedBefore;
             journal.Writer.Flush.Release();
@@ -153,7 +153,7 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
     public async Task ShutdownFailsCutAndWaitingWriters(CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, true, TimeSpan.FromMilliseconds(250), NullLogger.Instance, cancellationToken);
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
+        await journal.Journal.AppendPutAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
         await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
         var memory = new AppliedKeys();
         var executor = WalTestJournal.Executor(journal.Journal);
@@ -162,7 +162,7 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
         Exception waitingError;
         try
         {
-            var first = memory.PutAsync(executor, journal.Journal, "a", cancellationToken);
+            var first = memory.PutAsync(executor, "a", cancellationToken);
             await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             var cutTask = journal.Journal.ExecuteSnapshotCutAsync(
                 0,
@@ -170,7 +170,7 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
                 static (_, _, barrier, _) => new ValueTask<ulong>(barrier),
                 cancellationToken).AsTask();
             var allocatedBefore = journal.Journal.NextSequence;
-            var second = memory.PutAsync(executor, journal.Journal, "b", cancellationToken);
+            var second = memory.PutAsync(executor, "b", cancellationToken);
             _ = await Assert.That(await PendingProbe.StaysPendingAsync(second)).IsTrue();
             _ = await Assert.That(journal.Journal.NextSequence).IsEqualTo(allocatedBefore);
 
@@ -188,7 +188,7 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
         _ = await Assert.That(waitingError.InnerException).IsTypeOf<ObjectDisposedException>().Because(waitingError.ToString());
         _ = await Assert.That(journal.Journal.InFlightApplyGate.HasPending).IsFalse();
         _ = await Assert.That(executor.HeldKeyCount).IsEqualTo(0);
-        _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyA, CacheKey.Default("w").ToString()]));
+        _ = await Assert.That(journal.ReadPutKeys(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyA, CacheKey.Default("w").ToString()]));
         _ = await Assert.That(memory.Snapshot).IsEmpty();
     }
 
@@ -205,7 +205,7 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
             static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
             new DurableMutationPipeline<int, int>(
                 0,
-                static (_, _, _) => ValueTask.FromException(new NotSupportedException("encode failed")),
+                static (_, _) => throw new NotSupportedException("encode failed"),
                 static (_, _) => ValueTask.FromResult(1)),
             cancellationToken).AsTask();
         _ = await NodeAsyncAssert.ThrowsAsync<NotSupportedException>(failing, StallTimeout, TimeProvider.System, cancellationToken);
@@ -232,7 +232,7 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
         var journal = await StallableJournal.CreateAsync(Dir, true, cancellationToken);
         try
         {
-            await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
+            await journal.Journal.AppendPutAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
             await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
             return journal;
         }

@@ -49,7 +49,7 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
 
         // A disposed ledger refuses every queued roll, so the journal-triggered roll fails.
         ledger.Dispose();
-        var failed = journal.AppendPutUnderGateAsync(overflowKey, overflowPayload, cancellationToken).AsTask();
+        var failed = journal.AppendPutAsync(overflowKey, overflowPayload, cancellationToken).AsTask();
         await failed.WaitUntilAsync(static t => t.IsCompleted, TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
         _ = await Assert.That(failed.IsFaulted).IsTrue();
         _ = failed.Exception;
@@ -91,7 +91,7 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     {
         var options = CreateOptions(Dir);
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var tmpPath = JournalReadPath.BuildRollTempPath(Dir, 5);
+        var tmpPath = JournalPaths.BuildRollTempPath(Dir, 5);
         await File.WriteAllBytesAsync(tmpPath, ReadOnlyMemory<byte>.Of(0x01, 0x02), cancellationToken);
 
         await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
@@ -115,7 +115,7 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         var overflowFrameLen = FrameLength(overflowPayload, overflowKey);
         await FillSegmentOneForOverflowAsync(pipelined, overflowFrameLen, cancellationToken);
 
-        await journal.AppendPutUnderGateAsync(overflowKey, overflowPayload, cancellationToken);
+        await journal.AppendPutAsync(overflowKey, overflowPayload, cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
 
         await ledger.WaitUntilValueAsync(ConditionAsync, cancellationToken);
@@ -158,7 +158,7 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         var payload = new byte[LargePayloadSize];
         Array.Fill(payload, Convert.ToByte('y'));
         var key = CacheKey.Default("overflow-key");
-        await restarted.AppendPutUnderGateAsync(key, payload, cancellationToken);
+        await restarted.AppendPutAsync(key, payload, cancellationToken);
         await restarted.AwaitDurabilityCommitAsync(cancellationToken);
 
         await ledger.WaitUntilValueAsync(RolledToTwoAsync, cancellationToken);
@@ -199,7 +199,7 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
 
         // A disposed ledger refuses every queued roll, so the journal-triggered roll fails.
         ledger.Dispose();
-        var failed = journal.AppendPutUnderGateAsync(overflowKey, overflowPayload, cancellationToken).AsTask();
+        var failed = journal.AppendPutAsync(overflowKey, overflowPayload, cancellationToken).AsTask();
         await failed.WaitUntilAsync(static t => t.IsCompleted, TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
         _ = await Assert.That(failed.IsFaulted).IsTrue();
         _ = failed.Exception;
@@ -237,7 +237,7 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         var invalid = new byte[WalBlockHeader.Segment.Length];
         await File.WriteAllBytesAsync(path, invalid, cancellationToken);
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
-            journal.AppendPutUnderGateAsync(overflowKey, overflowPayload, cancellationToken),
+            journal.AppendPutAsync(overflowKey, overflowPayload, cancellationToken),
             TimeSpan.FromSeconds(15),
             TimeProvider.System,
             cancellationToken);
@@ -265,7 +265,7 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         // Foreign torn leftover at the roll target (2 bytes, created after startup stats).
         await File.WriteAllBytesAsync(SegmentPath(Dir, 2), ReadOnlyMemory<byte>.Of(0x53, 0x4A), cancellationToken);
 
-        await journal.AppendPutUnderGateAsync(overflowKey, overflowPayload, cancellationToken);
+        await journal.AppendPutAsync(overflowKey, overflowPayload, cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
 
         await manifestStore.WaitUntilValueAsync(RolledToTwoAsync, cancellationToken);
@@ -301,7 +301,7 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         var pipelined = (await Assert.That(journal).IsTypeOf<WalCoordinator>())!;
 
-        await journal.AppendPutUnderGateAsync(CacheKey.Default("k"), new byte[] { 1, 2, 3 }, cancellationToken);
+        await journal.AppendPutAsync(CacheKey.Default("k"), new byte[] { 1, 2, 3 }, cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
 
         _ = await Assert.That(Directory.Exists(dataDir)).IsTrue();
@@ -406,7 +406,7 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
             if (journal.UsedBytes + fillFrameLen > maxBytes)
                 break;
 
-            await journal.AppendPutUnderGateAsync(fillKey, fillPayload, cancellationToken);
+            await journal.AppendPutAsync(fillKey, fillPayload, cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
         }
 

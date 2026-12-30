@@ -7,6 +7,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.TestKit;
@@ -355,6 +356,209 @@ public sealed class WalGroupWriterTests
         _ = await Assert.That(await last.Completion).IsEqualTo(3UL);
         _ = await Assert.That(await pending.Completion).IsEqualTo(2UL);
         _ = await Assert.That(file.Syncs).IsEqualTo(2);
+    }
+
+    /// <summary>Wall clock jumps cannot shorten or prolong the first reservation's monotonic deadline.</summary>
+    /// <param name="seconds">Wall time adjustment.</param>
+    [Test]
+    [Arguments(-30)]
+    [Arguments(30)]
+    public async Task MonotonicDeadline(int seconds)
+    {
+        using var dir = new TempDirectory("wal-wall-step");
+        var clock = new WallSteppedClock();
+        var queue = Create(clock);
+        using var file = new Device(dir);
+        using var writer = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(8, 512, TimeSpan.FromMilliseconds(2)));
+        var first = Append(queue);
+        _ = await Assert.That(writer.Step()).IsEqualTo(TimeSpan.FromMilliseconds(2));
+        clock.StepWallClock(TimeSpan.FromSeconds(seconds));
+        clock.Advance(TimeSpan.FromTicks(19999));
+        var second = Append(queue);
+        _ = await Assert.That(writer.Step()).IsEqualTo(TimeSpan.FromTicks(1));
+        _ = await Assert.That(first.Completion.IsCompleted || second.Completion.IsCompleted).IsFalse();
+        clock.Advance(TimeSpan.FromTicks(1));
+        _ = writer.Step();
+        _ = await Assert.That(await first.Completion).IsEqualTo(1UL);
+        _ = await Assert.That(await second.Completion).IsEqualTo(2UL);
+        _ = await Assert.That(writer.Step()).IsEqualTo(Timeout.InfiniteTimeSpan);
+        _ = await Assert.That(file.Syncs).IsEqualTo(1);
+    }
+
+    /// <summary>Filling the batch just before, at, or after the timer fires cannot trigger a second flush.</summary>
+    /// <param name="ticks">Elapsed monotonic ticks.</param>
+    [Test]
+    [Arguments(9999)]
+    [Arguments(10000)]
+    [Arguments(10001)]
+    public async Task BatchLimitAtDeadline(int ticks)
+    {
+        using var dir = new TempDirectory("wal-limit-deadline");
+        var clock = new FakeTimeProvider();
+        var queue = Create(clock);
+        using var file = new Device(dir);
+        using var writer = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(2, 512, TimeSpan.FromMilliseconds(1)));
+        var first = Append(queue);
+        var second = Append(queue);
+        clock.Advance(TimeSpan.FromTicks(ticks));
+        _ = writer.Step();
+        _ = await Assert.That(writer.DurableThrough).IsEqualTo(2UL);
+        _ = await Assert.That(await first.Completion).IsEqualTo(1UL);
+        _ = await Assert.That(await second.Completion).IsEqualTo(2UL);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        _ = await Assert.That(writer.Step()).IsEqualTo(Timeout.InfiniteTimeSpan);
+        _ = await Assert.That(file.Syncs).IsEqualTo(1);
+    }
+
+    /// <summary>Cancellation of an admitted producer never removes its block or faults its peers.</summary>
+    /// <param name="duringSync">Cancel after sealing, inside the sync callback.</param>
+    /// <param name="index">The canceled producer.</param>
+    /// <exception cref="InvalidOperationException">The initial reservations do not fit.</exception>
+    [Test]
+    [Arguments(false, 0)]
+    [Arguments(false, 1)]
+    [Arguments(false, 2)]
+    [Arguments(true, 0)]
+    [Arguments(true, 1)]
+    [Arguments(true, 2)]
+    public async Task CancelAfterAdmission(bool duringSync, int index)
+    {
+        using var dir = new TempDirectory("wal-commit-cancel");
+        var queue = Create(new FakeTimeProvider());
+        using var file = new Device(dir);
+        using var writer = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(3, 512));
+        using var source = new CancellationTokenSource();
+        var items = new WalReservation[3];
+        for (var i = 0; i < items.Length; i++)
+        {
+            var token = i == index ? source.Token : CancellationToken.None;
+            if (!queue.TryTake(0, 64, 1, token, out var reservation))
+                throw new InvalidOperationException("Unexpected admission refusal.");
+
+            items[i] = reservation;
+            reservation.Publish([Remove()]);
+        }
+
+        if (!duringSync)
+            await source.CancelAsync();
+        var cancellation = Task.CompletedTask;
+        var completedEarly = false;
+        file.DuringSync = () =>
+        {
+            if (duringSync)
+                cancellation = source.CancelAsync();
+            foreach (var item in items)
+                completedEarly |= item.Completion.IsCompleted;
+        };
+        _ = writer.Step();
+        await cancellation;
+        _ = await Assert.That(source.IsCancellationRequested).IsTrue();
+        _ = await Assert.That(completedEarly).IsFalse();
+        _ = await Assert.That(file.Syncs).IsEqualTo(1);
+        for (var i = 0; i < items.Length; i++)
+            _ = await Assert.That(await items[i].Completion).IsEqualTo(Convert.ToUInt64(i + 1));
+
+        file.DuringSync = null;
+        var next = Append(queue);
+        _ = writer.Step();
+        _ = await Assert.That(await next.Completion).IsEqualTo(4UL);
+        _ = await Assert.That(queue.Drained).IsTrue();
+        _ = await Assert.That(queue.Failure).IsNull();
+    }
+
+    /// <summary>Both immediate and delayed sync failures latch before any waiter can admit a replacement.</summary>
+    /// <param name="delay">Maximum group wait in milliseconds.</param>
+    [Test]
+    [Arguments(0)]
+    [Arguments(5)]
+    public async Task SyncFailureClosesAdmission(int delay)
+    {
+        using var dir = new TempDirectory("wal-commit-failure");
+        var clock = new FakeTimeProvider();
+        var queue = Create(clock);
+        using var file = new Device(dir) { Fault = "sync" };
+        using var writer = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(8, 512, TimeSpan.FromMilliseconds(delay)));
+        var first = Append(queue);
+        var second = Append(queue);
+        static Task<ulong> CompletionOfAsync(WalReservation item)
+        {
+            return item.Completion.AsTask();
+        }
+
+        var firstResult = CompletionOfAsync(first);
+        var secondResult = CompletionOfAsync(second);
+        if (delay != 0)
+        {
+            _ = await Assert.That(writer.Step()).IsEqualTo(TimeSpan.FromMilliseconds(delay));
+            _ = await Assert.That(firstResult.IsCompleted || secondResult.IsCompleted).IsFalse();
+            clock.Advance(TimeSpan.FromMilliseconds(delay));
+        }
+
+        _ = writer.Step();
+        _ = await Assert.That(queue.Failure).IsTypeOf<IOException>();
+        _ = await Assert.That(queue.TryTake(0, 64, 1, default, out _)).IsFalse();
+        _ = await Assert.That(firstResult.Exception?.InnerException).IsSameReferenceAs(queue.Failure);
+        _ = await Assert.That(secondResult.Exception?.InnerException).IsSameReferenceAs(queue.Failure);
+        _ = await Assert.That(writer.DurableThrough).IsEqualTo(0UL);
+        _ = await Assert.That(queue.Outstanding).IsEqualTo(0);
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+    }
+
+    /// <summary>Mixed block sizes must charge exactly the bytes replayed on disk, including each new segment header.</summary>
+    /// <param name="segmentSize">Segment byte limit.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(256)]
+    [Arguments(512)]
+    [Arguments(1024)]
+    public async Task MixedSizeRollAccounting(int segmentSize, CancellationToken token)
+    {
+        using var dir = new TempDirectory("wal-roll-accounting");
+        var queue = Create(new FakeTimeProvider(), segmentSize);
+        using var file = new Device(dir);
+        using var writer = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(4, 512));
+        var lengths = new List<(ulong First, int Bytes)>();
+        var pending = new List<WalReservation>();
+        var used = 0;
+        for (var i = 0; i < 16; i++)
+        {
+            var record = Remove();
+            record.Key = new CacheKey("n", new string('k', 1 + ((i * 47) % 143)));
+            var length = BinaryJournalCodec.PrepareEncode(record).BodyLength;
+            _ = await Assert.That(queue.TryTake(0, length, 1, token, out var reservation)).IsTrue();
+            reservation!.Publish([record]);
+            pending.Add(reservation);
+            var bytes = length + WalBlockHeader.Size + WalBlockHeader.TrailerSize;
+            if (used == 0 || used + bytes > segmentSize)
+            {
+                used = WalBlockHeader.Segment.Length;
+                lengths.Add((Convert.ToUInt64(i + 1), used));
+            }
+
+            used += bytes;
+            lengths[^1] = (lengths[^1].First, used);
+        }
+
+        queue.Close();
+        writer.Run();
+        for (var i = 0; i < pending.Count; i++)
+            _ = await Assert.That(await pending[i].Completion).IsEqualTo(Convert.ToUInt64(i + 1));
+
+        long total = 0;
+        ulong next = 1;
+        foreach (var (first, expectedBytes) in lengths)
+        {
+            _ = await Assert.That(first).IsEqualTo(next);
+            var length = new FileInfo(file.PathFor(next)).Length;
+            _ = await Assert.That(length).IsEqualTo(expectedBytes);
+            _ = await Assert.That(length).IsLessThanOrEqualTo(segmentSize);
+            total += length;
+            next = await file.ReplayAsync(next, token);
+        }
+
+        _ = await Assert.That(next).IsEqualTo(17UL);
+        _ = await Assert.That(queue.DiskBytes).IsEqualTo(total);
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
     }
 
     private static WalReservation Append(WalReadyQueue queue)

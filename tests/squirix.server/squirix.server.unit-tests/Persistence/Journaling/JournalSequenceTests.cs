@@ -141,7 +141,7 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
 
     private static async Task AppendAsync(WalCoordinator journal, string key, CancellationToken cancellationToken)
     {
-        await journal.AppendPutUnderGateAsync(CacheKey.Default(key), JournalEntryPayloadKit.EncodePut(key), cancellationToken);
+        await journal.AppendPutAsync(CacheKey.Default(key), JournalEntryPayloadKit.EncodePut(key), cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
     }
 

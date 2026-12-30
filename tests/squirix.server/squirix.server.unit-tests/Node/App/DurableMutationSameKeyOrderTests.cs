@@ -33,8 +33,8 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
         var memory = new AppliedKeys();
         var executor = WalTestJournal.Executor(journal.Journal);
 
-        _ = await memory.PutAsync(executor, journal.Journal, "k", cancellationToken);
-        var added = await memory.AddIfAbsentAsync(executor, journal.Journal, "k", cancellationToken);
+        _ = await memory.PutAsync(executor, "k", cancellationToken);
+        var added = await memory.AddIfAbsentAsync(executor, "k", cancellationToken);
 
         _ = await Assert.That(added).IsEqualTo(0);
     }
@@ -57,10 +57,10 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
         bool successorAllocated;
         try
         {
-            var first = memory.PutAsync(executor, journal.Journal, "k", cancellationToken);
+            var first = memory.PutAsync(executor, "k", cancellationToken);
             await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             var allocatedBefore = journal.Journal.NextSequence;
-            var second = memory.AddIfAbsentAsync(executor, journal.Journal, "k", cancellationToken);
+            var second = memory.AddIfAbsentAsync(executor, "k", cancellationToken);
             pendingDuringStall = await PendingProbe.StaysPendingAsync(second);
             successorAllocated = journal.Journal.NextSequence != allocatedBefore;
             journal.Writer.Flush.Release();
@@ -79,7 +79,7 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
         _ = await Assert.That(put).IsEqualTo(1);
         _ = await Assert.That(added).IsEqualTo(0);
         _ = await Assert.That(memory.Snapshot).IsEqualTo(KeyK);
-        _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyK, KeyW]));
+        _ = await Assert.That(journal.ReadPutKeys(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyK, KeyW]));
     }
 
     /// <summary>A same-key mutation cancelled while it waits for the earlier one appends nothing and leaves no in-flight apply.</summary>
@@ -97,9 +97,9 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
         journal.Writer.Flush.Arm();
         try
         {
-            var first = memory.PutAsync(executor, journal.Journal, "k", cancellationToken);
+            var first = memory.PutAsync(executor, "k", cancellationToken);
             await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            var second = memory.PutAsync(executor, journal.Journal, "k", "second", waiterCancellation.Token);
+            var second = memory.PutAsync(executor, "k", "second", waiterCancellation.Token);
             await waiterCancellation.CancelAsync();
             _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(second, StallTimeout, TimeProvider.System, cancellationToken);
             journal.Writer.Flush.Release();
@@ -113,22 +113,19 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
         await journal.ShutdownAsync();
 
         _ = await Assert.That(journal.Journal.InFlightApplyGate.HasPending).IsFalse();
-        _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyK, KeyW]));
+        _ = await Assert.That(journal.ReadPutKeys(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyK, KeyW]));
         _ = await Assert.That(memory.Snapshot).IsEqualTo(KeyK);
     }
 
-    /// <summary>
-    /// Two idempotent calls with different operation ids on one key run in order: the second waits for the
-    /// first one's frame and apply, and both frames carry their own operation id.
-    /// </summary>
+    /// <summary>The second put on a key waits for the first write to sync and apply.</summary>
     /// <param name="groupCommit">Whether journal group commit is enabled.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task IdempotentSameKeyCallsRunInOrder(bool groupCommit, CancellationToken cancellationToken)
+    public async Task SameKeyPutsRunInOrder(bool groupCommit, CancellationToken cancellationToken)
     {
-        // The stalled write keeps the first call in flight in both modes: grouped waits for the write ack, ungrouped for the flush behind it.
+        // The conflict lease covers both publication and the durability wait.
         await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
         var memory = new AppliedKeys();
         var executor = WalTestJournal.Executor(journal.Journal);
@@ -137,10 +134,10 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
         bool successorAllocated;
         try
         {
-            var first = memory.PutAsync(executor, journal.Journal, "k", cancellationToken);
+            var first = memory.PutAsync(executor, "k", cancellationToken);
             await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             var allocatedBefore = journal.Journal.NextSequence;
-            var second = memory.PutAsync(executor, journal.Journal, "k", cancellationToken);
+            var second = memory.PutAsync(executor, "k", cancellationToken);
             pendingDuringStall = await PendingProbe.StaysPendingAsync(second);
             successorAllocated = journal.Journal.NextSequence != allocatedBefore;
             journal.Writer.Write.Release();
@@ -156,7 +153,7 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
 
         _ = await Assert.That(pendingDuringStall).IsTrue();
         _ = await Assert.That(successorAllocated).IsFalse();
-        _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyK, KeyK, KeyW]));
+        _ = await Assert.That(journal.ReadPutKeys(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyK, KeyK, KeyW]));
         _ = await Assert.That(memory.Snapshot).IsEqualTo(KeyK);
         _ = await Assert.That(journal.Journal.InFlightApplyGate.HasPending).IsFalse();
     }
@@ -175,9 +172,9 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
         journal.Writer.Flush.Arm();
         try
         {
-            var first = memory.PutAsync(executor, journal.Journal, "k", cancellationToken);
+            var first = memory.PutAsync(executor, "k", cancellationToken);
             await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            var second = memory.RemoveAsync(executor, journal.Journal, "k", cancellationToken);
+            var second = memory.RemoveAsync(executor, "k", cancellationToken);
             journal.Writer.Flush.Release();
             _ = await first.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             _ = await second.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
@@ -192,7 +189,7 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
 
         _ = await Assert.That(memory.Snapshot).IsEmpty();
         _ = await Assert.That(replayed).IsEqualTo(KeyW);
-        _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyK, KeyW]));
+        _ = await Assert.That(journal.ReadPutKeys(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyK, KeyW]));
     }
 
     /// <summary>Creates a journal whose segment header and a first frame are already durable, so later stalls catch only the frames under test.</summary>
@@ -204,7 +201,7 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
         var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
         try
         {
-            await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
+            await journal.Journal.AppendPutAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
             await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
             return journal;
         }
