@@ -1,5 +1,6 @@
 using System;
 using System.Text;
+using System.Threading.Tasks;
 using Squirix.Server.Acorin.Layout;
 using Squirix.Server.Acorin.Primitives;
 
@@ -8,6 +9,27 @@ namespace Squirix.Server.Acorin.Cache;
 internal sealed partial class Group<T>
 {
     internal long StorageRevision => _store.Inventory?.MembershipRevision ?? -1;
+
+    internal async ValueTask<(long? Member, long Version, bool Expiring, int Free)> InspectCapacityAsync(SlotKey key)
+    {
+        // A stalled backing write may own this lock. Do not block the submitting connection inline.
+        if (!_lock.TryEnter())
+        {
+            await Task.Yield();
+            _lock.Enter();
+        }
+
+        try
+        {
+            return _store.TryGetLocked(key, out var slot)
+                ? (slot.Identity, slot.Version, slot.ExpiresUtc != null, 0)
+                : (null, 0, false, _eviction.FreeSlots(key));
+        }
+        finally
+        {
+            _lock.Exit();
+        }
+    }
 
     /// <summary>Samples metadata without resolving references, updating eviction state or waiting for writers.</summary>
     /// <param name="offset">The starting offset.</param>

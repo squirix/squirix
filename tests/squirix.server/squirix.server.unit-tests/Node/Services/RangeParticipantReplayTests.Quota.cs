@@ -69,17 +69,16 @@ public sealed partial class RangeParticipantReplayTests
         _ = await Assert.That(fenced.Covers(ClusterId, 3, 1, 2, incoming.Namespace, incoming.Key)).IsTrue();
         _ = await Assert.That(fenced.Covers(ClusterId, 3, 1, 2, first.Namespace, first.Key)).IsFalse();
         _ = NodeExceptionAssert.For<ServerCallException>().Throws((fixture, factory, incoming), static input => input.fixture.Set(input.factory, input.incoming, 4));
+
+        // Revalidate a decision prepared before the transfer froze its victim.
+        _ = NodeExceptionAssert.For<ServerCallException>().Throws(
+            (fixture, record),
+            static input => input.fixture.Participant.PrepareMutation(in input.record));
         _ = await Assert.That((await log.GetStatusAsync(token)).LastLogIndex).IsEqualTo(3UL);
         _ = await Assert.That(fixture.Owner.RawReader.GetEntryRaw(first, token)!.Value.Integer).IsEqualTo(2L);
         _ = await Assert.That(fixture.Owner.RawReader.GetEntryRaw(incoming, token)).IsNull();
 
-        // The physical key stays pinned. Its unit is in transit, unavailable for replacement at the donor.
-        var held = Array.Find(fenced.Image.Grants, grant => string.Equals(grant.Cache, first.Namespace, StringComparison.Ordinal))!;
-        _ = await Assert.That(held.Keys.Count).IsEqualTo(1);
-        _ = await Assert.That(held.Keys.Contains(first.Key)).IsTrue();
-        _ = await Assert.That(held.Charged).IsEqualTo(0);
-        _ = await Assert.That(held.Effective).IsEqualTo(0);
-        _ = await Assert.That(RangeOccupiedCharges.Debit(held, freeze)).IsEqualTo(1);
+        await CheckFrozenAsync(fenced.Image, first, freeze);
     }
 
     /// <summary>Reconstruct the same charges from the WAL and from a compacted range image plus its suffix.</summary>
@@ -136,6 +135,17 @@ public sealed partial class RangeParticipantReplayTests
         await CheckChargeAsync(packed, incoming);
         await CheckChargeAsync(packed, other);
         _ = await Assert.That(recovered.SelectVictim(first, fixture.Owner.InspectGrant)).IsEqualTo(incoming);
+    }
+
+    private static async Task CheckFrozenAsync(RangeGroupImage image, CacheKey first, RangeTransferRecord freeze)
+    {
+        // The physical key stays pinned. Its unit is in transit, unavailable for replacement at the donor.
+        var held = Array.Find(image.Grants, grant => string.Equals(grant.Cache, first.Namespace, StringComparison.Ordinal))!;
+        _ = await Assert.That(held.Keys.Count).IsEqualTo(1);
+        _ = await Assert.That(held.Keys.Contains(first.Key)).IsTrue();
+        _ = await Assert.That(held.Charged).IsEqualTo(0);
+        _ = await Assert.That(held.Effective).IsEqualTo(0);
+        _ = await Assert.That(RangeOccupiedCharges.Debit(held, freeze)).IsEqualTo(1);
     }
 
     private static async Task CheckChargeAsync(RangeGroupImage image, CacheKey key)

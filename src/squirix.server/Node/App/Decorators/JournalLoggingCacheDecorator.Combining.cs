@@ -214,8 +214,13 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
                 _payload = item.Encode(entry);
             }
 
-            return changed ? DurableMutationCondition<bool>.Apply() : DurableMutationCondition<bool>.Skip(false);
+            // Only the final effect occupies storage. The outer admission checks still run for each request.
+            return changed ? DurableMutationCondition<bool>.Apply(ClaimEffect()) : DurableMutationCondition<bool>.Skip(false);
         }
+
+        private JournalGrowth ClaimEffect() => _effect == null
+            ? default
+            : _cache.ReplacementAdmission?.ClaimSet(Key, _effect, _cache._rawReader) ?? default;
 
         private PreparedJournalEntryBase Encode(NodeCacheEntry<T> entry) =>
             Prepared ?? (PreparedValue is { } value ? PreparedJournalEntryBase.WithValue(entry, value) : JournalEntryPayload.PrepareEncode(entry));

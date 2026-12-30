@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin.Cache;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Storage.Journaling;
@@ -22,6 +23,64 @@ public sealed partial class WalCrashTests
     {
         using var writer = new InterruptedWriter();
         await SessionWal.InterruptAsync(data, writer, () => writer.Arm(stage), token);
+    }
+
+    private static async Task InterruptCapacityAsync(string data, CancellationToken token)
+    {
+        var options = new JournalReplayKit(data).Persistence;
+        using var ledger = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        using var device = new InterruptedWriter();
+        await using var journal = await WalTestJournal.OpenDeviceAsync(options, ledger, device, NullLoggerFactory.Instance, TimeProvider.System, token);
+        using var payloads = CapacityWriteTests.Storage(data);
+        var memory = CapacityWriteTests.Owner(payloads, ReplacementPolicy.Lfu);
+        var cache = CapacityWriteTests.Writes(journal, memory);
+        var victim = CacheKey.Default("victim");
+        var replacement = CapacityWriteTests.Peer(payloads.BackingStore!, memory, victim, victim.Namespace);
+
+        // Protect the oldest key with an unjournaled read. Reselecting from the WAL prefix would evict the anchor.
+        var anchor = CacheKey.Default("anchor");
+        await CapacityWriteTests.PutAsync(cache, anchor, 2, token);
+        await CapacityWriteTests.PutAsync(cache, victim, 1, token);
+        _ = await Assert.That((await cache.GetValueAsync(anchor, token)).Found).IsTrue();
+        device.Arm(Stage.CapacityBeforeApply);
+        await CapacityWriteTests.PutAsync(cache, replacement, 3, token);
+    }
+
+    private static async Task<string> RecoverCapacityAsync(string data, JournalReplayKit kit, bool second, CancellationToken token)
+    {
+        var cache = await kit.RecoverIntoAsync(CapacityWriteTests.EmptyOwner(), TimeProvider.System, token);
+        var victim = CacheKey.Default("victim");
+        var probe = new CacheKey("independent", "probe");
+        using var records = WalTestJournal.Replay(data, token).GetEnumerator();
+        _ = await Assert.That(records.MoveNext()).IsTrue();
+        _ = await Assert.That(records.Current.Key).IsEqualTo(CacheKey.Default("anchor"));
+        _ = await Assert.That(records.Current.EvictedKey).IsNull();
+        _ = await Assert.That(records.MoveNext()).IsTrue();
+        _ = await Assert.That(records.Current.Key).IsEqualTo(victim);
+        _ = await Assert.That(records.Current.EvictedKey).IsNull();
+        _ = await Assert.That(records.MoveNext()).IsTrue();
+        var replacement = records.Current.Key;
+        _ = await Assert.That(records.Current.EvictedKey).IsEqualTo(victim.Key);
+        if (second)
+        {
+            _ = await Assert.That(records.MoveNext()).IsTrue();
+            _ = await Assert.That(records.Current.Key).IsEqualTo(probe);
+            _ = await Assert.That(records.Current.EvictedKey).IsNull();
+        }
+
+        _ = await Assert.That(records.MoveNext()).IsFalse();
+        _ = await Assert.That(cache.GetEntry(victim, token)).IsNull();
+        _ = await Assert.That(cache.GetEntry(CacheKey.Default("anchor"), token)?.Value.Integer).IsEqualTo(2L);
+        _ = await Assert.That(cache.GetEntry(replacement, token)?.Value.Integer).IsEqualTo(3L);
+        _ = await Assert.That(cache.GetEntry(probe, token)?.Value.Integer).IsEqualTo(second ? 4L : null);
+        _ = await Assert.That(cache.EntryCount).IsEqualTo(second ? 3 : 2);
+        using var ledger = new Ledger(kit.Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        await using var journal = await WalTestJournal.OpenAsync(kit.Persistence, ledger, TimeProvider.System, token);
+        _ = await Assert.That(journal.NextSequence).IsEqualTo(second ? 5UL : 4UL);
+        if (!second)
+            await journal.AppendPutAsync(probe, JournalEntryPayloadKit.Encode(new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(4), 1)), token);
+
+        return replacement.Key;
     }
 
     private static async Task InterruptWriteAsync(string data, Stage stage, CancellationToken token)
@@ -105,7 +164,7 @@ public sealed partial class WalCrashTests
             if (_stage == Stage.SessionBeforeSync)
                 Park(_stage);
             _inner.FlushToDisk();
-            if (_stage == Stage.SessionBeforeApply)
+            if (_stage is Stage.SessionBeforeApply or Stage.CapacityBeforeApply)
                 Park(_stage);
             if (_written)
                 Synced = true;

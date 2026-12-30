@@ -5,7 +5,7 @@ namespace Squirix.Server.Core;
 
 /// <summary>The owner-local store used by the server's request, recovery, and maintenance paths.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
-internal interface ICacheOwner<T> : ICacheStore<T>, ICacheSnapshotReader<T>
+internal interface ICacheOwner<T> : ICapacityPolicy, ICacheStore<T>, ICacheSnapshotReader<T>
 {
     /// <summary>Gets a value indicating whether the cache may operate without its backing store, keeping values resident instead of refusing writes.</summary>
     bool CanOperateWithoutBacking { get; }
@@ -29,8 +29,6 @@ internal interface ICacheOwner<T> : ICacheStore<T>, ICacheSnapshotReader<T>
     /// <param name="group">The group that owns the key.</param>
     /// <returns>The membership result and a possible eviction victim.</returns>
     (bool Exists, CacheKey? Victim) InspectGrant(CacheKey key, string group);
-
-    CacheKey? SelectCapacityVictim(CacheKey key);
 
     CacheKey? SelectPressureVictim(string group);
 

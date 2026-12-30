@@ -17,8 +17,10 @@ internal readonly record struct DurableMutationPipeline<TState, TResult>
         Action<TState, WalReservation> appendJournal,
         Func<TState, CancellationToken, ValueTask<TResult>> applyMemory,
         Action<TState, TResult>? afterApply = null,
-        int? entryBound = null)
+        int? entryBound = null,
+        CapacityClaim? capacity = null)
     {
+        Capacity = capacity;
         EntryBound = entryBound;
         State = state;
         AppendJournal = appendJournal;
@@ -35,6 +37,8 @@ internal readonly record struct DurableMutationPipeline<TState, TResult>
     internal Action<TState, WalReservation> AppendJournal { get; }
 
     internal Func<TState, CancellationToken, ValueTask<TResult>> ApplyMemory { get; }
+
+    internal CapacityClaim? Capacity { get; }
 
     internal int? EntryBound { get; }
 

@@ -49,22 +49,50 @@ public sealed class DurableMutationPhasesTests : IsolatedStorageTestBase
         _ = await Assert.That(string.Join(',', log)).IsEqualTo("append,apply,afterApply");
     }
 
+    /// <summary>Growth stays charged through apply and returns once on each terminal path.</summary>
+    /// <param name="failPublish">Throw before handing the reservation to the WAL.</param>
+    /// <param name="failApply">Throw after the WAL sync.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(false, false)]
+    public async Task GrowthLifetime(bool failPublish, bool failApply, CancellationToken token)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, token);
+        var log = new List<string>();
+        var growth = new JournalGrowth(bytes => log.Add(bytes == 32 ? "release" : "wrong charge"), 32);
+        var task = ExecuteAsync(journal, log, DurableMutationCondition<int>.Apply(growth), token, failApply, failPublish);
+        if (failPublish || failApply)
+            _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(task, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        else
+            _ = await task;
+
+        var expected = failApply ? "append,apply,release" : "append,apply,afterApply,release";
+        _ = await Assert.That(string.Join(',', log)).IsEqualTo(failPublish ? "append,release" : expected);
+        _ = await Assert.That(journal.Journal.ReadyQueue.Outstanding).IsEqualTo(0);
+    }
+
     private static Task<int> ExecuteAsync(
         StallableJournal journal,
         List<string> log,
-        DurableMutationCondition<int> condition,
+        in DurableMutationCondition<int> condition,
         CancellationToken cancellationToken,
-        bool fail = false)
+        bool fail = false,
+        bool failPublish = false)
     {
         var executor = WalTestJournal.Executor(journal.Journal);
         return executor.ExecuteAsync(
             Key,
             static (s, _) => ValueTask.FromResult(s.Condition),
-            new DurableMutationPipeline<(List<string> Log, bool Fail, DurableMutationCondition<int> Condition), int>(
-                (log, fail, condition),
+            new DurableMutationPipeline<(List<string> Log, bool Fail, bool FailPublish, DurableMutationCondition<int> Condition), int>(
+                (log, fail, failPublish, condition),
                 static (s, reservation) =>
                 {
                     s.Log.Add("append");
+                    if (s.FailPublish)
+                        throw new InvalidOperationException("abort");
+
                     reservation.PublishPut(Key, JournalEntryPayloadKit.EncodePut("a"));
                 },
                 static (s, _) =>

@@ -40,6 +40,7 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
         AfterReclaim = 10,
         SessionBeforeSync = 11,
         SessionBeforeApply = 12,
+        CapacityBeforeApply = 13,
     }
 
     /// <summary>Each image must recover twice, including a new durable write between the two starts.</summary>
@@ -54,7 +55,9 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
             var phase = Environment.GetEnvironmentVariable(ChildPhase)!;
             if (string.Equals(phase, "write", StringComparison.Ordinal))
             {
-                if (IsCheckpoint(stage))
+                if (stage == Stage.CapacityBeforeApply)
+                    await InterruptCapacityAsync(directory, token);
+                else if (IsCheckpoint(stage))
                     await InterruptCheckpointAsync(directory, stage, token);
                 else if (stage is Stage.SessionBeforeSync or Stage.SessionBeforeApply)
                     await InterruptSessionAsync(directory, stage, token);
@@ -166,6 +169,8 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
     private static async Task<string> RestartAsync(string data, Stage stage, bool second, CancellationToken token)
     {
         var kit = new JournalReplayKit(data);
+        if (stage == Stage.CapacityBeforeApply)
+            return await RecoverCapacityAsync(data, kit, second, token);
         if (stage == Stage.LostReplicaReply)
             return await ReplicaCrashRetry.RestartAsync(data, second, token);
 

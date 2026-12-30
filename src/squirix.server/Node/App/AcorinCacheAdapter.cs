@@ -237,7 +237,10 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
                 return adapter._storedCache?.Remove(cacheKey.ToSlot(), token) ?? adapter._cache!.Remove(cacheKey.ToSlot(), token);
             }));
 
-    CacheKey? ICacheOwner<T>.SelectCapacityVictim(CacheKey key) => Call(
+    ValueTask<(long? Member, long Version, bool Expiring, int Free)> ICapacityPolicy.InspectCapacityAsync(CacheKey key) =>
+        _storedCache?.InspectCapacityAsync(key.ToSlot()) ?? _cache!.InspectCapacityAsync(key.ToSlot());
+
+    CacheKey? ICapacityPolicy.SelectCapacityVictim(CacheKey key) => Call(
         (this, key),
         static s =>
         {
@@ -344,6 +347,8 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
             var (adapter, cacheKey, cacheValue, token) = s;
             return adapter._storedCache?.Update(cacheKey.ToSlot(), adapter.ToStoredValue(cacheValue), token) ?? adapter._cache!.Update(cacheKey.ToSlot(), cacheValue, token);
         });
+
+    internal long ReadCharge(CacheKey key) => _storedCache?.ReadCharge(key.ToSlot()) ?? _cache!.ReadCharge(key.ToSlot());
 
     internal int MutationGroupIndex(CacheKey key) => _storedCache?.MutationGroupIndex(key.ToSlot()) ?? _cache!.MutationGroupIndex(key.ToSlot());
 

@@ -21,15 +21,15 @@ internal sealed class DurableMutationExecutor
     private readonly IJournalCoordinator _journal;
     private readonly KeyedAsyncLock<CacheKey> _keyLocks = new();
     private readonly IServerLogger<DurableMutationExecutor> _logger;
-    private readonly bool _serializeNamespace;
+    private readonly CapacityReservations? _capacity;
 
-    internal DurableMutationExecutor(IJournalCoordinator journal, IServerLogger<DurableMutationExecutor> logger, bool serializeNamespace = false)
+    internal DurableMutationExecutor(IJournalCoordinator journal, IServerLogger<DurableMutationExecutor> logger, bool reserveCapacity = false)
     {
         ArgumentNullException.ThrowIfNull(journal);
         ArgumentNullException.ThrowIfNull(logger);
         _journal = journal;
         _logger = logger;
-        _serializeNamespace = serializeNamespace;
+        _capacity = reserveCapacity ? new CapacityReservations() : null;
     }
 
     internal interface IGroup<TResult> : KeyedAsyncLock<CacheKey>.IWaiter
@@ -61,8 +61,6 @@ internal sealed class DurableMutationExecutor
         ArgumentNullException.ThrowIfNull(pipeline.AppendJournal);
         ArgumentNullException.ThrowIfNull(pipeline.ApplyMemory);
 
-        // A bounded durable put can write two keys. Keep its capacity decision stable until apply by serializing writes in its namespace.
-        // The pre-apply durability wait still runs without a global gate so unrelated namespaces can share a flush.
         return ExecuteKeyedAsync(conflictKey, precondition, pipeline, replicaApply, scope, group, cancellationToken);
     }
 
@@ -73,7 +71,8 @@ internal sealed class DurableMutationExecutor
         CancellationToken cancellationToken)
     {
         // A read must not observe the old deadline crossing while a replacement waits for its durable flush.
-        using var lease = await _keyLocks.LockAsync(MutationLockKey(key), cancellationToken).ConfigureAwait(false);
+        using var lease = await (_capacity?.Domains ?? _keyLocks).LockAsync(key, cancellationToken).ConfigureAwait(false);
+        _capacity?.CheckReadable(key);
         return await read(state, key, cancellationToken).ConfigureAwait(false);
     }
 
@@ -94,29 +93,42 @@ internal sealed class DurableMutationExecutor
         var admissionToken = group == null || order != null ? cancellationToken : CancellationToken.None;
         if (group != null)
             cancellationToken = CancellationToken.None;
-        var acquisition = _keyLocks.LockAsync(MutationLockKey(conflictKey), cancellationToken, group);
+        var acquisition = _keyLocks.LockAsync(conflictKey, cancellationToken, group);
         group?.Queued();
         using var keyLease = await acquisition.ConfigureAwait(false);
         if (keyLease.Owner == null)
             return await group!.Completion.WaitAsync(CancellationToken.None).ConfigureAwait(false);
 
-        var bound = group == null ? pipeline.EntryBound : group.EntryBound;
-        var reservation = await Wal.ReserveAsync(conflictKey, bound, _serializeNamespace, order?.Lane, admissionToken).ConfigureAwait(false);
-        reservation.ApplyPredecessor = order?.Predecessor;
-        return await ExecuteReservedAsync(reservation, precondition, pipeline, replicaApply, scope).ConfigureAwait(false);
+        var claim = pipeline.Capacity;
+        try
+        {
+            if (claim != null)
+                await _capacity!.AcquireAsync(conflictKey, claim, admissionToken).ConfigureAwait(false);
+
+            var bound = group == null ? pipeline.EntryBound : group.EntryBound;
+            var reservation = await Wal.ReserveAsync(conflictKey, bound, _capacity != null, order?.Lane, admissionToken).ConfigureAwait(false);
+            reservation.ApplyPredecessor = order?.Predecessor;
+            return await ExecuteReservedAsync(conflictKey, reservation, precondition, pipeline, replicaApply, scope).ConfigureAwait(false);
+        }
+        finally
+        {
+            claim?.Release();
+        }
     }
 
     private async ValueTask<TResult> ExecuteReservedAsync<TState, TResult>(
+        CacheKey key,
         WalReservation reservation,
         Func<TState, CancellationToken, ValueTask<DurableMutationCondition<TResult>>> precondition,
         DurableMutationPipeline<TState, TResult> pipeline,
         bool replicaApply,
         object? scope)
     {
-        // Retain the conflict lease through apply, including a replica already committed in Raft.
+        // The conflict lease keeps the decision stable. Pending growth covers both encoding and durable apply.
+        DurableMutationCondition<TResult> decision = default;
         try
         {
-            var decision = await precondition(pipeline.State, CancellationToken.None).ConfigureAwait(false);
+            decision = await precondition(pipeline.State, CancellationToken.None).ConfigureAwait(false);
             if (!decision.ShouldApply)
                 return decision.SkipResult ?? ThrowHelper.Throw<TResult>(new InvalidOperationException(SkipResultRequiresShouldApplyFalse));
 
@@ -132,6 +144,7 @@ internal sealed class DurableMutationExecutor
         }
         catch
         {
+            decision.Growth.Release();
             reservation.TraceScope?.SetError();
             reservation.TraceScope?.Dispose();
             throw;
@@ -154,21 +167,22 @@ internal sealed class DurableMutationExecutor
         catch (Exception error) when (!replicaApply && !reservation.Completion.IsCompletedSuccessfully)
         {
             reservation.TraceScope?.SetError();
+            _capacity?.Quarantine(key, pipeline.Capacity?.Victim);
             throw ReportCommitOutcomeUnknown(error, scope);
         }
         catch (Exception error)
         {
             reservation.TraceScope?.SetError();
+            _capacity?.Quarantine(key, pipeline.Capacity?.Victim);
             _journal.FailJournalPipeline(error);
             throw;
         }
         finally
         {
+            decision.Growth.Release();
             reservation.TraceScope?.Dispose();
         }
     }
-
-    private CacheKey MutationLockKey(CacheKey key) => _serializeNamespace ? key with { Key = string.Empty } : key;
 
     private SquirixException ReportCommitOutcomeUnknown(Exception cause, object? scope)
     {

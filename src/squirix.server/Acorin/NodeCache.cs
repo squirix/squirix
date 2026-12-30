@@ -113,6 +113,13 @@ internal sealed partial class NodeCache<T>
 
     internal SlotEntry<T>? GetEntry(SlotKey key, CancellationToken cancellationToken) => TryRead(key, true, cancellationToken, out var read) ? read.ToSlotEntry() : null;
 
+    internal long ReadCharge(SlotKey key)
+    {
+        // Read the charge without fetching a spilled value for a blind set.
+        using var encoded = PrepareMutation(key, stackalloc byte[256], out var group, out var prepared);
+        return group.ReadCharge(key, in prepared);
+    }
+
     internal SlotEntry<T>? GetEntryRaw(SlotKey key, CancellationToken cancellationToken) => TryRead(key, false, cancellationToken, out var read) ? read.ToSlotEntry() : null;
 
     internal CacheEntryRead<T>? GetEntryRead(SlotKey key, CancellationToken cancellationToken) => TryRead(key, true, cancellationToken, out var read) ? read : null;
@@ -171,6 +178,9 @@ internal sealed partial class NodeCache<T>
     }
 
     internal ValueTask<bool> RemoveRecoveryAsync(SlotKey key, CancellationToken cancellationToken) => ValueTask.FromResult(Remove(key, cancellationToken));
+
+    internal ValueTask<(long? Member, long Version, bool Expiring, int Free)> InspectCapacityAsync(SlotKey key) =>
+        PolicyGroup(key.Namespace).InspectCapacityAsync(key);
 
     internal SlotKey? SelectCapacityVictim(SlotKey key) => HasCapacity ? PolicyGroup(key.Namespace).SelectCapacityVictim(key) : null;
 

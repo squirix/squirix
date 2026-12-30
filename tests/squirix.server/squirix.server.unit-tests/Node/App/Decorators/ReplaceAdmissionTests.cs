@@ -91,12 +91,16 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
     public async Task QueuedReplacementChecksGrowthAfterShrink(CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        var harness = new FusedWriteHarness(Dir, journal, replacementAdmission: static _ => CriticalAdmission());
+
+        // The initial set now participates in the same budget. Enter critical pressure after seeding it.
+        var usage = 0L;
+        var harness = new FusedWriteHarness(Dir, journal, replacementAdmission: _ => CriticalAdmission(() => usage));
         const string cacheName = FusedWriteHarness.CacheName;
         const string key = FusedWriteHarness.Key;
         var shrink = Entry("small");
         var growth = Entry(new string('b', 512));
         await harness.Cache.SetEntryAsync(string.Empty, new CacheKey(cacheName, key), Entry(new string('a', 1024)), cancellationToken);
+        usage = 9600;
 
         journal.Writer.Flush.Arm();
         var shrinking = harness.Cache.TryReplaceEntryAsync(string.Empty, new CacheKey(cacheName, key), shrink, cancellationToken).AsTask();
@@ -120,10 +124,10 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
         _ = await Assert.That(harness.ReadFrames(cancellationToken).Count).IsEqualTo(2);
     }
 
-    private static ReplacementAdmission<StoredValue> CriticalAdmission()
+    private static ReplacementAdmission<StoredValue> CriticalAdmission(Func<long>? usage = null)
     {
         var accounting = IMemoryUsageAccounting.Mock(MockBehavior.Strict);
-        _ = accounting.ReadEstimatedBytes().Returns(9600);
+        _ = accounting.ReadEstimatedBytes().Returns(() => usage?.Invoke() ?? 9600);
         _ = accounting.RecordAdmissionRejection();
         var pressure = new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 10_000, CriticalPressureThresholdPercent = 95 });
         return new ReplacementAdmission<StoredValue>(new PressureGate(pressure, accounting.Object, "node", null), new AdmissionSizeEstimator<StoredValue>());

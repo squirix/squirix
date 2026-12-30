@@ -159,7 +159,7 @@ internal static class CachePipelineRegistration
                 UsesJournaledCapacity(sp) ? sp.Require<ICacheOwner<StoredValue>>() : null)
             {
                 CombineLocalWrites = !sp.Require<FeatureState>().NetworkReplicationEnabled,
-                ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),
+                ReplacementAdmission = sp.Require<FeatureState>().NetworkReplicationEnabled ? null : sp.Find<ReplacementAdmission<StoredValue>>(),
             });
             _ = services.Own(static sp => new JournalPayloadPrepareCacheDecorator<StoredValue>(sp.Require<JournalLoggingCacheDecorator<StoredValue>>()));
             _ = services.Own(static sp => new OwnerCache(sp.Require<JournalPayloadPrepareCacheDecorator<StoredValue>>()));

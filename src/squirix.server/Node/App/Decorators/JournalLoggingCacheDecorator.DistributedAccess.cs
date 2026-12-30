@@ -38,7 +38,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
             CancellationToken cancellationToken,
             object? scope = null)
         {
-            using var upsert = new DecidedUpsert();
+            var upsert = new DecidedUpsert();
             var state = new DistributedAccessState(_owner, operationId, cacheKey, refresh, upsert);
             var result = await _owner._executor.ExecuteAsync(
                 cacheKey,
@@ -46,7 +46,8 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
                 new DurableMutationPipeline<DistributedAccessState, ValueTuple<ReadOnlyMemory<byte>?>>(
                     state,
                     static (s, reservation) => reservation.PublishPut(s.CacheKey, s.Upsert.Payload),
-                    static (s, ct) => ApplyDistributedAccessAsync(s, ct)),
+                    static (s, ct) => ApplyDistributedAccessAsync(s, ct),
+                    capacity: CapacityClaim.Create(_owner._capacityCache, false)),
                 cancellationToken,
                 false,
                 scope).ConfigureAwait(false);
@@ -75,7 +76,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
             var entry = new NodeCacheEntry<T>(current!.Value, current.Version, deadline, tags: current.Tags);
             var prepared = JournalEntryPayload.PrepareEncode(entry);
             state.Upsert.Set(entry, prepared);
-            return DurableMutationCondition<ValueTuple<ReadOnlyMemory<byte>?>>.Apply();
+            return DurableMutationCondition<ValueTuple<ReadOnlyMemory<byte>?>>.Apply(state.Self.ReplacementAdmission?.ClaimReplacement(state.CacheKey, current, entry) ?? default);
         }
 
         [Immutable]

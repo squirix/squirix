@@ -152,9 +152,8 @@ internal sealed class JournalReplayKit
     /// <param name="clock">The clock of the recovered cache.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The recovered cache.</returns>
-    internal async Task<ICacheOwner<T>> RecoverAsync<T>(TimeProvider clock, CancellationToken cancellationToken)
+    internal Task<ICacheOwner<T>> RecoverAsync<T>(TimeProvider clock, CancellationToken cancellationToken)
     {
-        using var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         ICacheOwner<T> cache;
         if (typeof(T) == typeof(StoredValue))
         {
@@ -166,6 +165,12 @@ internal sealed class JournalReplayKit
             cache = TestCache.Create<T>(clock);
         }
 
+        return RecoverIntoAsync(cache, clock, cancellationToken);
+    }
+
+    internal async Task<ICacheOwner<T>> RecoverIntoAsync<T>(ICacheOwner<T> cache, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        using var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         var dependencies = new RecoveryDependencies<T>(Persistence, manifestStore, cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), clock);
         await new RecoveryService<T>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<T>>.Instance, dependencies)
         {

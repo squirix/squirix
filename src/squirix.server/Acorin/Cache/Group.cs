@@ -232,6 +232,17 @@ internal sealed partial class Group<T>
         }
     }
 
+    internal long ReadCharge(SlotKey key, scoped in PreparedAcorinKey prepared)
+    {
+        lock (_lock)
+        {
+            if (!_store.TryGetLocked(key, key.GetHashCode(), out var node, in prepared) || IsExpired(node.ExpiresUtc))
+                return 0;
+
+            return node.Bytes;
+        }
+    }
+
     internal SlotKey? SelectCapacityVictim(SlotKey key)
     {
         lock (_lock)

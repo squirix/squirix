@@ -33,6 +33,9 @@ internal sealed class Eviction<T>
 
     internal bool HasCapacity => _eviction.Capacity != null;
 
+    internal int FreeSlots(SlotKey key) =>
+        _eviction.Capacity.GetValueOrDefault() - (_scopes!.TryGetValue(ScopeOf(key), out var scope) ? scope.Count : 0);
+
     internal CacheSlot<T> Add(
         (SlotKey Key, int Hash, string? PolicyGroup) target,
         in CacheEntryRead<T> entry,
