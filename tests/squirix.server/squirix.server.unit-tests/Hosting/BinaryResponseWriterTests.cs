@@ -36,7 +36,7 @@ public sealed class BinaryResponseWriterTests
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var pump = new ConnectionPump(
+        var handler = new ConnectionHandler(
             transport,
             stop.Cancel,
             async (frame, _, _, _) =>
@@ -50,7 +50,7 @@ public sealed class BinaryResponseWriterTests
             NullLogger.Instance,
             TimeProvider.System,
             stop.Token);
-        var running = pump.RunAsync(stop.Token);
+        var running = handler.RunAsync(stop.Token);
         try
         {
             Send(input.Writer, 0);
