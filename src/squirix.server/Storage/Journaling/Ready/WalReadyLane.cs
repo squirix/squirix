@@ -11,10 +11,13 @@ internal sealed class WalReadyLane
     private int _read;
     private int _write;
 
-    internal WalReadyLane(int depth)
+    internal WalReadyLane(int depth, int index)
     {
+        Index = index;
         _ring = new WalReservation[depth];
     }
+
+    internal int Index { get; }
 
     internal bool Blocked(ulong through) => Volatile.Read(ref _ring[_read])?.Dependency > through;
 

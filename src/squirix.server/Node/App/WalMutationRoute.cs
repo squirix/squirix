@@ -22,7 +22,10 @@ internal sealed class WalMutationRoute
         _group = group;
     }
 
-    internal ValueTask<WalReservation> ReserveAsync(CacheKey key, int? entryBound, bool capacity, CancellationToken token)
+    internal ValueTask<WalReservation> ReserveAsync(CacheKey key, int? entryBound, bool capacity, CancellationToken token) =>
+        ReserveAsync(key, entryBound, capacity, null, token);
+
+    internal ValueTask<WalReservation> ReserveAsync(CacheKey key, int? entryBound, bool capacity, int? lane, CancellationToken token)
     {
         var maximum = Math.Min(JournalSegmentLimits.MaxFramePayloadBytes, _queue.SegmentSize - WalReadyQueue.Envelope - WalBlockHeader.Segment.Length);
         var bound = Convert.ToInt32(maximum);
@@ -37,6 +40,6 @@ internal sealed class WalMutationRoute
             bound = Math.Min(bound, checked(minimum + victim));
         }
 
-        return _queue.TakeAsync(_group(key), bound, token);
+        return _queue.TakeAsync(lane ?? _group(key), bound, token);
     }
 }

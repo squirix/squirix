@@ -49,6 +49,10 @@ internal sealed class WalReservation
 
     internal ValueTask<ulong> Completion => new(_completion.Task);
 
+    internal int Lane => _lane.Index;
+
+    internal Task? ApplyPredecessor { get; set; }
+
     internal long ReadyAt { get; private set; }
 
     internal ulong Dependency { get; private set; }
@@ -99,6 +103,9 @@ internal sealed class WalReservation
         TResult result;
         try
         {
+            if (ApplyPredecessor is { } previous)
+                await previous.ConfigureAwait(false);
+
             if (_owner.Failure is { } failure)
                 throw new InvalidOperationException("WAL has stopped after a failure.", failure);
 

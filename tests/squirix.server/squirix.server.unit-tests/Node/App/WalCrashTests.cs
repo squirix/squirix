@@ -38,6 +38,8 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
         PartialManifest = 8,
         BeforeReclaim = 9,
         AfterReclaim = 10,
+        SessionBeforeSync = 11,
+        SessionBeforeApply = 12,
     }
 
     /// <summary>Each image must recover twice, including a new durable write between the two starts.</summary>
@@ -54,6 +56,8 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
             {
                 if (IsCheckpoint(stage))
                     await InterruptCheckpointAsync(directory, stage, token);
+                else if (stage is Stage.SessionBeforeSync or Stage.SessionBeforeApply)
+                    await InterruptSessionAsync(directory, stage, token);
                 else
                     await InterruptWriteAsync(directory, stage, token);
 
@@ -172,6 +176,9 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
         var cache = await kit.RecoverAsync(TimeProvider.System, token);
         var anchor = await Assert.That(cache.GetEntry(CacheKey.Default("anchor"), token)).IsNotNull();
         _ = await Assert.That(anchor.Value).IsEqualTo("ack");
+        if (stage is Stage.SessionBeforeSync or Stage.SessionBeforeApply)
+            return await VerifySessionAsync(kit, cache, stage, second, token);
+
         var replacement = cache.GetEntry(CacheKey.Default("replacement"), token);
         var victim = cache.GetEntry(CacheKey.Default("victim"), token);
         var survived = replacement != null;
@@ -188,14 +195,32 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
 
         _ = await Assert.That(cache.GetEntry(CacheKey.Default("tail"), token)?.Value).IsEqualTo(checkpoint ? "suffix" : null);
         _ = await Assert.That(cache.GetEntry(CacheKey.Default("probe"), token)?.Value).IsEqualTo(second ? "restart" : null);
+        await VerifySequenceAsync(kit, second, checkpoint || survived ? 4UL : 3UL, token);
+        return survived ? "new" : "old";
+    }
+
+    private static async Task<string> VerifySessionAsync(JournalReplayKit kit, ICacheOwner<string> cache, Stage stage, bool second, CancellationToken token)
+    {
+        var a = cache.GetEntry(CacheKey.Default("a"), token);
+        var b = cache.GetEntry(CacheKey.Default("b"), token);
+        if (stage == Stage.SessionBeforeApply || b != null)
+            _ = await Assert.That(b?.Value).IsEqualTo("second");
+        if (stage == Stage.SessionBeforeApply || b != null || a != null)
+            _ = await Assert.That(a?.Value).IsEqualTo("first");
+
+        var count = (a == null ? 0UL : 1UL) + (b == null ? 0UL : 1UL);
+        _ = await Assert.That(cache.GetEntry(CacheKey.Default("probe"), token)?.Value).IsEqualTo(second ? "restart" : null);
+        await VerifySequenceAsync(kit, second, 2UL + count, token);
+        return count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static async Task VerifySequenceAsync(JournalReplayKit kit, bool second, ulong expected, CancellationToken token)
+    {
         using var ledger = new Ledger(kit.Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         await using var journal = await WalTestJournal.OpenAsync(kit.Persistence, ledger, TimeProvider.System, token);
-        var expected = checkpoint || survived ? 4UL : 3UL;
         _ = await Assert.That(journal.NextSequence).IsEqualTo(second ? expected + 1 : expected);
         if (!second)
             await journal.AppendPutAsync(CacheKey.Default("probe"), JournalEntryPayloadKit.EncodePut("restart"), token);
-
-        return survived ? "new" : "old";
     }
 
     private static class ChildOutput

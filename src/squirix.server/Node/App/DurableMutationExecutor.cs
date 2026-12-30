@@ -38,6 +38,8 @@ internal sealed class DurableMutationExecutor
 
         int? EntryBound => null;
 
+        (int Lane, Task Predecessor)? SessionOrder => null;
+
         void Queued();
     }
 
@@ -87,7 +89,9 @@ internal sealed class DurableMutationExecutor
     {
         await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
 
-        // A queued owner also serves followers. Cancellation is decided individually at take.
+        // A session follower cannot absorb other callers. It can stop waiting for WAL space independently.
+        var order = group?.SessionOrder;
+        var admissionToken = group == null || order != null ? cancellationToken : CancellationToken.None;
         if (group != null)
             cancellationToken = CancellationToken.None;
         var acquisition = _keyLocks.LockAsync(MutationLockKey(conflictKey), cancellationToken, group);
@@ -97,7 +101,8 @@ internal sealed class DurableMutationExecutor
             return await group!.Completion.WaitAsync(CancellationToken.None).ConfigureAwait(false);
 
         var bound = group == null ? pipeline.EntryBound : group.EntryBound;
-        var reservation = await Wal.ReserveAsync(conflictKey, bound, _serializeNamespace, cancellationToken).ConfigureAwait(false);
+        var reservation = await Wal.ReserveAsync(conflictKey, bound, _serializeNamespace, order?.Lane, admissionToken).ConfigureAwait(false);
+        reservation.ApplyPredecessor = order?.Predecessor;
         return await ExecuteReservedAsync(reservation, precondition, pipeline, replicaApply, scope).ConfigureAwait(false);
     }
 

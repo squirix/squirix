@@ -79,7 +79,7 @@ internal sealed class CacheRequestDispatcher
 
         // No backpressure permit or storage resource is held while waiting for the session prefix.
         if (!context.Predecessor.IsCompletedSuccessfully && write?.OrderedByKey != true)
-            await context.Predecessor.WaitAsync(call.RequestAborted).ConfigureAwait(false);
+            await WaitForPrefixAsync(write, context.Predecessor, call.RequestAborted).ConfigureAwait(false);
         call.RequestAborted.ThrowIfCancellationRequested();
 
         var path = call.Path;
@@ -207,7 +207,11 @@ internal sealed class CacheRequestDispatcher
         }
     }
 
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private static ValueTask WaitForPrefixAsync(SessionWrite? write, Task predecessor, CancellationToken token) =>
+        write?.PlainSet is { } key
+            ? write.WaitForPrefixAsync(predecessor, key, token)
+            : new ValueTask(predecessor.WaitAsync(token));
+
     private async ValueTask PrepareAsync<TRequest>(SessionWrite write, TRequest request, CacheRequestContext call)
     {
         var key = request switch
@@ -220,7 +224,8 @@ internal sealed class CacheRequestDispatcher
         if (!ServerCacheName.TryParsePublic(key.Namespace, out var canonical) || !CacheKeyValidator.TryValidate(key.Key, out _))
             return;
 
-        await write.AcquireAsync(Writes!, new CacheKey(canonical, key.Key), call.RequestAborted).ConfigureAwait(false);
+        var canonicalKey = new CacheKey(canonical, key.Key);
+        await write.AcquireAsync(Writes!, canonicalKey, call.RequestAborted).ConfigureAwait(false);
         write.Entry = request switch
         {
             SetEntryAsyncRequest entry => entry.Entry.MapFromWire<StoredValue>(),
@@ -228,6 +233,8 @@ internal sealed class CacheRequestDispatcher
             SetDistributedAsyncRequest message => RoutedCacheOperations<StoredValue>.PrepareDistributed(message, message.Value, call),
             _ => throw new InvalidOperationException("Unexpected pipelined operation."),
         };
+        if (request is SetEntryAsyncRequest && write.Entry is { HasOptionalMetadata: false })
+            write.PlainSet = canonicalKey;
         _observer?.Prepared?.Invoke(key.Key);
     }
 

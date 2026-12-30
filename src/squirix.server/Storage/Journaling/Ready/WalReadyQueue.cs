@@ -41,7 +41,7 @@ internal sealed class WalReadyQueue : IJournalDurabilityCoordinator
         ArgumentOutOfRangeException.ThrowIfGreaterThan(depth, CountMask / lanes);
         _lanes = new WalReadyLane[lanes];
         for (var i = 0; i < lanes; i++)
-            _lanes[i] = new WalReadyLane(depth);
+            _lanes[i] = new WalReadyLane(depth, i);
 
         _memoryLimit = memoryLimit;
         MaxDiskBytes = diskLimit;

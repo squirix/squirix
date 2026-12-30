@@ -9,10 +9,13 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
+using Squirix.Server.Node.Hosting;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Testing;
 using Squirix.Testing.ServerHosting.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -136,6 +139,135 @@ public sealed class BinaryPipelineTests : NodeIntegrationTestBase
         _ = await Assert.That((await client.GetValueAsync(Get("expired"), cancellationToken: token)).Found).IsFalse();
     }
 
+    /// <summary>Both sets are prepared before admission resumes. Each retains its own record in a single flush.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task DistinctSetsShareSync(CancellationToken token)
+    {
+        var stall = new Stall();
+        var options = new IntegrationStartOptions
+        {
+            PersistenceOptions = new PersistenceOptions
+            {
+                JournalGroupCommitMaxWait = TimeSpan.FromMilliseconds(100),
+                JournalGroupCommitMaxBatch = 2,
+            },
+            ServicesConfigure = services => services.AddSingleton(stall.Observer),
+        };
+        await using var cluster = await StartClusterAsync("shared", options, token);
+        var node = cluster["shared"];
+        var journal = await Assert.That(node.GetRequiredService<JournalCoordinatorHost>().Coordinator).IsTypeOf<WalCoordinator>();
+        using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        await using var stream = await ConnectAsync(socket, node.Uri, token);
+        var before = journal!.NextSequence;
+        var syncs = journal.FlushCount;
+        try
+        {
+            await stream.WriteAsync(Set(1, "a"), token);
+            await stall.Started.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            await stream.WriteAsync(Set(2, "b"), token);
+            await stall.Prepared.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That(journal.NextSequence).IsEqualTo(before);
+        }
+        finally
+        {
+            stall.Release.SetResult();
+        }
+
+        await CheckBatchAsync(stream, 1, 2, false, token);
+        _ = await Assert.That(journal.NextSequence - before).IsEqualTo(2UL);
+        _ = await Assert.That(journal.FlushCount - syncs).IsEqualTo(1L);
+        await CheckPairAsync(node.Uri, token);
+    }
+
+    /// <summary>Closing a TLS connection after handoff cannot revoke either queued set.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task DisconnectAfterHandoff(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var tail = new TaskCompletionSource<(SessionWrite.Link Link, CancellationToken Abort)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exits = 0;
+        var observer = new BinaryCallObserver(
+            context =>
+            {
+                if (context.Write is { SessionOrder: not null } write)
+                    _ = tail.TrySetResult((write.Submitted, context.RequestAborted));
+                return ValueTask.CompletedTask;
+            },
+            () =>
+            {
+                if (Interlocked.Increment(ref exits) == 2)
+                    drained.SetResult();
+            });
+        var options = new IntegrationStartOptions
+        {
+            PersistenceOptions = new PersistenceOptions
+            {
+                JournalGroupCommitMaxWait = TimeSpan.FromMilliseconds(100),
+                JournalGroupCommitMaxBatch = 32,
+            },
+            TimeProvider = clock,
+            ServicesConfigure = services => services.AddSingleton(observer),
+        };
+        await using var cluster = await StartClusterAsync("disconnect", options, token);
+        var node = cluster["disconnect"];
+        var journal = await Assert.That(node.GetRequiredService<JournalCoordinatorHost>().Coordinator).IsTypeOf<WalCoordinator>();
+        using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        await using var stream = await ConnectAsync(socket, node.Uri, token);
+        var before = journal!.NextSequence;
+        var syncs = journal.FlushCount;
+        var bound = TimeSpan.FromSeconds(5);
+        await stream.WriteAsync(Set(1, "a"), token);
+        await stream.WriteAsync(Set(2, "b"), token);
+        try
+        {
+            var (link, abort) = await tail.Task.WaitAsync(bound, TimeProvider.System, token);
+            _ = await link.WaitForLaneAsync().WaitAsync(bound, TimeProvider.System, token);
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var registration = abort.Register(closed.SetResult);
+            socket.Close(0);
+            await closed.Task.WaitAsync(bound, TimeProvider.System, token);
+            _ = await Assert.That(journal.NextSequence).IsEqualTo(before);
+        }
+        finally
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+        }
+
+        await drained.Task.WaitAsync(bound, TimeProvider.System, token);
+        _ = await Assert.That(journal.NextSequence - before).IsEqualTo(2UL);
+        _ = await Assert.That(journal.FlushCount - syncs).IsEqualTo(1L);
+        _ = await Assert.That(journal.ReadyQueue.Outstanding).IsEqualTo(0);
+        _ = await Assert.That(journal.ReadyQueue.MemoryBytes).IsEqualTo(0L);
+        await CheckPairAsync(node.Uri, token);
+    }
+
+    /// <summary>A repeated key and a read split consecutive sets without hiding the intermediate value.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task RepeatedKeyAndRead(CancellationToken token)
+    {
+        var options = new IntegrationStartOptions { PersistenceOptions = new PersistenceOptions() };
+        await using var cluster = await StartClusterAsync("split", options, token);
+        var node = cluster["split"];
+        using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        await using var stream = await ConnectAsync(socket, node.Uri, token);
+        var journal = node.GetRequiredService<IJournalCoordinator>();
+        var before = journal.NextSequence;
+        await stream.WriteAsync(Set(1, "a"), token);
+        await stream.WriteAsync(Set(2, "b"), token);
+        await stream.WriteAsync(Set(3, "a"), token);
+        await stream.WriteAsync(Frame(4, BinaryOperation.GetValue, Get("a"), 30000), token);
+        await stream.WriteAsync(Set(5, "a"), token);
+        await CheckBatchAsync(stream, 1, 5, false, token);
+        _ = await Assert.That(journal.NextSequence - before).IsEqualTo(4UL);
+        using var channel = CreateBinaryChannel(node.Uri);
+        var value = await new CacheWireClient(channel).GetValueAsync(Get("a"), cancellationToken: token);
+        _ = await Assert.That(BitConverter.ToInt32(value.Value!.BinaryValue.Span)).IsEqualTo(5);
+    }
+
     /// <summary>Opposing key orders drain across multiple full connection windows.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -157,6 +289,18 @@ public sealed class BinaryPipelineTests : NodeIntegrationTestBase
             Entry = new CacheEntryWire { Value = new CacheValue { BinaryValue = BitConverter.GetBytes(2) } },
         },
         30000);
+
+    private static async Task CheckPairAsync(Uri uri, CancellationToken token)
+    {
+        using var channel = CreateBinaryChannel(uri);
+        var client = new CacheWireClient(channel);
+        foreach (var key in new[] { "a", "b" })
+        {
+            var value = await client.GetValueAsync(Get(key), cancellationToken: token);
+            _ = await Assert.That(value.Found).IsTrue();
+            _ = await Assert.That(BitConverter.ToInt32(value.Value!.BinaryValue.Span)).IsEqualTo(key[0] - 'a' + 1);
+        }
+    }
 
     private static async Task CheckBatchAsync(SslStream stream, int first, int last, bool conditional, CancellationToken token)
     {

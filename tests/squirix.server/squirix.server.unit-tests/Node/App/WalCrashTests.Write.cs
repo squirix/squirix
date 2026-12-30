@@ -18,6 +18,12 @@ public sealed partial class WalCrashTests
 {
     private static readonly DateTime Deadline = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(1);
 
+    private static async Task InterruptSessionAsync(string data, Stage stage, CancellationToken token)
+    {
+        using var writer = new InterruptedWriter();
+        await SessionWal.InterruptAsync(data, writer, () => writer.Arm(stage), token);
+    }
+
     private static async Task InterruptWriteAsync(string data, Stage stage, CancellationToken token)
     {
         var options = new JournalReplayKit(data).Persistence;
@@ -96,7 +102,11 @@ public sealed partial class WalCrashTests
 
         public void FlushToDisk()
         {
+            if (_stage == Stage.SessionBeforeSync)
+                Park(_stage);
             _inner.FlushToDisk();
+            if (_stage == Stage.SessionBeforeApply)
+                Park(_stage);
             if (_written)
                 Synced = true;
         }

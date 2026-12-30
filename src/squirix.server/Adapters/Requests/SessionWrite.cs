@@ -25,6 +25,10 @@ internal sealed class SessionWrite : IDisposable
 
     internal bool OrderedByKey { get; private set; }
 
+    internal (int Lane, Task Predecessor)? SessionOrder { get; private set; }
+
+    internal CacheKey? PlainSet { get; set; }
+
     internal Task Previous { get; }
 
     internal Link Submitted { get; } = new();
@@ -58,9 +62,29 @@ internal sealed class SessionWrite : IDisposable
         OrderedByKey = Adjacent?.Orders(key) == true;
     }
 
+    internal async ValueTask WaitForPrefixAsync(Task predecessor, CacheKey key, CancellationToken token)
+    {
+        if (Adjacent != null)
+        {
+            var ready = Adjacent.WaitForLaneAsync();
+            if (ready.IsCompletedSuccessfully || await Task.WhenAny(ready, predecessor).WaitAsync(token).ConfigureAwait(false) == ready)
+            {
+                var (priorKey, lane) = await ready.ConfigureAwait(false);
+                if (priorKey != key && string.Equals(priorKey.Namespace, key.Namespace, StringComparison.Ordinal) && !predecessor.IsCompletedSuccessfully)
+                {
+                    // The preceding effect is already in this FIFO. Only admission may overlap its apply.
+                    SessionOrder = (lane, predecessor);
+                    return;
+                }
+            }
+        }
+
+        await predecessor.WaitAsync(token).ConfigureAwait(false);
+    }
+
     internal void HandOff(CacheKey key)
     {
-        Submitted.Publish(key);
+        Submitted.Publish(key, SessionOrder == null);
         Dispose();
     }
 
@@ -68,6 +92,8 @@ internal sealed class SessionWrite : IDisposable
     internal sealed class Link : TaskCompletionSource
     {
         private CacheKey _key;
+        private int _lane = -1;
+        private TaskCompletionSource<(CacheKey Key, int Lane)>? _waiter;
         private bool _queued;
 
         internal Link()
@@ -75,12 +101,29 @@ internal sealed class SessionWrite : IDisposable
         {
         }
 
+        internal void JournalReady(CacheKey key, int lane)
+        {
+            _ = Interlocked.Exchange(ref _lane, lane);
+            _ = Volatile.Read(ref _waiter)?.TrySetResult((key, lane));
+        }
+
+        internal Task<(CacheKey Key, int Lane)> WaitForLaneAsync()
+        {
+            // Only the immediately following frame can subscribe. Register before rechecking publication.
+            var waiter = new TaskCompletionSource<(CacheKey Key, int Lane)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = Interlocked.Exchange(ref _waiter, waiter);
+            var lane = Volatile.Read(ref _lane);
+            if (lane >= 0)
+                _ = waiter.TrySetResult((_key, lane));
+            return waiter.Task;
+        }
+
         internal bool Orders(CacheKey key) => Volatile.Read(ref _queued) && _key == key;
 
-        internal void Publish(CacheKey key)
+        internal void Publish(CacheKey key, bool ordered)
         {
             _key = key;
-            Volatile.Write(ref _queued, true);
+            Volatile.Write(ref _queued, ordered);
         }
     }
 }

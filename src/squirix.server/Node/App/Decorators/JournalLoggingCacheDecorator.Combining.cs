@@ -71,6 +71,8 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
             }
         }
 
+        (int Lane, Task Predecessor)? DurableMutationExecutor.IGroup<bool>.SessionOrder => Request?.SessionOrder;
+
         internal bool Cancelled { get; private set; }
 
         internal NodeCacheEntry<T>? Entry { get; init; }
@@ -97,7 +99,10 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
 
         bool KeyedAsyncLock<CacheKey>.IWaiter.TryAppend(KeyedAsyncLock<CacheKey>.IWaiter next)
         {
-            if (next is not Mutation item || item._cache != _cache || item.Key != Key || _count >= MaxCalls || item.Bytes > MaxBytes - Bytes - _additionalBytes)
+            // A session follower carries an apply fence that an unrelated group must not absorb.
+            if (next is not Mutation item || item._cache != _cache || item.Key != Key ||
+                item.Request?.SessionOrder != null || Request?.SessionOrder != null ||
+                _count >= MaxCalls || item.Bytes > MaxBytes - Bytes - _additionalBytes)
                 return false;
 
             item._reply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -145,6 +150,9 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
                 reservation.PublishRemove(Key);
             else
                 reservation.PublishPut(Key, new JournalPutPayload(_payload));
+
+            if (_change == Change.Set && _next == null && Entry is { HasOptionalMetadata: false })
+                Request?.JournalReady(Key, reservation.Lane);
         }
 
         internal async ValueTask<bool> ApplyAsync(CancellationToken token)
