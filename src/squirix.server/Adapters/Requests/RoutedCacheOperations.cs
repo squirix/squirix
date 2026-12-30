@@ -38,6 +38,20 @@ internal sealed class RoutedCacheOperations<T>
 
     internal ReadOperations Reads { get; }
 
+    internal static NodeCacheEntry<T> PrepareDistributed(SetDistributedAsyncRequest request, ReadOnlyMemory<byte> payload, ICacheRequestContext? context)
+    {
+        var policy = new DistributedCachePolicy(request.HasExpiresUtcTicks ? request.ExpiresUtcTicks : null, request.HasSlidingTicks ? request.SlidingTicks : null);
+        long? ttl = request.HasTtlTicks ? request.TtlTicks : null;
+        if (!policy.IsValid() || ttl is <= 0)
+            throw new ServerCallException(FrameStatus.InvalidArgument, "The distributed cache expiration policy is invalid.");
+
+        var owned = (context as CacheRequestContext)?.TakeDistributedBody();
+        var write = new DistributedCacheWrite(in policy, payload.Span, ttl, owned);
+        return DistributedCacheWrite.TryGetEnvelope(write.Envelope, out T? value)
+            ? new NodeCacheEntry<T>(value, write)
+            : throw new ServerCallException(FrameStatus.Internal, "The node cannot store distributed cache values.");
+    }
+
     [Immutable]
     internal sealed class MutationOperations
     {
@@ -304,17 +318,8 @@ internal sealed class RoutedCacheOperations<T>
 
                 var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
                 SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
-                var policy = new DistributedCachePolicy(request.HasExpiresUtcTicks ? request.ExpiresUtcTicks : null, request.HasSlidingTicks ? request.SlidingTicks : null);
-                long? ttl = request.HasTtlTicks ? request.TtlTicks : null;
-                if (!policy.IsValid() || ttl is <= 0)
-                    throw new ServerCallException(FrameStatus.InvalidArgument, "The distributed cache expiration policy is invalid.");
-
-                var owned = (context as CacheRequestContext)?.TakeDistributedBody();
-                var write = new DistributedCacheWrite(in policy, payload.Span, ttl, owned);
-                if (!DistributedCacheWrite.TryGetEnvelope(write.Envelope, out T? value))
-                    throw new ServerCallException(FrameStatus.Internal, "The node cannot store distributed cache values.");
-
-                await _cacheOperations.ForCache(cacheName).SetEntryAsync(operationId, request.Key, new NodeCacheEntry<T>(value, write), cancellationToken, context)
+                var entry = (context as CacheRequestContext)?.Write?.Entry as NodeCacheEntry<T> ?? PrepareDistributed(request, payload, context);
+                await _cacheOperations.ForCache(cacheName).SetEntryAsync(operationId, request.Key, entry, cancellationToken, context)
                                       .ConfigureAwait(false);
                 return SetAsyncResponse.Instance;
             }
@@ -331,7 +336,8 @@ internal sealed class RoutedCacheOperations<T>
                 var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
                 SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
 
-                await _cacheOperations.ForCache(cacheName).SetEntryAsync(operationId, request.Key, request.Entry.MapFromWire<T>(), cancellationToken, context)
+                var entry = (context as CacheRequestContext)?.Write?.Entry as NodeCacheEntry<T> ?? request.Entry.MapFromWire<T>();
+                await _cacheOperations.ForCache(cacheName).SetEntryAsync(operationId, request.Key, entry, cancellationToken, context)
                                       .ConfigureAwait(false);
                 return SetAsyncResponse.Instance;
             }

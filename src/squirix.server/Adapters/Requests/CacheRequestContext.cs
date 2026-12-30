@@ -51,6 +51,8 @@ internal sealed class CacheRequestContext : ICacheRequestContext
 
     internal IServiceProvider? RequestServices { get; init; }
 
+    internal SessionWrite? Write { get; set; }
+
     internal string? TraceParent { get; set; }
 
     internal string? TraceState { get; set; }

@@ -110,10 +110,13 @@ internal static class SessionProtocol
     private static bool IsAdministration(int id) =>
         Unsafe.BitCast<int, BinaryOperation>(id) is BinaryOperation.ClusterRead or BinaryOperation.ClusterCommand or BinaryOperation.ClusterEvents;
 
-    private static ValueTask<BinaryResponse> AdministerAsync(CallState state, CacheRequestContext call, int id, ReadOnlyMemory<byte> body, CancellationToken token) =>
-        state.Administration == null || call.DirectCall != null
-            ? ValueTask.FromResult(new BinaryResponse(FrameStatus.PermissionDenied))
-            : state.Administration(Unsafe.BitCast<int, BinaryOperation>(id), body, state.Connection, token);
+    private static async ValueTask<BinaryResponse> AdministerAsync(CallState state, CacheRequestContext call, int id, ReadOnlyMemory<byte> body, Task predecessor, CancellationToken token)
+    {
+        if (state.Administration == null || call.DirectCall != null)
+            return new BinaryResponse(FrameStatus.PermissionDenied);
+        await predecessor.WaitAsync(token).ConfigureAwait(false);
+        return await state.Administration(Unsafe.BitCast<int, BinaryOperation>(id), body, state.Connection, token).ConfigureAwait(false);
+    }
 
     private static async ValueTask<BinaryResponse> ProcessAsync(CallState state, ConnectionHandler.RequestFrame frame, ReadOnlyMemory<byte> body, TimeSpan elapsed, Task predecessor)
     {
@@ -142,9 +145,10 @@ internal static class SessionProtocol
                 return new BinaryResponse(FrameStatus.InvalidArgument);
 
             if (IsAdministration(operationId))
-                return await AdministerAsync(state, call, operationId, body, deadline.Token).ConfigureAwait(false);
+                return await AdministerAsync(state, call, operationId, body, predecessor, deadline.Token).ConfigureAwait(false);
 
             AssignBody(in frame, operationId, call);
+            call.Write = frame.Write;
             var callContext = new CacheRequestDispatcher.Request(call, budget, predecessor, ValueBytes: frame.ValueBytes, ReportUnknownMutationOutcome: call.ClusterDirectHint != null, Names: state.Connection.Names);
 #if SQUIRIX_RPC_TRACE
             trace?.Invoke("execute", port, frame.Id, operationId);
@@ -223,7 +227,10 @@ internal static class SessionProtocol
             log,
             TimeProvider.System,
             connection.ConnectionClosed,
-            connection.SupportsExtendedFrames ? services.Require<LargeCacheRequests>() : null);
+            connection.SupportsExtendedFrames ? services.Require<LargeCacheRequests>() : null)
+        {
+            PipelineWrites = operations.PipelineWrites,
+        };
 #if SQUIRIX_RPC_TRACE
         handler.TracePort = connection.RemoteEndPoint?.Port ?? 0;
 #endif

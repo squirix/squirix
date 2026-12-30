@@ -38,6 +38,7 @@ internal sealed class ConnectionHandler
     private readonly TimeProvider _timeProvider;
 
     private readonly IDuplexPipe _transport;
+    private Task? _previousSubmission;
     private Task _previousOrdered = Task.CompletedTask;
 
     /// <summary>Reader-owned slot until dispatch or rejection, including across partial body reads.</summary>
@@ -68,6 +69,8 @@ internal sealed class ConnectionHandler
 #if SQUIRIX_RPC_TRACE
     internal int TracePort { get; set; }
 #endif
+
+    internal bool PipelineWrites { private get; init; }
 
     internal int OccupiedSlots => _queues == null ? 0 : MaxPending - Queues.Slots.Reader.Count;
 
@@ -163,9 +166,27 @@ internal sealed class ConnectionHandler
         }
     }
 
-    private void Dispatch(int slot, in RequestFrame frame, in FrameBody body, ref QueuedCall[]? batch, ref int count)
+    /// <summary>Only the reader issues tickets. A barrier makes the next submission wait for full execution.</summary>
+    /// <param name="frame">The next complete request on this connection.</param>
+    private RequestFrame Issue(in RequestFrame frame)
+    {
+        if (!PipelineWrites || !frame.RequiresMutationOrder)
+            return frame;
+        if (Unsafe.BitCast<int, BinaryOperation>(Frames.ReadOperationId(frame.Control)) is not (BinaryOperation.SetEntry or BinaryOperation.SetDistributed))
+        {
+            _previousSubmission = null;
+            return frame;
+        }
+
+        var write = new SessionWrite(_previousSubmission ?? _previousOrdered, frame.Size);
+        _previousSubmission = write.Submitted.Task;
+        return frame with { Write = write };
+    }
+
+    private void Dispatch(int slot, in RequestFrame input, in FrameBody body, ref QueuedCall[]? batch, ref int count)
     {
         _inputSlot = -1;
+        var frame = Issue(in input);
         var predecessor = _previousOrdered;
         TaskCompletionSource? completion = null;
         if (frame.RequiresMutationOrder)
@@ -263,6 +284,13 @@ internal sealed class ConnectionHandler
                 _largeRequests!.Release(call.Frame.Size);
             else if (!submitted.Borrowed)
                 call.Body.Release();
+            if (call.Frame.Write is { } write && !write.Submitted.Task.IsCompleted)
+            {
+                // Authentication, decoding or cancellation can reject a frame before submission.
+                await write.Previous.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                write.Submitted.SetResult();
+            }
+
             if (call.Completion is { } completion)
             {
                 // A rejected or expired request still links its successor to older mutations.
@@ -439,6 +467,8 @@ internal sealed class ConnectionHandler
         /// <summary>Gets the exclusive buffer for an extended frame. Pages and pool rentals stay borrowed.</summary>
         internal byte[]? DedicatedBody { get; init; }
 
+        internal SessionWrite? Write { get; init; }
+
         internal bool RequiresMutationOrder =>
             Unsafe.BitCast<int, BinaryOperation>(Frames.ReadOperationId(Control)) is not (BinaryOperation.GetDistributed or BinaryOperation.GetValue);
     }
@@ -606,6 +636,7 @@ internal sealed class ConnectionHandler
 
                     var body = new FrameBody(page.Bytes, offset + consumed + Frames.RequestBytes, page);
                     consumed += Frames.RequestBytes + frame.Size;
+                    frame = handler.Issue(in frame);
                     var call = new QueuedCall(0, frame, body, handler._timeProvider.GetTimestamp(), Task.CompletedTask, null);
                     var submitted = handler.Submit(in call, true);
                     var pending = handler.CompleteCallAsync(call, submitted);

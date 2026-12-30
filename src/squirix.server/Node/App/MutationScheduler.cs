@@ -40,11 +40,11 @@ internal sealed class MutationScheduler<T, TResult>
         bool TryFail(Exception error);
     }
 
-    internal ValueTask<Ticket> SubmitAsync(CacheKey key, T command, int bytes, CancellationToken cancellationToken)
+    internal ValueTask<Ticket> SubmitAsync(CacheKey key, T command, int bytes, CancellationToken cancellationToken, Func<Exception>? onFull = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bytes);
         var conflict = _serializeNamespace ? key with { Key = string.Empty } : key;
-        return _shards[_route(conflict)].SubmitAsync(conflict, command, bytes, cancellationToken);
+        return _shards[_route(conflict)].SubmitAsync(conflict, command, bytes, onFull, cancellationToken);
     }
 
     internal Counts Inspect(int shard) => _shards[shard].Inspect();
@@ -219,7 +219,7 @@ internal sealed class MutationScheduler<T, TResult>
             }
         }
 
-        internal ValueTask<Ticket> SubmitAsync(CacheKey conflict, T command, int bytes, CancellationToken token)
+        internal ValueTask<Ticket> SubmitAsync(CacheKey conflict, T command, int bytes, Func<Exception>? onFull, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfGreaterThan(bytes, _maxBytes);
             ValueTask<Ticket> ticket;
@@ -231,7 +231,7 @@ internal sealed class MutationScheduler<T, TResult>
 
                 var wait = _waiting.Count != 0 || !Fits(bytes);
                 if (wait && (_waiting.Count == _maxCalls || bytes > _maxBytes - _waitingBytes))
-                    return ValueTask.FromException<Ticket>(new InvalidOperationException("Mutation admission queue is full."));
+                    return ValueTask.FromException<Ticket>(onFull?.Invoke() ?? new InvalidOperationException("Mutation admission queue is full."));
 
                 var work = new Work(this, conflict, command, bytes, token);
                 if (wait)

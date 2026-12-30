@@ -9,9 +9,11 @@ using Squirix.Server.Adapters.Wire;
 using Squirix.Server.ClusterRuntime;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Serialization.Wire;
 
 namespace Squirix.Server.Adapters.Requests;
 
@@ -45,6 +47,10 @@ internal sealed class CacheRequestDispatcher
 
     internal IRangeDemandMeter? Demand { private get; init; }
 
+    internal MutationScheduler<SessionWrite, bool>? Writes { private get; init; }
+
+    internal bool PipelineWrites => Writes != null && HasSoleOwner;
+
     internal bool HasSoleOwner => _operations.Reads.HasSoleOwner;
 
     internal ValueTask<BinaryResponse> AtomicRemoveAsync(AtomicRemoveRequest request, in Request context) => _atomicRemove == null
@@ -67,7 +73,11 @@ internal sealed class CacheRequestDispatcher
         if (context.ValueBytes is { } bytes && (request is not WireMessage message || CacheWritePayload.Length(message) != bytes))
             return new BinaryResponse(FrameStatus.InvalidArgument);
 
-        // Preparation can overlap, but admission and execution must observe earlier mutations.
+        using var write = call.Write;
+        if (write != null)
+            await PrepareAsync(write, request, call).ConfigureAwait(false);
+
+        // No backpressure permit or storage resource is held while waiting for the session prefix.
         if (!context.Predecessor.IsCompletedSuccessfully)
             await context.Predecessor.WaitAsync(call.RequestAborted).ConfigureAwait(false);
         call.RequestAborted.ThrowIfCancellationRequested();
@@ -195,6 +205,25 @@ internal sealed class CacheRequestDispatcher
         {
             return -1;
         }
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask PrepareAsync<TRequest>(SessionWrite write, TRequest request, CacheRequestContext call)
+    {
+        var key = request switch
+        {
+            SetEntryAsyncRequest set => new CacheKey(set.CacheName, set.Key),
+            SetDistributedAsyncRequest distributed => new CacheKey(distributed.CacheName, distributed.Key),
+            _ => throw new InvalidOperationException("Unexpected pipelined operation."),
+        };
+        if (!ServerCacheName.TryParsePublic(key.Namespace, out var canonical) || !CacheKeyValidator.TryValidate(key.Key, out _))
+            return;
+
+        await write.AcquireAsync(Writes!, new CacheKey(canonical, key.Key), call.RequestAborted).ConfigureAwait(false);
+        write.Entry = request is SetDistributedAsyncRequest message
+            ? RoutedCacheOperations<StoredValue>.PrepareDistributed(message, message.Value, call)
+            : (request as SetEntryAsyncRequest)!.Entry.MapFromWire<StoredValue>();
+        _observer?.Prepared?.Invoke(key.Key);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
