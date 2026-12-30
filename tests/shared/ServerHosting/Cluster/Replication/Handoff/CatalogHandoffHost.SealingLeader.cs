@@ -1,6 +1,5 @@
 using System;
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -43,10 +42,10 @@ internal static partial class CatalogHandoffHost
 
     internal static partial class FullRestart
     {
-        internal static void DelayWorkers(CursorHosts hosts, Task resume, ConcurrentQueue<string>? ballots) => hosts.EnableWorker(services =>
+        internal static void DelayWorkers(CursorHosts hosts, Task resume, bool traceBallots) => hosts.EnableWorker(services =>
         {
-            if (ballots != null)
-                new ElectionRoundCounter { ObserveBallot = ballots.Enqueue }.Register(services);
+            if (traceBallots)
+                ElectionRoundCounter.Traced().Register(services);
 
             for (var index = 0; index < services.Count; index++)
             {

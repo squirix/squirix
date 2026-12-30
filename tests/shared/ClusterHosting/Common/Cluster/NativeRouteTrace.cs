@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using Squirix.Server.TestKit.Diagnostics;
 using TUnit.Core;
 
 namespace Squirix.Testing.ClusterHosting.Cluster;
@@ -9,7 +10,7 @@ internal static class NativeRouteTrace
 {
     internal static ActivityListener Listen(Activity parent, Action<Activity>? observe = null)
     {
-        var output = TestContext.GetRequiredCurrent().Output;
+        var trace = FailureTrace<Attempt>.For(TestContext.GetRequiredCurrent(), static item => item.Describe());
         _ = parent.SetIdFormat(ActivityIdFormat.W3C).Start();
         var listener = new ActivityListener
         {
@@ -23,13 +24,18 @@ internal static class NativeRouteTrace
                     return;
 
                 observe?.Invoke(span);
-                output.WriteLine(
-                    $"native {parent.DisplayName} attempt={span.GetTagItem("attempt")} peer={span.GetTagItem("peer")} group={span.GetTagItem("group")} " +
-                    $"term={span.GetTagItem("term")} epoch={span.GetTagItem("epoch")} redirected={span.GetTagItem("redirected")} " +
-                    $"status={span.Status} reason={span.StatusDescription} beforeSubmission={span.GetTagItem("before_submission")} elapsedMs={span.Duration.TotalMilliseconds:F1}");
+                trace.Record(new Attempt(parent.DisplayName, span));
             },
         };
         ActivitySource.AddActivityListener(listener);
         return listener;
+    }
+
+    private readonly record struct Attempt(string Operation, Activity Span)
+    {
+        internal string Describe() =>
+            $"native {Operation} attempt={Span.GetTagItem("attempt")} peer={Span.GetTagItem("peer")} group={Span.GetTagItem("group")} " +
+            $"term={Span.GetTagItem("term")} epoch={Span.GetTagItem("epoch")} redirected={Span.GetTagItem("redirected")} " +
+            $"status={Span.Status} reason={Span.StatusDescription} beforeSubmission={Span.GetTagItem("before_submission")} elapsedMs={Span.Duration.TotalMilliseconds:F1}";
     }
 }

@@ -130,7 +130,7 @@ internal static partial class CatalogHandoffHost
                 var network = new ReplicaNetworkFaults();
                 var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, network, false));
                 var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                DelayWorkers(control, resume.Task, null);
+                DelayWorkers(control, resume.Task, false);
                 var target = RangeGroupAllocation.InitialGroupId(manifest.ClusterId, victimIndex);
                 try
                 {

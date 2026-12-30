@@ -8,6 +8,8 @@ using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Attributes;
 using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit.Diagnostics;
+using TUnit.Core;
 
 namespace Squirix.Server.TestKit.Hosting;
 
@@ -30,7 +32,17 @@ internal sealed class ElectionRoundCounter
 
     internal Action<string, string, string, string, ulong>? Observe { get; init; }
 
-    internal Action<string>? ObserveBallot { get; init; }
+    private FailureTrace<Ballot>? Ballots { get; init; }
+
+    internal static ElectionRoundCounter Traced()
+    {
+        var trace = FailureTrace<Ballot>.For(TestContext.GetRequiredCurrent(), static ballot => ballot.Describe());
+        return new ElectionRoundCounter
+        {
+            Observe = (group, from, to, kind, term) => trace.Record(new Ballot(kind, group, from, to, term)),
+            Ballots = trace,
+        };
+    }
 
     /// <summary>Gets the number of pre-vote rounds a node ran in a group so far.</summary>
     /// <param name="groupId">The replica group.</param>
@@ -82,6 +94,27 @@ internal sealed class ElectionRoundCounter
 
     private void CountPreVote(string groupId, string sender, string target) => _ = _preVotes.AddOrUpdate((groupId, sender, target), 1, static (_, count) => count + 1);
 
+    private readonly record struct Ballot(string Kind, string Group, string From, string To, ulong Term)
+    {
+        internal TimeSpan Budget { get; init; }
+        internal bool Cancelled { get; init; }
+        internal TimeSpan? Elapsed { get; init; }
+        internal Exception? Error { get; init; }
+        internal bool? Granted { get; init; }
+        internal (ulong Index, ulong Term)? Last { get; init; }
+        internal FollowerLogVoteResult? Result { get; init; }
+
+        internal string Describe()
+        {
+            var line = $"{Kind} {Group} {From}->{To} term={Term}";
+            if (Elapsed == null)
+                return line;
+            var details = Last == null ? string.Empty : $" last={Last} replyBudget={Budget}";
+            var outcome = Result is { } vote ? $"granted={vote.Granted} replyTerm={vote.CurrentTerm} refusal={vote.RefusalCode}" : $"granted={Granted}";
+            return $"{line} elapsed={Elapsed}{details} " + (Error == null ? outcome : $"cancelled={Cancelled} {Error}");
+        }
+    }
+
     [Immutable]
     private sealed class CountingVoteGateway : IReplicaVoteGateway
     {
@@ -106,7 +139,7 @@ internal sealed class ElectionRoundCounter
                 return PreVoteCoreAsync(nodeId, header, last, replyBudget, cancellationToken);
 
             ObserveVote(nodeId, in header);
-            return _counter.ObserveBallot != null || _counter.BeginBallot != null
+            return _counter.Ballots != null || _counter.BeginBallot != null
                 ? TraceBallotAsync(false, nodeId, header, last, replyBudget, cancellationToken)
                 : _inner.AskVoteAsync(false, nodeId, header, last, replyBudget, cancellationToken);
         }
@@ -167,7 +200,7 @@ internal sealed class ElectionRoundCounter
             return _counter switch
             {
                 { DropHints: true } => Task.CompletedTask,
-                { ObserveBallot: { } report } => TraceHintAsync(target, header, report, cancellationToken),
+                { Ballots: { } report } => TraceHintAsync(target, header, report, cancellationToken),
                 _ => _inner.SendTransferAsync(target, header, cancellationToken),
             };
         }
@@ -181,38 +214,52 @@ internal sealed class ElectionRoundCounter
             CancellationToken cancellationToken)
         {
             var start = Stopwatch.GetTimestamp();
-            var path = $"{(preVote ? "PreVote" : "Vote")} {header.SenderNodeId}->{nodeId}";
-            var complete = _counter.BeginBallot?.Invoke(header.GroupId, path, cancellationToken);
+            var kind = preVote ? "PreVote" : "Vote";
+            var complete = _counter.BeginBallot?.Invoke(header.GroupId, $"{kind} {header.SenderNodeId}->{nodeId}", cancellationToken);
             try
             {
                 var result = await _inner.AskVoteAsync(preVote, nodeId, header, last, replyBudget, cancellationToken);
-                var outcome = $"granted={result.Granted} replyTerm={result.CurrentTerm} refusal={result.RefusalCode}";
-                complete?.Invoke($"term={header.Term} last={last} {outcome}");
-                _counter.ObserveBallot?.Invoke(
-                    $"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} {outcome}");
+                complete?.Invoke($"term={header.Term} last={last} granted={result.Granted} replyTerm={result.CurrentTerm} refusal={result.RefusalCode}");
+                _counter.Ballots?.Record(new Ballot(kind, header.GroupId, header.SenderNodeId, nodeId, header.Term)
+                {
+                    Last = last,
+                    Elapsed = Stopwatch.GetElapsedTime(start),
+                    Budget = replyBudget.Timeout,
+                    Result = result,
+                });
                 return result;
             }
             catch (Exception error)
             {
                 complete?.Invoke($"term={header.Term} last={last} {error.GetType().Name}: {error.GetBaseException().Message}");
-                _counter.ObserveBallot?.Invoke(
-                    $"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} roundCancelled={cancellationToken.IsCancellationRequested} {error}");
+                _counter.Ballots?.Record(new Ballot(kind, header.GroupId, header.SenderNodeId, nodeId, header.Term)
+                {
+                    Last = last,
+                    Elapsed = Stopwatch.GetElapsedTime(start),
+                    Budget = replyBudget.Timeout,
+                    Cancelled = cancellationToken.IsCancellationRequested,
+                    Error = error,
+                });
                 throw;
             }
         }
 
-        private async Task TraceHintAsync(string target, ReplicaRpcHeader header, Action<string> report, CancellationToken token)
+        private async Task TraceHintAsync(string target, ReplicaRpcHeader header, FailureTrace<Ballot> report, CancellationToken token)
         {
             var start = Stopwatch.GetTimestamp();
             try
             {
                 var granted = await _inner.RequestTransferAsync(target, header, token);
-                report($"Hint {header.GroupId} {header.SenderNodeId}->{target} term={header.Term} elapsed={Stopwatch.GetElapsedTime(start)} granted={granted}");
+                report.Record(new Ballot("Hint", header.GroupId, header.SenderNodeId, target, header.Term) { Elapsed = Stopwatch.GetElapsedTime(start), Granted = granted });
             }
             catch (Exception error)
             {
-                report(
-                    $"Hint {header.GroupId} {header.SenderNodeId}->{target} term={header.Term} elapsed={Stopwatch.GetElapsedTime(start)} cancelled={token.IsCancellationRequested} {error}");
+                report.Record(new Ballot("Hint", header.GroupId, header.SenderNodeId, target, header.Term)
+                {
+                    Elapsed = Stopwatch.GetElapsedTime(start),
+                    Cancelled = token.IsCancellationRequested,
+                    Error = error,
+                });
                 throw;
             }
         }

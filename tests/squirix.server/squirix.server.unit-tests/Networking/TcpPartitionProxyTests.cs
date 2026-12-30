@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Diagnostics;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -265,48 +266,48 @@ public sealed class TcpPartitionProxyTests
     [Test]
     public async Task SelectivePartitionKeepsOtherClient(CancellationToken token)
     {
+        var trace = FailureTrace<Stage>.For(TestContext.GetRequiredCurrent(), static item => item.ToString());
         var started = Stopwatch.GetTimestamp();
         await using var echo = EchoUpstream.Start();
         await using var proxy = TcpPartitionProxy.StartListening(echo.EndPoint, token);
-        await StageAsync("connect-kept");
+        Record("connect-kept");
         using var kept = await ProxyTestSockets.ConnectAsync(proxy.ListenEndPoint, token);
-        await StageAsync("connect-blocked");
+        Record("connect-blocked");
         using var blocked = await ProxyTestSockets.ConnectAsync(proxy.ListenEndPoint, token);
-        await StageAsync("await-upstream");
+        Record("await-upstream");
         await proxy.WaitForInitialConnectionsAsync(2, token);
         var keptPort = ProxyTestSockets.LocalEndPointOf(kept).Port;
 
-        await StageAsync("partition");
+        Record("partition");
         await proxy.PartitionClientsAsync(port => port != keptPort);
-        await StageAsync("blocked-close");
+        Record("blocked-close");
         _ = await Assert.That(await ProxyTestSockets.IsClosedAsync(blocked, token)).IsTrue();
-        await StageAsync("refuse-new");
+        Record("refuse-new");
         _ = await Assert.That(await ProxyTestSockets.ConnectIsRefusedAsync(proxy.ListenEndPoint, token)).IsTrue();
         _ = await Assert.That(proxy.UpstreamConnectFailures).IsEqualTo(0);
         _ = await Assert.That(proxy.RefusedConnections).IsEqualTo(1);
         _ = await Assert.That(proxy.ActiveConnections).IsEqualTo(1);
-        await StageAsync("kept-echo");
+        Record("kept-echo");
         _ = await kept.SendAsync(Payload, SocketFlags.None, token);
         var received = await ProxyTestSockets.ReceiveExactlyAsync(kept, Payload.Length, token);
         await SequenceAssert.EqualAsync(Payload, received);
 
         proxy.Heal();
-        await StageAsync("connect-healed");
+        Record("connect-healed");
         using var healed = await ProxyTestSockets.ConnectAsync(proxy.ListenEndPoint, token);
-        await StageAsync("healed-echo");
+        Record("healed-echo");
         _ = await healed.SendAsync(Payload, SocketFlags.None, token);
         var recovered = await ProxyTestSockets.ReceiveExactlyAsync(healed, Payload.Length, token);
         await SequenceAssert.EqualAsync(Payload, recovered);
-        await StageAsync("dispose");
+        Record("dispose");
         return;
 
-        Task StageAsync(string stage)
+        void Record(string name)
         {
-            return TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
-            ($"selective-partition stage={stage} elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} " +
-             $"proxy={proxy.ListenEndPoint} upstream={proxy.Upstream} active={proxy.ActiveConnections} " +
-             $"accepted={proxy.AcceptedConnections} refused={proxy.RefusedConnections} failures={proxy.UpstreamConnectFailures}").AsMemory(),
-            token);
+            trace.Record(new Stage(name, Stopwatch.GetElapsedTime(started), proxy.ActiveConnections, proxy.AcceptedConnections, proxy.RefusedConnections, proxy.UpstreamConnectFailures)
+            {
+                Endpoints = (proxy.ListenEndPoint, proxy.Upstream),
+            });
         }
     }
 
@@ -327,5 +328,10 @@ public sealed class TcpPartitionProxyTests
         _ = await Assert.That(proxy.RefusedConnections).IsEqualTo(0);
         _ = await Assert.That(proxy.AcceptedConnections).IsEqualTo(0);
         _ = await Assert.That(proxy.ActiveConnections).IsEqualTo(0);
+    }
+
+    private readonly record struct Stage(string Name, TimeSpan Elapsed, int Active, long Accepted, long Refused, long Failures)
+    {
+        internal (System.Net.IPEndPoint Proxy, System.Net.IPEndPoint Upstream) Endpoints { get; init; }
     }
 }

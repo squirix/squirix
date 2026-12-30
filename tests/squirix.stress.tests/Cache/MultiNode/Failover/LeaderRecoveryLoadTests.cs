@@ -57,7 +57,7 @@ public sealed class LeaderRecoveryLoadTests
             {
                 _ = await timer.WaitForNextTickAsync(cancellationToken);
                 if (batch % 10 == 0)
-                    ReportLoad(probe, batch <= 50 ? FailoverSteps.ThreeNodes : survivors, calls, failures.Count, started, gcPause);
+                    ReportLoad(probe, batch <= 50 ? FailoverSteps.ThreeNodes : survivors, calls.Count, failures.Count, started, gcPause);
 
                 if (batch == 50)
                     stopping = cluster.AbruptShutdownNodeAsync(former).AsTask();
@@ -122,18 +122,11 @@ public sealed class LeaderRecoveryLoadTests
         }
     }
 
-    private static void ReportLoad(ClusterLeaderProbe<ClusterStartOptions> probe, IReadOnlyList<string> nodes, List<Task> calls, int failures, long started, TimeSpan gcPause)
+    private static void ReportLoad(ClusterLeaderProbe<ClusterStartOptions> probe, IReadOnlyList<string> nodes, int sent, int failures, long started, TimeSpan gcPause)
     {
         var (observedLeader, observedTerm) = probe.Ledger(Group).Observe(nodes);
-        var pending = 0;
-        for (var i = 0; i < calls.Count; i++)
-        {
-            if (!calls[i].IsCompleted)
-                pending++;
-        }
-
         TestContext.GetRequiredCurrent().Output.WriteLine(
-            $"elapsed_s={Stopwatch.GetElapsedTime(started).TotalSeconds:F2}, sent={calls.Count}, pending={pending}, failures={failures}, leader={observedLeader}, term={observedTerm}, queued={ThreadPool.PendingWorkItemCount}, threads={ThreadPool.ThreadCount}, gc_pause_ms={(GC.GetTotalPauseDuration() - gcPause).TotalMilliseconds:F2}");
+            $"elapsed_s={Stopwatch.GetElapsedTime(started).TotalSeconds:F2}, sent={sent}, failures={failures}, leader={observedLeader}, term={observedTerm}, queued={ThreadPool.PendingWorkItemCount}, threads={ThreadPool.ThreadCount}, gc_pause_ms={(GC.GetTotalPauseDuration() - gcPause).TotalMilliseconds:F2}");
     }
 
     private static void ScheduleBatch(
@@ -187,8 +180,9 @@ public sealed class LeaderRecoveryLoadTests
                 {
                     var key = batch[i];
                     var item = results[i];
-                    _ = await Assert.That(item.Succeeded).IsTrue().Because($"Readback failed for {key}: {item.Error}");
-                    _ = await Assert.That(item.Result).IsEqualTo(new CacheValueResult<long>(true, expected[key])).Because($"Lost or stale write for {key}");
+                    _ = await Assert.That(item.Succeeded).IsTrue().Because(item.Succeeded ? string.Empty : $"Readback failed for {key}: {item.Error}");
+                    var wanted = new CacheValueResult<long>(true, expected[key]);
+                    _ = await Assert.That(item.Result).IsEqualTo(wanted).Because(item.Result.Equals(wanted) ? string.Empty : $"Lost or stale write for {key}");
                     verified++;
                 }
             }

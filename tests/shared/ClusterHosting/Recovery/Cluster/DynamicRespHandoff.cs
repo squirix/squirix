@@ -164,16 +164,17 @@ internal static class DynamicRespHandoff
     private static async Task ConfirmSetAsync(IDatabase cache, string key, string value, CancellationToken token) =>
         _ = await Assert.That(await cache.StringSetAsync(key, value).WaitAsync(token)).IsTrue();
 
-    private static async Task<string> DescribeMeasuredRoutesAsync(Uri observer, CancellationToken token)
+    private static async Task<DynamicTopologyProbe.Diagnostics.Observation> CaptureRoutesAsync(Uri observer, CancellationToken token)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(8));
-        var moving = DynamicTopologyProbe.Diagnostics.ReadObservationAsync(observer, Moving, limit.Token);
-        var stationary = DynamicTopologyProbe.Diagnostics.ReadObservationAsync(observer, Stationary, limit.Token);
-        var routes = await Task.WhenAll(moving, stationary);
+        var routes = await DynamicTopologyProbe.Diagnostics.CaptureAsync(observer, limit.Token);
         token.ThrowIfCancellationRequested();
-        return $"Moving key:{Environment.NewLine}{routes[0]}{Environment.NewLine}Stationary key:{Environment.NewLine}{routes[1]}";
+        return routes;
     }
+
+    private static string DescribeRoutes(DynamicTopologyProbe.Diagnostics.Observation routes) =>
+        $"Moving key:{Environment.NewLine}{routes.DescribeKey(Moving)}{Environment.NewLine}Stationary key:{Environment.NewLine}{routes.DescribeKey(Stationary)}";
 
     private static bool IsTransition(Exception error) =>
         error is RedisConnectionException or RedisTimeoutException || (error is RedisServerException refusal && RespCommandTiming.IsSlotRefusal(refusal));
@@ -191,7 +192,7 @@ internal static class DynamicRespHandoff
         await using var stationaryClient = await ConnectAsync(await LeaderNodeAsync(nodes, observer.Uri, Stationary, token), false, token);
 
         await GroupRoutes.WarmUpAsync(movingClient, stationaryClient, token);
-        var routesBefore = await DescribeMeasuredRoutesAsync(observer.Uri, token);
+        var routesBefore = await CaptureRoutesAsync(observer.Uri, token);
         var before = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
         var reads = new double[Pairs];
         var writes = new double[Pairs];
@@ -316,17 +317,17 @@ internal static class DynamicRespHandoff
     private static async Task VerifyMeasuredTrafficAsync(
         Uri observer,
         ServerProcess? offline,
-        string routesBefore,
+        DynamicTopologyProbe.Diagnostics.Observation routesBefore,
         DynamicRouteMetrics.RespTraffic traffic,
         DynamicRouteMetrics.RespTraffic expected,
         CancellationToken token)
     {
         if (traffic != expected)
         {
-            var routesAfter = await DescribeMeasuredRoutesAsync(observer, token);
+            var routesAfter = await CaptureRoutesAsync(observer, token);
             var phase = offline == null ? "after cutover" : $"after stopping {offline.Uri}";
             await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(
-                $"RESP traffic {phase}. Observer {observer}. Expected {expected}, observed {traffic}.{Environment.NewLine}Before:{Environment.NewLine}{routesBefore}{Environment.NewLine}After:{Environment.NewLine}{routesAfter}"
+                $"RESP traffic {phase}. Observer {observer}. Expected {expected}, observed {traffic}.{Environment.NewLine}Before:{Environment.NewLine}{DescribeRoutes(routesBefore)}{Environment.NewLine}After:{Environment.NewLine}{DescribeRoutes(routesAfter)}"
                    .AsMemory(),
                 token);
         }
@@ -411,7 +412,7 @@ internal static class DynamicRespHandoff
                 stage.Timing.Begin($"{stage.Phase} group {group} RESP write route");
                 var before = offline == null
                     ? await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)
-                    : await RouteConvergence.WaitAsync(resp, members, offline, key, null, convergence, token);
+                    : await RouteConvergence.WaitAsync(resp, members, offline, (key, null), convergence, token);
                 await ConfirmSetAsync(resp, key, value, token);
                 var set = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
                 var direct = new DynamicRouteMetrics.RespTraffic(1, 0, 0, 0, 0);
@@ -420,7 +421,7 @@ internal static class DynamicRespHandoff
 
                 // A successful SET can precede RESP route convergence after either handoff or election.
                 stage.Timing.Begin($"{stage.Phase} group {group} RESP read route");
-                var ready = await RouteConvergence.WaitAsync(resp, members, offline, key, value, convergence, token);
+                var ready = await RouteConvergence.WaitAsync(resp, members, offline, (key, value), convergence, token, set);
                 await ConfirmGetAsync(resp, key, value, token);
                 var readTraffic = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)).Since(in ready);
                 _ = await Assert.That(readTraffic).IsEqualTo(direct);
@@ -460,12 +461,12 @@ internal static class DynamicRespHandoff
             var (ingress, resp) = clients;
             var ingressBefore = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
             await ConfirmGetAsync(ingress.GetDatabase(), key, value, token);
-            var forwarded = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)).Since(in ingressBefore);
+            var afterGet = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
+            var forwarded = afterGet.Since(in ingressBefore);
             _ = await Assert.That(forwarded).IsEqualTo(new DynamicRouteMetrics.RespTraffic(1, 0, 1, 0, 0));
             var forwardedValue = Guid.NewGuid().ToString("N");
-            var beforeSet = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
             await ConfirmSetAsync(ingress.GetDatabase(), key, forwardedValue, token);
-            var forwardedSet = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)).Since(in beforeSet);
+            var forwardedSet = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)).Since(in afterGet);
             _ = await Assert.That(forwardedSet).IsEqualTo(new DynamicRouteMetrics.RespTraffic(1, 0, 1, 0, 0));
             await ConfirmGetAsync(resp, key, forwardedValue, token);
             return (forwarded.Forwards, forwardedSet.Forwards);
@@ -498,9 +499,11 @@ internal static class DynamicRespHandoff
 
         private static async Task VerifyNativeSampleAsync(string operation, DynamicRouteMetrics.NativeTraffic sample, ServerProcess[] members)
         {
-            TestContext.GetRequiredCurrent().Output.WriteLine($"native {operation} {sample}");
             if (sample != new DynamicRouteMetrics.NativeTraffic(1, 0, 1, 0))
+            {
+                TestContext.GetRequiredCurrent().Output.WriteLine($"native {operation} {sample}");
                 Array.ForEach(members, static member => _ = member.CaptureFailure());
+            }
 
             _ = await Assert.That((sample.Direct, sample.Forwards)).IsEqualTo((1L, 0L));
             _ = await Assert.That((sample.Succeeded, sample.Refused)).IsEqualTo((1L, 0L));
@@ -708,15 +711,16 @@ internal static class DynamicRespHandoff
             IDatabase cache,
             ServerProcess[] members,
             ServerProcess? offline,
-            string key,
-            string? expected,
+            (string Key, string? Expected) probe,
             JsonArray evidence,
-            CancellationToken token)
+            CancellationToken token,
+            DynamicRouteMetrics.RespTraffic? baseline = null)
         {
+            var (key, expected) = probe;
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
             limit.CancelAfter(TimeSpan.FromSeconds(10));
             var start = Stopwatch.GetTimestamp();
-            var initial = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, limit.Token);
+            var initial = baseline ?? await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, limit.Token);
             var previous = initial;
             var consecutive = 0;
             var reads = 0;

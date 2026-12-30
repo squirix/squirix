@@ -24,26 +24,7 @@ internal static class DynamicTopologyProbe
     {
         using var channel = new PublicBinaryChannel(endpoint);
         var view = await new CacheWireClient(channel).ReadTopologyAsync(2, token).ConfigureAwait(false);
-        var hash = RangePartitioner.Hash(key);
-        var placement = FindOwnership(view, hash, 0);
-        var leader = placement is { } owner ? FindLeader(view, owner.GroupId) : null;
-        var report = new StringBuilder();
-        _ = report.AppendLine(
-            CultureInfo.InvariantCulture,
-            $"Topology revision {view.Revision}, nodes {view.Nodes.Count}, ranges {view.Ranges.Count}. Hash {hash}, owner {placement?.GroupId}, epoch {placement?.Epoch}, leader {leader?.Endpoint}, term {leader?.Term}.");
-        foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
-            _ = report.AppendLine(CultureInfo.InvariantCulture, $"Range {range.RangeId} start={Coverage.Boundary(range.Start)} group={range.GroupId} epoch={range.Epoch}");
-
-        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
-        {
-            _ = report.Append(CultureInfo.InvariantCulture, $"Group {group.GroupId}, leader {group.LeaderNodeId}, term {group.LeaderTerm}, voters:");
-            foreach (var voter in CollectionsMarshal.AsSpan(group.Voters))
-                _ = report.Append(' ').Append(voter.NodeId);
-
-            _ = report.AppendLine();
-        }
-
-        return report.ToString();
+        return new Diagnostics.Observation(view, null).DescribeKey(key);
     }
 
     internal static async Task<(Uri Endpoint, ulong Term)> FindLeaderAsync(
@@ -664,17 +645,22 @@ internal static class DynamicTopologyProbe
 
     internal static class Diagnostics
     {
-        internal static async Task<string> ReadObservationAsync(Uri observer, string key, CancellationToken token)
+        internal static async Task<Observation> CaptureAsync(Uri observer, CancellationToken token)
         {
             try
             {
-                return await DescribeAsync(observer, key, token).ConfigureAwait(false);
+                using var channel = new PublicBinaryChannel(observer);
+                var view = await new CacheWireClient(channel).ReadTopologyAsync(2, token).ConfigureAwait(false);
+                return new Observation(view, null);
             }
             catch (Exception error) when (error is ServerCallException or OperationCanceledException)
             {
-                return $"Topology unavailable for {key}: {error.Message}";
+                return new Observation(null, error.Message);
             }
         }
+
+        internal static async Task<string> ReadObservationAsync(Uri observer, string key, CancellationToken token) =>
+            (await CaptureAsync(observer, token).ConfigureAwait(false)).DescribeKey(key);
 
         internal static async Task<JsonObject> ReadPlacementAsync(Uri endpoint, int replicas, CancellationToken token)
         {
@@ -694,6 +680,36 @@ internal static class DynamicTopologyProbe
                 ["overlays"] = view.Overlays.Count,
                 ["voters"] = Coverage.VerifyVoters(view, replicas),
             };
+        }
+
+        internal readonly record struct Observation(ClusterTopologyResponse? View, string? Error)
+        {
+            internal string DescribeKey(string key)
+            {
+                if (View is not { } view)
+                    return $"Topology unavailable for {key}: {Error}";
+
+                var hash = RangePartitioner.Hash(key);
+                var placement = FindOwnership(view, hash, 0);
+                var leader = placement is { } owner ? FindLeader(view, owner.GroupId) : null;
+                var report = new StringBuilder();
+                _ = report.AppendLine(
+                    CultureInfo.InvariantCulture,
+                    $"Topology revision {view.Revision}, nodes {view.Nodes.Count}, ranges {view.Ranges.Count}. Hash {hash}, owner {placement?.GroupId}, epoch {placement?.Epoch}, leader {leader?.Endpoint}, term {leader?.Term}.");
+                foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
+                    _ = report.AppendLine(CultureInfo.InvariantCulture, $"Range {range.RangeId} start={Coverage.Boundary(range.Start)} group={range.GroupId} epoch={range.Epoch}");
+
+                foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+                {
+                    _ = report.Append(CultureInfo.InvariantCulture, $"Group {group.GroupId}, leader {group.LeaderNodeId}, term {group.LeaderTerm}, voters:");
+                    foreach (var voter in CollectionsMarshal.AsSpan(group.Voters))
+                        _ = report.Append(' ').Append(voter.NodeId);
+
+                    _ = report.AppendLine();
+                }
+
+                return report.ToString();
+            }
         }
     }
 
