@@ -2,6 +2,8 @@ using System.Threading.Tasks;
 using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -11,6 +13,40 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 
 public sealed partial class RangeExpansionLedgerTests
 {
+    /// <summary>The published left child remains available while the target cannot confirm publication.</summary>
+    [Test]
+    public async Task RetainedChildServesBeforeRetire()
+    {
+        var state = ParallelPlan();
+        var command = Combined(state);
+        var change = command.Change!;
+        var reserved = Apply(state, command);
+        var published = Publish(reserved, change);
+        var id = RangeHandoffProof.Identity(state.ClusterId, change);
+        var barrier = RangeHandoffProof.Find(published, id)!.Barrier!.Value;
+        var freeze = new RangeTransferRecord(id, barrier, RangeTransferStep.Freeze, barrier, 0, ReplicaTargetStageDigest.Empty);
+        var image = new RangeGroupImage(
+            id.Cluster, id.Parent.Owner, id.SourceConfiguration, barrier, [id.Parent], [new RangeRejectionFloor(id.Parent.Start, id.Parent.End, -1)], [], [freeze.Encode()])
+        {
+            Quota = RangeImageOwnership.QuotaFor(published, id.Parent.Owner),
+        };
+        var source = new RangeServingPrefix(RangeGroupImage.Unpack(image.Pack()));
+        var left = DynamicTopologyProbe.FindRangeKey("left", id.Parent.Start, id.Start)!;
+        var right = DynamicTopologyProbe.FindRangeKey("right", id.Start, id.End)!;
+        _ = await Assert.That(NativeRangeAuthority.TryResolve(published, "default", left, out var owner)).IsTrue();
+        var direct = owner.Hint(id.Cluster, barrier.Term);
+        _ = await Assert.That(NativeRangeAuthority.Matches(published, "default", left, in direct)).IsTrue();
+        _ = await Assert.That(RangeHandoffProgress.Next(published, id, freeze, null, null)).IsEqualTo(RangeHandoffProgress.Action.Wait);
+        _ = await Assert.That(source.Covers(id.Cluster, barrier, image.Configuration, "default", left, direct, reserved)).IsFalse();
+        _ = await Assert.That(source.Covers(id.Cluster, barrier, image.Configuration, "default", left, direct, published)).IsTrue();
+        _ = await Assert.That(source.Covers(id.Cluster, barrier, image.Configuration, "default", right, direct, published)).IsFalse();
+        _ = await Assert.That(source.Covers(id.Cluster, barrier.Index, image.Configuration, barrier.Term, "default", right)).IsFalse();
+        var stale = direct with { Epoch = id.Parent.Epoch };
+        _ = await Assert.That(source.Covers(id.Cluster, barrier, image.Configuration, "default", left, stale, published)).IsFalse();
+        var unsealed = new RangeServingPrefix(image with { History = [] });
+        _ = await Assert.That(unsealed.Covers(id.Cluster, barrier, image.Configuration, "default", left, direct, published)).IsFalse();
+    }
+
     /// <summary>A replacement coordinator may finish the second source first, but completion requires both release proofs.</summary>
     [Test]
     public async Task ReversePublicationRequiresEveryRelease()

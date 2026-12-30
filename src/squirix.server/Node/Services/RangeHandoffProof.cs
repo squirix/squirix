@@ -1,6 +1,9 @@
 using System;
+using Squirix.Networking.Scurry;
 using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Services;
 
@@ -74,6 +77,30 @@ internal static class RangeHandoffProof
                          (record.Step == RangeTransferStep.ReleaseFence && (decision.Cleanup == null || record.Position == decision.Cleanup)),
             _ => MatchesCommitted(decision, record),
         };
+    }
+
+    internal static bool MatchesRetainedChild(CatalogCheckpoint? catalog, RangeTransferReplay replay, in RangeRoute parent, ulong hash, in ClusterDirectHint hint)
+    {
+        if (catalog == null || hint.Range is not { } stamp || hint.Asking || stamp.Attempt != Guid.Empty)
+            return false;
+
+        // The source still replays the parent until Retire. Only the frozen suffix changes owner.
+        foreach (var record in replay.Participants)
+        {
+            var transfer = record.Identity;
+            if (record.Step != RangeTransferStep.Freeze || transfer.Parent != parent || hash >= transfer.Start ||
+                transfer.SourceConfiguration != stamp.Configuration)
+                continue;
+
+            var proof = Find(catalog, transfer);
+            if (proof is not { Published: > 0, Aborted: false, Change.IsSplitTransfer: true } || !Matches(proof, record, false))
+                continue;
+
+            var left = proof.Change.Successors[0];
+            return left.Owner == parent.Owner && left.Start <= hash && hash < left.End && left.Id == stamp.RangeId && left.Epoch == hint.Epoch;
+        }
+
+        return false;
     }
 
     private static bool MatchesCommitted(RangeDecision decision, RangeTransferRecord record)

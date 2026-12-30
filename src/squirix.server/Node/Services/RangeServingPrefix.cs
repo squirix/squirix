@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using Squirix.Networking.Scurry;
+using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Core;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling;
@@ -86,14 +87,21 @@ internal sealed class RangeServingPrefix
 
     internal bool CanReconfigure(ulong applied, ulong configuration) => Image.Applied.Index == applied && Image.Configuration == configuration && !_replay.Pins(applied);
 
-    internal bool Covers(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key, ClusterDirectHint? direct = null) => CoversCore(
-        cluster,
-        new HandoffLogPosition(applied, term),
-        configuration,
-        cache,
-        key,
-        false,
-        direct);
+    internal bool Covers(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key, ClusterDirectHint? direct = null) =>
+        Covers(cluster, new HandoffLogPosition(applied, term), configuration, cache, key, direct, null);
+
+    internal bool Covers(
+        Guid cluster,
+        HandoffLogPosition applied,
+        ulong configuration,
+        string cache,
+        string key,
+        ClusterDirectHint? direct,
+        CatalogCheckpoint? catalog)
+    {
+        var matches = direct == null || (direct is { Range: { } stamp } hint && stamp.Cluster == cluster && stamp.Configuration == configuration && hint.Term == applied.Term);
+        return matches && CoversBoundary(cluster, applied, configuration, cache, key) && Owns(cache, key, false, direct, catalog);
+    }
 
     /// <summary>
     /// A geometry barrier suspends serving without transferring the physical data to a different group.
@@ -106,13 +114,8 @@ internal sealed class RangeServingPrefix
     /// <param name="cache">The cache being inspected.</param>
     /// <param name="key">The cache key.</param>
     /// <returns>Whether the evidence covers the physical state.</returns>
-    internal bool CoversPhysical(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key) => CoversCore(
-        cluster,
-        new HandoffLogPosition(applied, term),
-        configuration,
-        cache,
-        key,
-        true);
+    internal bool CoversPhysical(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key) =>
+        CoversBoundary(cluster, new HandoffLogPosition(applied, term), configuration, cache, key) && Owns(cache, key, true, null, null);
 
     internal RangeTransferReplay ForkReplay() => _replay.Fork();
 
@@ -171,22 +174,18 @@ internal sealed class RangeServingPrefix
         return latest;
     }
 
-    private bool CoversCore(Guid cluster, HandoffLogPosition applied, ulong configuration, string cache, string key, bool physical, ClusterDirectHint? direct = null)
+    private bool CoversBoundary(Guid cluster, HandoffLogPosition applied, ulong configuration, string cache, string key)
     {
-        if (cluster != Image.Cluster || applied.Index != Image.Applied.Index || Image.Applied.Term != applied.Term || configuration != Image.Configuration ||
-            string.IsNullOrEmpty(key))
-            return false;
-
-        if (direct is { } hint && (hint.Range is not { } stamp || stamp.Cluster != cluster || stamp.Configuration != configuration || hint.Term != applied.Term))
+        if (cluster != Image.Cluster || applied != Image.Applied || configuration != Image.Configuration || string.IsNullOrEmpty(key))
             return false;
 
         if (Image.Quota != null)
-            return Owns(cache, key, physical, direct);
+            return true;
 
         foreach (var grant in Image.Grants)
         {
             if (string.Equals(grant.Cache, cache, StringComparison.Ordinal))
-                return Owns(cache, key, physical, direct);
+                return true;
         }
 
         return false;
@@ -253,7 +252,7 @@ internal sealed class RangeServingPrefix
         return false;
     }
 
-    private bool Owns(string cache, string key, bool physical, ClusterDirectHint? direct)
+    private bool Owns(string cache, string key, bool physical, ClusterDirectHint? direct, CatalogCheckpoint? catalog)
     {
         var hash = RangePartitioner.Hash(key);
         if (!physical && _replay.GeometryBlocks(hash, (UInt128)hash + 1))
@@ -269,7 +268,7 @@ internal sealed class RangeServingPrefix
             }
         }
 
-        return OwnsRoute(hash, cache, key, direct);
+        return OwnsRoute(hash, cache, key, direct, catalog);
     }
 
     private Guid ReceiptGroup(int index)
@@ -283,15 +282,21 @@ internal sealed class RangeServingPrefix
         return Image.Group;
     }
 
-    private bool OwnsRoute(ulong hash, string cache, string key, ClusterDirectHint? direct)
+    private bool OwnsRoute(ulong hash, string cache, string key, ClusterDirectHint? direct, CatalogCheckpoint? catalog)
     {
         foreach (var route in Image.Owned)
         {
             if (hash < route.Start || hash >= route.End)
                 continue;
 
-            var stale = direct is { } hint && (hint.Range is not { } stamp || stamp.Attempt != Guid.Empty || stamp.RangeId != route.Id || hint.Epoch != route.Epoch);
-            return !stale && !IsFenced(in route, hash, cache, key);
+            if (direct is { } hint)
+            {
+                var exact = hint.Range is { } stamp && stamp.Attempt == Guid.Empty && stamp.RangeId == route.Id && hint.Epoch == route.Epoch;
+                if (!exact && !RangeHandoffProof.MatchesRetainedChild(catalog, _replay, in route, hash, in hint))
+                    return false;
+            }
+
+            return !IsFenced(in route, hash, cache, key);
         }
 
         return false;

@@ -413,7 +413,8 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         if (Registry.EntryPolicy.RangeCluster is not { } cluster)
             return direct?.Range == null;
 
-        if (direct is { } hint && !MatchesDirectHint(cache, key, in hint, atomic))
+        var catalog = direct == null ? null : ReadCatalog?.Invoke();
+        if (direct is { } hint && !MatchesDirectHint(catalog, cache, key, in hint, atomic))
             return false;
 
         var pipeline = RunningPipeline;
@@ -421,13 +422,13 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
             Applier.ServingRangePrefix is not { } prefix)
             return false;
 
-        var applied = Applier.AppliedIndex;
+        var applied = new HandoffLogPosition(Applier.AppliedIndex, view.Term);
         if (atomic == null)
-            return prefix.Covers(cluster, applied, voting.Index, view.Term, cache, key, direct);
+            return prefix.Covers(cluster, applied, voting.Index, cache, key, direct, catalog);
 
         foreach (var item in atomic.Keys)
         {
-            if (!prefix.Covers(cluster, applied, voting.Index, view.Term, cache, item, direct))
+            if (!prefix.Covers(cluster, applied, voting.Index, cache, item, direct, catalog))
                 return false;
         }
 
@@ -643,15 +644,12 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         return Interlocked.CompareExchange(ref _memberPressure, created, null) ?? created;
     }
 
-    private bool MatchesDirectHint(string cache, string key, in ClusterDirectHint hint, ReplicaAtomicRemove.Request? atomic)
+    private bool MatchesDirectHint(CatalogCheckpoint? state, string cache, string key, in ClusterDirectHint hint, ReplicaAtomicRemove.Request? atomic)
     {
-        if (hint.Range == null || !string.Equals(hint.GroupId, GroupId, StringComparison.Ordinal))
-            return false;
-
-        var state = ReadCatalog?.Invoke();
-        return atomic == null
-            ? NativeRangeAuthority.Matches(state, cache, key, in hint)
-            : ReplicaAtomicRemove.MatchesNative(state, cache, atomic.Keys, atomic.DirectAnchor, in hint);
+        return hint.Range != null && string.Equals(hint.GroupId, GroupId, StringComparison.Ordinal) &&
+               (atomic == null
+                   ? NativeRangeAuthority.Matches(state, cache, key, in hint)
+                   : ReplicaAtomicRemove.MatchesNative(state, cache, atomic.Keys, atomic.DirectAnchor, in hint));
     }
 
     /// <summary>No-op fault hooks for production commits outside fault-injection tests.</summary>
