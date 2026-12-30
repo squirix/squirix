@@ -96,9 +96,10 @@ internal static class ReplicaGroupCommitterStarts
                 ReplicaReadinessProbe.UnverifyFollowers(eligibility, leaderIndex);
 
             ReplicaReadinessProbe.MarkLeaderReady(eligibility, leaderIndex, in status, committer.Topology.Fingerprint, committer.Topology.Generation);
-            var probeBudget = ReplicaGroupCommitter.LaunchProbeBudget(tenure, eligibility, status.VotingConfiguration != null, in voting, leaderIndex);
+            var untilMajority = status.VotingConfiguration != null || tenure is { Authorized: false };
+            var (candidates, budget) = ReplicaReadinessProbe.Plan(eligibility, leaderIndex, ReplicaVerificationProbe.ProbeTimeout, untilMajority);
             var results = eligibility.CanCountInWriteQuorum(leaderIndex)
-                ? await ReplicaReadinessProbe.ProbeAllAsync(committer.Gateway, (ReplicaReadinessProbe.NonReadyFollowers(eligibility, leaderIndex), members), header, status, probeBudget, committer.Election, cancellationToken).ConfigureAwait(false)
+                ? await ReplicaReadinessProbe.ProbeAllAsync(committer.Gateway, (candidates, members), header, status, budget, committer.Election, cancellationToken).ConfigureAwait(false)
                 : [];
 
             // The coordinator pins the tail in the log's idempotency state, which durable truncation releases pins from.
@@ -177,19 +178,6 @@ internal static class ReplicaGroupCommitterStarts
             owner.Probe.ConfigureVoting(configuration);
             owner.Election?.Voting.UpdateVoting(configuration, owner.Probe.LeaderReplicaIndex);
             return (owner.Registry.ConfigureEligibility(owner.GroupId, configuration), configuration.Voting);
-        }
-
-        private static ReplicaProbeBudget LaunchProbeBudget(
-            ReplicaLeaderTenure? tenure,
-            ReplicaEligibility eligibility,
-            bool dynamic,
-            in ReplicaVotingConfiguration configuration,
-            int self)
-        {
-            var answersNeeded = tenure is { Authorized: false } ? eligibility.AnswersForMajority(self) : int.MaxValue;
-            return dynamic
-                ? new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, int.MaxValue, configuration, 1UL << self)
-                : new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, answersNeeded);
         }
 
         private ReplicaExpiryQuorum? CreateExpiryQuorum(ulong term, in ReplicaVotingConfiguration voting, int leaderIndex) =>

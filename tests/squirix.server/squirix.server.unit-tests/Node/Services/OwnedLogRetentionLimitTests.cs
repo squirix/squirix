@@ -154,7 +154,7 @@ public sealed class OwnedLogRetentionLimitTests : ServerUnitTestBase
         await AssertNotCompactedAsync(registry, cancellationToken);
     }
 
-    private static Task<ReplicaLogCompactionOutcome> RunGatedAsync(ReplicaGroupCommitter committer, ReplicaGroupRegistry registry, int advised, CancellationToken cancellationToken)
+    private static Task<ReplicaLogCompactionOutcome> RunGatedAsync(ReplicaGroupCommitter committer, ReplicaGroupRegistry registry, ulong advised, CancellationToken cancellationToken)
     {
         var log = OwnedLog(registry);
         return ReplicaLogCompactionStep.RunAsync(

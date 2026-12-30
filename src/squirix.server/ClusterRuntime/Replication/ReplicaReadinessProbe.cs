@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -96,19 +97,30 @@ internal static class ReplicaReadinessProbe
         _ = eligibility.TryMarkReady(leaderReplicaIndex, in progress);
     }
 
-    /// <summary>Selects the follower slots that still need verification.</summary>
-    /// <param name="eligibility">Participation gates of the owned group.</param>
-    /// <param name="leaderReplicaIndex">Zero-based slot of the leader, which is never selected.</param>
-    /// <returns>A per-slot flag array.</returns>
-    internal static bool[] NonReadyFollowers(ReplicaEligibility eligibility, int leaderReplicaIndex)
+    /// <summary>Selects followers and the early completion condition from one snapshot of voter readiness.</summary>
+    /// <param name="eligibility">The participation state of the group.</param>
+    /// <param name="leaderReplicaIndex">The leader slot, never probed.</param>
+    /// <param name="timeout">Per-follower timeout.</param>
+    /// <param name="untilMajority">Whether a newly reached quorum can end this round.</param>
+    /// <returns>The selected slots and the budget for this round.</returns>
+    internal static (bool[] Candidates, ReplicaProbeBudget Budget) Plan(ReplicaEligibility eligibility, int leaderReplicaIndex, TimeSpan timeout, bool untilMajority)
     {
         ArgumentNullException.ThrowIfNull(eligibility);
+        var ready = eligibility.ReadyVoters();
+        var voting = eligibility.Voting;
+        var pending = voting.Voters & ~ready;
         var candidates = new bool[eligibility.ReplicaCount];
-        var slots = new ReplicaSlots(leaderReplicaIndex);
         for (var i = 0; i < candidates.Length; i++)
-            candidates[i] = slots.IsFollower(i) && !eligibility.CanCountInWriteQuorum(i);
+            candidates[i] = i != leaderReplicaIndex && (pending & (1UL << i)) != 0;
 
-        return candidates;
+        // Once a majority is ready, let the remaining voters answer so they can rejoin.
+        if (!untilMajority || voting.HasQuorum(ready))
+            return (candidates, new ReplicaProbeBudget(timeout, int.MaxValue));
+
+        var budget = eligibility.Configuration == null
+            ? new ReplicaProbeBudget(timeout, voting.OldMajority - BitOperations.PopCount(ready))
+            : new ReplicaProbeBudget(timeout, int.MaxValue, voting, ready);
+        return (candidates, budget);
     }
 
     /// <summary>Probes the selected follower slots in parallel.</summary>

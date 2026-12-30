@@ -90,7 +90,7 @@ public sealed class LeaderReplicaIndexTests : ServerUnitTestBase
         var leader = new FollowerLogStatus("n1", Fingerprint, 1, 1, string.Empty, 4, 1, 4, 4, FollowerLogReadiness.Ready, GroupMemberState.Complete);
 
         ReplicaReadinessProbe.MarkLeaderReady(eligibility, 1, in leader, Fingerprint, 1);
-        var candidates = ReplicaReadinessProbe.NonReadyFollowers(eligibility, 1);
+        var candidates = ReplicaReadinessProbe.Plan(eligibility, 1, TimeSpan.Zero, false).Candidates;
         ReplicaReadinessProbe.UnverifyFollowers(eligibility, 1);
 
         _ = await Assert.That(eligibility.CanCountInWriteQuorum(1)).IsTrue();

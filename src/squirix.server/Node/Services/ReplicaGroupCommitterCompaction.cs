@@ -76,7 +76,7 @@ internal static class ReplicaGroupCommitterCompaction
         /// </remarks>
         private async Task<(ReplicaLogCompactionOutcome Outcome, GroupSnapshotCompaction? Capture, ReplicaCommitCoordinator? Coordinator)> CaptureHeldAsync(
             IFollowerLog log,
-            (ReplicaEligibility Eligibility, bool PastLimit, int LeaveBehind) slots,
+            (ReplicaEligibility Eligibility, bool PastLimit, ulong LeaveBehind) slots,
             IJournalDurabilityCoordinator durability,
             CancellationToken cancellationToken)
         {
