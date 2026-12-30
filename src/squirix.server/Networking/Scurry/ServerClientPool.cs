@@ -311,7 +311,7 @@ internal sealed class ServerClientPool : IServerClientPool
         var mtlsOptions = args.MtlsOptions ?? new MtlsOptions();
         var address = ClusterPeerChannelAddress.Resolve(peer, mtlsOptions, args.InterNodeMtlsEnabled);
         var channels = args.ChannelsOverride == null
-            ? PeerChannels.Create(peer.NodeId, address, args, _peerVerifier, _connections, _forwardConnectTimeout)
+            ? PeerChannels.Create(peer.NodeId, address, args, _peerVerifier, _connections, _forwardConnectTimeout, _metrics.TrackPeer(peer.NodeId))
             : args.ChannelsOverride(peer.NodeId, _connections);
         try
         {

@@ -17,9 +17,15 @@ internal sealed partial class RangePlacementWorker
             var matches = policy.Revision > update.ExpectedRevision && policy == desired with { Revision = policy.Revision };
             changed = matches && policy.Revision == index;
         }
+        else if (update.Action == RangeCatalogAction.UpdateBudget)
+        {
+            changed = update.Host is { } desiredHost && applied.Ranges?.Metadata.Budget is { } budget &&
+                      NodeLimits.Find(budget, desiredHost.NodeId) is { } stored && index > update.ExpectedRevision && stored.UpdatedAt == index &&
+                      stored == desiredHost with { EnrolledAt = stored.EnrolledAt, UpdatedAt = index };
+        }
         else
         {
-            var enrollment = PlacementHost.ConfirmedRevision(applied, update);
+            var enrollment = NodeLimits.ConfirmedRevision(applied, update);
             changed = enrollment == index;
         }
 
@@ -62,7 +68,7 @@ internal sealed partial class RangePlacementWorker
             return command switch
             {
                 { Operation: CatalogOperation.BeginRemoval } when edit is RemoveNodeCommand removal => removal.Evaluate(applied),
-                { Range: { Action: RangeCatalogAction.Policy or RangeCatalogAction.EnrollHost } update } => EvaluatePlacement(applied, update, index),
+                { Range: { Action: RangeCatalogAction.Policy or RangeCatalogAction.EnrollHost or RangeCatalogAction.UpdateBudget } update } => EvaluatePlacement(applied, update, index),
                 _ => GroupCommands.Evaluate(applied, command!),
             };
         }

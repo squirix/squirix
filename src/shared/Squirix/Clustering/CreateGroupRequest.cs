@@ -9,7 +9,7 @@ namespace Squirix.Clustering;
 #endif
 
 /// <summary>Declares a data group with an unordered set of distinct voters.</summary>
-public sealed class DeclareGroupRequest
+public sealed class CreateGroupRequest
 {
     /// <summary>Gets the expected cluster identifier.</summary>
     public required Guid ClusterId { get; init; }

@@ -338,7 +338,7 @@ internal sealed class NativeManagementEndpoint
         if (metrics.Enabled && MatchesMetricsPath(metrics.Path, request.Path) && _services.Find<PrometheusMetricsScraper>() is { } scraper)
         {
             response = await CanAccessDetailsAsync(remote, request.Bearer, cancellationToken, request.ApiKey).ConfigureAwait(false)
-                ? new Response(OkStatus, "text/plain; version=0.0.4", Encoding.UTF8.GetBytes(scraper.Scrape()), false)
+                ? new Response(OkStatus, "text/plain; version=0.0.4", Encoding.UTF8.GetBytes(scraper.Scrape(true)), false)
                 : Response.Empty("401 Unauthorized");
         }
 

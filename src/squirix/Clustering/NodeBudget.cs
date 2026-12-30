@@ -2,10 +2,10 @@ using System.Text.Json.Serialization;
 
 namespace Squirix.Clustering;
 
-public sealed partial class PlacementHostBudget
+public sealed partial class NodeBudget
 {
     [JsonConstructor]
-    internal PlacementHostBudget(string nodeId, string hostId, string failureDomain, ResourceBudget capacity, ResourceBudget reservedResources, ResourceBudget replicaDemand)
+    internal NodeBudget(string nodeId, string hostId, string failureDomain, ResourceBudget capacity, ResourceBudget reservedResources, ResourceBudget replicaDemand)
     {
         NodeId = nodeId;
         HostId = hostId;

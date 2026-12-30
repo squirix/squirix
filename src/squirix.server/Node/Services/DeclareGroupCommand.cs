@@ -6,7 +6,7 @@ using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
-internal sealed record DeclareGroupCommand(DeclareGroupRequest Request) : ICatalogEdit
+internal sealed record DeclareGroupCommand(CreateGroupRequest Request) : ICatalogEdit
 {
     public Guid ClusterId => Request.ClusterId;
 

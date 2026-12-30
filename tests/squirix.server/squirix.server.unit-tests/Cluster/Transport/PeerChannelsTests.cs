@@ -1,6 +1,8 @@
+using System;
 using System.Security.Authentication;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Node.Observability.Metrics;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -19,7 +21,10 @@ public sealed class PeerChannelsTests
     public async Task ChannelsAuthenticateSeparateSessions(CancellationToken cancellationToken)
     {
         using var peer = new NativePeerFixture();
+        using var scraper = new PrometheusMetricsScraper(peer.Meter);
         await using var pool = peer.CreatePool();
+        const string series = "squirix_peer_request_bytes_total{peer=\"node-b\"} ";
+        _ = await Assert.That(scraper.Scrape()).Contains(series + "0\n", StringComparison.Ordinal);
         using var lease = pool.LeaseChannel(Peer, cancellationToken);
         var forward = NativePeerFixture.PingAsync(pool.ForNode(Peer), cancellationToken);
         await using var first = await peer.AcceptTlsAsync(cancellationToken);
@@ -32,6 +37,9 @@ public sealed class PeerChannelsTests
         await NativePeerFixture.ReplyAsync(first, cancellationToken);
         await NativePeerFixture.ReplyAsync(second, cancellationToken);
         _ = await Task.WhenAll(forward, replication);
+        var after = scraper.Scrape();
+        _ = await Assert.That(after).Contains(series, StringComparison.Ordinal);
+        _ = await Assert.That(after).DoesNotContain(series + "0\n", StringComparison.Ordinal);
     }
 
     /// <summary>Both channels honor the supplied TLS protocol and certificate validator.</summary>

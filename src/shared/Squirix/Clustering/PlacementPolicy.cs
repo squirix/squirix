@@ -77,8 +77,8 @@ public sealed partial class PlacementPolicy
     public bool AllowsRangeTransfers { get; set; }
 
     /// <summary>Creates a request using the edited settings and the original catalog and policy revisions.</summary>
-    /// <returns>The policy change to submit through <see cref="Cluster.ApplyPlacementAsync(ApplyPlacementRequest, System.Threading.CancellationToken)"/>.</returns>
-    internal ApplyPlacementRequest ToRequest() => new()
+    /// <returns>The policy change to submit through <see cref="Cluster.SetPlacementPolicyAsync(SetPlacementPolicyRequest, System.Threading.CancellationToken)"/>.</returns>
+    internal SetPlacementPolicyRequest ToRequest() => new()
     {
         ClusterId = ClusterId,
         ExpectedCatalogRevision = CatalogRevision,

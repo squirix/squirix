@@ -32,15 +32,15 @@ public sealed partial class Cluster
         return CompleteAsync(() => SubmitRebalanceAsync(request, cancellationToken), request.ClusterId, OperationKind.PlacementEvaluation, request.OperationId, cancellationToken);
     }
 
-    /// <summary>Submits the declare group request and follows the recorded operation to its terminal decision.</summary>
+    /// <summary>Submits the group creation request and follows the recorded operation to its terminal decision.</summary>
     /// <param name="request">The original request, including the identity to retain for reconciliation.</param>
     /// <param name="cancellationToken">Stops waiting without undoing an accepted catalog change.</param>
     /// <returns>The recorded result, a refusal, or an unknown outcome when confirmation was lost.</returns>
-    public Task<CommandResult> DeclareGroupAsync(DeclareGroupRequest request, CancellationToken cancellationToken = default)
+    public Task<CommandResult> CreateGroupAsync(CreateGroupRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
-        return CompleteAsync(() => SubmitDeclareGroupAsync(request, cancellationToken), request.ClusterId, OperationKind.GroupDeclaration, request.OperationId, cancellationToken);
+        return CompleteAsync(() => SubmitCreateGroupAsync(request, cancellationToken), request.ClusterId, OperationKind.GroupDeclaration, request.OperationId, cancellationToken);
     }
 
     /// <summary>Submits the move replica request and follows the recorded operation to its terminal decision.</summary>

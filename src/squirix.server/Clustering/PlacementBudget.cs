@@ -12,12 +12,12 @@ public sealed partial class PlacementBudget
         MaxDataGroups = budget.GroupLimit;
         MinimumFailureDomains = budget.MinimumDomains;
         MinimumSurvivingReplicas = budget.MinimumSurvivors;
-        var hosts = ImmutableArray.CreateBuilder<PlacementHostBudget>();
+        var hosts = ImmutableArray.CreateBuilder<NodeBudget>();
         foreach (var host in budget.Hosts)
         {
             token.ThrowIfCancellationRequested();
             if (members.FindNode(host.NodeId)?.Incarnation == host.Incarnation)
-                hosts.Add(new PlacementHostBudget(host));
+                hosts.Add(new NodeBudget(host));
         }
 
         hosts.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.NodeId, right.NodeId));

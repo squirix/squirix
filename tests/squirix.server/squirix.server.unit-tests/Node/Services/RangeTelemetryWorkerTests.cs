@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.ClusterRuntime;
@@ -135,6 +136,40 @@ public sealed class RangeTelemetryWorkerTests
         _ = await Assert.That(window.TryStorage(other, null, clock, out _)).IsFalse();
         clock.Advance(TimeSpan.FromSeconds(12));
         _ = await Assert.That(window.TryStorage(Group, Range, clock, out _)).IsFalse();
+    }
+
+    /// <summary>Checks measured leader load, stable storage, revision changes and expiry without resampling.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    [Test]
+    public async Task ExportsOnlyMatchingLiveRanges(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var meter = new RangeTelemetry(clock);
+        var state = State();
+        using var worker = new RangeTelemetryWorker("a", clock, () => state, meter, static _ => ValueTask.FromResult(Sample(2)));
+        await worker.SampleAsync(token);
+        meter.Client(Group, Range, 1, true, 16, (10, 0), RangeClientOutcome.Success);
+        var size = new RangeStorageEstimate(Group, Range, 2, 128, 48) { Started = clock.GetTimestamp() };
+        clock.Advance(TimeSpan.FromSeconds(10));
+        await worker.SampleAsync(token);
+        var sample = meter.Latest! with { Storage = [size] };
+        var output = new StringBuilder();
+        RangeMetrics.Append(output, sample, state, clock);
+        var labels = $"{{group=\"{Group:D}\",range=\"{Range:D}\",term=\"2\"}}";
+        _ = await Assert.That(output.ToString()).Contains($"squirix_range_writes_per_second{labels} 0.1\n", StringComparison.Ordinal);
+        _ = await Assert.That(output.ToString()).Contains($"squirix_range_resident_bytes{labels} 128\n", StringComparison.Ordinal);
+        _ = await Assert.That(output.ToString()).Contains($"squirix_range_backed_bytes{labels} 48\n", StringComparison.Ordinal);
+        _ = output.Clear();
+        RangeMetrics.Append(output, sample with { Storage = [size with { MembershipChanges = 1 }] }, state, clock);
+        _ = await Assert.That(output.ToString()).DoesNotContain("resident_bytes", StringComparison.Ordinal);
+        _ = output.Clear();
+        RangeMetrics.Append(output, sample with { Node = "b" }, state, clock);
+        var transition = sample.Resources with { Groups = [sample.Resources.Groups[0] with { Term = 3, Complete = false }] };
+        RangeMetrics.Append(output, sample with { Resources = transition }, state, clock);
+        RangeMetrics.Append(output, sample, state with { Revision = state.Revision + 1 }, clock);
+        clock.Advance(TimeSpan.FromSeconds(21));
+        RangeMetrics.Append(output, sample, state, clock);
+        _ = await Assert.That(output.Length).IsEqualTo(0);
     }
 
     private static GroupLeaderView Live(ulong term) => new(true, true, false, term, term, default);

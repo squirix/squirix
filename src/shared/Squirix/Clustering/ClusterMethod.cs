@@ -36,8 +36,8 @@ internal enum ClusterMethod : uint
     /// <summary>Identifies the GetTopology call.</summary>
     GetTopology = 10,
 
-    /// <summary>Identifies the ApplyPlacement call.</summary>
-    ApplyPlacement = 11,
+    /// <summary>Identifies the SetPlacementPolicy call.</summary>
+    SetPlacementPolicy = 11,
 
     /// <summary>Identifies the PauseRebalancing call.</summary>
     PauseRebalancing = 12,
@@ -45,14 +45,14 @@ internal enum ClusterMethod : uint
     /// <summary>Identifies the ResumeRebalancing call.</summary>
     ResumeRebalancing = 13,
 
-    /// <summary>Identifies the EnrollPlacementHost call.</summary>
-    EnrollPlacementHost = 14,
+    /// <summary>Identifies the EnrollNode call.</summary>
+    EnrollNode = 14,
 
     /// <summary>Identifies the Rebalance call.</summary>
     Rebalance = 15,
 
-    /// <summary>Identifies the DeclareGroup call.</summary>
-    DeclareGroup = 16,
+    /// <summary>Identifies the CreateGroup call.</summary>
+    CreateGroup = 16,
 
     /// <summary>Identifies the MoveReplica call.</summary>
     MoveReplica = 17,
@@ -72,12 +72,15 @@ internal enum ClusterMethod : uint
     /// <summary>Identifies the GetPlacement call.</summary>
     GetPlacement = 22,
 
-    /// <summary>Identifies the GetPlacementHost call.</summary>
-    GetPlacementHost = 23,
+    /// <summary>Identifies the GetNodeLimits call.</summary>
+    GetNodeLimits = 23,
 
     /// <summary>Reads an admitted member.</summary>
     GetNode = 24,
 
     /// <summary>Reads a replica group.</summary>
     GetGroup = 25,
+
+    /// <summary>Updates an enrolled placement budget.</summary>
+    SetNodeLimits = 26,
 }

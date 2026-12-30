@@ -7,7 +7,7 @@ namespace Squirix.Clustering;
 #endif
 
 /// <summary>Replaces all placement settings at the two expected revisions.</summary>
-public sealed class ApplyPlacementRequest
+public sealed class SetPlacementPolicyRequest
 {
     /// <summary>Gets the expected cluster identifier.</summary>
     public required Guid ClusterId { get; init; }

@@ -32,6 +32,14 @@ internal sealed record RangePlacementBudgetHost(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal RangeForegroundBudget? Foreground { get; init; }
 
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal ulong UpdatedAt { get; init; }
+
+    internal bool SameIdentity(RangePlacementBudgetHost prior) =>
+        Incarnation == prior.Incarnation && Eligible == prior.Eligible && string.Equals(NodeId, prior.NodeId, StringComparison.Ordinal) &&
+        string.Equals(Host, prior.Host, StringComparison.Ordinal) && string.Equals(Domain, prior.Domain, StringComparison.Ordinal);
+
     internal bool Fits(int count, int retained = 0, int copies = 0, bool admission = false) => count <= ReplicaLimit &&
                                                                                                FitsBytes(
                                                                                                    Capacity.Memory,

@@ -26,10 +26,10 @@ public sealed partial class Cluster
     /// <param name="nodeId">The admitted node identifier.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns>The host or the reason it is unavailable.</returns>
-    public Task<PlacementHostResult> GetPlacementHostAsync(string nodeId, CancellationToken cancellationToken = default)
+    public Task<NodeLimitsResult> GetNodeLimitsAsync(string nodeId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
-        return CallAsync<string, PlacementHostResult>(ClusterMethod.GetPlacementHost, nodeId, cancellationToken);
+        return CallAsync<string, NodeLimitsResult>(ClusterMethod.GetNodeLimits, nodeId, cancellationToken);
     }
 
     private Task<GroupResult> ReadGroupAsync(Guid? groupId, CancellationToken cancellationToken) =>

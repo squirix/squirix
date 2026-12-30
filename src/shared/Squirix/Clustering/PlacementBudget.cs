@@ -24,5 +24,5 @@ public sealed partial class PlacementBudget
 
     /// <summary>Gets the configured budgets matching active volume identities in node ID order.</summary>
     [JsonInclude]
-    public ImmutableArray<PlacementHostBudget> Hosts { get; internal init; }
+    public ImmutableArray<NodeBudget> Hosts { get; internal init; }
 }

@@ -29,7 +29,7 @@ internal sealed record MoveReplicaCommand(MoveReplicaRequest Request) : ICatalog
             return retained;
         if (state.Revision != Request.ExpectedCatalogRevision)
             return GroupCommands.Refuse(state, CommandCode.RevisionChanged);
-        if (state.Ranges!.Metadata.Budget is not { } budget || PlacementHost.Find(budget, target.NodeId)?.Incarnation != target.Incarnation)
+        if (state.Ranges!.Metadata.Budget is not { } budget || NodeLimits.Find(budget, target.NodeId)?.Incarnation != target.Incarnation)
             return GroupCommands.Refuse(state, CommandCode.InvalidAdmission);
 
         command = GroupCommands.Assign(state, plan, Request.ExpectedCatalogRevision);

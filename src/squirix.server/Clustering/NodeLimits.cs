@@ -3,9 +3,9 @@ using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Clustering;
 
-public sealed partial class PlacementHost
+public sealed partial class NodeLimits
 {
-    internal PlacementHost(CatalogCheckpoint state, string nodeId)
+    internal NodeLimits(CatalogCheckpoint state, string nodeId)
     {
         if (state.Membership?.FindAdmission(nodeId) is not { } admission || state.Ranges?.Metadata.Budget is not { } budget)
             throw new InvalidOperationException("Placement requires an active member and a configured placement budget.");
@@ -16,7 +16,7 @@ public sealed partial class PlacementHost
         Incarnation = admission.Node.Incarnation;
         AdmissionId = admission.OperationId == Guid.Empty ? null : admission.OperationId;
         var current = Find(budget, nodeId);
-        Budget = current == null ? null : new PlacementHostBudget(current);
+        Budget = current == null ? null : new NodeBudget(current);
         HostId = current?.Host ?? string.Empty;
         FailureDomain = current?.Domain ?? string.Empty;
         MaxReplicas = current?.ReplicaLimit ?? 0;

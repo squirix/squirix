@@ -132,11 +132,11 @@ internal sealed record ExpansionRequest(
     private async Task<Progress> ApplyAsync(SquirixServer server, CancellationToken token)
     {
         var cluster = server.Cluster;
-        var enrollment = await cluster.GetPlacementHostAsync(Candidate, token).ConfigureAwait(false);
+        var enrollment = await cluster.GetNodeLimitsAsync(Candidate, token).ConfigureAwait(false);
         if (!enrollment.IsSuccess)
             return Progress.Wait;
 
-        var host = enrollment.Host;
+        var host = enrollment.Limits;
         if (host.ClusterId != ClusterId || host.Incarnation != Incarnation || host.AdmissionId != AdmissionId)
             throw new InvalidDataException("Expansion request does not match the admitted disk.");
 
@@ -144,7 +144,7 @@ internal sealed record ExpansionRequest(
         return read.IsSuccess ? await ApplyPolicyAsync(cluster, host, read.Policy, token).ConfigureAwait(false) : Progress.Wait;
     }
 
-    private async Task<Progress> ApplyPolicyAsync(Cluster cluster, PlacementHost host, PlacementPolicy policy, CancellationToken token)
+    private async Task<Progress> ApplyPolicyAsync(Cluster cluster, NodeLimits host, PlacementPolicy policy, CancellationToken token)
     {
         ValidatePolicy(policy);
         ValidateBudget(host);
@@ -153,7 +153,7 @@ internal sealed record ExpansionRequest(
 
         if (!host.IsEnrolled && policy.ExpansionTarget == null)
         {
-            var enrolled = await cluster.EnrollPlacementHostAsync(Enrollment(host), token).ConfigureAwait(false);
+            var enrolled = await cluster.EnrollNodeAsync(Enrollment(host), token).ConfigureAwait(false);
             return enrolled.Code == CommandCode.Applied ? Progress.Advanced : Progress.Wait;
         }
 
@@ -161,7 +161,7 @@ internal sealed record ExpansionRequest(
         if (members == null || Declaration(members) is not { } declaration)
             return Progress.Wait;
 
-        var group = await cluster.DeclareGroupAsync(declaration, token).ConfigureAwait(false);
+        var group = await cluster.CreateGroupAsync(declaration, token).ConfigureAwait(false);
         if (group.Operation?.GroupId is not { } target || !group.IsSuccess)
             return Progress.Wait;
 
@@ -180,7 +180,7 @@ internal sealed record ExpansionRequest(
             policy.AllowsReplicaMoves = Replacement != null;
             policy.AllowsRangeSplits = true;
             policy.AllowsRangeTransfers = true;
-            var updated = await cluster.ApplyPlacementAsync(policy, token).ConfigureAwait(false);
+            var updated = await cluster.SetPlacementPolicyAsync(policy, token).ConfigureAwait(false);
             return updated.Code == CommandCode.Applied ? Progress.Advanced : Progress.Wait;
         }
 
@@ -197,7 +197,7 @@ internal sealed record ExpansionRequest(
         return accepted.IsSuccess && Replacement == null ? Progress.Complete : Progress.Wait;
     }
 
-    private DeclareGroupRequest? Declaration(Dictionary<string, NodeReference> members)
+    private CreateGroupRequest? Declaration(Dictionary<string, NodeReference> members)
     {
         var voters = ImmutableArray.CreateBuilder<NodeReference>(Voters.Length);
         foreach (var voter in Voters)
@@ -207,7 +207,7 @@ internal sealed record ExpansionRequest(
             voters.Add(member);
         }
 
-        return new DeclareGroupRequest
+        return new CreateGroupRequest
         {
             ClusterId = ClusterId,
             OperationId = OperationId,
@@ -264,7 +264,7 @@ internal sealed record ExpansionRequest(
         return result.IsSuccess ? Progress.Complete : Progress.Wait;
     }
 
-    private EnrollPlacementHostRequest Enrollment(PlacementHost host) => new()
+    private EnrollNodeRequest Enrollment(NodeLimits host) => new()
     {
         ClusterId = ClusterId,
         ExpectedCatalogRevision = host.CatalogRevision,
@@ -287,7 +287,7 @@ internal sealed record ExpansionRequest(
         },
     };
 
-    private void ValidateBudget(PlacementHost host)
+    private void ValidateBudget(NodeLimits host)
     {
         if (host.IsEnrolled && (!string.Equals(host.HostId, Host, StringComparison.Ordinal) || !string.Equals(host.FailureDomain, Domain, StringComparison.Ordinal) ||
                               host.MaxReplicas != ReplicaLimit || host.MaxPreferredLeaders != LeaderLimit || !Capacity.Matches(host.Capacity) || !Reserved.Matches(host.ReservedResources) ||

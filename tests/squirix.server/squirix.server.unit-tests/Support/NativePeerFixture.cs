@@ -23,7 +23,6 @@ internal sealed class NativePeerFixture : IDisposable
     internal const string Fingerprint = "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF";
     internal const string Node = "node-b";
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
-    private readonly Meter _meter = new("Squirix");
     private readonly X509Certificate2 _server;
     private readonly PeerHandshakeVerifier _verifier;
 
@@ -39,6 +38,8 @@ internal sealed class NativePeerFixture : IDisposable
 
     internal IPEndPoint Endpoint => ThrowHelper.Required(_listener.LocalEndpoint as IPEndPoint, "A loopback endpoint is required.");
 
+    internal Meter Meter { get; } = new("Squirix");
+
     internal MtlsCertificate Material { get; }
 
     public void Dispose()
@@ -47,7 +48,7 @@ internal sealed class NativePeerFixture : IDisposable
         IDisposable material = Material;
         material.Dispose();
         _server.Dispose();
-        _meter.Dispose();
+        Meter.Dispose();
     }
 
     internal static Task<SetAsyncResponse> PingAsync(IPeerClient client, CancellationToken cancellationToken) => client.SendAsync(
@@ -111,7 +112,7 @@ internal sealed class NativePeerFixture : IDisposable
         var args = new ServerClientPoolArgs
         {
             PolicyFactory = id => ForwardingCallPolicyDefaults.Create(
-                new ServerCallPolicyInstrumentation(new ServerCallPolicyMetrics(_meter), new ServerRpcTimeoutMetrics(_meter)),
+                new ServerCallPolicyInstrumentation(new ServerCallPolicyMetrics(Meter), new ServerRpcTimeoutMetrics(Meter)),
                 id,
                 64,
                 dialClock),
@@ -125,7 +126,7 @@ internal sealed class NativePeerFixture : IDisposable
                 ? null
                 : _ => new PeerSocketOptions(tls ?? NativePeerClient.CreateTlsOptions(address.Host, Node, Material, _verifier), resolve),
         };
-        return new ServerClientPool([peer], args, new ServerClientPoolMetrics(_meter), NullLogger<ServerClientPool>.Instance, NullLogger.Instance);
+        return new ServerClientPool([peer], args, new ServerClientPoolMetrics(Meter), NullLogger<ServerClientPool>.Instance, NullLogger.Instance);
     }
 
     internal async Task<(PeerOperation Operation, string Fingerprint, int Length)> ExchangePingAsync(IPeerClient client, CancellationToken cancellationToken)

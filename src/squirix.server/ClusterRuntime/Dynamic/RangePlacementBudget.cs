@@ -65,18 +65,53 @@ internal sealed record RangePlacementBudget(int Version, int ReplicaCount, int G
     /// <returns>The revised budget, or null if enrollment is unavailable.</returns>
     internal RangePlacementBudget? Enroll(CatalogCheckpoint state, RangePlacementBudgetHost host, ulong index)
     {
-        if (state.Ranges is not { Revision: > 0 } || index <= state.Revision || host.EnrolledAt != 0 || state.Membership?.IsRetired(host.NodeId) == true)
+        if (state.Ranges is not { Revision: > 0 } || index <= state.Revision || host.EnrolledAt != 0 || host.UpdatedAt != 0 || state.Membership?.IsRetired(host.NodeId) == true)
             return null;
 
         var next = this with { Hosts = Hosts.Add(host with { EnrolledAt = index }) };
         return next.FitsExisting(state with { Revision = index }) ? next : null;
     }
 
+    internal RangePlacementBudget? Update(CatalogCheckpoint state, RangePlacementBudgetHost desired, ulong index)
+    {
+        if (state.Ranges is not { Revision: > 0 } ranges || index <= state.Revision || desired.UpdatedAt != 0 || desired.EnrolledAt != 0 ||
+            ranges.Metadata is { Expansion.Completed: 0 } or { Removal: not null } or { Placement.Pending: not null } ||
+            string.IsNullOrWhiteSpace(desired.NodeId) || state.Membership?.FindNode(desired.NodeId)?.Incarnation != desired.Incarnation)
+            return null;
+
+        for (var i = 0; i < Hosts.Length; i++)
+        {
+            var old = Hosts[i];
+            if (!desired.SameIdentity(old))
+                continue;
+
+            var host = desired with { EnrolledAt = old.EnrolledAt, UpdatedAt = old.UpdatedAt };
+            if (host == old)
+                return this;
+
+            if (old.Foreground != null && host.Foreground == null)
+                return null;
+
+            var next = this with { Hosts = Hosts.SetItem(i, host with { UpdatedAt = index }) };
+            return next.CanReplace(state, host, index) ? next : null;
+        }
+
+        return null;
+    }
+
     internal bool Extends(RangePlacementBudget prior, ulong previous)
     {
-        if (Hosts.IsDefault || Hosts.Length < prior.Hosts.Length || !(this with { Hosts = prior.Hosts }).SameAs(prior) ||
-            !Hosts.AsSpan(0, prior.Hosts.Length).SequenceEqual(prior.Hosts.AsSpan()))
+        if (Hosts.IsDefault || Hosts.Length < prior.Hosts.Length || !(this with { Hosts = prior.Hosts }).SameAs(prior))
             return false;
+
+        for (var i = 0; i < prior.Hosts.Length; i++)
+        {
+            var old = prior.Hosts[i];
+            var next = Hosts[i];
+            if (next != old && (next.UpdatedAt <= previous || next.UpdatedAt <= old.UpdatedAt || next.EnrolledAt != old.EnrolledAt ||
+                                !next.SameIdentity(old) || (old.Foreground != null && next.Foreground == null)))
+                return false;
+        }
 
         for (var i = prior.Hosts.Length; i < Hosts.Length; i++)
         {
@@ -96,6 +131,9 @@ internal sealed record RangePlacementBudget(int Version, int ReplicaCount, int G
         ulong previous = 0;
         foreach (var host in Hosts)
         {
+            if (host.UpdatedAt != 0 && (host.UpdatedAt <= Math.Max(1UL, host.EnrolledAt) || host.UpdatedAt > state.Revision || state.Ranges is not { Revision: > 0 }))
+                return false;
+
             if (host.EnrolledAt == 0 && previous == 0)
                 continue;
 
@@ -174,6 +212,9 @@ internal sealed record RangePlacementBudget(int Version, int ReplicaCount, int G
                 throw new InvalidDataException("Invalid or ambiguous range placement host.");
         }
     }
+
+    private bool CanReplace(CatalogCheckpoint state, RangePlacementBudgetHost host, ulong index) =>
+        FitsExisting(state with { Revision = index }) && host.Fits(1, admission: true) && new Projection(this, state, true).Fits(null, null, []);
 
     private bool Project(CatalogCheckpoint state, CatalogGroupPlan? candidate, CatalogLearnerPlan? learner, ReadOnlySpan<(Guid Source, Guid Target)> pendingCopies = default)
     {

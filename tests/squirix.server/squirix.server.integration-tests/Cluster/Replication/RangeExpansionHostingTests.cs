@@ -95,15 +95,15 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
         var first = VoterAt(0);
         var second = VoterAt(1);
         var third = VoterAt(2);
-        var accepted = await cluster.SubmitDeclareGroupAsync(Request("n2", first, third), token);
+        var accepted = await cluster.SubmitCreateGroupAsync(Request("n2", first, third), token);
         _ = await Assert.That(accepted.Outcome).IsEqualTo(CommandOutcome.Accepted);
         var target = accepted.Operation!.GroupId!.Value;
-        var retry = await cluster.SubmitDeclareGroupAsync(Request("n2", third, first), token);
+        var retry = await cluster.SubmitCreateGroupAsync(Request("n2", third, first), token);
         _ = await Assert.That(retry.Operation?.OperationRef).IsEqualTo(accepted.Operation.OperationRef);
-        var conflict = await cluster.SubmitDeclareGroupAsync(Request("n1", first, third), token);
+        var conflict = await cluster.SubmitCreateGroupAsync(Request("n1", first, third), token);
         _ = await Assert.That(conflict.Code).IsEqualTo(CommandCode.OperationConflict);
         var stale = new NodeReference { NodeId = first.NodeId, Incarnation = Guid.NewGuid() };
-        var changed = await cluster.SubmitDeclareGroupAsync(Request("n2", stale, third), token);
+        var changed = await cluster.SubmitCreateGroupAsync(Request("n2", stale, third), token);
         _ = await Assert.That(changed.Code).IsEqualTo(CommandCode.OperationConflict);
         return target;
 
@@ -112,9 +112,9 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
             return new NodeReference { NodeId = manifest.Voters[index].NodeId, Incarnation = manifest.Voters[index].Incarnation };
         }
 
-        DeclareGroupRequest Request(string preferred, NodeReference left, NodeReference right)
+        CreateGroupRequest Request(string preferred, NodeReference left, NodeReference right)
         {
-            return new DeclareGroupRequest
+            return new CreateGroupRequest
             {
                 ClusterId = manifest.ClusterId,
                 OperationId = operation,
@@ -134,7 +134,7 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
         policy.IsObserveOnly = false;
         policy.AllowsRangeSplits = true;
         policy.AllowsRangeTransfers = true;
-        _ = await Assert.That((await cluster.ApplyPlacementAsync(policy, token)).IsSuccess).IsTrue();
+        _ = await Assert.That((await cluster.SetPlacementPolicyAsync(policy, token)).IsSuccess).IsTrue();
         var snapshot = (await cluster.GetPlacementAsync(token)).Policy!;
         var request = new ExpandRequest
         {

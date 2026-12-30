@@ -25,6 +25,7 @@ public sealed class Capabilities
         SupportsRebalance = enabled && evaluations;
         SupportsLeadershipTransfer = enabled && transfers;
         SupportsDynamicCluster = enabled;
+        SupportsNodeLimits = enabled;
     }
 
     /// <summary>Gets a value indicating whether the server runs a dynamic cluster.</summary>
@@ -42,6 +43,11 @@ public sealed class Capabilities
     /// <summary>Gets a value indicating whether manual data group elections can be requested.</summary>
     [JsonInclude]
     public bool SupportsLeadershipTransfer { get; internal init; }
+
+    /// <summary>Gets a value indicating whether the server supports edits to enrolled host budgets.</summary>
+    [JsonInclude]
+    [JsonPropertyName("SupportsBudgetUpdates")]
+    public bool SupportsNodeLimits { get; internal init; }
 
     /// <summary>Gets a value indicating whether callers can request a single placement evaluation.</summary>
     [JsonInclude]

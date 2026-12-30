@@ -41,7 +41,7 @@ internal sealed record RangeCatalogCommand(
             RangeCatalogAction.AssignReplica => Learner is { } plan && plan.OperationId != Guid.Empty && plan.GroupId != Guid.Empty &&
                                                 !string.IsNullOrWhiteSpace(plan.CandidateNodeId) && !string.IsNullOrWhiteSpace(plan.ReplacedNodeId) &&
                                                 !string.Equals(plan.CandidateNodeId, plan.ReplacedNodeId, StringComparison.Ordinal) && this == empty with { Learner = plan },
-            RangeCatalogAction.EnrollHost => Host is { EnrolledAt: 0 } && this == empty with { Host = Host },
+            RangeCatalogAction.EnrollHost or RangeCatalogAction.UpdateBudget => Host is { EnrolledAt: 0, UpdatedAt: 0 } && this == empty with { Host = Host },
             RangeCatalogAction.Policy => Policy != null && this == empty with { Policy = Policy },
             RangeCatalogAction.Expand or RangeCatalogAction.Drain => Group != Guid.Empty && this == empty with { Group = Group },
             RangeCatalogAction.Retire => Retirement != null && this == empty with { Retirement = Retirement },

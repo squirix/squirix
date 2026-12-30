@@ -35,6 +35,8 @@ internal static class RangeDecisionLedger
                     return state;
                 var initial = RangeInitialPlacement.Create(state, index, command.Owners, command.Ids);
                 return state with { Revision = index, Ranges = ranges with { Revision = index, Routes = initial } };
+            case RangeCatalogAction.UpdateBudget:
+                return ApplyBudget(state, ranges, command.Host!, index);
             case RangeCatalogAction.EnrollHost:
                 // Only a committed placement decision can grant capacity. A join request cannot self-assign resources.
                 if (metadata.Budget?.Enroll(state, command.Host!, index) is not { } expanded)
@@ -151,6 +153,17 @@ internal static class RangeDecisionLedger
             var prior = old[i];
             ValidateEvidence(prior, item, before);
         }
+    }
+
+    private static CatalogCheckpoint ApplyBudget(CatalogCheckpoint state, RangeCatalogState ranges, RangePlacementBudgetHost host, ulong index)
+    {
+        var current = ranges.Metadata.Budget;
+        if (current?.Update(state, host, index) is not { } revised || ReferenceEquals(current, revised))
+            return state;
+
+        var next = state with { Revision = index, Ranges = ranges with { Metadata = ranges.Metadata with { Budget = revised } } };
+        next.Validate();
+        return next;
     }
 
     private static CatalogCheckpoint AssignReplica(CatalogCheckpoint state, RangeCatalogState ranges, RangeCatalogCommand command, ulong index)
@@ -413,6 +426,7 @@ internal static class RangeDecisionLedger
                 case RangeCatalogAction.Retire:
                 case RangeCatalogAction.Policy:
                 case RangeCatalogAction.EnrollHost:
+                case RangeCatalogAction.UpdateBudget:
                 case RangeCatalogAction.Grant:
                 case RangeCatalogAction.Expand:
                 case RangeCatalogAction.AssignReplica:

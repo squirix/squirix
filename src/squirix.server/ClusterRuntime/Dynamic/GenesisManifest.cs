@@ -144,7 +144,7 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
         {
             foreach (var host in PlacementBudget.Hosts)
             {
-                if (host.EnrolledAt != 0)
+                if (host.EnrolledAt != 0 || host.UpdatedAt != 0)
                     throw new InvalidDataException("A genesis host cannot claim a later placement decision.");
             }
         }

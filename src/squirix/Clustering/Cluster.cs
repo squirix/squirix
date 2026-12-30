@@ -150,7 +150,7 @@ public sealed partial class Cluster
         OperationResult { IsConfirmed: true } or PageResult<Member> { IsConfirmed: true } or
         PageResult<ReplicaGroup> { IsConfirmed: true } or PageResult<Operation> { IsConfirmed: true } or
         RangesResult { IsConfirmed: true } or NodeResult { IsSuccess: true } or GroupResult { IsSuccess: true } or
-        PlacementResult { IsSuccess: true } or PlacementHostResult { IsSuccess: true };
+        PlacementResult { IsSuccess: true } or NodeLimitsResult { IsSuccess: true };
 
     private static bool IsFollower(object? result) => result switch
     {
@@ -164,7 +164,7 @@ public sealed partial class Cluster
         NodeResult read => RetryRead(read.Status),
         GroupResult read => RetryRead(read.Status),
         PlacementResult read => RetryRead(read.Status),
-        PlacementHostResult read => RetryRead(read.Status),
+        NodeLimitsResult read => RetryRead(read.Status),
         _ => false,
     };
 
