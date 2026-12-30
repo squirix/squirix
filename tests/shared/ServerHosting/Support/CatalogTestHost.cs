@@ -312,7 +312,7 @@ internal static class CatalogTestHost
                     references.Add(new NodeReference { NodeId = voter, Incarnation = node.Incarnation });
                 }
 
-                var request = new DeclareGroupRequest
+                var request = new CreateGroupRequest
                 {
                     ClusterId = cluster,
                     OperationId = operation,

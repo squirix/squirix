@@ -21,6 +21,32 @@ public sealed class PrometheusMetricsScraperTests
 {
     private const int ConcurrentIterations = 20000;
 
+    /// <summary>Checks inclusive bucket edges, overflow, label filtering and cumulative reads on a real meter.</summary>
+    [Test]
+    public async Task NodeScrapeUsesCumulativeBuckets()
+    {
+        using var meter = new Meter("Squirix");
+        using var scraper = new PrometheusMetricsScraper(meter);
+        var metrics = new CacheMetrics(meter);
+        metrics.RecordOperation("private-a", "get", "ok", 0.001);
+        metrics.RecordOperation("private-b", "get", "ok", 0.00101);
+        metrics.RecordOperation("private-b", "get", "ok", 15);
+        metrics.RecordOperation("private-b", "set", "ok", 0.0001);
+        const string prefix = "squirix_op_latency_seconds_bucket{operation=\"get\",result=\"ok\",le=\"";
+        var body = scraper.Scrape(true);
+        _ = await Assert.That(body).Contains(prefix + "0.0005\"} 0\n", StringComparison.Ordinal);
+        _ = await Assert.That(body).Contains(prefix + "0.001\"} 1\n", StringComparison.Ordinal);
+        _ = await Assert.That(body).Contains(prefix + "0.0025\"} 2\n", StringComparison.Ordinal);
+        _ = await Assert.That(body).Contains(prefix + "+Inf\"} 3\n", StringComparison.Ordinal);
+        _ = await Assert.That(body).Contains("process_cpu_seconds_total ", StringComparison.Ordinal);
+        _ = await Assert.That(body).Contains("process_resident_memory_bytes ", StringComparison.Ordinal);
+        _ = await Assert.That(body).DoesNotContain("private-", StringComparison.Ordinal);
+        metrics.RecordOperation("private-a", "get", "ok", 0.001);
+        var next = scraper.Scrape(true);
+        _ = await Assert.That(next).Contains(prefix + "0.001\"} 2\n", StringComparison.Ordinal);
+        _ = await Assert.That(next).Contains(prefix + "+Inf\"} 4\n", StringComparison.Ordinal);
+    }
+
     /// <summary>Verifies that the cached and generic tag layouts update the same canonical series.</summary>
     /// <param name="operation">The literal operation name recorded by the cache metrics.</param>
     /// <param name="escapedOperation">The expected label value in Prometheus text format.</param>

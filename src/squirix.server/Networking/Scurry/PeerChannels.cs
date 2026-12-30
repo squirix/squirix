@@ -34,7 +34,8 @@ internal sealed class PeerChannels
         ServerClientPoolArgs args,
         PeerHandshakeVerifier? verifier,
         TrackedConnections connections,
-        TimeSpan forwardConnectTimeout)
+        TimeSpan forwardConnectTimeout,
+        Action<long>? sent)
     {
         if (!args.InterNodeMtlsEnabled)
             return new PeerChannels(new UnavailablePeerClient(), new UnavailablePeerClient(), null, null);
@@ -43,7 +44,10 @@ internal sealed class PeerChannels
             throw new InvalidOperationException("Cluster mTLS material must be loaded for internode transport.");
 
         var options = args.SocketOptions?.Invoke(nodeId);
-        var forward = new NativePeerClient((address, nodeId), material, verifier, connections, (forwardConnectTimeout, args.TimeProvider), args.RingFingerprint, options);
+        var forward = new NativePeerClient((address, nodeId), material, verifier, connections, (forwardConnectTimeout, args.TimeProvider), args.RingFingerprint, options)
+        {
+            RequestSent = sent,
+        };
         try
         {
             var replication = new NativePeerClient(
@@ -56,6 +60,7 @@ internal sealed class PeerChannels
                 options)
             {
                 ObserveExchange = args.ObserveExchange,
+                RequestSent = sent,
             };
             return new PeerChannels(forward, replication, forward, replication);
         }

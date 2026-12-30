@@ -11,7 +11,7 @@ public sealed partial class Cluster
     /// <param name="request">The desired change and its original preconditions.</param>
     /// <param name="cancellationToken">Cancels the request. Reconcile with a confirmed read after possible dispatch.</param>
     /// <returns>The outcome and the revision attributable to this request, if any.</returns>
-    public Task<CommandResult> ApplyPlacementAsync(ApplyPlacementRequest request, CancellationToken cancellationToken = default)
+    public Task<CommandResult> SetPlacementPolicyAsync(SetPlacementPolicyRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         return this.SubmitAsync(PlacementEdit.From(request), cancellationToken);
@@ -43,7 +43,7 @@ public sealed partial class Cluster
     /// <param name="request">The desired change and its original preconditions.</param>
     /// <param name="cancellationToken">Cancels the request. Reconcile with a confirmed read after possible dispatch.</param>
     /// <returns>The outcome and the revision attributable to this request, if any.</returns>
-    public Task<CommandResult> EnrollPlacementHostAsync(EnrollPlacementHostRequest request, CancellationToken cancellationToken = default)
+    public Task<CommandResult> EnrollNodeAsync(EnrollNodeRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Capacity);
@@ -51,6 +51,15 @@ public sealed partial class Cluster
         ArgumentNullException.ThrowIfNull(request.ReplicaDemand);
         ArgumentNullException.ThrowIfNull(request.ForegroundBudget);
         return this.SubmitAsync(PlacementEdit.From(request), cancellationToken);
+    }
+
+    internal Task<CommandResult> UpdateBudgetAsync(EnrollNodeRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request.Capacity);
+        ArgumentNullException.ThrowIfNull(request.ReservedResources);
+        ArgumentNullException.ThrowIfNull(request.ReplicaDemand);
+        ArgumentNullException.ThrowIfNull(request.ForegroundBudget);
+        return this.SubmitAsync(PlacementEdit.From(request) with { UpdateBudget = true }, cancellationToken);
     }
 
     internal Task<CommandResult> SubmitRebalanceAsync(RebalanceRequest request, CancellationToken cancellationToken = default)

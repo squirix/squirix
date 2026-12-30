@@ -10,10 +10,10 @@ public sealed partial class Cluster
     /// <param name="request">The desired change and its original preconditions.</param>
     /// <param name="cancellationToken">Cancels the request. Reconcile with a confirmed read after possible dispatch.</param>
     /// <returns>The outcome and the revision attributable to this request, if any.</returns>
-    public Task<CommandResult> ApplyPlacementAsync(ApplyPlacementRequest request, CancellationToken cancellationToken = default)
+    public Task<CommandResult> SetPlacementPolicyAsync(SetPlacementPolicyRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return CommandAsync(ClusterMethod.ApplyPlacement, request, cancellationToken);
+        return CommandAsync(ClusterMethod.SetPlacementPolicy, request, cancellationToken);
     }
 
     /// <summary>Pauses new plans while preserving accepted work and all other policy settings.</summary>
@@ -40,10 +40,10 @@ public sealed partial class Cluster
     /// <param name="request">The desired change and its original preconditions.</param>
     /// <param name="cancellationToken">Cancels the request. Reconcile with a confirmed read after possible dispatch.</param>
     /// <returns>The outcome and the revision attributable to this request, if any.</returns>
-    public Task<CommandResult> EnrollPlacementHostAsync(EnrollPlacementHostRequest request, CancellationToken cancellationToken = default)
+    public Task<CommandResult> EnrollNodeAsync(EnrollNodeRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return CommandAsync(ClusterMethod.EnrollPlacementHost, request, cancellationToken);
+        return CommandAsync(ClusterMethod.EnrollNode, request, cancellationToken);
     }
 
     internal Task<CommandResult> SubmitTransferLeadershipAsync(TransferLeadershipRequest request, CancellationToken cancellationToken = default)
@@ -64,10 +64,10 @@ public sealed partial class Cluster
         return CommandAsync(ClusterMethod.MoveReplica, request, cancellationToken);
     }
 
-    internal Task<CommandResult> SubmitDeclareGroupAsync(DeclareGroupRequest request, CancellationToken cancellationToken = default)
+    internal Task<CommandResult> SubmitCreateGroupAsync(CreateGroupRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return CommandAsync(ClusterMethod.DeclareGroup, request, cancellationToken);
+        return CommandAsync(ClusterMethod.CreateGroup, request, cancellationToken);
     }
 
     internal Task<CommandResult> SubmitRebalanceAsync(RebalanceRequest request, CancellationToken cancellationToken = default)

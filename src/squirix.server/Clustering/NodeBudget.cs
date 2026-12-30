@@ -2,9 +2,9 @@ using Squirix.Server.ClusterRuntime.Dynamic;
 
 namespace Squirix.Server.Clustering;
 
-public sealed partial class PlacementHostBudget
+public sealed partial class NodeBudget
 {
-    internal PlacementHostBudget(RangePlacementBudgetHost host)
+    internal NodeBudget(RangePlacementBudgetHost host)
     {
         EnrollmentRevision = host.EnrolledAt == 0 ? null : host.EnrolledAt;
         NodeId = host.NodeId;

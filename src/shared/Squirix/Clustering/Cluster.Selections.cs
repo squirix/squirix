@@ -77,10 +77,10 @@ public sealed partial class Cluster
     /// <param name="policy">The detached policy including the original revision.</param>
     /// <param name="cancellationToken">Cancels the request.</param>
     /// <returns>The recorded policy change.</returns>
-    public Task<CommandResult> ApplyPlacementAsync(PlacementPolicy policy, CancellationToken cancellationToken = default)
+    public Task<CommandResult> SetPlacementPolicyAsync(PlacementPolicy policy, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        return ApplyPlacementAsync(policy.ToRequest(), cancellationToken);
+        return SetPlacementPolicyAsync(policy.ToRequest(), cancellationToken);
     }
 
     /// <summary>Expands placement into the selected data group.</summary>
@@ -161,7 +161,7 @@ public sealed partial class Cluster
     /// <param name="voters">The original voter volumes including the preferred leader.</param>
     /// <param name="cancellationToken">Stops waiting for readiness.</param>
     /// <returns>The declaration outcome.</returns>
-    public Task<CommandResult> DeclareGroupAsync(Member preferredLeader, IReadOnlyList<Member> voters, CancellationToken cancellationToken = default)
+    public Task<CommandResult> CreateGroupAsync(Member preferredLeader, IReadOnlyList<Member> voters, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(preferredLeader);
         ArgumentNullException.ThrowIfNull(voters);
@@ -182,25 +182,41 @@ public sealed partial class Cluster
         if (!found)
             return Task.FromResult(new CommandResult(CommandCode.InvalidIdentity));
 
-        var request = new DeclareGroupRequest
+        var request = new CreateGroupRequest
         {
             ClusterId = preferredLeader.ClusterId,
             PreferredLeaderId = preferredLeader.NodeId,
             Voters = selected.MoveToImmutable(),
         };
-        return DeclareGroupAsync(request, cancellationToken);
+        return CreateGroupAsync(request, cancellationToken);
     }
 
     /// <summary>Submits the edited limits for the original placement admission.</summary>
-    /// <param name="host">A host read from the catalog with its resource limits filled in.</param>
+    /// <param name="limits">Limits for a joined node that has not been enrolled yet.</param>
     /// <param name="cancellationToken">Cancels the request.</param>
     /// <returns>The recorded enrollment or the reason for refusal.</returns>
-    public Task<CommandResult> EnrollPlacementHostAsync(PlacementHost host, CancellationToken cancellationToken = default)
+    public Task<CommandResult> EnrollNodeAsync(NodeLimits limits, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(host);
-        return host.AdmissionId == null
+        ArgumentNullException.ThrowIfNull(limits);
+        return limits.AdmissionId == null
             ? Task.FromResult(new CommandResult(CommandCode.InvalidAdmission))
-            : EnrollPlacementHostAsync(host.ToRequest(), cancellationToken);
+            : EnrollNodeAsync(limits.ToRequest(), cancellationToken);
+    }
+
+    /// <summary>Updates limits of an enrolled node at the original catalog revision. Reload after an uncertain result.</summary>
+    /// <param name="limits">Edited limits from a confirmed read. Keep the node identity, physical host and failure domain unchanged.</param>
+    /// <param name="cancellationToken">Cancels the request without revoking an already committed edit.</param>
+    /// <returns>The committed change revision or the reason for refusal.</returns>
+    public Task<CommandResult> SetNodeLimitsAsync(NodeLimits limits, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        return !limits.IsEnrolled
+            ? Task.FromResult(new CommandResult(CommandCode.InvalidAdmission))
+#if SQUIRIX_SERVER
+            : UpdateBudgetAsync(limits.ToRequest(), cancellationToken);
+#else
+            : CommandAsync(ClusterMethod.SetNodeLimits, limits.ToRequest(), cancellationToken);
+#endif
     }
 
     private static CommandResult Refused(ReadStatus status) => new(status switch

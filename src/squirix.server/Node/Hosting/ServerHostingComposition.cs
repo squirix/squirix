@@ -361,7 +361,10 @@ internal static class ServerHostingComposition
         if (args.MetricsEnabled)
         {
             _ = services.Own(static _ => new Meter(MetricsMeterName));
-            _ = services.Own(static sp => new PrometheusMetricsScraper(sp.Require<Meter>()));
+            _ = services.Own(static sp => new PrometheusMetricsScraper(sp.Require<Meter>())
+            {
+                AppendRanges = output => RangeMetrics.Append(output, sp.Find<RangeTelemetry>()?.Latest, sp.Find<CatalogHostState>()?.Current, sp.Require<TimeProvider>()),
+            });
         }
 
         if (args.Eviction != null)

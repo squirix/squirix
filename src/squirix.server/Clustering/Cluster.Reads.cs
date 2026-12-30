@@ -32,10 +32,10 @@ public sealed partial class Cluster
     /// <param name="nodeId">The admitted node identifier.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns>The host or the reason it is unavailable.</returns>
-    public Task<PlacementHostResult> GetPlacementHostAsync(string nodeId, CancellationToken cancellationToken = default)
+    public Task<NodeLimitsResult> GetNodeLimitsAsync(string nodeId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
-        return ReadPlacementHostAsync(nodeId, cancellationToken);
+        return ReadNodeLimitsAsync(nodeId, cancellationToken);
     }
 
     private async Task<NodeResult> ReadNodeAsync(string nodeId, CancellationToken cancellationToken)
@@ -50,20 +50,20 @@ public sealed partial class Cluster
             : new NodeResult(ReadStatus.Success, ClusterTopologyReader.ReadMember(member, state, view.Observations));
     }
 
-    private async Task<PlacementHostResult> ReadPlacementHostAsync(string nodeId, CancellationToken cancellationToken)
+    private async Task<NodeLimitsResult> ReadNodeLimitsAsync(string nodeId, CancellationToken cancellationToken)
     {
         var view = await this.ReadViewAsync(ClusterCollection.Details, null, true, new PageQuery { Confirmed = true }, cancellationToken).ConfigureAwait(false);
         if (view.Status != ReadStatus.Success || view.Checkpoint == null)
-            return new PlacementHostResult(view.Status);
+            return new NodeLimitsResult(view.Status);
 
         var state = view.Checkpoint;
         if (state.Ranges?.Metadata.Budget == null)
-            return new PlacementHostResult(ReadStatus.CatalogNotReady);
+            return new NodeLimitsResult(ReadStatus.CatalogNotReady);
 
         var admission = state.Membership?.FindAdmission(nodeId);
         return admission == null || state.Membership!.IsRetired(nodeId)
-            ? new PlacementHostResult(ReadStatus.NotFound)
-            : new PlacementHostResult(ReadStatus.Success, new PlacementHost(state, nodeId));
+            ? new NodeLimitsResult(ReadStatus.NotFound)
+            : new NodeLimitsResult(ReadStatus.Success, new NodeLimits(state, nodeId));
     }
 
     private async Task<GroupResult> ReadGroupAsync(Guid? groupId, CancellationToken cancellationToken)

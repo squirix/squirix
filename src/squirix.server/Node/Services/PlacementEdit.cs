@@ -13,6 +13,8 @@ internal sealed record PlacementEdit(
     Guid AdmissionId = default,
     RangePlacementBudgetHost? Host = null) : ICatalogEdit
 {
+    internal bool UpdateBudget { get; init; }
+
     CommandResult? ICatalogEdit.Prepare(CatalogCheckpoint state, out CatalogLogCommand? command)
     {
         var code = Prepare(state, out var update);
@@ -23,7 +25,7 @@ internal sealed record PlacementEdit(
     internal static PlacementEdit From(PlacementRevision request, bool paused) =>
         new(request.ClusterId, request.ExpectedCatalogRevision, PolicyRevision: request.ExpectedPolicyRevision, Paused: paused);
 
-    internal static PlacementEdit From(ApplyPlacementRequest request)
+    internal static PlacementEdit From(SetPlacementPolicyRequest request)
     {
         var policy = new RangeCatalogPolicy(
             1,
@@ -44,7 +46,7 @@ internal sealed record PlacementEdit(
         return new PlacementEdit(request.ClusterId, request.ExpectedCatalogRevision, policy);
     }
 
-    internal static PlacementEdit From(EnrollPlacementHostRequest request)
+    internal static PlacementEdit From(EnrollNodeRequest request)
     {
         var rates = request.ForegroundBudget;
         var host = new RangePlacementBudgetHost(
@@ -78,7 +80,7 @@ internal sealed record PlacementEdit(
         if (state.Ranges is not { Revision: > 0 } ranges)
             return CommandCode.CatalogNotReady;
         if (Host != null)
-            return Enroll(state, Host, out update);
+            return UpdateBudget ? Revise(state, Host, out update) : Enroll(state, Host, out update);
 
         var current = ranges.Metadata.Policy;
         if ((Policy?.Revision ?? PolicyRevision) != current.Revision)
@@ -92,6 +94,26 @@ internal sealed record PlacementEdit(
         return current == desired ? CommandCode.Unchanged : CommandCode.Applied;
     }
 
+    private CommandCode Revise(CatalogCheckpoint state, RangePlacementBudgetHost host, out RangeCatalogCommand? update)
+    {
+        update = null;
+        if (string.IsNullOrWhiteSpace(host.NodeId) || state.Membership?.FindAdmission(host.NodeId) is not { } admission ||
+            admission.Node.Incarnation != host.Incarnation || admission.OperationId != AdmissionId)
+            return CommandCode.InvalidAdmission;
+        if (state.Ranges?.Metadata.Budget is not { } budget || Revision == ulong.MaxValue || NodeLimits.Find(budget, host.NodeId) is not { } old)
+            return CommandCode.InvalidBudget;
+
+        if (old.Foreground == null && host.Foreground == new RangeForegroundBudget(0, 0, 0, 0))
+            host = host with { Foreground = null };
+        if (budget.Update(state, host, Revision + 1) is not { } next)
+            return CommandCode.InvalidBudget;
+        if (ReferenceEquals(next, budget))
+            return CommandCode.Unchanged;
+
+        update = new RangeCatalogCommand(RangeCatalogAction.UpdateBudget, Revision, Host: host);
+        return CommandCode.Applied;
+    }
+
     private CommandCode Enroll(CatalogCheckpoint state, RangePlacementBudgetHost host, out RangeCatalogCommand? update)
     {
         update = null;
@@ -100,7 +122,7 @@ internal sealed record PlacementEdit(
             return CommandCode.InvalidAdmission;
         if (state.Ranges?.Metadata.Budget is not { } budget || Revision == ulong.MaxValue)
             return CommandCode.InvalidBudget;
-        if (PlacementHost.Find(budget, host.NodeId) != null)
+        if (NodeLimits.Find(budget, host.NodeId) != null)
             return CommandCode.AlreadyEnrolled;
         if (budget.Enroll(state, host, Revision + 1) == null)
             return CommandCode.InvalidBudget;

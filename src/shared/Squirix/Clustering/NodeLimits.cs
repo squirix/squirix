@@ -8,7 +8,7 @@ namespace Squirix.Clustering;
 #endif
 
 /// <summary>A detached host configuration. Only joined nodes can be enrolled. Fill the declared limits and measured rates before submitting. Do not edit concurrently.</summary>
-public sealed partial class PlacementHost
+public sealed partial class NodeLimits
 {
     /// <summary>Gets the committed join operation identifier, or null for a founder.</summary>
     [JsonInclude]
@@ -42,7 +42,7 @@ public sealed partial class PlacementHost
 
     /// <summary>Gets the recorded budget, or null before enrollment.</summary>
     [JsonInclude]
-    public PlacementHostBudget? Budget { get; internal init; }
+    public NodeBudget? Budget { get; internal init; }
 
     /// <summary>Gets or sets the unique physical host identifier.</summary>
     public string HostId { get; set; }
@@ -70,7 +70,7 @@ public sealed partial class PlacementHost
     /// <summary>Gets or sets the disk write rate reserved for other work in bytes per second.</summary>
     public long ReservedDiskWriteBytesPerSecond { get; set; }
 
-    internal EnrollPlacementHostRequest ToRequest() => new()
+    internal EnrollNodeRequest ToRequest() => new()
     {
         ClusterId = ClusterId,
         ExpectedCatalogRevision = CatalogRevision,

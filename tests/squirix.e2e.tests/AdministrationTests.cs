@@ -71,11 +71,11 @@ public sealed class AdministrationTests
     private static async Task EnrollAsync(ISquirixClient client, CancellationToken token)
     {
         var cluster = client.Cluster;
-        var host = (await cluster.GetPlacementHostAsync("n4", token)).Host!;
-        var founder = (await cluster.GetPlacementHostAsync("n1", token)).Host!;
+        var host = (await cluster.GetNodeLimitsAsync("n4", token)).Limits!;
+        var founder = (await cluster.GetNodeLimitsAsync("n1", token)).Limits!;
         _ = await Assert.That(founder.AdmissionId).IsNull();
         _ = await Assert.That(founder.IsEnrolled).IsTrue();
-        _ = await Assert.That((await cluster.EnrollPlacementHostAsync(founder, token)).Code).IsEqualTo(CommandCode.InvalidAdmission);
+        _ = await Assert.That((await cluster.EnrollNodeAsync(founder, token)).Code).IsEqualTo(CommandCode.InvalidAdmission);
         host.HostId = host.NodeId;
         host.FailureDomain = host.NodeId;
         host.MaxReplicas = founder.MaxReplicas;
@@ -85,7 +85,7 @@ public sealed class AdministrationTests
         host.DiskWriteBytesPerSecond = 100000000;
         host.BaselineP99LatencyTicks = 100000;
         host.BaselineRequestsPerSecond = 1000;
-        var enrolled = await cluster.EnrollPlacementHostAsync(host, token);
+        var enrolled = await cluster.EnrollNodeAsync(host, token);
         _ = await Assert.That(enrolled.Code).IsEqualTo(CommandCode.Applied);
     }
 
@@ -102,14 +102,14 @@ public sealed class AdministrationTests
         var target = (await cluster.GetNodeAsync("n4", token)).Member!;
         var second = (await cluster.GetNodeAsync("n2", token)).Member!;
         var third = (await cluster.GetNodeAsync("n3", token)).Member!;
-        var declaration = await cluster.DeclareGroupAsync(target, [target, second, third], token);
+        var declaration = await cluster.CreateGroupAsync(target, [target, second, third], token);
         _ = await Assert.That(declaration.Code).IsEqualTo(CommandCode.Completed);
         var policy = (await cluster.GetPlacementAsync(token)).Policy!;
         policy.IsObserveOnly = false;
         policy.AllowsReplicaMoves = true;
         policy.AllowsRangeSplits = true;
         policy.AllowsRangeTransfers = true;
-        _ = await Assert.That((await cluster.ApplyPlacementAsync(policy, token)).Code).IsEqualTo(CommandCode.Applied);
+        _ = await Assert.That((await cluster.SetPlacementPolicyAsync(policy, token)).Code).IsEqualTo(CommandCode.Applied);
         var group = (await cluster.GetGroupAsync(declaration.Operation!.GroupId!.Value, token)).Group!;
         var expanded = await cluster.ExpandAsync(group, token);
         _ = await Assert.That(expanded.Code).IsEqualTo(CommandCode.Completed);
@@ -323,7 +323,7 @@ public sealed class AdministrationTests
         var read = await cluster.GetPlacementAsync(token);
         var policy = read.Policy!;
         policy.IsPaused = !policy.IsPaused;
-        var command = await cluster.ApplyPlacementAsync(policy, token);
+        var command = await cluster.SetPlacementPolicyAsync(policy, token);
         _ = await Assert.That(command.Code).IsEqualTo(CommandCode.Applied);
         await foreach (var change in cluster.WatchAsync(cursor, token))
         {

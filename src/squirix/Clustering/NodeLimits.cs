@@ -2,10 +2,10 @@ using System.Text.Json.Serialization;
 
 namespace Squirix.Clustering;
 
-public sealed partial class PlacementHost
+public sealed partial class NodeLimits
 {
     [JsonConstructor]
-    internal PlacementHost(string nodeId, string failureDomain, string hostId, ResourceBudget capacity, ResourceBudget replicaDemand, ResourceBudget reservedResources)
+    internal NodeLimits(string nodeId, string failureDomain, string hostId, ResourceBudget capacity, ResourceBudget replicaDemand, ResourceBudget reservedResources)
     {
         NodeId = nodeId;
         FailureDomain = failureDomain;

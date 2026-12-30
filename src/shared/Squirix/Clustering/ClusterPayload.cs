@@ -15,7 +15,7 @@ internal static class ClusterPayload
     internal static BinaryOperation Operation(ClusterMethod method) => method switch
     {
         ClusterMethod.Watch => BinaryOperation.ClusterEvents,
-        ClusterMethod.RemoveNode or (>= ClusterMethod.ApplyPlacement and <= ClusterMethod.TransferLeadership) => BinaryOperation.ClusterCommand,
+        ClusterMethod.SetNodeLimits or ClusterMethod.RemoveNode or (>= ClusterMethod.SetPlacementPolicy and <= ClusterMethod.TransferLeadership) => BinaryOperation.ClusterCommand,
         _ => BinaryOperation.ClusterRead,
     };
 

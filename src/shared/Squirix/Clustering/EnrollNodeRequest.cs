@@ -7,7 +7,7 @@ namespace Squirix.Clustering;
 #endif
 
 /// <summary>Registers the budget of a joined volume exactly once.</summary>
-public sealed class EnrollPlacementHostRequest
+public sealed class EnrollNodeRequest
 {
     /// <summary>Gets the expected cluster identifier.</summary>
     public required Guid ClusterId { get; init; }

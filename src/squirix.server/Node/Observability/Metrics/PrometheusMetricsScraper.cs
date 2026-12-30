@@ -30,6 +30,8 @@ internal sealed class PrometheusMetricsScraper : IDisposable
             _listener.Start();
     }
 
+    internal Action<StringBuilder>? AppendRanges { get; init; }
+
     public void Dispose() => _listener.Dispose();
 
     internal static PrometheusMetricsScraper CreateIsolated() => new(null);
@@ -60,7 +62,7 @@ internal sealed class PrometheusMetricsScraper : IDisposable
         _ = RecordWithPublicLabels(metric, series, isObservable, tags, value);
     }
 
-    internal string Scrape()
+    internal string Scrape(bool includeNodeMetrics = false)
     {
         _listener.RecordObservableInstruments();
         var exported = SnapshotForExport();
@@ -68,6 +70,17 @@ internal sealed class PrometheusMetricsScraper : IDisposable
         var emitted = new HashSet<(string Name, string Labels)>();
         AppendExportedMetrics(sb, emitted, exported, true);
         AppendExportedMetrics(sb, emitted, exported, false);
+        if (includeNodeMetrics)
+        {
+            NodeProcessMetrics.Append(sb);
+            AppendRanges?.Invoke(sb);
+            if (_metrics.TryGetValue(CacheMetrics.OperationDurationName, out var durations))
+            {
+                foreach (var series in durations.CopySeries(_creationLock))
+                    series.AppendBuckets(sb);
+            }
+        }
+
         return sb.ToString();
     }
 
@@ -453,7 +466,7 @@ internal sealed class PrometheusMetricsScraper : IDisposable
                 }
 
                 var key = labels.ToString();
-                var series = new Series(key, value);
+                var series = new Series(key, value, string.Equals(ExportName, CacheMetrics.OperationDurationName, StringComparison.Ordinal));
                 _inOrder.Add(series);
                 ByLabels[key] = series;
                 return series;
@@ -470,17 +483,47 @@ internal sealed class PrometheusMetricsScraper : IDisposable
     /// <summary>Sum and last value of one label set; both are updated lock-free.</summary>
     private sealed class Series
     {
+        private static readonly double[] Bounds = [0.00001, 0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
+        private readonly long[]? _buckets;
         private long _lastBits;
         private long _sumBits;
 
-        internal Series(string labels, double value)
+        internal Series(string labels, double value, bool histogram)
         {
             Labels = labels;
+            if (histogram)
+            {
+                _buckets = new long[Bounds.Length + 1];
+                ObserveDuration(value);
+            }
+
             _sumBits = BitConverter.DoubleToInt64Bits(0d + value);
             _lastBits = BitConverter.DoubleToInt64Bits(value);
         }
 
         internal string Labels { get; }
+
+        internal void AppendBuckets(StringBuilder output)
+        {
+            if (_buckets == null)
+                return;
+
+            long count = 0;
+            for (var i = 0; i < _buckets.Length; i++)
+            {
+                count += Volatile.Read(ref _buckets[i]);
+                _ = output.Append(CacheMetrics.OperationDurationName).Append("_bucket{");
+                if (Labels.Length > 0)
+                    _ = output.Append(Labels).Append(',');
+                _ = output.Append("le=\"");
+                if (i == Bounds.Length)
+                    _ = output.Append("+Inf");
+                else
+                    AppendNumber(output, Bounds[i]);
+
+                _ = output.Append("\"} ").Append(CultureInfo.InvariantCulture, $"{count}").Append('\n');
+            }
+        }
 
         internal double ReadLast() => BitConverter.Int64BitsToDouble(Volatile.Read(ref _lastBits));
 
@@ -488,6 +531,9 @@ internal sealed class PrometheusMetricsScraper : IDisposable
 
         internal void Record(double value, bool isObservable)
         {
+            if (_buckets != null)
+                ObserveDuration(value);
+
             if (isObservable)
             {
                 Volatile.Write(ref _sumBits, BitConverter.DoubleToInt64Bits(value));
@@ -507,6 +553,13 @@ internal sealed class PrometheusMetricsScraper : IDisposable
             }
 
             Volatile.Write(ref _lastBits, BitConverter.DoubleToInt64Bits(value));
+        }
+
+        private void ObserveDuration(double value)
+        {
+            // Increment one bin per operation. Prefix sums at scrape time keep buckets monotonic during writes.
+            var index = Array.BinarySearch(Bounds, value);
+            _ = Interlocked.Increment(ref _buckets![index < 0 ? ~index : index]);
         }
     }
 }

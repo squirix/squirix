@@ -1,6 +1,10 @@
+using System;
 using System.Security.Authentication;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
+using Squirix.Server.ClusterRuntime;
+using Squirix.Server.Node.Observability.Metrics;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -19,19 +23,30 @@ public sealed class PeerChannelsTests
     public async Task ChannelsAuthenticateSeparateSessions(CancellationToken cancellationToken)
     {
         using var peer = new NativePeerFixture();
+        using var scraper = new PrometheusMetricsScraper(peer.Meter);
         await using var pool = peer.CreatePool();
+        const string series = "squirix_peer_request_bytes_total{peer=\"node-b\"} ";
+        _ = await Assert.That(scraper.Scrape()).Contains(series + "0\n", StringComparison.Ordinal);
         using var lease = pool.LeaseChannel(Peer, cancellationToken);
-        var forward = NativePeerFixture.PingAsync(pool.ForNode(Peer), cancellationToken);
+        var request = new GetEntryAsyncRequest { CacheName = "cache", Key = "key" };
+        var forward = pool.ForNode(Peer).SendAsync(PeerOperation.GetEntry, request, GetEntryAsyncResponse.Parser, cancellationToken);
         await using var first = await peer.AcceptTlsAsync(cancellationToken);
+        var (frame, fingerprint, forwardBytes) = await NativePeerFixture.ReadRequestAsync(first, cancellationToken);
+        _ = await Assert.That(fingerprint).IsEqualTo(NativePeerFixture.Fingerprint);
+        _ = await Assert.That(frame.Body).IsGreaterThan(0);
+        await NativePeerFixture.ReplyAsync(first, cancellationToken);
+        _ = await forward;
+        _ = await Assert.That(scraper.Scrape()).Contains($"{series}{forwardBytes}\n", StringComparison.Ordinal);
+
         var replication = NativePeerFixture.PingAsync(lease.Client, lease.Token);
         await using var second = await peer.AcceptTlsAsync(cancellationToken);
 
         _ = await Assert.That(pool.OpenConnections).IsEqualTo(2);
-        _ = await Assert.That((await NativePeerFixture.ReadAsync(first, cancellationToken)).Fingerprint).IsEqualTo(NativePeerFixture.Fingerprint);
-        _ = await Assert.That((await NativePeerFixture.ReadAsync(second, cancellationToken)).Fingerprint).IsEmpty();
-        await NativePeerFixture.ReplyAsync(first, cancellationToken);
+        var (_, replicationFingerprint, replicationBytes) = await NativePeerFixture.ReadRequestAsync(second, cancellationToken);
+        _ = await Assert.That(replicationFingerprint).IsEmpty();
         await NativePeerFixture.ReplyAsync(second, cancellationToken);
-        _ = await Task.WhenAll(forward, replication);
+        _ = await replication;
+        _ = await Assert.That(scraper.Scrape()).Contains($"{series}{forwardBytes + replicationBytes}\n", StringComparison.Ordinal);
     }
 
     /// <summary>Both channels honor the supplied TLS protocol and certificate validator.</summary>

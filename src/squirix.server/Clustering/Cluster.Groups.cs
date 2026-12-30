@@ -25,7 +25,7 @@ public sealed partial class Cluster
         return this.SubmitAsync(new MoveReplicaCommand(request), cancellationToken);
     }
 
-    internal Task<CommandResult> SubmitDeclareGroupAsync(DeclareGroupRequest request, CancellationToken cancellationToken = default)
+    internal Task<CommandResult> SubmitCreateGroupAsync(CreateGroupRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         return this.SubmitAsync(new DeclareGroupCommand(request), cancellationToken);

@@ -22,8 +22,8 @@ public sealed partial class RangePlacementIntentTests
         var join = CatalogJoinRequest.ForRange(state.ClusterId, Guid.NewGuid(), delta, 3);
         var (_, admission) = state.Membership!.ApplyAdmission(join, "bravo", 5);
         _ = await Assert.That(admission).IsNull();
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(state, static item => _ = new PlacementHost(item, "delta"));
-        var founder = new PlacementHost(state, "alpha");
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(state, static item => _ = new NodeLimits(item, "delta"));
+        var founder = new NodeLimits(state, "alpha");
         _ = await Assert.That(founder.AdmissionId).IsNull();
         _ = await Assert.That(founder.Budget).IsNotNull();
         var admitted = Join(join);
@@ -43,11 +43,11 @@ public sealed partial class RangePlacementIntentTests
         var conflict = EnrollmentSetup.Prepare(competing, admitted)!;
         edit.Capacity = edit.Capacity with { DiskBytes = 1 };
         var accepted = PlacementSetup.Restore(RangeDecisionLedger.Apply(admitted, update, 6, 2));
-        _ = await Assert.That(PlacementHost.ConfirmedRevision(accepted, update) != null).IsTrue();
-        _ = await Assert.That(PlacementHost.ConfirmedRevision(accepted, conflict) != null).IsFalse();
+        _ = await Assert.That(NodeLimits.ConfirmedRevision(accepted, update) != null).IsTrue();
+        _ = await Assert.That(NodeLimits.ConfirmedRevision(accepted, conflict) != null).IsFalse();
         _ = await Assert.That(ReferenceEquals(accepted, RangeDecisionLedger.Apply(accepted, conflict, 7, 3))).IsTrue();
         _ = await Assert.That(ReferenceEquals(accepted, RangeDecisionLedger.Apply(accepted, conflict with { ExpectedRevision = 6 }, 7, 3))).IsTrue();
-        _ = await Assert.That(new PlacementHost(accepted, "delta").Capacity.DiskBytes).IsEqualTo(100L);
+        _ = await Assert.That(new NodeLimits(accepted, "delta").Capacity.DiskBytes).IsEqualTo(100L);
         _ = await Assert.That(accepted.Ranges!.Routes[0]).IsEqualTo(state.Ranges!.Routes[0]);
         _ = await Assert.That(accepted.Groups!.FindPlacement(Group)!.EffectiveVoters.AsSpan().Contains("delta")).IsFalse();
         admitted.ValidateSuccessor(accepted);
@@ -67,7 +67,7 @@ public sealed partial class RangePlacementIntentTests
         var (state, _) = PlacementSetup.Create();
         var request = CatalogJoinRequest.ForRange(state.ClusterId, Guid.NewGuid(), PlacementSetup.Node("delta"), 3);
         var admitted = state with { Membership = state.Membership!.ApplyAdmission(request, "delta", 5).Membership, Revision = 5 };
-        _ = await Assert.That(EnrollmentSetup.Prepare(new PlacementHost(admitted, "delta"), admitted)).IsNull();
+        _ = await Assert.That(EnrollmentSetup.Prepare(new NodeLimits(admitted, "delta"), admitted)).IsNull();
         var allowed = EnrollmentSetup.Enrollment(admitted);
         var update = EnrollmentSetup.Prepare(allowed, admitted)!;
         var host = update.Host!;
@@ -100,13 +100,13 @@ public sealed partial class RangePlacementIntentTests
 
     internal static class EnrollmentSetup
     {
-        internal static RangeCatalogCommand? Prepare(PlacementHost host, CatalogCheckpoint state)
+        internal static RangeCatalogCommand? Prepare(NodeLimits host, CatalogCheckpoint state)
         {
             _ = Squirix.Server.Node.Services.PlacementEdit.From(host.ToRequest()).Prepare(state, out var update);
             return update;
         }
 
-        internal static PlacementHost Enrollment(CatalogCheckpoint state) => new(state, "delta")
+        internal static NodeLimits Enrollment(CatalogCheckpoint state) => new(state, "delta")
         {
             HostId = "delta",
             FailureDomain = "west",

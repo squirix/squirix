@@ -69,6 +69,8 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
 
     internal Action<PeerExchangeTiming>? ObserveExchange { get; init; }
 
+    internal Action<long>? RequestSent { get; init; }
+
     public void Dispose()
     {
         lock (_sync)
@@ -410,6 +412,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
             message.Advance(headerSize);
             request.WriteTo(message);
             await message.SendAsync(stream, cancellationToken).ConfigureAwait(false);
+            RequestSent?.Invoke(Convert.ToInt64(headerSize) + frame.Body);
             return;
         }
 
@@ -421,6 +424,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
             WriteRequestHeader(packet, in frame, metadata, null);
             request.WriteTo(packet.AsSpan(bodyOffset, frame.Body));
             await stream.WriteAsync(packet.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+            RequestSent?.Invoke(length);
         }
         finally
         {

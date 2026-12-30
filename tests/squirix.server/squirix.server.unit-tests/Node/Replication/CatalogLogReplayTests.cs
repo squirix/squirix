@@ -638,7 +638,7 @@ public sealed class CatalogLogReplayTests
             return command;
         }
 
-        internal static PlacementHost Enrollment(CatalogCheckpoint grown) => new(grown, "d")
+        internal static NodeLimits Enrollment(CatalogCheckpoint grown) => new(grown, "d")
         {
             HostId = "d",
             FailureDomain = "d",
@@ -715,7 +715,7 @@ public sealed class CatalogLogReplayTests
             var reopened = await new CatalogCheckpointStore(directory, rangeFormat: true).ReplayCommittedAsync(log, genesis, token);
             _ = await Assert.That(reopened!.Ranges!.Metadata.Budget!.AllowsLearner(reopened, learner)).IsTrue();
             var enrolled = await VerifyEnrolledAsync(reopened, edit);
-            _ = await Assert.That(PlacementHost.ConfirmedRevision(reopened, enroll)).IsEqualTo(15UL);
+            _ = await Assert.That(NodeLimits.ConfirmedRevision(reopened, enroll)).IsEqualTo(15UL);
             _ = await Assert.That(RangePlacementIntentTests.EnrollmentSetup.Prepare(enrolled, reopened)).IsNull();
             _ = await Assert.That(RangePlacementIntentTests.EnrollmentSetup.Prepare(edit, reopened)).IsNull();
             _ = await Assert.That(reopened.Groups!.Placements.Length).IsEqualTo(grown.Groups!.Placements.Length);
@@ -723,9 +723,9 @@ public sealed class CatalogLogReplayTests
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws((eligible, grown), static item => item.eligible!.ValidateSuccessor(item.grown with { Revision = 16 }));
         }
 
-        internal static async Task<PlacementHost> VerifyEnrolledAsync(CatalogCheckpoint reopened, PlacementHost edit)
+        internal static async Task<NodeLimits> VerifyEnrolledAsync(CatalogCheckpoint reopened, NodeLimits edit)
         {
-            var enrolled = new PlacementHost(reopened, "d");
+            var enrolled = new NodeLimits(reopened, "d");
             _ = await Assert.That(enrolled.IsEnrolled).IsTrue();
             _ = await Assert.That(enrolled.Incarnation).IsEqualTo(edit.Incarnation);
             _ = await Assert.That(enrolled.Capacity.NetworkBytesPerSecond).IsEqualTo(edit.Capacity.NetworkBytesPerSecond);

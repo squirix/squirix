@@ -40,4 +40,7 @@ internal enum RangeCatalogAction
 
     /// <summary>Change a replica assignment.</summary>
     AssignReplica = 13,
+
+    /// <summary>Replace limits without changing enrollment or physical identity.</summary>
+    UpdateBudget = 14,
 }

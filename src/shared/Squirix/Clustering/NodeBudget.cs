@@ -8,7 +8,7 @@ namespace Squirix.Clustering;
 #endif
 
 /// <summary>Resource limits for one enrolled host, including founding members.</summary>
-public sealed partial class PlacementHostBudget
+public sealed partial class NodeBudget
 {
     /// <summary>Gets the enrollment index, or null for a founding host.</summary>
     [JsonInclude]
