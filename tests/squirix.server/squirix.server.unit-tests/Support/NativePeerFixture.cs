@@ -65,13 +65,19 @@ internal sealed class NativePeerFixture : IDisposable
 
     internal static async Task<(PeerOperation Operation, string Fingerprint, int Length, long Id)> ReadFrameAsync(SslStream stream, CancellationToken cancellationToken)
     {
+        var (frame, fingerprint, _) = await ReadRequestAsync(stream, cancellationToken);
+        return (frame.Operation, fingerprint, frame.Body, frame.Id);
+    }
+
+    internal static async Task<(PeerFrames.Request Frame, string Fingerprint, int Bytes)> ReadRequestAsync(SslStream stream, CancellationToken cancellationToken)
+    {
         var header = GC.AllocateUninitializedArray<byte>(PeerFrames.RequestBytes);
         await stream.ReadExactlyAsync(header, cancellationToken);
         var frame = PeerFrames.ReadRequest(header);
         var payload = new byte[frame.Metadata + frame.Body];
         await stream.ReadExactlyAsync(payload, cancellationToken);
         var transmitted = frame.FingerprintIsDigest ? Convert.ToHexString(payload.AsSpan(0, frame.Fingerprint)) : PeerFrames.Text.GetString(payload, 0, frame.Fingerprint);
-        return (frame.Operation, transmitted, frame.Body, frame.Id);
+        return (frame, transmitted, header.Length + payload.Length);
     }
 
     internal static Task ReplyAsync(SslStream stream, CancellationToken cancellationToken) => ReplyAsync(stream, ReadOnlyMemory<byte>.Empty, cancellationToken);

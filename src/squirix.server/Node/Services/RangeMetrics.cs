@@ -23,7 +23,7 @@ internal static class RangeMetrics
         AppendRoutes(output, sample, map, seconds, clock);
     }
 
-    private static void AppendRoutes(StringBuilder output, RangeObservation sample, RangeCatalogState map, double seconds, TimeProvider clock)
+    private static Dictionary<Guid, ulong> LocalLeaders(RangeObservation sample)
     {
         var leaders = new Dictionary<Guid, ulong>();
         foreach (var group in sample.Resources.Groups)
@@ -33,6 +33,12 @@ internal static class RangeMetrics
                 leaders[group.GroupId] = group.Term;
         }
 
+        return leaders;
+    }
+
+    private static void AppendRoutes(StringBuilder output, RangeObservation sample, RangeCatalogState map, double seconds, TimeProvider clock)
+    {
+        var leaders = LocalLeaders(sample);
         var demand = new Dictionary<(Guid, Guid), RangeDemand>();
         foreach (var row in sample.Demand.Rows)
             demand[(row.Group, row.Range)] = row;
@@ -47,17 +53,33 @@ internal static class RangeMetrics
         }
 
         foreach (var route in map.Routes)
-        {
-            if (!leaders.TryGetValue(route.Owner, out var term))
-                continue;
+            AppendGroup(route.Owner, route.Id);
 
-            var labels = $"{{group=\"{route.Owner:D}\",range=\"{route.Id:D}\",term=\"{term}\"}}";
-            _ = demand.TryGetValue((route.Owner, route.Id), out var row);
+        if (map.Metadata.Overlays.IsDefaultOrEmpty)
+            return;
+
+        // Published prefixes can share a target and parent, which form one metric series.
+        var emitted = new HashSet<(Guid Target, Guid Parent)>();
+        foreach (var overlay in map.Metadata.Overlays)
+        {
+            if (emitted.Add((overlay.Target, overlay.Parent)))
+                AppendGroup(overlay.Target, overlay.Parent);
+        }
+
+        return;
+
+        void AppendGroup(Guid groupId, Guid rangeId)
+        {
+            if (!leaders.TryGetValue(groupId, out var term))
+                return;
+
+            var labels = $"{{group=\"{groupId:D}\",range=\"{rangeId:D}\",term=\"{term}\"}}";
+            _ = demand.TryGetValue((groupId, rangeId), out var row);
             _ = output.Append(CultureInfo.InvariantCulture, $"squirix_range_window_seconds{labels} {seconds}\n");
             _ = output.Append(CultureInfo.InvariantCulture, $"squirix_range_reads_per_second{labels} {(row?.Reads ?? 0) / seconds}\n");
             _ = output.Append(CultureInfo.InvariantCulture, $"squirix_range_writes_per_second{labels} {(row?.Writes ?? 0) / seconds}\n");
-            if (!sizes.TryGetValue((route.Owner, route.Id), out var size))
-                continue;
+            if (!sizes.TryGetValue((groupId, rangeId), out var size))
+                return;
 
             _ = output.Append(CultureInfo.InvariantCulture, $"squirix_range_resident_bytes{labels} {size.ResidentBytes}\n");
             _ = output.Append(CultureInfo.InvariantCulture, $"squirix_range_backed_bytes{labels} {size.BackedBytes}\n");

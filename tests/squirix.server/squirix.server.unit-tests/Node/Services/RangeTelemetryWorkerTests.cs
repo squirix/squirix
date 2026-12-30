@@ -9,6 +9,7 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Testing;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -170,6 +171,45 @@ public sealed class RangeTelemetryWorkerTests
         clock.Advance(TimeSpan.FromSeconds(21));
         RangeMetrics.Append(output, sample, state, clock);
         _ = await Assert.That(output.Length).IsEqualTo(0);
+    }
+
+    /// <summary>A published prefix contributes demand under its target group and the parent range exactly once.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    [Test]
+    public async Task ExportsHandoffDemandUnderEachLeaderTerm(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var meter = new RangeTelemetry(clock);
+        var target = Guid.NewGuid();
+        var overlay = new RangeCatalogOverlay(Range, 1, Group, target, Guid.NewGuid(), Guid.NewGuid(), 1, 1, 7, 2, 3, 4, new string('a', 64), "cache", "cursor");
+        var state = State();
+        var map = state.Ranges!;
+        var metadata = map.Metadata with { Overlays = [overlay, overlay with { Attempt = Guid.NewGuid(), Decision = 8 }] };
+        state = state with { Ranges = map with { Metadata = metadata } };
+        var owner = Sample(2).Groups[0];
+        var destination = owner with { GroupId = target, Term = 5 };
+        var resources = Sample(2) with { Groups = [owner, destination] };
+        using var worker = new RangeTelemetryWorker("a", clock, () => state, meter, _ => ValueTask.FromResult(resources));
+        await worker.SampleAsync(token);
+        var cut = RangePartitioner.Hash(overlay.Key);
+        meter.Client(target, Range, cut, false, 16, (10, 0), RangeClientOutcome.Success);
+        meter.Client(Group, Range, cut + 1, true, 16, (10, 0), RangeClientOutcome.Success);
+        clock.Advance(RangeSamplingPolicy.Duration);
+        await worker.SampleAsync(token);
+
+        var sample = await Assert.That(meter.Latest).IsNotNull();
+        var output = new StringBuilder();
+        RangeMetrics.Append(output, sample, state, clock);
+        var read = $"squirix_range_reads_per_second{{group=\"{target:D}\",range=\"{Range:D}\",term=\"5\"}} 0.1\n";
+        var write = $"squirix_range_writes_per_second{{group=\"{Group:D}\",range=\"{Range:D}\",term=\"2\"}} 0.1\n";
+        var text = output.ToString();
+        _ = await Assert.That(text).Contains(write, StringComparison.Ordinal);
+        _ = await Assert.That(text).Contains(read, StringComparison.Ordinal);
+        _ = await Assert.That(text.IndexOf(read, StringComparison.Ordinal)).IsEqualTo(text.LastIndexOf(read, StringComparison.Ordinal));
+        _ = output.Clear();
+        RangeMetrics.Append(output, sample with { Resources = resources with { Groups = [destination] } }, state, clock);
+        _ = await Assert.That(output.ToString()).Contains(read, StringComparison.Ordinal);
+        _ = await Assert.That(output.ToString()).DoesNotContain($"group=\"{Group:D}\"", StringComparison.Ordinal);
     }
 
     private static GroupLeaderView Live(ulong term) => new(true, true, false, term, term, default);
