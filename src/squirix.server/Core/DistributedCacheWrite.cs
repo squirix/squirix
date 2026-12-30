@@ -25,7 +25,7 @@ internal sealed class DistributedCacheWrite
     }
 
     /// <summary>Gets a marker for entry size estimates when the write will have a deadline.</summary>
-    internal DateTime? DeadlineForSizing => TtlTicks != null || _policy.AbsoluteUnixMilliseconds != null || _policy.SlidingTicks != null ? DateTime.UnixEpoch : null;
+    internal DateTime? DeadlineForSizing => TtlTicks != null || _policy.AbsoluteUtcTicks != null || _policy.SlidingTicks != null ? DateTime.UnixEpoch : null;
 
     /// <summary>Gets the owned, immutable envelope.</summary>
     internal StoredValue Envelope { get; }
@@ -70,8 +70,8 @@ internal sealed class DistributedCacheWrite
             if (ttl <= 0 || ttl > DateTime.MaxValue.Ticks - now.Ticks)
                 throw InvalidPolicy();
 
-            var relativeCap = new DateTimeOffset(now.AddTicks(ttl), TimeSpan.Zero).ToUnixTimeMilliseconds();
-            var cap = Math.Min(relativeCap, policy.AbsoluteUnixMilliseconds ?? relativeCap);
+            var relativeCap = now.Ticks + ttl;
+            var cap = Math.Min(relativeCap, policy.AbsoluteUtcTicks ?? relativeCap);
             policy = new DistributedCachePolicy(cap, policy.SlidingTicks);
         }
 
@@ -86,7 +86,7 @@ internal sealed class DistributedCacheWrite
         // The replica log reserves zero ticks for no expiry. An older cap still replaces the value with an expired entry.
         if (deadline is not { Ticks: 0 })
             return new NodeCacheEntry<T>(value, expiresUtc: deadline);
-        var earliest = DateTime.MinValue.AddMilliseconds(1);
+        var earliest = DateTime.MinValue.AddTicks(1);
         if (now < earliest)
             throw new ServerCallException(FrameStatus.InvalidArgument, "The distributed cache deadline cannot be represented.");
 

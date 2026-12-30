@@ -25,7 +25,7 @@ internal static class JournalEntryExpirationMaterializer
 
         var relativeDeadline = utcNow.SaturatedAdd(relative);
         var effective = entry.ExpiresUtc is { } absolute && absolute < relativeDeadline ? absolute : relativeDeadline;
-        return new NodeCacheEntry<T>(entry.Value, entry.Version, PinToJournalPrecision(effective), tags: entry.Tags) { ReplicaOrigin = entry.ReplicaOrigin, InheritedVersion = entry.InheritedVersion };
+        return new NodeCacheEntry<T>(entry.Value, entry.Version, NormalizeDeadline(effective), tags: entry.Tags) { ReplicaOrigin = entry.ReplicaOrigin, InheritedVersion = entry.InheritedVersion };
     }
 
     /// <summary>Returns a deadline of the same encoded length as the one the journal frame of this entry will store.</summary>
@@ -81,30 +81,15 @@ internal static class JournalEntryExpirationMaterializer
         return writtenAt.SaturatedAdd(relative) <= utcNow;
     }
 
-    /// <summary>
-    /// Pins a deadline to whole milliseconds, the precision the journal and the snapshots store, so every copy of the entry agrees.
-    /// It rounds up, so an entry never lives shorter than it was asked to.
-    /// </summary>
-    /// <param name="expiresUtc">The deadline, or <see langword="null" /> for none.</param>
-    /// <returns>
-    /// The deadline rounded up to a whole millisecond and clamped to the largest whole millisecond a date can hold, and at least one
-    /// millisecond of ticks; <see langword="null" /> for none.
-    /// </returns>
-    internal static DateTime? PinToJournalPrecision(DateTime? expiresUtc)
-    {
-        if (expiresUtc is not { } deadline)
-            return null;
-
-        var ticks = deadline.Ticks;
-        var remainder = ticks % TimeSpan.TicksPerMillisecond;
-        var rounded = remainder == 0 ? ticks : ticks + (TimeSpan.TicksPerMillisecond - remainder);
-        var largest = DateTime.MaxValue.Ticks - (DateTime.MaxValue.Ticks % TimeSpan.TicksPerMillisecond);
-        return new DateTime(Math.Min(Math.Max(rounded, TimeSpan.TicksPerMillisecond), largest), DateTimeKind.Utc);
-    }
+    /// <summary>Reserves zero ticks for the absence of an expiration in the replica log.</summary>
+    /// <param name="expiresUtc">The optional absolute expiration.</param>
+    /// <returns>The deadline or the first representable tick for a zero timestamp.</returns>
+    internal static DateTime? NormalizeDeadline(DateTime? expiresUtc) =>
+        expiresUtc is { Ticks: 0 } ? new DateTime(1, DateTimeKind.Utc) : expiresUtc;
 
     private static NodeCacheEntry<T> PinAbsoluteOnly<T>(NodeCacheEntry<T> entry)
     {
-        var pinned = PinToJournalPrecision(entry.ExpiresUtc);
+        var pinned = NormalizeDeadline(entry.ExpiresUtc);
         return pinned == entry.ExpiresUtc
             ? entry
             : new NodeCacheEntry<T>(entry.Value, entry.Version, pinned, tags: entry.Tags) { ReplicaOrigin = entry.ReplicaOrigin, InheritedVersion = entry.InheritedVersion };

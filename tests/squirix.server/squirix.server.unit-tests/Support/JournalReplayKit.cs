@@ -62,7 +62,7 @@ internal sealed class JournalReplayKit
     /// <returns>The clock.</returns>
     internal static FakeTimeProvider CreateRestartClock() => new(WriteEpoch);
 
-    /// <summary>Creates a write clock relative to <see cref="WriteEpoch" />, aligned to the whole millisecond the journal stores deadlines at.</summary>
+    /// <summary>Creates a write clock relative to <see cref="WriteEpoch" />, with a configurable sub-millisecond offset.</summary>
     /// <param name="startOffset">The offset from <see cref="WriteEpoch" />.</param>
     /// <param name="extraTicks">Ticks added after the alignment, to start off the millisecond boundary.</param>
     /// <returns>The clock.</returns>

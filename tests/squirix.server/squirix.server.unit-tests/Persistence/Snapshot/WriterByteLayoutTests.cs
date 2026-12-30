@@ -10,6 +10,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage.Snapshot;
 using Squirix.Server.Storage.Snapshot.Binary;
+using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -21,15 +22,23 @@ namespace Squirix.Server.UnitTests.Persistence.Snapshot;
 [Immutable]
 public sealed class WriterByteLayoutTests : IsolatedStorageTestBase
 {
-    private const string EmptySnapshotSha256 = "1DB81D3C982068C7A09C8F3538BD346DDDEE69AFDC034196FD4E7C479907AAD6";
+    private const string EmptySnapshotSha256 = "738DB059F75B40202FFD69D84D6837277FCA98D12A4409F2DFCCB539652FC48E";
 
     private const int LargeValueLength = 1536 * 1024;
 
-    private const string MixedSnapshotSha256 = "FF41495CA73DC50EEF4F859DFB31A87EDA5E16F033835B901A36890624321083";
+    private const string MixedSnapshotSha256 = "B051282229CE63EDA24989B8344BFBF72BFEEDC02BDAE41B14B1B14A7E05B5A9";
 
     private const int SmallEntryCount = 25_000;
 
     private static readonly DateTime FixedUtc = new(2030, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+
+    /// <summary>Rejects snapshots written with Unix millisecond deadlines before reading entries.</summary>
+    [Test]
+    public void RejectsMillisecondSnapshot()
+    {
+        byte[] header = [.. "SQSS"u8, 3];
+        _ = NodeExceptionAssert.For<UnsupportedSnapshotVersionException>().Throws(header, static bytes => SnapshotCodec.ValidateFileHeader(bytes));
+    }
 
     /// <summary>An empty snapshot is exactly a header and a footer.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -61,6 +70,7 @@ public sealed class WriterByteLayoutTests : IsolatedStorageTestBase
         _ = await Assert.That(await HashAsync(path, cancellationToken)).IsEqualTo(MixedSnapshotSha256);
         var loaded = await StoreFactory.CreateReader().LoadStrictAsync<object?>(path, null, cancellationToken);
         _ = await Assert.That(loaded.Entries.Count).IsEqualTo(items.Count);
+        _ = await Assert.That(loaded.Entries[SmallEntryCount + 2].Entry.ExpiresUtc).IsEqualTo(FixedUtc);
         _ = await Assert.That(loaded.IdempotencyRecords.Count).IsEqualTo(idempotency.Count);
     }
 

@@ -71,14 +71,14 @@ internal sealed class RemoteDistributedCache : IAsyncDisposable
     /// <summary>Sends an owned payload and one normalized policy under a stable operation identity.</summary>
     /// <param name="key">Validated cache key.</param>
     /// <param name="ownedValue">Snapshot that the caller will never mutate.</param>
-    /// <param name="expiresAtUnixMs">Canonical absolute cap.</param>
+    /// <param name="expiresUtcTicks">Canonical absolute cap.</param>
     /// <param name="ttlTicks">Relative cap resolved by the owner, in ticks.</param>
     /// <param name="slidingTicks">Sliding interval in ticks.</param>
     /// <param name="cancellationToken">Caller cancellation token.</param>
     /// <returns>A task that completes when the server confirms the Set.</returns>
-    internal async Task SetAsync(string key, byte[] ownedValue, long? expiresAtUnixMs, long? ttlTicks, long? slidingTicks, CancellationToken cancellationToken)
+    internal async Task SetAsync(string key, byte[] ownedValue, long? expiresUtcTicks, long? ttlTicks, long? slidingTicks, CancellationToken cancellationToken)
     {
-        var request = BinaryClientProtocol.CreateSetRequest(_cacheName, key, ownedValue, expiresAtUnixMs, ttlTicks, slidingTicks);
+        var request = BinaryClientProtocol.CreateSetRequest(_cacheName, key, ownedValue, expiresUtcTicks, ttlTicks, slidingTicks);
         _ = await _rpc.ExecuteAsync(key, static (client, wire, options) => client.SetDistributedAsync(wire, in options), request, cancellationToken).ConfigureAwait(false);
     }
 }

@@ -15,9 +15,9 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Verifies the stored distributed expiration policy and the owner's initial upsert decision.</summary>
 public sealed class DistributedCachePolicyTests : ServerUnitTestBase
 {
-    /// <summary>Changing both reader and writer must not silently break persisted v1 envelopes.</summary>
+    /// <summary>A v1 envelope must never be treated as a tick-based policy.</summary>
     [Test]
-    public async Task EnvelopeMatchesPersistedV1()
+    public async Task RejectsPersistedV1()
     {
         byte[] persisted =
         [
@@ -26,10 +26,7 @@ public sealed class DistributedCachePolicyTests : ServerUnitTestBase
             2, 0, 0, 0, 0, 0, 0, 0,
             42,
         ];
-        var policy = new DistributedCachePolicy(1, 2);
-        await SequenceAssert.EqualAsync(persisted, policy.Encode([42]));
-        _ = await Assert.That(DistributedCachePolicy.TryRead(persisted, out var decoded)).IsTrue();
-        _ = await Assert.That(decoded).IsEqualTo(policy);
+        _ = await Assert.That(DistributedCachePolicy.TryRead(persisted, out _)).IsFalse();
     }
 
     /// <summary>An access at the inclusive deadline records expiry even if its sliding interval could extend it.</summary>
@@ -60,13 +57,13 @@ public sealed class DistributedCachePolicyTests : ServerUnitTestBase
         _ = await Assert.That(missingPayload).IsNull();
     }
 
-    /// <summary>An explicit Unix epoch cap and empty payload have an unambiguous representation.</summary>
+    /// <summary>An explicit zero-tick cap and empty payload have an unambiguous representation.</summary>
     [Test]
-    public async Task EmptyPayloadKeepsExplicitEpochCap()
+    public async Task EmptyPayloadKeepsExplicitZeroCap()
     {
         var policy = new DistributedCachePolicy(0, null);
         var encoded = policy.Encode([]);
-        byte[] golden = [0x53, 0x51, 0x44, 0x43, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        byte[] golden = [0x53, 0x51, 0x44, 0x43, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         _ = await Assert.That(encoded.AsSpan().SequenceEqual(golden)).IsTrue();
         _ = await Assert.That(DistributedCachePolicy.TryRead(encoded, out var decoded)).IsTrue();
         _ = await Assert.That(decoded).IsEqualTo(policy);
@@ -78,9 +75,9 @@ public sealed class DistributedCachePolicyTests : ServerUnitTestBase
     {
         var encoded = new DistributedCachePolicy(1, null).Encode([]);
         _ = await Assert.That(DistributedCachePolicy.TryRead(encoded.AsSpan(0, 21), out _)).IsFalse();
-        encoded[4] = 2;
+        encoded[4] = 3;
         _ = await Assert.That(DistributedCachePolicy.TryRead(encoded, out _)).IsFalse();
-        encoded[4] = 1;
+        encoded[4] = 2;
         encoded[5] = 4;
         _ = await Assert.That(DistributedCachePolicy.TryRead(encoded, out _)).IsFalse();
         encoded[5] = 0;
@@ -109,12 +106,12 @@ public sealed class DistributedCachePolicyTests : ServerUnitTestBase
 
     /// <summary>A renewal cannot shorten the current deadline or cross its cap.</summary>
     [Test]
-    public async Task RenewalFloorsAndClampsDeadline()
+    public async Task RenewalPreservesTicksAndClampsDeadline()
     {
-        var policy = new DistributedCachePolicy(4, 16_000);
+        var policy = new DistributedCachePolicy(DateTime.UnixEpoch.AddMilliseconds(4).Ticks, 16_000);
         var epoch = DateTime.UnixEpoch;
         _ = await Assert.That(policy.TryChooseDeadline(epoch.AddTicks(1000), null, out var initial)).IsTrue();
-        _ = await Assert.That(initial).IsEqualTo(epoch.AddMilliseconds(1));
+        _ = await Assert.That(initial).IsEqualTo(epoch.AddTicks(17_000));
         _ = await Assert.That(policy.TryChooseDeadline(epoch, epoch.AddMilliseconds(3), out var kept)).IsTrue();
         _ = await Assert.That(kept).IsEqualTo(epoch.AddMilliseconds(3));
         _ = await Assert.That(policy.TryChooseDeadline(epoch.AddMilliseconds(3), kept, out var clamped)).IsTrue();
@@ -167,7 +164,7 @@ public sealed class DistributedCachePolicyTests : ServerUnitTestBase
     public async Task SetPinsDeadlineAndOwnsPayload()
     {
         var now = DateTime.UnixEpoch.AddTicks(1000);
-        var policy = new DistributedCachePolicy(2, 50_000);
+        var policy = new DistributedCachePolicy(DateTime.UnixEpoch.AddMilliseconds(2).AddTicks(1).Ticks, 50_000);
         byte[] source = [0, 255, 128];
         var write = new DistributedCacheWrite(in policy, source);
         var decision = ReplicaMutationDecisions.DecideSet(new NodeCacheEntry<StoredValue>(write.Envelope, write), now);
@@ -179,7 +176,7 @@ public sealed class DistributedCachePolicyTests : ServerUnitTestBase
         _ = await Assert.That(DistributedCachePolicy.TryRead(stored, out var decoded)).IsTrue();
         _ = await Assert.That(decoded).IsEqualTo(policy);
         _ = await Assert.That(stored.AsSpan(22).SequenceEqual(new byte[] { 0, 255, 128 })).IsTrue();
-        var expectedDeadline = DateTime.UnixEpoch.AddMilliseconds(2);
+        var expectedDeadline = DateTime.UnixEpoch.AddMilliseconds(2).AddTicks(1);
         _ = await Assert.That(decision.ExpiresUtcTicks).IsEqualTo(expectedDeadline.Ticks);
         _ = await Assert.That(entry.ExpiresUtc).IsNull();
         _ = await Assert.That(entry.Expiration).IsNull();

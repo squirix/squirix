@@ -251,10 +251,10 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
         await AssertSameEntryAsync(late.Raw(cancellationToken), expected);
     }
 
-    /// <summary>A sub-millisecond TTL is rounded up to the next whole millisecond, so the entry is still live when it is decided.</summary>
+    /// <summary>A sub-millisecond TTL remains exact across replication.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task SubMillisecondTtlRoundsUp(CancellationToken cancellationToken)
+    public async Task SubMillisecondTtlKeepsTicks(CancellationToken cancellationToken)
     {
         var harness = new Harness(new FakeTimeProvider());
         var prepared = harness.Factory.PrepareSet("op-1", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, TimeSpan.FromTicks(5000)), 1UL);
@@ -262,7 +262,7 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
         await harness.ApplyAsync(prepared, cancellationToken);
 
         var record = ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload);
-        _ = await Assert.That(record?.ExpiresUtcTicks).IsEqualTo(harness.Now.Ticks + TimeSpan.TicksPerMillisecond);
+        _ = await Assert.That(record?.ExpiresUtcTicks).IsEqualTo(harness.Now.Ticks + 5000);
         _ = await Assert.That(StoredValueProbe.Text((await harness.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken))?.Value)).IsEqualTo("v");
     }
 

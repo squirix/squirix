@@ -139,7 +139,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             static (current, now, ttl, _) => new NodeCacheEntry<T>(
                 current.Value,
                 current.Version,
-                JournalEntryExpirationMaterializer.PinToJournalPrecision(now.SaturatedAdd(ttl)),
+                JournalEntryExpirationMaterializer.NormalizeDeadline(now.SaturatedAdd(ttl)),
                 tags: current.Tags),
             (null, request?.LogScope),
             cancellationToken);
@@ -192,7 +192,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             static (current, _, replacement, _) => new NodeCacheEntry<T>(
                 replacement,
                 current.Version,
-                JournalEntryExpirationMaterializer.PinToJournalPrecision(current.ExpiresUtc),
+                JournalEntryExpirationMaterializer.NormalizeDeadline(current.ExpiresUtc),
                 tags: current.Tags),
             (prepared, request?.LogScope),
             cancellationToken).ConfigureAwait(false);

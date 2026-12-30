@@ -26,7 +26,7 @@ internal static class SnapshotCodec
 
     internal const int RecordHeaderSize = 5;
 
-    internal const byte Version = 3;
+    internal const byte Version = 4;
 
     /// <summary>Byte size of the UInt16 length prefix framing every UTF-8 string in the snapshot format.</summary>
     private const int Utf8LengthPrefixSize = sizeof(ushort);

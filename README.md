@@ -158,6 +158,21 @@ new ticket. Restarts reuse retained state. Never log links or returned credentia
 The caching adapter provides `IDistributedCache` and integrates with Microsoft HybridCache as its secondary cache.
 A complete setup lives in `samples/hybrid-cache`.
 
+### Expiration precision
+
+squirix stores absolute deadlines as UTC .NET ticks and durations as `TimeSpan` ticks (100 ns each).
+At the deadline the entry is expired. A sliding renewal cannot exceed its absolute cap.
+Journal replay and replica apply preserve the original deadline. Tick precision does not guarantee clock
+synchronization or timer resolution.
+
+The SDK converts `Expiry.At` and absolute `TouchAsync` times to the remaining duration on the client clock.
+The server anchors that duration when it decides the write. The `IDistributedCache` adapter sends
+`AbsoluteExpiration` as a fixed UTC cap, including when combined with sliding expiration.
+
+Upgrade clients and servers together and start with empty cache storage. This release requires
+Scurry SQB4, peer protocol SQP3, journal version 6, snapshot version 4 and distributed cache envelope
+version 2. Earlier formats are unsupported. RESP commands retain their existing units.
+
 ## Examples
 
 - `samples/shared-cache` — share a typed cache across processes.

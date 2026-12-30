@@ -100,7 +100,7 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         var (owner, entries) = Create(clock);
         var prior = new ReplicaEntryOrigin(Guid.NewGuid(), 50);
         var origin = new ReplicaEntryOrigin(Group, 7);
-        var deadline = clock.GetUtcNow().UtcDateTime.AddMinutes(1);
+        var deadline = clock.GetUtcNow().UtcDateTime.AddMinutes(1).AddTicks(1);
         var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("first"), 11, deadline).WithReplicaOrigin(in prior).MoveToReplica(in origin);
         owner.Set(Key, entry, token);
         var neighbor = new CacheKey("cache", "neighbor");

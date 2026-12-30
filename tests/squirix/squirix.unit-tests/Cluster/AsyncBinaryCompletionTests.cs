@@ -71,7 +71,7 @@ public sealed class AsyncBinaryCompletionTests
         _ = activity.Start();
 
         byte[] value = [0, 255, 1];
-        var request = BinaryClientProtocol.CreateSetRequest("cache", "key", value, null, 100, 20);
+        var request = BinaryClientProtocol.CreateSetRequest("cache", "key", value, DateTime.UnixEpoch.Ticks + 1, 100, 20);
         var singleCopy = BinaryClientProtocol.PrepareRequest(BinaryOperation.SetDistributed, request, false);
         _ = await Assert.That(request.OperationId).IsEmpty();
         var replicated = BinaryClientProtocol.PrepareRequest(BinaryOperation.SetDistributed, request, true);
@@ -114,6 +114,8 @@ public sealed class AsyncBinaryCompletionTests
 
         var decoded = SetDistributedAsyncRequest.Parser.ParseFrom(payload.Span);
         _ = await Assert.That(decoded.OperationId).IsEqualTo(operationId);
+        _ = await Assert.That(decoded.HasExpiresUtcTicks).IsTrue();
+        _ = await Assert.That(decoded.ExpiresUtcTicks).IsEqualTo(DateTime.UnixEpoch.Ticks + 1);
         _ = await Assert.That(decoded.TtlTicks).IsEqualTo(100L);
         _ = await Assert.That(decoded.SlidingTicks).IsEqualTo(20L);
         _ = await Assert.That(decoded.Value.Span.SequenceEqual(value)).IsTrue();

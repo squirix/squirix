@@ -29,7 +29,7 @@ internal static class Frames
     internal const string PayloadTooLargeCode = "PAYLOAD_TOO_LARGE";
 
     /// <summary>Identifies the versioned binary cache protocol.</summary>
-    internal const uint Preface = 0x53514233; // SQB3
+    internal const uint Preface = 0x53514234; // SQB4
 
     internal const int PrefaceBytes = 5;
     internal const byte Rejected = 2;

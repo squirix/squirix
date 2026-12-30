@@ -94,13 +94,13 @@ public sealed class JournalStartupHeaderRepairTests : JournalStartupRepairTestBa
     public async Task UnsupportedVersionThrowsWithoutRewrite(int segmentIndex, CancellationToken cancellationToken)
     {
         var header = GoodHeader();
-        header[4] = 1;
+        header[4] = 5;
         var original = Concat(header, BuildFrame(1UL, "a"));
         var path = await WriteSegmentFileAsync(segmentIndex, original, cancellationToken);
 
         var ex = Repair();
 
-        _ = await Assert.That(ex.Message).Contains("version 1", StringComparison.Ordinal);
+        _ = await Assert.That(ex.Message).Contains("version 5", StringComparison.Ordinal);
         _ = await Assert.That(await FileEqualsAsync(path, original, cancellationToken)).IsTrue();
     }
 

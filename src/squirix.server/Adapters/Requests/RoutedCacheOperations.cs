@@ -304,7 +304,7 @@ internal sealed class RoutedCacheOperations<T>
 
                 var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
                 SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
-                var policy = new DistributedCachePolicy(request.HasExpiresAtUnixMs ? request.ExpiresAtUnixMs : null, request.HasSlidingTicks ? request.SlidingTicks : null);
+                var policy = new DistributedCachePolicy(request.HasExpiresUtcTicks ? request.ExpiresUtcTicks : null, request.HasSlidingTicks ? request.SlidingTicks : null);
                 long? ttl = request.HasTtlTicks ? request.TtlTicks : null;
                 if (!policy.IsValid() || ttl is <= 0)
                     throw new ServerCallException(FrameStatus.InvalidArgument, "The distributed cache expiration policy is invalid.");
