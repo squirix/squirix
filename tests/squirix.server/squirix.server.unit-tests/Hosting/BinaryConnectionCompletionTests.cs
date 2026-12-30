@@ -95,7 +95,7 @@ public sealed class BinaryConnectionCompletionTests
         pipe.Input.AdvanceTo(read.Buffer.Start);
         var heldPage = await Assert.That(page).IsNotNull();
 
-        var pump = new ConnectionPump(
+        var handler = new ConnectionHandler(
             pipe,
             connection.Abort,
             async (_, body, _, _) =>
@@ -110,7 +110,7 @@ public sealed class BinaryConnectionCompletionTests
             TimeProvider.System,
             connection.ConnectionClosed);
 
-        var processing = pump.RunAsync(stopReading.Token);
+        var processing = handler.RunAsync(stopReading.Token);
         var heldBytes = heldPage.Bytes.Length;
         completeCall.SetResult();
         try

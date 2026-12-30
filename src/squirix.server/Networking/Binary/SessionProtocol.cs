@@ -101,7 +101,7 @@ internal static class SessionProtocol
         return failure;
     }
 
-    private static void AssignBody(in ConnectionPump.RequestFrame frame, int operationId, CacheRequestContext call)
+    private static void AssignBody(in ConnectionHandler.RequestFrame frame, int operationId, CacheRequestContext call)
     {
         if (frame.DedicatedBody is { } owned && Unsafe.BitCast<int, BinaryOperation>(operationId) == BinaryOperation.SetDistributed)
             call.SetDistributedBody(owned);
@@ -115,7 +115,7 @@ internal static class SessionProtocol
             ? ValueTask.FromResult(new BinaryResponse(FrameStatus.PermissionDenied))
             : state.Administration(Unsafe.BitCast<int, BinaryOperation>(id), body, state.Connection, token);
 
-    private static async ValueTask<BinaryResponse> ProcessAsync(CallState state, ConnectionPump.RequestFrame frame, ReadOnlyMemory<byte> body, TimeSpan elapsed, Task predecessor)
+    private static async ValueTask<BinaryResponse> ProcessAsync(CallState state, ConnectionHandler.RequestFrame frame, ReadOnlyMemory<byte> body, TimeSpan elapsed, Task predecessor)
     {
         var timeout = TimeSpan.FromMilliseconds(Math.Min(frame.Control & 0xffff, RpcAttemptTimeout.OperationDeadline.TotalMilliseconds)) - elapsed;
 #if SQUIRIX_RPC_TRACE
@@ -215,8 +215,8 @@ internal static class SessionProtocol
             ? services.Find<ClusterDispatch>()
             : null;
         var state = new CallState(connection, validator, operations, deadlines, administration);
-        var log = services.Require<IServerLoggerFactory>().CreateLogger(ConnectionPump.LogCategory);
-        var pump = new ConnectionPump(
+        var log = services.Require<IServerLoggerFactory>().CreateLogger(ConnectionHandler.LogCategory);
+        var handler = new ConnectionHandler(
             connection.Transport,
             connection.Abort,
             (frame, bytes, elapsed, predecessor) => ProcessAsync(state, frame, bytes, elapsed, predecessor),
@@ -225,9 +225,9 @@ internal static class SessionProtocol
             connection.ConnectionClosed,
             connection.SupportsExtendedFrames ? services.Require<LargeCacheRequests>() : null);
 #if SQUIRIX_RPC_TRACE
-        pump.TracePort = connection.RemoteEndPoint?.Port ?? 0;
+        handler.TracePort = connection.RemoteEndPoint?.Port ?? 0;
 #endif
-        await pump.RunAsync(lifetime.Token).ConfigureAwait(false);
+        await handler.RunAsync(lifetime.Token).ConfigureAwait(false);
     }
 
     private static bool TryReadTrace(CacheRequestContext call, int control, ref ReadOnlyMemory<byte> body)

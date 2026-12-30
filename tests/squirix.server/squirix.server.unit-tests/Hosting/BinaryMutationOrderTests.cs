@@ -40,7 +40,7 @@ public sealed class BinaryMutationOrderTests
         var getWaiting = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var mutations = new ConcurrentQueue<int>();
         await WriteRequestsAsync(connection.Incoming.Writer, stop.Token);
-        var pump = new ConnectionPump(
+        var handler = new ConnectionHandler(
             connection.Transport,
             connection.Abort,
             async (frame, _, _, predecessor) =>
@@ -62,7 +62,7 @@ public sealed class BinaryMutationOrderTests
             NullLogger.Instance,
             TimeProvider.System,
             connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
+        var processing = handler.RunAsync(stop.Token);
         try
         {
             _ = await Assert.That(await getWaiting.Task.WaitAsync(stop.Token)).IsTrue();

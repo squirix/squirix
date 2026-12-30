@@ -19,7 +19,7 @@ using Squirix.Transport.Wire;
 namespace Squirix.Server.Networking.Binary;
 
 /// <summary>Dispatches bounded concurrent requests and flushes ready responses from one writer.</summary>
-internal sealed class ConnectionPump
+internal sealed class ConnectionHandler
 {
     /// <summary>Stable category used by existing operator log filters.</summary>
     internal const string LogCategory = "Squirix.Server.Adapters.Endpoint.BinaryConnectionPump";
@@ -43,7 +43,7 @@ internal sealed class ConnectionPump
 
     private ResponseBatch _ready;
 
-    internal ConnectionPump(
+    internal ConnectionHandler(
         IDuplexPipe transport,
         Action abort,
         Func<RequestFrame, ReadOnlyMemory<byte>, TimeSpan, Task, ValueTask<BinaryResponse>> process,
@@ -71,7 +71,7 @@ internal sealed class ConnectionPump
     internal async Task RunAsync(CancellationToken readStop)
     {
         using var flush = new ConnectionFlush(_timeProvider, _connectionClosed);
-        await RunPumpsAsync(flush, readStop).ConfigureAwait(false);
+        await RunDuplexAsync(flush, readStop).ConfigureAwait(false);
     }
 
     private async Task CompleteAsync(Task writer)
@@ -316,7 +316,7 @@ internal sealed class ConnectionPump
 
         var job = Task.Factory.StartNew(
             static state => state is QueuedDispatch work
-                ? work.Pump.ExecuteQueuedAsync(work.Batch, work.Count)
+                ? work.Handler.ExecuteQueuedAsync(work.Batch, work.Count)
                 : throw new InvalidOperationException("Missing queued binary dispatch."),
             new QueuedDispatch(this, batch, count),
             CancellationToken.None,
@@ -357,7 +357,7 @@ internal sealed class ConnectionPump
         }
     }
 
-    private async Task RunPumpsAsync(ConnectionFlush flush, CancellationToken readStop)
+    private async Task RunDuplexAsync(ConnectionFlush flush, CancellationToken readStop)
     {
         Task? writer = null;
         try
@@ -506,14 +506,14 @@ internal sealed class ConnectionPump
         }
     }
 
-    private sealed record QueuedDispatch(ConnectionPump Pump, QueuedCall[] Batch, int Count);
+    private sealed record QueuedDispatch(ConnectionHandler Handler, QueuedCall[] Batch, int Count);
 
     /// <summary>Dispatches contiguous pages directly until an operation needs the multiplexed reader and writer.</summary>
     private static class BufferedDispatch
     {
         private const int MaxFrames = 128;
 
-        internal static async Task<bool> RunAsync(ConnectionPump pump, ConnectionFlush output, CancellationToken stop)
+        internal static async Task<bool> RunAsync(ConnectionHandler handler, ConnectionFlush output, CancellationToken stop)
         {
             try
             {
@@ -521,14 +521,14 @@ internal sealed class ConnectionPump
                 {
 #if SQUIRIX_RPC_TRACE
                     var trace = AppContext.GetData("Squirix.RpcTrace") as Action<string, int, int, long>;
-                    trace?.Invoke("reading", pump.TracePort, -1, 0);
+                    trace?.Invoke("reading", handler.TracePort, -1, 0);
 #endif
-                    var read = await pump._transport.Input.ReadAsync(stop).ConfigureAwait(false);
+                    var read = await handler._transport.Input.ReadAsync(stop).ConfigureAwait(false);
 #if SQUIRIX_RPC_TRACE
-                    trace?.Invoke("received", pump.TracePort, -1, read.Buffer.Length);
+                    trace?.Invoke("received", handler.TracePort, -1, read.Buffer.Length);
 #endif
-                    var (transfer, eof, bytes) = await ConsumeAsync(pump, read, stop).ConfigureAwait(false);
-                    if (bytes != 0 && !await FlushAsync(pump, output).ConfigureAwait(false))
+                    var (transfer, eof, bytes) = await ConsumeAsync(handler, read, stop).ConfigureAwait(false);
+                    if (bytes != 0 && !await FlushAsync(handler, output).ConfigureAwait(false))
                         return false;
                     if (transfer || eof)
                         return transfer;
@@ -537,13 +537,13 @@ internal sealed class ConnectionPump
             catch (Exception error) when (error is IOException or InvalidDataException or OperationCanceledException)
             {
                 if (!stop.IsCancellationRequested)
-                    pump._abort();
+                    handler._abort();
             }
 
             return false;
         }
 
-        private static async ValueTask<(bool Transfer, bool Eof, int Bytes)> ConsumeAsync(ConnectionPump pump, ReadResult read, CancellationToken stop)
+        private static async ValueTask<(bool Transfer, bool Eof, int Bytes)> ConsumeAsync(ConnectionHandler handler, ReadResult read, CancellationToken stop)
         {
             var buffer = read.Buffer;
             var consumed = 0;
@@ -564,18 +564,18 @@ internal sealed class ConnectionPump
 
                     var body = new FrameBody(page.Bytes, offset + consumed + Frames.RequestBytes, page);
                     consumed += Frames.RequestBytes + frame.Size;
-                    var call = new QueuedCall(0, frame, body, pump._timeProvider.GetTimestamp(), Task.CompletedTask, null);
-                    var pending = pump.ExecuteCallAsync(call, true);
+                    var call = new QueuedCall(0, frame, body, handler._timeProvider.GetTimestamp(), Task.CompletedTask, null);
+                    var pending = handler.ExecuteCallAsync(call, true);
                     if (!pending.IsCompletedSuccessfully)
                     {
-                        pump._queues = new MultiplexedQueues(true);
-                        pump.HandOffPending(0, in frame, pending);
+                        handler._queues = new MultiplexedQueues(true);
+                        handler.HandOffPending(0, in frame, pending);
                         return (true, false, bytes);
                     }
 
                     if (await pending.ConfigureAwait(false) is not { } reply)
                         break;
-                    var written = EncodeOrTransfer(pump, in reply, ref output, bytes);
+                    var written = EncodeOrTransfer(handler, in reply, ref output, bytes);
                     if (written < 0)
                         return (true, false, bytes);
                     bytes += written;
@@ -586,24 +586,24 @@ internal sealed class ConnectionPump
             finally
             {
                 if (bytes != 0)
-                    pump._transport.Output.Advance(bytes);
+                    handler._transport.Output.Advance(bytes);
                 var position = buffer.GetPosition(consumed);
-                pump._transport.Input.AdvanceTo(position, position);
+                handler._transport.Input.AdvanceTo(position, position);
             }
         }
 
-        private static int EncodeOrTransfer(ConnectionPump pump, in PendingResponse reply, ref Memory<byte> output, int used)
+        private static int EncodeOrTransfer(ConnectionHandler handler, in PendingResponse reply, ref Memory<byte> output, int used)
         {
             if (output.IsEmpty)
-                output = pump._transport.Output.GetMemory(Frames.MaxBatchBytes)[..Frames.MaxBatchBytes];
+                output = handler._transport.Output.GetMemory(Frames.MaxBatchBytes)[..Frames.MaxBatchBytes];
             var target = output.Span[used..];
             var payload = reply.Response.Payload;
             var size = payload?.CalculateSize() ?? 0;
             var length = Frames.ReplyBytes + size;
             if (length > target.Length)
             {
-                pump._queues = new MultiplexedQueues(true);
-                _ = pump._queues.Outgoing.Writer.TryWrite(new ResponseBatch(in reply));
+                handler._queues = new MultiplexedQueues(true);
+                _ = handler._queues.Outgoing.Writer.TryWrite(new ResponseBatch(in reply));
                 return -1;
             }
 
@@ -615,13 +615,13 @@ internal sealed class ConnectionPump
             return length;
         }
 
-        private static async ValueTask<bool> FlushAsync(ConnectionPump pump, ConnectionFlush output)
+        private static async ValueTask<bool> FlushAsync(ConnectionHandler handler, ConnectionFlush output)
         {
-            var flush = await output.WriteAsync(pump._transport.Output).ConfigureAwait(false);
+            var flush = await output.WriteAsync(handler._transport.Output).ConfigureAwait(false);
             if (flush is { IsCanceled: false, IsCompleted: false })
                 return true;
 
-            pump._abort();
+            handler._abort();
             return false;
         }
 
@@ -661,35 +661,35 @@ internal sealed class ConnectionPump
             return new RequestFrame(id, size, control);
         }
 
-        internal static async ValueTask<bool> ReadPartialAsync(ConnectionPump pump, PipeReader input, PartialFrame partial, CancellationToken stop)
+        internal static async ValueTask<bool> ReadPartialAsync(ConnectionHandler handler, PipeReader input, PartialFrame partial, CancellationToken stop)
         {
             var stream = input.AsStream(true);
             await using var streamLifetime = stream.ConfigureAwait(false);
             byte[] body;
             var frame = partial.Frame;
-            using (var deadline = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, pump._timeProvider, stop))
+            using (var deadline = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, handler._timeProvider, stop))
             {
                 try
                 {
                     if (frame.Size == Frames.ExtendedSize)
-                        return await ReadExtendedAsync(pump, stream, partial, deadline.Token).ConfigureAwait(false);
+                        return await ReadExtendedAsync(handler, stream, partial, deadline.Token).ConfigureAwait(false);
 
                     var read = ReadBodyAsync(stream, frame.Size, deadline.Token);
-                    pump.PublishBeforeWait(read.IsCompletedSuccessfully);
+                    handler.PublishBeforeWait(read.IsCompletedSuccessfully);
                     body = await read.ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (deadline.IsCancellationRequested && !stop.IsCancellationRequested)
                 {
                     // A timed-out body leaves the connection between frame boundaries.
-                    pump._abort();
+                    handler._abort();
                     return false;
                 }
             }
 
             QueuedCall[]? batch = null;
             var count = 0;
-            pump.Dispatch(partial.Slot, partial.Frame, new FrameBody(body), ref batch, ref count);
-            pump.QueueExecution(ref batch, ref count);
+            handler.Dispatch(partial.Slot, partial.Frame, new FrameBody(body), ref batch, ref count);
+            handler.QueueExecution(ref batch, ref count);
             return true;
         }
 
@@ -709,17 +709,17 @@ internal sealed class ConnectionPump
             }
         }
 
-        private static async ValueTask<bool> ReadExtendedAsync(ConnectionPump pump, Stream stream, PartialFrame partial, CancellationToken cancellationToken)
+        private static async ValueTask<bool> ReadExtendedAsync(ConnectionHandler handler, Stream stream, PartialFrame partial, CancellationToken cancellationToken)
         {
-            if (pump._largeRequests is not { } admission)
+            if (handler._largeRequests is not { } admission)
                 throw new InvalidDataException("Extended cache frames were not negotiated.");
 
-            pump.PublishReady();
+            handler.PublishReady();
             var (size, valueBytes) = await ReadExtensionAsync(stream, cancellationToken).ConfigureAwait(false);
             if (admission.Admit(size, valueBytes) is { } refusal)
             {
                 var response = new PendingResponse(partial.Slot, partial.Frame.Id, refusal);
-                _ = pump.Queues.Outgoing.Writer.TryWrite(new ResponseBatch(in response));
+                _ = handler.Queues.Outgoing.Writer.TryWrite(new ResponseBatch(in response));
                 await SkipBodyAsync(stream, size, cancellationToken).ConfigureAwait(false);
                 return true;
             }
@@ -731,8 +731,8 @@ internal sealed class ConnectionPump
                 cancellationToken.ThrowIfCancellationRequested();
                 QueuedCall[]? batch = null;
                 var count = 0;
-                pump.Dispatch(partial.Slot, partial.Frame with { Size = size, ValueBytes = valueBytes, DedicatedBody = body }, new FrameBody(body), ref batch, ref count);
-                pump.QueueExecution(ref batch, ref count);
+                handler.Dispatch(partial.Slot, partial.Frame with { Size = size, ValueBytes = valueBytes, DedicatedBody = body }, new FrameBody(body), ref batch, ref count);
+                handler.QueueExecution(ref batch, ref count);
                 return true;
             }
             catch
@@ -777,7 +777,7 @@ internal sealed class ConnectionPump
 
     private static class ResponseWriter
     {
-        internal static async Task RunAsync(ConnectionPump connection, ConnectionFlush output)
+        internal static async Task RunAsync(ConnectionHandler connection, ConnectionFlush output)
         {
             var writer = connection._transport.Output;
             var stop = connection._connectionClosed;
@@ -845,7 +845,7 @@ internal sealed class ConnectionPump
             }
         }
 
-        private static async ValueTask WriteLargeAsync(ConnectionPump connection, PipeWriter writer, PendingResponse frame, int size, CancellationToken stop)
+        private static async ValueTask WriteLargeAsync(ConnectionHandler connection, PipeWriter writer, PendingResponse frame, int size, CancellationToken stop)
         {
             if (connection._largeRequests != null && size is > Frames.MaxResponseBytes and <= Frames.MaxExtendedBodyBytes)
             {
@@ -859,7 +859,7 @@ internal sealed class ConnectionPump
             writer.Advance(length);
         }
 
-        private static int WriteReady(ConnectionPump connection, ref ResponseBatch current, ref int index, out PendingResponse large)
+        private static int WriteReady(ConnectionHandler connection, ref ResponseBatch current, ref int index, out PendingResponse large)
         {
             InlineArray16<(PendingResponse Frame, int Size)> frames = default;
             var count = 0;

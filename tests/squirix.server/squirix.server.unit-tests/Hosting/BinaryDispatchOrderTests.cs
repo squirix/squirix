@@ -35,7 +35,7 @@ public sealed class BinaryDispatchOrderTests
         var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var observedValue = 0;
         var value = 0;
-        var pump = new ConnectionPump(
+        var handler = new ConnectionHandler(
             connection.Transport,
             connection.Abort,
             async (frame, _, _, predecessor) =>
@@ -57,7 +57,7 @@ public sealed class BinaryDispatchOrderTests
             NullLogger.Instance,
             TimeProvider.System,
             connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
+        var processing = handler.RunAsync(stop.Token);
         try
         {
             await SendRequestsAsync(connection.Incoming.Writer, fragmented, stop.Token);
@@ -95,7 +95,7 @@ public sealed class BinaryDispatchOrderTests
         byte[]? firstPage = null;
         var valid = false;
         var prefixValid = false;
-        var pump = new ConnectionPump(
+        var handler = new ConnectionHandler(
             connection.Transport,
             connection.Abort,
             async (frame, body, _, _) =>
@@ -118,7 +118,7 @@ public sealed class BinaryDispatchOrderTests
             TimeProvider.System,
             connection.ConnectionClosed);
 
-        var processing = pump.RunAsync(stop.Token);
+        var processing = handler.RunAsync(stop.Token);
         try
         {
             var writer = connection.Incoming.Writer;

@@ -25,7 +25,7 @@ namespace Squirix.Server.UnitTests.Hosting;
 [Immutable]
 public sealed class ConnectionPrefaceTests
 {
-    /// <summary>A full batch may complete work before the pump handles input EOF.</summary>
+    /// <summary>A full batch may complete work before the handler handles input EOF.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BinaryInputEofWaitsForAnOccupiedSlot(CancellationToken cancellationToken)
@@ -46,7 +46,7 @@ public sealed class ConnectionPrefaceTests
         var reply = new TaskCompletionSource<BinaryResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
         var dispatched = 0;
         var allDispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var pump = new ConnectionPump(
+        var handler = new ConnectionHandler(
             connection.Transport,
             connection.Abort,
             (_, _, _, _) =>
@@ -58,7 +58,7 @@ public sealed class ConnectionPrefaceTests
             NullLogger.Instance,
             TimeProvider.System,
             connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
+        var processing = handler.RunAsync(stop.Token);
         try
         {
             await allDispatched.Task.WaitAsync(stop.Token);
@@ -130,7 +130,7 @@ public sealed class ConnectionPrefaceTests
         connection.Incoming.Writer.Advance(Frames.RequestBytes + 1);
         _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
         var dispatched = false;
-        var pump = new ConnectionPump(
+        var handler = new ConnectionHandler(
             connection.Transport,
             connection.Abort,
             (_, _, _, _) =>
@@ -141,7 +141,7 @@ public sealed class ConnectionPrefaceTests
             NullLogger.Instance,
             clock,
             connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
+        var processing = handler.RunAsync(stop.Token);
         try
         {
             var tick = TimeSpan.FromMilliseconds(1);
@@ -263,7 +263,7 @@ public sealed class ConnectionPrefaceTests
         expectedBody.AsSpan(1).CopyTo(data);
         Frames.WriteRequest(data.AsSpan(remainderLength), 3, 0, 1);
         var bodyIntact = false;
-        var pump = new ConnectionPump(
+        var handler = new ConnectionHandler(
             connection.Transport,
             connection.Abort,
             (frame, body, _, _) =>
@@ -276,7 +276,7 @@ public sealed class ConnectionPrefaceTests
             NullLogger.Instance,
             TimeProvider.System,
             connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
+        var processing = handler.RunAsync(stop.Token);
         try
         {
             const int prefixSize = (2 * Frames.RequestBytes) + 1;
@@ -366,7 +366,7 @@ public sealed class ConnectionPrefaceTests
         }
 
         _ = await input.FlushAsync(guard.Token);
-        var pump = new ConnectionPump(
+        var handler = new ConnectionHandler(
             connection.Transport,
             connection.Abort,
             async (frame, _, _, _) =>
@@ -379,7 +379,7 @@ public sealed class ConnectionPrefaceTests
             NullLogger.Instance,
             TimeProvider.System,
             connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
+        var processing = handler.RunAsync(stop.Token);
         try
         {
             var output = connection.Outgoing.Reader;
@@ -424,14 +424,14 @@ public sealed class ConnectionPrefaceTests
 
         _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
         var large = new GetDistributedAsyncResponse { Found = true, Value = new byte[Frames.MaxBatch * Frames.MaxBatchBytes] };
-        var pump = new ConnectionPump(
+        var handler = new ConnectionHandler(
             connection.Transport,
             connection.Abort,
             (frame, _, _, _) => ValueTask.FromResult(frame.Id == 1 ? new BinaryResponse(FrameStatus.Ok, large) : default),
             NullLogger.Instance,
             TimeProvider.System,
             connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
+        var processing = handler.RunAsync(stop.Token);
         try
         {
             var firstLength = Frames.ReplyBytes + large.CalculateSize();
@@ -471,14 +471,14 @@ public sealed class ConnectionPrefaceTests
         }
 
         _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
-        var pump = new ConnectionPump(
+        var handler = new ConnectionHandler(
             connection.Transport,
             connection.Abort,
             (frame, _, _, _) => frame.Id == 2 ? new ValueTask<BinaryResponse>(delayed.Task) : ValueTask.FromResult(default(BinaryResponse)),
             NullLogger.Instance,
             TimeProvider.System,
             connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
+        var processing = handler.RunAsync(stop.Token);
         try
         {
             var ready = await connection.Outgoing.Reader.ReadAtLeastAsync(2 * Frames.ReplyBytes, stop.Token);
@@ -518,7 +518,7 @@ public sealed class ConnectionPrefaceTests
         connection.Incoming.Writer.Advance((2 * Frames.RequestBytes) + 1);
         _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
         var dispatched = 0;
-        var pump = new ConnectionPump(
+        var handler = new ConnectionHandler(
             connection.Transport,
             connection.Abort,
             (_, _, _, _) =>
@@ -529,7 +529,7 @@ public sealed class ConnectionPrefaceTests
             NullLogger.Instance,
             clock,
             connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
+        var processing = handler.RunAsync(stop.Token);
         try
         {
             var result = await connection.Outgoing.Reader.ReadAtLeastAsync(Frames.ReplyBytes, stop.Token);
@@ -559,14 +559,14 @@ public sealed class ConnectionPrefaceTests
         await using var connection = new ProbeConnection();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         stop.CancelAfter(TimeSpan.FromSeconds(5));
-        var pump = new ConnectionPump(
+        var handler = new ConnectionHandler(
             connection.Transport,
             connection.Abort,
             static (_, _, _, _) => ValueTask.FromResult(default(BinaryResponse)),
             NullLogger.Instance,
             TimeProvider.System,
             connection.ConnectionClosed);
-        var processing = pump.RunAsync(stop.Token);
+        var processing = handler.RunAsync(stop.Token);
         try
         {
             const int split = Frames.RequestBytes / 2;
