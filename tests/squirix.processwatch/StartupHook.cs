@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 
@@ -9,6 +10,15 @@ internal static class StartupHook
 {
     internal static void Initialize()
     {
+        if (Environment.GetEnvironmentVariable("SQUIRIX_TEST_RANGE_SAMPLING_SECONDS") is { } value)
+        {
+            var seconds = int.Parse(value, CultureInfo.InvariantCulture);
+            if (seconds is < 1 or > 10)
+                throw new InvalidOperationException("The test sampling interval must be between 1 and 10 seconds.");
+
+            AppContext.SetData("Squirix.Test.RangeSamplingInterval", TimeSpan.FromSeconds(seconds));
+        }
+
         var watcher = new Thread(WaitForRunnerExit) { IsBackground = true, Name = "E2E runner lifetime" };
         watcher.Start();
     }

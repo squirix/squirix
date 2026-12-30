@@ -32,9 +32,10 @@ public sealed class AdministrationTests
     {
         using var root = new TempDirectory("binary-administration");
         var credentials = TestJwtHelper.CreateRandomCredentials();
-        using var first = new DynamicProcessNode("n1") { Management = credentials };
-        using var second = new DynamicProcessNode("n2") { Management = credentials };
-        using var third = new DynamicProcessNode("n3") { Management = credentials };
+        int? samplingSeconds = expand ? null : 1;
+        using var first = new DynamicProcessNode("n1") { Management = credentials, RangeSamplingSeconds = samplingSeconds };
+        using var second = new DynamicProcessNode("n2") { Management = credentials, RangeSamplingSeconds = samplingSeconds };
+        using var third = new DynamicProcessNode("n3") { Management = credentials, RangeSamplingSeconds = samplingSeconds };
         DynamicProcessNode[] nodes = [first, second, third];
         var clusterId = Guid.NewGuid();
         var path = Path.Join(root, "genesis.json");
@@ -197,7 +198,7 @@ public sealed class AdministrationTests
                 var read = await client.Cluster.GetConfirmedSnapshotAsync(id, token);
                 if (!read.IsSuccess)
                 {
-                    _ = await Assert.That(read.Status is ReadStatus.NotCatalogLeader or ReadStatus.CatalogNotReady or ReadStatus.QuorumUnavailable).IsTrue();
+                    _ = await Assert.That(IsTransient(read.Status)).IsTrue();
                     continue;
                 }
 
@@ -215,6 +216,9 @@ public sealed class AdministrationTests
         }
     }
 
+    private static bool IsTransient(ReadStatus status) =>
+        status is ReadStatus.NotCatalogLeader or ReadStatus.CatalogNotReady or ReadStatus.QuorumUnavailable;
+
     private static async Task CheckObservationsAsync(ISquirixClient client, CancellationToken token)
     {
         var cluster = client.Cluster;
@@ -222,30 +226,87 @@ public sealed class AdministrationTests
         while (await timer.WaitForNextTickAsync(token))
         {
             var read = await cluster.GetConfirmedSnapshotAsync(cancellationToken: token);
-            if (!read.IsSuccess || read.Snapshot.Topology.DataGroups[0].Observation is not { } sample)
+            if (IsTransient(read.Status))
                 continue;
 
-            var group = read.Snapshot.Topology.DataGroups[0];
+            _ = await Assert.That(read.Status).IsEqualTo(ReadStatus.Success);
+            var snapshot = await Assert.That(read.Snapshot).IsNotNull();
+            var group = snapshot.Topology.DataGroups[0];
+            if (group.Observation is not { } sample)
+                continue;
+
+            var groupId = await Assert.That(group.GroupId).IsNotNull();
             _ = await Assert.That(group.VoterIds.Contains(sample.LeaderId, StringComparer.Ordinal)).IsTrue();
             _ = await Assert.That(sample.Term).IsGreaterThan(0UL);
             _ = await Assert.That(sample.FollowerBacklog.Count).IsEqualTo(2);
             _ = await Assert.That(sample.FollowerBacklog.ContainsKey(sample.LeaderId)).IsFalse();
-            var member = (await cluster.GetNodeAsync(sample.LeaderId, token)).Member!;
-            _ = await Assert.That(member.LastObservedAtUtc).IsNotNull();
-            var direct = await cluster.GetGroupAsync(group.GroupId!.Value, token);
-            _ = await Assert.That(direct.Group!.Observation!.LeaderId).IsEqualTo(sample.LeaderId);
-            var page = await cluster.GetGroupsAsync(new PageQuery { Confirmed = true }, token);
-            foreach (var item in page.Items!)
-            {
-                if (item.GroupId == group.GroupId)
-                {
-                    _ = await Assert.That(item.Observation!.Term).IsEqualTo(sample.Term);
-                    return;
-                }
-            }
+            var leader = await Assert.That(FindLeader(snapshot, sample)).IsNotNull();
+            _ = await Assert.That(leader.LastObservedAtUtc).IsNotNull();
 
-            Assert.Fail("Sampled group missing from the catalog page.");
+            // Each quorum read can see a different sampling window. Bracket the node read with the same group sample.
+            var node = await cluster.GetNodeAsync(sample.LeaderId, token);
+            if (IsTransient(node.Status))
+                continue;
+
+            _ = await Assert.That(node.Status).IsEqualTo(ReadStatus.Success);
+            var member = await Assert.That(node.Member).IsNotNull();
+            _ = await Assert.That(member.NodeId).IsEqualTo(sample.LeaderId);
+
+            var direct = await cluster.GetGroupAsync(groupId, token);
+            if (IsTransient(direct.Status))
+                continue;
+
+            _ = await Assert.That(direct.Status).IsEqualTo(ReadStatus.Success);
+            var selected = await Assert.That(direct.Group).IsNotNull();
+            _ = await Assert.That(selected.GroupId).IsEqualTo(groupId);
+            if (!await MatchesSampleAsync(selected.Observation, sample))
+                continue;
+
+            _ = await Assert.That(member.LastObservedAtUtc).IsNotNull();
+            _ = await Assert.That(member.LastObservedAtUtc).IsEqualTo(leader.LastObservedAtUtc);
+            var page = await cluster.GetGroupsAsync(new PageQuery { Confirmed = true }, token);
+            if (await CheckSampledPageAsync(page, groupId, sample))
+                return;
         }
+    }
+
+    private static Member? FindLeader(ConfirmedSnapshot snapshot, GroupObservation sample)
+    {
+        foreach (var member in snapshot.Topology.Members)
+        {
+            if (string.Equals(member.NodeId, sample.LeaderId, StringComparison.Ordinal))
+                return member;
+        }
+
+        return null;
+    }
+
+    private static async Task<bool> MatchesSampleAsync(GroupObservation? observed, GroupObservation sample)
+    {
+        if (observed == null)
+            return false;
+
+        _ = await Assert.That(observed.LeaderId).IsEqualTo(sample.LeaderId);
+        _ = await Assert.That(observed.Term).IsEqualTo(sample.Term);
+        return observed.ObservedAtUtc == sample.ObservedAtUtc;
+    }
+
+    private static async Task<bool> CheckSampledPageAsync(PageResult<ReplicaGroup> page, Guid groupId, GroupObservation sample)
+    {
+        if (IsTransient(page.Status))
+            return false;
+
+        _ = await Assert.That(page.Status).IsEqualTo(ReadStatus.Success);
+        _ = await Assert.That(page.IsConfirmed).IsTrue();
+        _ = await Assert.That(page.Items).IsNotNull();
+        foreach (var item in page.Items!)
+        {
+            if (item.GroupId == groupId)
+                return await MatchesSampleAsync(item.Observation, sample);
+        }
+
+        Assert.Fail("Sampled group missing from the catalog page.");
+        return false;
     }
 
     private static async Task CheckPagesAsync(ISquirixClient client, CancellationToken token)

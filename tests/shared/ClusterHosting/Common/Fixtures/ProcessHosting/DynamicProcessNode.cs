@@ -48,6 +48,8 @@ internal sealed class DynamicProcessNode : IDisposable
 
     internal Uri PeerUri { get; set; }
 
+    internal int? RangeSamplingSeconds { get; init; }
+
     internal Uri RespUri => new UriBuilder(_resp.Uri) { Scheme = "rediss" }.Uri;
 
     internal (string Mode, string Ready)? Sweep { get; init; }
@@ -180,6 +182,8 @@ internal sealed class DynamicProcessNode : IDisposable
             async (start, stopping) =>
             {
                 ConfigureManagement(start);
+                if (RangeSamplingSeconds is { } seconds)
+                    start.Environment["SQUIRIX_TEST_RANGE_SAMPLING_SECONDS"] = seconds.ToString(CultureInfo.InvariantCulture);
 
                 start.Environment["SQUIRIX_CLUSTER_MTLS_INTERNAL_PORT"] = _peer.Uri.Port.ToString(CultureInfo.InvariantCulture);
                 start.Environment["SQUIRIX_CLUSTER_MTLS_CERT_PFX_PATH"] = path;
