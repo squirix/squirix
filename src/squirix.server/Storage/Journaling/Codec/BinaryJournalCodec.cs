@@ -57,6 +57,21 @@ internal static class BinaryJournalCodec
         return DispatchDecode(frameBuffer, frameBody, in header, cacheKey, offset);
     }
 
+    internal static JournalRecord DecodeBlockRecord(byte[] payload, int start, int length, ulong sequence)
+    {
+        var body = payload.AsSpan(start, length);
+        var header = ReadCheckedFrameHeader(body) with { Sequence = sequence };
+        var cacheKey = ReadCacheKey(body, in header, out var offset);
+        if (header.PayloadLength != length - offset)
+            throw new InvalidDataException("WAL operation length does not match its record.");
+
+        // Decoded entry and response slices retain the block array, so both offsets must be absolute.
+        var record = DispatchDecode(payload, payload, in header, cacheKey, start + offset);
+        return PrepareEncode(record).BodyLength == length
+            ? record
+            : throw new InvalidDataException("WAL operation has an invalid encoded length.");
+    }
+
     internal static int Encode(JournalRecord record, Span<byte> destination, in EncodeContext context)
     {
         var offset = WriteRecordPrefix(record, destination, in context);
