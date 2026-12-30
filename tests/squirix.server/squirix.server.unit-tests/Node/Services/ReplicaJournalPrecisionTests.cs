@@ -39,12 +39,11 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
     /// <inheritdoc />
     protected override string TempDirectoryName => "squirix-replica-journal-precision";
 
-    /// <summary>The journal keeps whole milliseconds, so every pinned deadline is a whole millisecond and journal recovery and log re-apply agree.</summary>
+    /// <summary>Journal recovery and replica re-apply retain the same sub-millisecond deadline.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JournalRecoveryEqualsLogReapply(CancellationToken cancellationToken)
     {
-        // A prepare instant that is not on a whole millisecond, so an untruncated deadline would differ from the journaled one.
         var real = DateTimeOffset.UtcNow;
         var clock = new FakeTimeProvider(real.AddTicks(-(real.Ticks % TimeSpan.TicksPerMillisecond) + 1234));
         var records = await PrepareRecordsAsync(clock, cancellationToken);
@@ -65,7 +64,7 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
         _ = await Assert.That(actualEntry.ExpiresUtc).IsEqualTo(expectedEntry.ExpiresUtc);
         _ = await Assert.That(actualEntry.Version).IsEqualTo(expectedEntry.Version);
         _ = await Assert.That(actualEntry.Tags?["t"]).IsEqualTo(expectedEntry.Tags?["t"]);
-        _ = await Assert.That(expectedEntry.ExpiresUtc!.Value.Ticks % TimeSpan.TicksPerMillisecond).IsEqualTo(0L);
+        _ = await Assert.That(expectedEntry.ExpiresUtc!.Value.Ticks % TimeSpan.TicksPerMillisecond).IsEqualTo(1234L);
     }
 
     /// <inheritdoc />

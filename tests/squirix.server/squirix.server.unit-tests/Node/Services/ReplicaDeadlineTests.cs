@@ -21,7 +21,7 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
 {
     private const string CacheName = "cache";
     private const string Key = "k";
-    private static readonly TimeSpan Expiration = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan Expiration = TimeSpan.FromMinutes(5) + TimeSpan.FromTicks(1);
 
     /// <summary>A Touch applied after its pinned deadline writes that deadline, so the entry is expired instead of being kept alive from the apply time.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>

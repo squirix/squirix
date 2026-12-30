@@ -25,8 +25,8 @@ public sealed class JournalEntryExpirationMaterializerTests
         var relative = JournalEntryExpirationMaterializer.ForDurableWrite(new NodeCacheEntry<string>("v", expiration: TimeSpan.FromSeconds(1)), now);
         var absolute = JournalEntryExpirationMaterializer.ForDurableWrite(new NodeCacheEntry<string>("v", expiresUtc: now.AddSeconds(1)), now);
 
-        _ = await Assert.That(relative.ExpiresUtc).IsEqualTo(Boundary.AddSeconds(1).AddMilliseconds(1));
-        _ = await Assert.That(absolute.ExpiresUtc).IsEqualTo(Boundary.AddSeconds(1).AddMilliseconds(1));
+        _ = await Assert.That(relative.ExpiresUtc).IsEqualTo(now.AddSeconds(1));
+        _ = await Assert.That(absolute.ExpiresUtc).IsEqualTo(now.AddSeconds(1));
         _ = await Assert.That(relative.Expiration).IsNull();
     }
 
@@ -92,31 +92,27 @@ public sealed class JournalEntryExpirationMaterializerTests
         _ = await Assert.That(thrown.Message).Contains("server clock", StringComparison.Ordinal);
     }
 
-    /// <summary>A deadline near the largest date clamps to the largest whole millisecond instead of overflowing.</summary>
+    /// <summary>Every representable nonzero tick is preserved, including both sides of a millisecond boundary.</summary>
+    /// <param name="delta">The offset from a whole millisecond in ticks.</param>
     [Test]
-    public async Task PinClampsAtLargestWholeMillisecond()
+    [Arguments(-1)]
+    [Arguments(0)]
+    [Arguments(1)]
+    public async Task DeadlineKeepsExactTicks(int delta)
     {
-        var pinned = JournalEntryExpirationMaterializer.PinToJournalPrecision(DateTime.MaxValue);
-
-        _ = await Assert.That(pinned!.Value.Ticks % TimeSpan.TicksPerMillisecond).IsEqualTo(0L);
-        _ = await Assert.That(pinned.Value <= DateTime.MaxValue).IsTrue();
+        var deadline = Boundary.AddTicks(delta);
+        _ = await Assert.That(JournalEntryExpirationMaterializer.NormalizeDeadline(deadline)).IsEqualTo(deadline);
     }
 
-    /// <summary>A deadline on a millisecond boundary is unchanged and no deadline stays none.</summary>
+    /// <summary>A relative TTL saturates without wrapping or losing the last tick.</summary>
     [Test]
-    public async Task PinKeepsBoundaryAndNone()
+    public async Task DeadlineBoundsAndNone()
     {
-        _ = await Assert.That(JournalEntryExpirationMaterializer.PinToJournalPrecision(Boundary)).IsEqualTo(Boundary);
-        _ = await Assert.That(JournalEntryExpirationMaterializer.PinToJournalPrecision(null)).IsNull();
-    }
-
-    /// <summary>A deadline between milliseconds rounds up so the entry never lives shorter than requested.</summary>
-    [Test]
-    public async Task PinRoundsUpToNextMillisecond()
-    {
-        var pinned = JournalEntryExpirationMaterializer.PinToJournalPrecision(Boundary.AddTicks(1));
-
-        _ = await Assert.That(pinned).IsEqualTo(Boundary.AddMilliseconds(1));
+        var entry = new NodeCacheEntry<string>("v", expiration: TimeSpan.FromTicks(2));
+        var stored = JournalEntryExpirationMaterializer.ForDurableWrite(entry, DateTime.MaxValue.AddTicks(-1));
+        _ = await Assert.That(stored.ExpiresUtc).IsEqualTo(DateTime.MaxValue);
+        _ = await Assert.That(JournalEntryExpirationMaterializer.NormalizeDeadline(null)).IsNull();
+        _ = await Assert.That(JournalEntryExpirationMaterializer.NormalizeDeadline(DateTime.MinValue)).IsEqualTo(new DateTime(1, DateTimeKind.Utc));
     }
 
     /// <summary>Recovery insert saturates a relative deadline exceeding the DateTime range instead of throwing.</summary>

@@ -12,7 +12,7 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.Node.Services;
 
 /// <summary>
-/// A deadline off the whole-millisecond boundary is rounded up once, so the memory deadline, the journaled deadline and the replayed
+/// A deadline off the whole-millisecond boundary retains its ticks, so the memory deadline, the journaled deadline and the replayed
 /// deadline are the same instant.
 /// </summary>
 /// <remarks>Recovery reads the wall clock, so the write clock starts two hours in the past and the deadlines are measured in hours.</remarks>
@@ -32,7 +32,7 @@ public sealed class JournalDeadlinePinningReplayTests : IsolatedStorageTestBase
 
     private JournalReplayKit Kit => new(Dir);
 
-    /// <summary>A set with an absolute deadline one tick past a millisecond boundary keeps the rounded-up deadline in memory, journal and replay.</summary>
+    /// <summary>A set with an absolute deadline one tick past a millisecond boundary keeps the exact deadline in memory, journal and replay.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetPinsAbsoluteDeadlineEverywhere(CancellationToken cancellationToken)
@@ -51,7 +51,7 @@ public sealed class JournalDeadlinePinningReplayTests : IsolatedStorageTestBase
         await AssertPinnedEverywhereAsync(written, cancellationToken);
     }
 
-    /// <summary>A touch decided one tick past a millisecond boundary keeps the rounded-up deadline in memory, journal and replay.</summary>
+    /// <summary>A touch decided one tick past a millisecond boundary keeps the exact deadline in memory, journal and replay.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchPinsDeadlineEverywhere(CancellationToken cancellationToken)
@@ -79,8 +79,7 @@ public sealed class JournalDeadlinePinningReplayTests : IsolatedStorageTestBase
 
     private async Task AssertPinnedEverywhereAsync((DateTime WriteStart, NodeCacheEntry<string>? Memory) written, CancellationToken cancellationToken)
     {
-        // The clock starts one tick past a millisecond boundary, so the deadline is one tick past one too and rounds up to the next millisecond.
-        var expected = written.WriteStart.AddTicks(-1).Add(Ttl).AddMilliseconds(1);
+        var expected = written.WriteStart.Add(Ttl);
         var journaled = Kit.ReadLastJournaledPut(cancellationToken);
         var recovered = await Kit.RecoverAsync(JournalReplayKit.CreateRestartClock(), cancellationToken);
         var replayed = recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken);

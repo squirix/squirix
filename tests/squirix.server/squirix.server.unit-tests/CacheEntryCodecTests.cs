@@ -162,6 +162,24 @@ public sealed class CacheEntryCodecTests : ServerUnitTestBase
         _ = await Assert.That(entry.Expiration).IsNull();
     }
 
+    /// <summary>Only the UTC tick flag is accepted for absolute deadlines.</summary>
+    [Test]
+    public async Task DeadlineUnitsAreExplicit()
+    {
+        var entry = new NodeCacheEntry<object?>(42L, 1, new DateTime(1, DateTimeKind.Utc));
+        var encoded = new byte[CacheEntryCodec.ComputeEncodedLength(entry)];
+        CacheEntryCodec.Write(entry, encoded);
+        _ = await Assert.That(encoded[0]).IsEqualTo(byte.CreateChecked(8));
+        _ = await Assert.That(BinaryPrimitives.ReadInt64LittleEndian(encoded.AsSpan(1))).IsEqualTo(1L);
+        _ = await Assert.That(CacheEntryCodec.TryRead<object?>(encoded, out var current, out _)).IsTrue();
+        _ = await Assert.That(current!.ExpiresUtc).IsEqualTo(entry.ExpiresUtc);
+
+        encoded[0] = 1;
+        _ = await Assert.That(CacheEntryCodec.TryRead<object?>(encoded, out _, out _)).IsFalse();
+        encoded[0] = 9;
+        _ = await Assert.That(CacheEntryCodec.TryRead<object?>(encoded, out _, out _)).IsFalse();
+    }
+
     /// <summary>An absolute expiry no DateTimeOffset holds makes TryRead return false rather than throw.</summary>
     [Test]
     public async Task ReadRejectsExpiresOutOfRange()
@@ -170,7 +188,7 @@ public sealed class CacheEntryCodecTests : ServerUnitTestBase
         var encoded = new byte[CacheEntryCodec.ComputeEncodedLength(entry)];
         CacheEntryCodec.Write(entry, encoded);
 
-        // The expires flag opens the envelope and the Unix milliseconds follow it.
+        // The expires flag opens the envelope and the UTC ticks follow it.
         BinaryPrimitives.WriteInt64LittleEndian(encoded.AsSpan(1), long.MaxValue);
         _ = await Assert.That(CacheEntryCodec.TryRead<object?>(encoded, out _, out _)).IsFalse();
     }

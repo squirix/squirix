@@ -129,7 +129,7 @@ public sealed partial class RangeHandoffElectionTests
             _plan = new GeometryPlan(_move.Attempt, GeometryAction.Move, Span(Left), null, Span(_move.Successors[0]), null, 1, 1);
         }
 
-        private static DateTime Deadline => DateTimeOffset.FromUnixTimeMilliseconds(Issued + 60_000).UtcDateTime;
+        private static DateTime Deadline => DateTimeOffset.FromUnixTimeMilliseconds(Issued + 60_000).UtcDateTime.AddTicks(1);
 
         private RangeParticipant Actor => _actor ?? ThrowHelper.Throw<RangeParticipant>(new InvalidDataException("Missing merge participant."));
 

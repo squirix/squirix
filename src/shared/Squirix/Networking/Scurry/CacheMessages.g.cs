@@ -739,9 +739,9 @@ internal sealed class SetDistributedAsyncRequest : CacheMutationRequest
     internal static WireParser<SetDistributedAsyncRequest> Parser { get; } = new(Read);
     internal string CacheName { get; set; } = string.Empty;
     internal string Key { get; set; } = string.Empty;
-    private long? _expiresAtUnixMs;
-    internal bool HasExpiresAtUnixMs => _expiresAtUnixMs.HasValue;
-    internal long ExpiresAtUnixMs { get => _expiresAtUnixMs.GetValueOrDefault(); set => _expiresAtUnixMs = value; }
+    private long? _expiresUtcTicks;
+    internal bool HasExpiresUtcTicks => _expiresUtcTicks.HasValue;
+    internal long ExpiresUtcTicks { get => _expiresUtcTicks.GetValueOrDefault(); set => _expiresUtcTicks = value; }
     private long? _slidingTicks;
     internal bool HasSlidingTicks => _slidingTicks.HasValue;
     internal long SlidingTicks { get => _slidingTicks.GetValueOrDefault(); set => _slidingTicks = value; }
@@ -753,11 +753,11 @@ internal sealed class SetDistributedAsyncRequest : CacheMutationRequest
     internal override void Encode(ref WireWriter writer)
     {
         var operationId = writer.MutationOperationId ?? OperationId;
-        writer.Byte((byte)((HasExpiresAtUnixMs ? 1 : 0) | (HasSlidingTicks ? 2 : 0) | (operationId.Length != 0 ? 4 : 0) | (HasTtlTicks ? 8 : 0)));
+        writer.Byte((byte)((HasExpiresUtcTicks ? 1 : 0) | (HasSlidingTicks ? 2 : 0) | (operationId.Length != 0 ? 4 : 0) | (HasTtlTicks ? 8 : 0)));
         writer.Text(CacheName);
         writer.Text(Key);
-        if (HasExpiresAtUnixMs)
-            writer.Signed(ExpiresAtUnixMs);
+        if (HasExpiresUtcTicks)
+            writer.Signed(ExpiresUtcTicks);
         if (HasSlidingTicks)
             writer.Signed(SlidingTicks);
         if (operationId.Length != 0)
@@ -774,7 +774,7 @@ internal sealed class SetDistributedAsyncRequest : CacheMutationRequest
         message.CacheName = reader.Text(cacheName: true);
         message.Key = reader.Text();
         if ((flags & 1) != 0)
-            message.ExpiresAtUnixMs = reader.Signed();
+            message.ExpiresUtcTicks = reader.Signed();
         if ((flags & 2) != 0)
             message.SlidingTicks = reader.Signed();
         if ((flags & 4) != 0)

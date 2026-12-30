@@ -119,7 +119,7 @@ public class DistributedRenewalBenchmarks
             if (sliding)
                 request.SlidingTicks = TimeSpan.FromHours(1).Ticks;
             else
-                request.ExpiresAtUnixMs = TimeProvider.System.GetUtcNow().AddHours(1).ToUnixTimeMilliseconds();
+                request.ExpiresUtcTicks = TimeProvider.System.GetUtcNow().AddHours(1).UtcTicks;
 
             _ = await Client.SetDistributedAsync(request, new BinaryCallOptions(DateTime.MaxValue, CancellationToken.None, CancellationToken.None)).ConfigureAwait(false);
         }

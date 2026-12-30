@@ -59,7 +59,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         {
             CacheName = CacheName,
             Key = key,
-            ExpiresAtUnixMs = TimeProvider.System.GetUtcNow().AddMinutes(5).ToUnixTimeMilliseconds(),
+            ExpiresUtcTicks = TimeProvider.System.GetUtcNow().AddMinutes(5).UtcTicks,
             OperationId = Guid.NewGuid().ToString("N"),
         };
         _ = await client.SetDistributedAsync(set, cancellationToken: cancellationToken);
@@ -188,10 +188,10 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         var key = owner.FindKeyOwnedBy(CacheName, "node-a");
         using var channel = CreateBinaryChannel(owner.Uri);
         var client = new CacheWireClient(channel);
-        var cap = TimeProvider.System.GetUtcNow().AddMinutes(5).ToUnixTimeMilliseconds();
+        var cap = TimeProvider.System.GetUtcNow().AddMinutes(5).UtcTicks;
         var policy = new DistributedCachePolicy(cap, TimeSpan.FromMinutes(10).Ticks);
         var seed = Request(key, policy.Encode([1, 255]));
-        seed.Entry = seed.Entry!.Value with { ExpiresUtc = DateTimeOffset.FromUnixTimeMilliseconds(cap).UtcDateTime };
+        seed.Entry = seed.Entry!.Value with { ExpiresUtc = new DateTimeOffset(cap, TimeSpan.Zero).UtcDateTime };
         _ = await client.SetEntryAsync(seed, cancellationToken: cancellationToken);
         var log = WipedCluster.Log(owner, "node-a");
         var before = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
@@ -336,7 +336,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
 
         var stored = owner.GetRequiredService<ICacheReadOperations<StoredValue>>();
         var cacheKey = new CacheKey(CacheName, key);
-        _ = await Assert.That(stored.GetValueWithDeadline(cacheKey, cancellationToken).ExpiresUtc).IsEqualTo(DateTimeOffset.FromUnixTimeMilliseconds(cap).UtcDateTime);
+        _ = await Assert.That(stored.GetValueWithDeadline(cacheKey, cancellationToken).ExpiresUtc).IsEqualTo(new DateTimeOffset(cap, TimeSpan.Zero).UtcDateTime);
         await AssertRepairedRenewalAsync(cluster, cacheKey, operationId, refresh, payload, cap, cancellationToken);
 
         byte[] replacement = [0, 1];
@@ -385,15 +385,15 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
             Key = "policy",
             Value = new byte[] { 255, 0, 128 },
             SlidingTicks = TimeSpan.FromSeconds(20).Ticks + 1,
-            ExpiresAtUnixMs = clock.GetUtcNow().AddSeconds(30).ToUnixTimeMilliseconds(),
+            ExpiresUtcTicks = clock.GetUtcNow().AddSeconds(30).UtcTicks,
             OperationId = Guid.NewGuid().ToString("N"),
         };
         var expectedPolicy = SetDistributedAsyncRequest.Parser.ParseFrom(request.ToByteArray());
-        var initial = DateTime.UnixEpoch.AddDays(1).AddSeconds(relative ? 10 : 20);
+        var initial = clock.GetUtcNow().UtcDateTime.AddSeconds(relative ? 10 : 20).AddTicks(relative ? 0 : 1);
         if (relative)
         {
             request.TtlTicks = TimeSpan.FromSeconds(10).Ticks;
-            expectedPolicy.ExpiresAtUnixMs = new DateTimeOffset(initial).ToUnixTimeMilliseconds();
+            expectedPolicy.ExpiresUtcTicks = new DateTimeOffset(initial).UtcTicks;
         }
 
         _ = await client.SetDistributedAsync(request, cancellationToken: cancellationToken);
@@ -409,10 +409,11 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
 
         using var replayChannel = CreateBinaryChannel(cluster[NodeId].Uri);
         var replay = new CacheWireClient(replayChannel);
+        await AssertDistributedEntryAsync(cluster[NodeId].GetRequiredService<ICacheReadOperations<StoredValue>>(), key, expectedPolicy, initial, cancellationToken);
         _ = await replay.SetDistributedAsync(request, cancellationToken: cancellationToken);
         var nextDeadline = initial.AddSeconds(2);
         if (relative)
-            expectedPolicy.ExpiresAtUnixMs = new DateTimeOffset(nextDeadline).ToUnixTimeMilliseconds();
+            expectedPolicy.ExpiresUtcTicks = new DateTimeOffset(nextDeadline).UtcTicks;
 
         await AssertDistributedEntryAsync(cluster[NodeId].GetRequiredService<ICacheReadOperations<StoredValue>>(), key, expectedPolicy, nextDeadline, cancellationToken);
         await AssertInvalidPolicyRejectedAsync(replay, request, cancellationToken);
@@ -436,7 +437,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
             Key = key,
             Value = new byte[] { 0, 255 },
             SlidingTicks = TimeSpan.FromMinutes(5).Ticks,
-            ExpiresAtUnixMs = TimeProvider.System.GetUtcNow().AddMinutes(10).ToUnixTimeMilliseconds(),
+            ExpiresUtcTicks = TimeProvider.System.GetUtcNow().AddMinutes(10).UtcTicks,
             OperationId = Guid.NewGuid().ToString("N"),
         };
         _ = await client.SetDistributedAsync(request, cancellationToken: cancellationToken);
@@ -456,7 +457,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         _ = await client.SetDistributedAsync(request, cancellationToken: cancellationToken);
         await AssertDistributedEntryAsync(leader, cacheKey, request, deadline, cancellationToken);
         var changed = SetDistributedAsyncRequest.Parser.ParseFrom(request.ToByteArray());
-        changed.ExpiresAtUnixMs++;
+        changed.ExpiresUtcTicks++;
         var conflict = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
             client.SetDistributedAsync(changed, cancellationToken: cancellationToken),
             TimeSpan.FromSeconds(30),
@@ -666,7 +667,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         using var channel = CreateBinaryChannel(peer.Uri);
         var client = new CacheWireClient(channel);
         var log = WipedCluster.Log(owner, "node-a");
-        var cap = TimeProvider.System.GetUtcNow().AddMinutes(2).ToUnixTimeMilliseconds();
+        var cap = TimeProvider.System.GetUtcNow().AddMinutes(2).UtcTicks;
         var policy = new DistributedCachePolicy(cap, TimeSpan.FromMinutes(5).Ticks);
 
         // An untagged binary entry adds a 17-byte header and an Int64 deadline.
@@ -678,12 +679,12 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
                 Key = key,
                 Value = bytes,
                 SlidingTicks = TimeSpan.FromMinutes(5).Ticks,
-                ExpiresAtUnixMs = cap,
+                ExpiresUtcTicks = cap,
                 OperationId = Guid.NewGuid().ToString("N"),
             },
             cancellationToken: cancellationToken);
         var seed = Request(key, policy.Encode(bytes));
-        seed.Entry = seed.Entry!.Value with { ExpiresUtc = DateTimeOffset.FromUnixTimeMilliseconds(cap).AddMinutes(-1).UtcDateTime };
+        seed.Entry = seed.Entry!.Value with { ExpiresUtc = new DateTimeOffset(cap, TimeSpan.Zero).AddMinutes(-1).UtcDateTime };
         _ = await client.SetEntryAsync(seed, cancellationToken: cancellationToken);
         var beforeGet = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
         var readId = Guid.NewGuid().ToString("N");
@@ -703,7 +704,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         _ = await Assert.That(getEntries[0].Payload.Length - refreshEntries[0].Payload.Length).IsEqualTo(-4);
     }
 
-    /// <summary>Accesses that cannot move a millisecond deadline do not retain mutation outcomes.</summary>
+    /// <summary>Accesses that cannot move a deadline do not retain mutation outcomes.</summary>
     /// <param name="persistent">Whether the node journals mutations.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -725,8 +726,8 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
             OperationId = Guid.NewGuid().ToString("N"),
         };
         _ = await client.SetDistributedAsync(set, cancellationToken: cancellationToken);
-        var deadline = clock.GetUtcNow().AddSeconds(10).UtcDateTime;
         clock.Advance(TimeSpan.FromTicks(TimeSpan.TicksPerMillisecond - 1));
+        var deadline = clock.GetUtcNow().AddSeconds(10).UtcDateTime;
         for (var i = 0; i < 100; i++)
         {
             var value = await AccessRpcAsync(client, Guid.NewGuid().ToString("N"), set.Key, false, cancellationToken);
@@ -741,7 +742,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
             node.GetRequiredService<ICacheReadOperations<StoredValue>>(),
             new CacheKey(CacheName, set.Key),
             set,
-            deadline.AddMilliseconds(1),
+            deadline.AddTicks(1),
             cancellationToken);
     }
 
@@ -773,9 +774,9 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         _ = await Assert.That(read.ExpiresUtc).IsEqualTo(expectedDeadline);
         var stored = StoredValueProbe.Binary(read.Value);
         _ = await Assert.That(DistributedCachePolicy.TryRead(stored, out var policy)).IsTrue();
-        long? cap = request.HasExpiresAtUnixMs ? request.ExpiresAtUnixMs : null;
+        long? cap = request.HasExpiresUtcTicks ? request.ExpiresUtcTicks : null;
         long? sliding = request.HasSlidingTicks ? request.SlidingTicks : null;
-        _ = await Assert.That(policy.AbsoluteUnixMilliseconds).IsEqualTo(cap);
+        _ = await Assert.That(policy.AbsoluteUtcTicks).IsEqualTo(cap);
         _ = await Assert.That(policy.SlidingTicks).IsEqualTo(sliding);
         _ = await Assert.That(stored.AsSpan(DistributedCachePolicy.HeaderLength).SequenceEqual(request.Value.Span)).IsTrue();
     }
@@ -791,13 +792,22 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
             TimeProvider.System,
             cancellationToken);
         _ = await Assert.That(rejection.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
+
+        invalid.SlidingTicks = request.SlidingTicks;
+        invalid.ExpiresUtcTicks = DateTime.MaxValue.Ticks + 1;
+        var outOfRange = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            client.SetDistributedAsync(invalid, cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await Assert.That(outOfRange.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
     }
 
     private static async Task AssertPolicyReplacementAsync(CacheWireClient client, SetDistributedAsyncRequest request, FakeTimeProvider clock, CancellationToken cancellationToken)
     {
         var elapsed = SetDistributedAsyncRequest.Parser.ParseFrom(request.ToByteArray());
         elapsed.OperationId = Guid.NewGuid().ToString("N");
-        elapsed.ExpiresAtUnixMs = clock.GetUtcNow().AddMilliseconds(-1).ToUnixTimeMilliseconds();
+        elapsed.ExpiresUtcTicks = clock.GetUtcNow().AddMilliseconds(-1).UtcTicks;
         _ = await client.SetDistributedAsync(elapsed, cancellationToken: cancellationToken);
         var readRequest = new GetEntryAsyncRequest { CacheName = CacheName, Key = request.Key };
         _ = await Assert.That((await client.GetEntryAsync(readRequest, cancellationToken: cancellationToken)).Found).IsFalse();
@@ -836,7 +846,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         _ = await WipedCluster.AwaitRepairedCopyAsync(repaired, "node-a", "node-a", cancellationToken);
         var local = repaired.GetRequiredService<ICacheOwner<StoredValue>>();
         var record = local.GetValueWithDeadline(key, cancellationToken);
-        _ = await Assert.That(record.ExpiresUtc).IsEqualTo(DateTimeOffset.FromUnixTimeMilliseconds(cap).UtcDateTime);
+        _ = await Assert.That(record.ExpiresUtc).IsEqualTo(new DateTimeOffset(cap, TimeSpan.Zero).UtcDateTime);
         var envelope = StoredValueProbe.Binary(record.Value);
         _ = await Assert.That(DistributedCacheAccess.ReadPayload(envelope, out _).Span.SequenceEqual(payload)).IsTrue();
 
@@ -897,10 +907,10 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
 
     private static async Task<long> SeedAccessAsync(CacheWireClient client, string key, byte[] payload, CancellationToken cancellationToken)
     {
-        var cap = TimeProvider.System.GetUtcNow().AddMinutes(2).ToUnixTimeMilliseconds();
+        var cap = TimeProvider.System.GetUtcNow().AddMinutes(2).UtcTicks;
         var policy = new DistributedCachePolicy(cap, TimeSpan.FromMinutes(5).Ticks);
         var seed = Request(key, policy.Encode(payload));
-        seed.Entry = seed.Entry!.Value with { ExpiresUtc = DateTimeOffset.FromUnixTimeMilliseconds(cap).AddMinutes(-1).UtcDateTime };
+        seed.Entry = seed.Entry!.Value with { ExpiresUtc = new DateTimeOffset(cap, TimeSpan.Zero).AddMinutes(-1).UtcDateTime };
         _ = await client.SetEntryAsync(seed, cancellationToken: cancellationToken);
         return cap;
     }

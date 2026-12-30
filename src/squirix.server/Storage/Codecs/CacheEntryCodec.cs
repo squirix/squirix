@@ -11,7 +11,7 @@ namespace Squirix.Server.Storage.Codecs;
 internal static partial class CacheEntryCodec
 {
     private const byte False = 0;
-    private const byte HasAbsoluteDeadline = 1;
+    private const byte HasDeadlineTicks = 8;
     private const byte HasInheritedVersion = 4;
     private const byte HasReplicaOrigin = 2;
     private const int MaxUtf16StringLength = ushort.MaxValue;
@@ -107,8 +107,8 @@ internal static partial class CacheEntryCodec
             destination[0] |= HasInheritedVersion;
         if (expiresUtcValue is { } expiresUtc)
         {
-            destination[0] |= HasAbsoluteDeadline;
-            BinaryPrimitives.WriteInt64LittleEndian(destination[offset..], new DateTimeOffset(expiresUtc.ToUniversalTime()).ToUnixTimeMilliseconds());
+            destination[0] |= HasDeadlineTicks;
+            BinaryPrimitives.WriteInt64LittleEndian(destination[offset..], expiresUtc.ToUniversalTime().Ticks);
             offset += 8;
         }
 
@@ -200,14 +200,11 @@ internal static partial class CacheEntryCodec
 
         // The first byte holds the absolute deadline and replica origin flags.
         var flags = source[offset++];
-        if ((flags & ~(HasAbsoluteDeadline | HasReplicaOrigin | HasInheritedVersion)) != 0)
+        if ((flags & ~(HasDeadlineTicks | HasReplicaOrigin | HasInheritedVersion)) != 0)
             return false;
-        if ((flags & HasAbsoluteDeadline) != 0)
+        if ((flags & HasDeadlineTicks) != 0)
         {
-            if (source.Length < offset + 8)
-                return false;
-
-            if (!WireBounds.TryUtcFromUnixMilliseconds(BinaryPrimitives.ReadInt64LittleEndian(source[offset..]), out var absolute))
+            if (source.Length < offset + 8 || !WireBounds.TryUtcFromTicks(BinaryPrimitives.ReadInt64LittleEndian(source[offset..]), out var absolute))
                 return false;
 
             expiresUtc = absolute;

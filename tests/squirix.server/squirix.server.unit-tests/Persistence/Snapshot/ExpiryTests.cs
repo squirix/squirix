@@ -37,7 +37,7 @@ public sealed class ExpiryTests : IsolatedStorageTestBase
             [
                 (CacheKey.Default("expired"), ExpiredEntry(0)),
                 (CacheKey.Default("boundary"), new NodeCacheEntry<object?>("old", 1, now)),
-                (CacheKey.Default("live"), new NodeCacheEntry<object?>(value, 2, now.AddMilliseconds(1))),
+                (CacheKey.Default("live"), new NodeCacheEntry<object?>(value, 2, now.AddTicks(1))),
                 (CacheKey.Default("unlimited"), new NodeCacheEntry<object?>(7, 3)),
                 (CacheKey.Default("relative"), new NodeCacheEntry<object?>(8, 4, expiration: TimeSpan.FromMinutes(1))),
             ],
@@ -51,7 +51,7 @@ public sealed class ExpiryTests : IsolatedStorageTestBase
         _ = await Assert.That((all.Entries.Count, loaded.Entries.Count, loaded.EncodedLengths.Count)).IsEqualTo((5, 3, 3));
         _ = await Assert.That((loaded.Entries[0].Key.Key, loaded.Entries[1].Key.Key, loaded.Entries[2].Key.Key)).IsEqualTo(("live", "unlimited", "relative"));
         _ = await Assert.That(loaded.Entries[0].Entry.Value is byte[] bytes && bytes.AsSpan().SequenceEqual(value)).IsTrue();
-        _ = await Assert.That((loaded.Entries[0].Entry.Version, loaded.Entries[0].Entry.ExpiresUtc)).IsEqualTo((2L, now.AddMilliseconds(1)));
+        _ = await Assert.That((loaded.Entries[0].Entry.Version, loaded.Entries[0].Entry.ExpiresUtc)).IsEqualTo((2L, now.AddTicks(1)));
         _ = await Assert.That(loaded.Entries[2].Entry.Expiration).IsEqualTo(TimeSpan.FromMinutes(1));
     }
 

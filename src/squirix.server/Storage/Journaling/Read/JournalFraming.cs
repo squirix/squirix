@@ -13,7 +13,7 @@ internal static class JournalFraming
 
     internal const int FrameHeaderSize = JournalFrameEnvelope.HeaderSize;
 
-    internal const byte Version = 5;
+    internal const byte Version = 6;
 
     private const int FrameFooterSize = JournalFrameEnvelope.FooterSize;
 

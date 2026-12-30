@@ -153,10 +153,10 @@ internal static class ReplicaMutationDecisions
     /// <returns><see langword="true" /> when the entry has a deadline at or before <paramref name="now" />.</returns>
     private static bool IsExpired(NodeCacheEntry<StoredValue> current, DateTime now) => current.ExpiresUtc is { } deadline && deadline.Ticks <= now.Ticks;
 
-    /// <summary>Pins a deadline to whole milliseconds, the precision the journal and the snapshots store, so every copy of the entry agrees.</summary>
+    /// <summary>Encodes the absolute UTC deadline with zero reserved for no expiration.</summary>
     /// <param name="expiresUtc">The deadline, or <see langword="null" /> for none.</param>
     /// <returns>The UTC ticks of the pinned deadline; zero for none.</returns>
-    private static long PinnedTicks(DateTime? expiresUtc) => JournalEntryExpirationMaterializer.PinToJournalPrecision(expiresUtc)?.Ticks ?? 0;
+    private static long PinnedTicks(DateTime? expiresUtc) => JournalEntryExpirationMaterializer.NormalizeDeadline(expiresUtc)?.Ticks ?? 0;
 
     private static ReplicaDecision Unchanged() => new(null, ReplicaOutcomeCodec.NotApplied, 0);
 

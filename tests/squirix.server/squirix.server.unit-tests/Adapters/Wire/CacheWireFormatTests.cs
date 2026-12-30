@@ -95,7 +95,7 @@ public sealed class CacheWireFormatTests
     {
         byte[] value = [0, 128, 255];
         byte[] expected = opId ? [13, 1, 99, 1, 107, 1, 2, 120, 0, 0, 128, 255] : [9, 1, 99, 1, 107, 1, 0, 0, 128, 255];
-        var write = new SetDistributedAsyncRequest { CacheName = "c", Key = "k", ExpiresAtUnixMs = -1, OperationId = opId ? "x" : string.Empty, TtlTicks = 0, Value = value };
+        var write = new SetDistributedAsyncRequest { CacheName = "c", Key = "k", ExpiresUtcTicks = -1, OperationId = opId ? "x" : string.Empty, TtlTicks = 0, Value = value };
         _ = await Assert.That(write.ToByteArray().AsSpan().SequenceEqual(expected)).IsTrue();
 
         var decoded = SetDistributedAsyncRequest.Parser.ParseBorrowed(expected);

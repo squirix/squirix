@@ -35,7 +35,7 @@ string[] cache =
     "GetExpirationAsyncResponse Bool:Found Bool:HasExpiration ?Duration:Remaining",
     "GetOrAddAsyncRequest String:CacheName String:Key ?CacheEntryWire:Entry ?OperationId:OperationId",
     "GetOrAddAsyncResponse Bool:Added ?CacheValue:Value Bool:Found",
-    "SetDistributedAsyncRequest String:CacheName String:Key ?Int64:ExpiresAtUnixMs ?Int64:SlidingTicks ?OperationId:OperationId ?Int64:TtlTicks TailBytes:Value",
+    "SetDistributedAsyncRequest String:CacheName String:Key ?Int64:ExpiresUtcTicks ?Int64:SlidingTicks ?OperationId:OperationId ?Int64:TtlTicks TailBytes:Value",
     "GetDistributedAsyncRequest String:CacheName String:Key ?OperationId:OperationId",
     "BinaryCallError String:Detail *Trailer:Trailers",
     "RefreshDistributedAsyncRequest String:CacheName String:Key ?OperationId:OperationId",

@@ -82,12 +82,14 @@ public sealed class ReplicaRelativeExpiryTests : ServerUnitTestBase
 
     /// <summary>A quorum bound just past a millisecond cannot add one to PTTL or move the durable deadline earlier.</summary>
     /// <param name="elapsedTicks">Elapsed time between sending the probe and preparing the write.</param>
-    /// <param name="startMilliseconds">Expected start at journal precision.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
-    [Arguments(1, 1)]
-    [Arguments(27_000, 3)]
-    public async Task TouchBoundsTtlBeforeQuorumStart(int elapsedTicks, int startMilliseconds, CancellationToken token)
+    [Arguments(1)]
+    [Arguments(9_999)]
+    [Arguments(10_000)]
+    [Arguments(10_001)]
+    [Arguments(27_000)]
+    public async Task TouchBoundsTtlBeforeQuorumStart(int elapsedTicks, CancellationToken token)
     {
         var clock = new FakeTimeProvider(Reference.AddTicks(-elapsedTicks));
         var quorum = new ReplicaExpiryQuorum(7, ReplicaVotingConfiguration.Stable(3), 0, clock, TimeSpan.FromSeconds(2));
@@ -101,7 +103,7 @@ public sealed class ReplicaRelativeExpiryTests : ServerUnitTestBase
         var ttl = TimeSpan.FromMinutes(1);
         var touch = await factory.PrepareTouchAsync("touch", "cache", "key", ttl, 2, token);
         var record = ReplicaLogCodec.DecodeBorrowed(touch.CanonicalPayload)!.Value;
-        var start = Reference.UtcDateTime.AddMilliseconds(startMilliseconds);
+        var start = Reference.UtcDateTime.AddTicks(elapsedTicks);
         var deadline = start.Add(ttl);
         _ = await Assert.That(record.DecidedUtcTicks).IsEqualTo(Reference.UtcTicks + elapsedTicks);
         _ = await Assert.That(record.ExpiresUtcTicks).IsEqualTo(deadline.Ticks);

@@ -4,7 +4,6 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Core;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
@@ -124,18 +123,13 @@ internal sealed class RangeServingPrefix
         if (entry.ExpiresUtc is not { } deadline || deadline <= now)
             return entry;
 
-        var millisecond = now.Ticks - (now.Ticks % TimeSpan.TicksPerMillisecond);
-        if (millisecond >= _latestDecision.Ticks)
+        if (now >= _latestDecision)
             return entry;
 
         // A quorum can start a relative TTL ahead of the leader clock. Only the decision
         // that wrote this version can bound its reported lifetime, never a later operation.
         var decision = DecisionTime(entry.CurrentVersion);
-        if (decision.Ticks <= millisecond || decision >= deadline)
-            return entry;
-
-        var start = JournalEntryExpirationMaterializer.PinToJournalPrecision(decision).GetValueOrDefault();
-        return entry.WithDecisionTime(start < deadline ? start : decision);
+        return decision <= now || decision >= deadline ? entry : entry.WithDecisionTime(decision);
     }
 
     internal bool HasSourceFence(string cache, string key)

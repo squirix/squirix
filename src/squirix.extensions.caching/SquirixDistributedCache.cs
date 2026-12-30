@@ -219,14 +219,14 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
         await operation().ConfigureAwait(false);
     }
 
-    private static (long? AbsoluteUnixMs, long? TtlTicks, long? SlidingTicks) Normalize(DistributedCacheEntryOptions options)
+    private static (long? AbsoluteUtcTicks, long? TtlTicks, long? SlidingTicks) Normalize(DistributedCacheEntryOptions options)
     {
         var cap = options.AbsoluteExpiration;
         var relative = options.AbsoluteExpirationRelativeToNow;
         var sliding = options.SlidingExpiration;
         return (cap is { } absolute && absolute <= TimeProvider.System.GetUtcNow()) || relative <= TimeSpan.Zero || sliding <= TimeSpan.Zero
             ? throw new ArgumentOutOfRangeException(nameof(options), "Expiration durations must be positive and an absolute expiration must be in the future.")
-            : (cap?.ToUnixTimeMilliseconds(), relative?.Ticks, sliding?.Ticks);
+            : (cap?.UtcTicks, relative?.Ticks, sliding?.Ticks);
     }
 
     private async Task SetCoreAsync(string key, byte[] value, long? cap, long? ttl, long? sliding, CancellationToken token)

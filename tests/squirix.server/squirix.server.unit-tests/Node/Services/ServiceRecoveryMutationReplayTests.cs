@@ -137,7 +137,7 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
 
         var entry = await Assert.That(scenario.Cache.GetEntry(CacheKey.Default("a"), cancellationToken)).IsNotNull();
         _ = await Assert.That(entry.Value).IsEqualTo("new");
-        _ = await Assert.That(entry.ExpiresUtc!.Value.Ticks / TimeSpan.TicksPerMillisecond).IsEqualTo(deadline.Ticks / TimeSpan.TicksPerMillisecond);
+        _ = await Assert.That(entry.ExpiresUtc!.Value.Ticks).IsEqualTo(deadline.Ticks);
     }
 
     /// <summary>Replay must apply Put and Remove in order, leaving only the keys the last frame of which is a live put.</summary>

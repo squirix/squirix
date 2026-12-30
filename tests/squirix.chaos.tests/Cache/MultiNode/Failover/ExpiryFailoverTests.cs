@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.ClusterRuntime.Replication;
+using Squirix.Server.Core;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Assertions;
@@ -27,6 +29,49 @@ public sealed class ExpiryFailoverTests
     private static readonly SkewedTimeProvider Behind = new(TimeSpan.FromHours(-1));
 
     private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(2);
+
+    /// <summary>A newly elected leader retains the exact SDK deadline committed by its predecessor.</summary>
+    /// <param name="replicas">The number of voting nodes.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(3)]
+    [Arguments(5)]
+    [Timeout(120_000)]
+    public async Task ElectionPreservesDeadline(int replicas, CancellationToken token)
+    {
+        const string group = "nodeA";
+        var name = replicas == 3 ? "expiry-ticks-three" : "expiry-ticks-five";
+        var options = FailoverSteps.Options(name, replicaCount: replicas);
+        await using var cluster = replicas == 3
+            ? await HostedCluster.StartThreeNodeAsync(name, options, true, token)
+            : await HostedCluster.StartFiveNodeAsync(name, options, true, token);
+        var nodes = replicas == 3 ? FailoverSteps.ThreeNodes : FailoverSteps.FiveNodes;
+        var probe = new ClusterLeaderProbe<ClusterStartOptions>(cluster.Cluster);
+        var (leader, term) = await probe.WaitForStableLeaderAsync(group, nodes, FailoverSteps.Bound, token);
+        var owners = replicas == 3 ? KeyOwnerHelper.ThreeNode : KeyOwnerHelper.FiveNode;
+        var key = owners.FindKeyOwnedBy(CacheName, group, "ticks");
+        var cache = await (await cluster.ConnectClientAsync(leader, token)).GetCacheAsync<string>(CacheName, token);
+        var ttl = TimeSpan.FromMinutes(5) + TimeSpan.FromTicks(1);
+        await cache.SetAsync(key, "value", Expiry.In(ttl), token);
+        var cacheKey = new CacheKey(CacheName, key);
+        var original = cluster.Cluster[leader].GetRequiredService<ICacheOwner<StoredValue>>();
+        var entry = await Assert.That(original.RawReader.GetEntryRaw(cacheKey, token)).IsNotNull();
+        var registry = cluster.Cluster[leader].GetRequiredService<ReplicaGroupRegistry>();
+        _ = await Assert.That(registry.TryGetLog(group, out var log)).IsTrue();
+        var committed = (await log!.GetStatusAsync(token)).CommitIndex;
+        var page = await log.ReadEntriesAsync(committed, 1, token);
+        var record = await Assert.That(ReplicaLogCodec.DecodeBorrowed(page.Entries[0].Payload)).IsNotNull();
+        var deadline = record.DecidedUtcTicks + ttl.Ticks;
+        _ = await Assert.That(record.ExpiresUtcTicks).IsEqualTo(deadline);
+        _ = await Assert.That(entry.ExpiresUtc?.Ticks).IsEqualTo(deadline);
+
+        await cluster.StopNodeAsync(leader);
+        _ = await probe.WaitForNewLeaderAsync(group, term, FailoverSteps.Bound, token);
+        var survivors = FailoverSteps.Except(nodes, leader);
+        var (next, _) = await probe.WaitForStableLeaderAsync(group, survivors, FailoverSteps.Bound, token);
+        var replacement = cluster.Cluster[next].GetRequiredService<ICacheOwner<StoredValue>>();
+        _ = await Assert.That(replacement.GetValueWithDeadline(cacheKey, token).ExpiresUtc?.Ticks).IsEqualTo(deadline);
+    }
 
     /// <summary>
     /// A group led by the system-clock node writes an entry with a two-second lifetime; once a read through the SDK finds it expired, the

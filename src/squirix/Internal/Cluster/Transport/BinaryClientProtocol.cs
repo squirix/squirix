@@ -63,7 +63,7 @@ internal static class BinaryClientProtocol
         }
     }
 
-    internal static SetDistributedAsyncRequest CreateSetRequest(string cacheName, string key, byte[] ownedValue, long? expiresAtUnixMs, long? ttlTicks, long? slidingTicks)
+    internal static SetDistributedAsyncRequest CreateSetRequest(string cacheName, string key, byte[] ownedValue, long? expiresUtcTicks, long? ttlTicks, long? slidingTicks)
     {
         var request = new SetDistributedAsyncRequest
         {
@@ -71,8 +71,8 @@ internal static class BinaryClientProtocol
             Key = key,
             Value = ownedValue,
         };
-        if (expiresAtUnixMs is { } cap)
-            request.ExpiresAtUnixMs = cap;
+        if (expiresUtcTicks is { } cap)
+            request.ExpiresUtcTicks = cap;
         if (ttlTicks is { } ttl)
             request.TtlTicks = ttl;
         if (slidingTicks is { } interval)

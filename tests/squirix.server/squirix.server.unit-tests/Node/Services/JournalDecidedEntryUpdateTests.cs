@@ -100,7 +100,7 @@ public sealed class JournalDecidedEntryUpdateTests : IsolatedStorageTestBase
         _ = await Assert.That(kit.CountJournalRecords(cancellationToken)).IsEqualTo(0);
     }
 
-    /// <summary>An update pins an off-millisecond deadline the entry already holds, so memory, journal and replay agree on the rounded-up instant.</summary>
+    /// <summary>An update pins an off-millisecond deadline the entry already holds, so memory, journal and replay agree on the exact instant.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdatePinsHeldDeadlineEverywhere(CancellationToken cancellationToken)
@@ -116,7 +116,7 @@ public sealed class JournalDecidedEntryUpdateTests : IsolatedStorageTestBase
             memory = session.Physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
         }
 
-        var expected = start.AddTicks(-1).Add(Ttl).AddMilliseconds(1);
+        var expected = start.Add(Ttl);
         var journaled = kit.ReadLastJournaledPut(cancellationToken);
         var recovered = await kit.RecoverAsync(JournalReplayKit.CreateRestartClock(), cancellationToken);
         var replayed = recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken);

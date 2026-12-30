@@ -8,28 +8,26 @@ namespace Squirix.Server.Acorin.Cache;
 [StructLayout(LayoutKind.Auto)]
 internal readonly record struct RenewalPolicy
 {
-    /// <summary>The size of the v1 header in bytes.</summary>
+    /// <summary>The size of the v2 header in bytes.</summary>
     internal const int HeaderLength = 22;
 
     private const byte AbsoluteFlag = 1;
     private const int AbsoluteOffset = 6;
-    private const long MaxUnixMilliseconds = 253402300799999L;
-    private const long MinUnixMilliseconds = -62135596800000L;
     private const byte SlidingFlag = 2;
     private const int SlidingOffset = 14;
-    private const byte Version = 1;
+    private const byte Version = 2;
 
     /// <summary>Initializes a new instance of the <see cref="RenewalPolicy" /> struct.</summary>
-    /// <param name="absoluteUnixMilliseconds">The inclusive UTC expiration cap, when present.</param>
+    /// <param name="absoluteUtcTicks">The inclusive UTC expiration cap, when present.</param>
     /// <param name="slidingTicks">The sliding interval in ticks, when present.</param>
-    internal RenewalPolicy(long? absoluteUnixMilliseconds, long? slidingTicks)
+    internal RenewalPolicy(long? absoluteUtcTicks, long? slidingTicks)
     {
-        AbsoluteUnixMilliseconds = absoluteUnixMilliseconds;
+        AbsoluteUtcTicks = absoluteUtcTicks;
         SlidingTicks = slidingTicks;
     }
 
     /// <summary>Gets the inclusive UTC expiration cap, when present.</summary>
-    internal long? AbsoluteUnixMilliseconds { get; }
+    internal long? AbsoluteUtcTicks { get; }
 
     /// <summary>Gets the sliding interval in ticks, when present.</summary>
     internal long? SlidingTicks { get; }
@@ -63,7 +61,7 @@ internal readonly record struct RenewalPolicy
         return true;
     }
 
-    /// <summary>Creates an owned v1 envelope for a validated policy and its payload.</summary>
+    /// <summary>Creates an owned v2 envelope for a validated policy and its payload.</summary>
     /// <param name="value">The caller payload.</param>
     /// <returns>The header followed by the original payload bytes.</returns>
     internal byte[] Encode(ReadOnlySpan<byte> value)
@@ -73,7 +71,7 @@ internal readonly record struct RenewalPolicy
         "SQDC"u8.CopyTo(bytes);
         bytes[4] = Version;
         byte flags = 0;
-        if (AbsoluteUnixMilliseconds is { } absolute)
+        if (AbsoluteUtcTicks is { } absolute)
         {
             flags |= AbsoluteFlag;
             BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(AbsoluteOffset), absolute);
@@ -92,16 +90,16 @@ internal readonly record struct RenewalPolicy
 
     /// <summary>Checks the normalized cap and sliding interval before storing a policy.</summary>
     /// <returns>Whether every present field is in its supported range.</returns>
-    internal bool IsValid() => AbsoluteUnixMilliseconds is not (< MinUnixMilliseconds or > MaxUnixMilliseconds) && SlidingTicks is not <= 0;
+    internal bool IsValid() => (AbsoluteUtcTicks is not { } cap || (cap >= 0 && cap <= DateTime.MaxValue.Ticks)) && SlidingTicks is not <= 0;
 
     /// <summary>Chooses an initial deadline or renews a live sliding entry at the owner.</summary>
     /// <param name="nowUtc">The owner's current UTC time.</param>
     /// <param name="currentDeadline">The current deadline for a live entry being renewed, or null for a new value.</param>
-    /// <param name="deadline">The chosen deadline, floored to the persisted millisecond precision.</param>
+    /// <param name="deadline">The chosen deadline in UTC ticks.</param>
     /// <returns>Whether the chosen deadline is representable.</returns>
     internal bool TryChooseDeadline(DateTime nowUtc, DateTime? currentDeadline, out DateTime? deadline)
     {
-        DateTime? cap = AbsoluteUnixMilliseconds is { } absolute ? DateTimeOffset.FromUnixTimeMilliseconds(absolute).UtcDateTime : null;
+        DateTime? cap = AbsoluteUtcTicks is { } absolute ? new DateTime(absolute, DateTimeKind.Utc) : null;
         deadline = cap;
         if (SlidingTicks is not { } sliding)
             return true;
@@ -111,7 +109,7 @@ internal readonly record struct RenewalPolicy
 
         var ticks = Math.Max(nowUtc.Ticks + sliding, currentDeadline?.Ticks ?? 0);
         ticks = Math.Min(ticks, cap?.Ticks ?? DateTime.MaxValue.Ticks);
-        deadline = new DateTime(ticks - (ticks % TimeSpan.TicksPerMillisecond), DateTimeKind.Utc);
+        deadline = new DateTime(ticks, DateTimeKind.Utc);
         return true;
     }
 }

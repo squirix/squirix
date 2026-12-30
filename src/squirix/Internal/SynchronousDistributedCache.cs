@@ -59,9 +59,9 @@ internal sealed class SynchronousDistributedCache : IDisposable
         _ = Execute(BinaryOperation.Remove, request, RemoveAsyncResponse.Parser, token);
     }
 
-    internal void Set(string key, byte[] value, long? expiresAtUnixMs, long? ttlTicks, long? slidingTicks, CancellationToken token)
+    internal void Set(string key, byte[] value, long? expiresUtcTicks, long? ttlTicks, long? slidingTicks, CancellationToken token)
     {
-        var request = BinaryClientProtocol.CreateSetRequest(_cacheName, key, value, expiresAtUnixMs, ttlTicks, slidingTicks);
+        var request = BinaryClientProtocol.CreateSetRequest(_cacheName, key, value, expiresUtcTicks, ttlTicks, slidingTicks);
         _ = Execute(BinaryOperation.SetDistributed, request, SetAsyncResponse.Parser, token);
     }
 
