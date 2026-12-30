@@ -46,6 +46,26 @@ internal static class RangeImageOwnership
         return !owned.Remove(route) ? throw new InvalidDataException("Cannot retire a different range generation.") : image with { Owned = [.. owned] };
     }
 
+    internal static RangeGroupImage SplitFloors(RangeGroupImage image, ulong cut)
+    {
+        // Both children inherit the rejection threshold, never each other's retained outcomes.
+        var floors = new List<RangeRejectionFloor>();
+        foreach (var floor in image.Floors)
+        {
+            if (floor.Start < cut && cut < floor.End)
+            {
+                floors.Add(floor with { End = cut });
+                floors.Add(floor with { Start = cut });
+            }
+            else
+            {
+                floors.Add(floor);
+            }
+        }
+
+        return image with { Floors = [.. floors] };
+    }
+
     internal static RangeGroupImage WithInitial(RangeGroupImage image, CatalogCheckpoint? catalog)
     {
         if (image.Quota == null && QuotaFor(catalog, image.Group) is { } quota)

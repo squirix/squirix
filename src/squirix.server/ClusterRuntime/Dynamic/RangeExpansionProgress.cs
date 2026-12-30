@@ -22,6 +22,9 @@ internal static class RangeExpansionProgress
 
         /// <summary>No further work remains.</summary>
         Done = 3,
+
+        /// <summary>All remaining sources are reserved or awaiting cleanup.</summary>
+        Waiting = 4,
     }
 
     internal static Step Resolve(CatalogCheckpoint state, Guid target, out RangeExpansionPlan.Move move, out RangeRoute right) => Replay(state, target, null, out move, out right);
@@ -79,10 +82,10 @@ internal static class RangeExpansionProgress
             return true;
         }
 
-        if (entry.Plan != history.Plan || previousRelease == 0 || decision.Reservation <= previousRelease ||
+        if (entry.Plan != history.Plan || (records.Count != 0 && decision.Reservation <= records[^1].Reservation) ||
             (history.Completed != 0 && (decision.Released == 0 || decision.Released > history.Completed)))
             return false;
-        previousRelease = decision.Released;
+        previousRelease = Math.Max(previousRelease, decision.Released);
         records.Add(decision);
         return true;
     }
@@ -96,47 +99,6 @@ internal static class RangeExpansionProgress
             founders[i] = RangeInitialPlacement.Route(id, owner, i, founders.Length);
             _ = identities.Add(id);
         }
-    }
-
-    private static bool Matches(RangeDecision decision, in RangeRoute parent, bool split, ulong cut, Guid target, HashSet<Guid> identities)
-    {
-        var change = decision.Change;
-        if (change.Parents.IsDefault || change.Parents.Length != 1 || change.Parents[0] != parent || change.Successors.IsDefault || change.Successors.Length != (split ? 2 : 1))
-            return false;
-
-        foreach (var child in change.Successors)
-        {
-            if (child.Id == Guid.Empty || !identities.Add(child.Id))
-                return false;
-        }
-
-        var first = change.Successors[0];
-        var next = parent with { Id = first.Id, Epoch = parent.Epoch + 1 };
-        if (split)
-        {
-            var second = change.Successors[1];
-            if (first != next with { End = cut } || second != next with { Id = second.Id, Start = cut })
-                return false;
-        }
-        else if (first != next with { Owner = target })
-        {
-            return false;
-        }
-
-        return true;
-    }
-
-    private static bool MatchesPublished(RangeCatalogState map, List<RangeRoute> expected, ulong revision, int published)
-    {
-        if (published != map.Metadata.Retired.Length || (revision != 0 && revision != map.Revision) || expected.Count != map.Routes.Length)
-            return false;
-        for (var i = 0; i < expected.Count; i++)
-        {
-            if (expected[i] != map.Routes[i])
-                return false;
-        }
-
-        return true;
     }
 
     private static Step Replay(CatalogCheckpoint state, Guid target, RangeExpansion? history, out RangeExpansionPlan.Move move, out RangeRoute right)
@@ -155,68 +117,171 @@ internal static class RangeExpansionProgress
             return Step.Invalid;
 
         var records = new List<RangeDecision>();
-        if (!Collect(map.Metadata, history, records, out var previousRelease, out var laterPublication))
+        if (!Collect(map.Metadata, history ?? map.Metadata.Expansion, records, out var previousRelease, out var laterPublication))
             return Step.Invalid;
 
-        if (history == null)
-            records.Sort(static (a, b) => a.Published.CompareTo(b.Published));
-        var expected = new List<RangeRoute>(founders);
-        if (!ReplayRecords(map, plan.AsSpan(), records, identities, expected, out var revision, out var published))
-            return Step.Invalid;
-
-        var done = published == founders.Length * 2;
-        if (history != null && history.Completed != (done ? previousRelease : 0UL))
-            return Step.Invalid;
-        if (laterPublication)
-            return Step.Done;
-        if (!MatchesPublished(map, expected, revision, published))
-            return Step.Invalid;
-
-        if (done)
-            return Step.Done;
-
-        move = plan[published / 2];
-        if ((published & 1) == 0)
-            return Step.Split;
-
-        right = expected[published];
-        return Step.Transfer;
+        var progress = new Progress(founders, target);
+        return progress.ReplayRecords(map, plan.AsSpan(), records, identities)
+            ? progress.NextStep(map, plan.AsSpan(), (history, previousRelease, laterPublication), out move, out right)
+            : Step.Invalid;
     }
 
-    private static bool ReplayRecords(
-        RangeCatalogState map,
-        ReadOnlySpan<RangeExpansionPlan.Move> plan,
-        List<RangeDecision> records,
-        HashSet<Guid> identities,
-        List<RangeRoute> expected,
-        out ulong revision,
-        out int published)
+    /// <summary>Reservations are ordered. Different sources can publish and release in either order.</summary>
+    private sealed class Progress
     {
-        var retired = new HashSet<Guid>(map.Metadata.Retired);
-        revision = 0;
-        published = 0;
-        foreach (var decision in CollectionsMarshal.AsSpan(records))
-        {
-            var i = published;
-            if (i >= plan.Length * 2)
-                return false;
-            var change = decision.Change;
-            var parent = expected[i];
-            var split = (i & 1) == 0;
-            if (!Matches(decision, in parent, split, plan[i / 2].Cut, plan[i / 2].Target, identities))
-                return false;
+        private readonly RangeDecision?[] _last;
+        private readonly RangeRoute[] _left;
+        private readonly Guid _target;
+        private int _retired;
+        private ulong _revision;
 
-            if (decision.Published == 0 || change.Through != null)
-                continue;
-            if (decision.Aborted || decision.Published <= revision || decision.Published > map.Revision || !retired.Remove(parent.Id))
-                return false;
-            revision = decision.Published;
-            if (split)
-                expected.Insert(i + 1, change.Successors[1]);
-            expected[i] = change.Successors[0];
-            published++;
+        internal Progress(RangeRoute[] founders, Guid target)
+        {
+            Current = founders;
+            _target = target;
+            _left = new RangeRoute[founders.Length];
+            _last = new RangeDecision?[founders.Length];
         }
 
-        return true;
+        private RangeRoute[] Current { get; }
+
+        private bool Pending { get; set; }
+
+        internal bool ReplayRecords(RangeCatalogState map, ReadOnlySpan<RangeExpansionPlan.Move> plan, List<RangeDecision> records, HashSet<Guid> identities)
+        {
+            var retired = new HashSet<Guid>(map.Metadata.Retired);
+            var publications = new HashSet<ulong>();
+            foreach (var decision in CollectionsMarshal.AsSpan(records))
+            {
+                var i = Next(decision.Reservation);
+                if (i >= plan.Length || !Compatible(decision) || !Matches(decision, in Current[i], _left[i] == default, plan[i].Cut, _target, identities))
+                    return false;
+
+                // Without an active plan only the published geometry is being reconstructed.
+                if (map.Metadata.Expansion != null)
+                {
+                    _last[i] = decision;
+                    Pending |= decision.Released == 0;
+                }
+
+                var change = decision.Change;
+                if (decision.Published == 0 || change.Through != null)
+                    continue;
+                if (decision.Aborted || decision.Published > map.Revision || !publications.Add(decision.Published) || !retired.Remove(Current[i].Id))
+                    return false;
+                _revision = Math.Max(_revision, decision.Published);
+                if (change.Successors.Length == 2)
+                    _left[i] = change.Successors[0];
+                Current[i] = change.Destination;
+                _retired++;
+            }
+
+            return true;
+        }
+
+        internal Step NextStep(
+            RangeCatalogState map,
+            ReadOnlySpan<RangeExpansionPlan.Move> plan,
+            (RangeExpansion? Expansion, ulong Released, bool Later) history,
+            out RangeExpansionPlan.Move move,
+            out RangeRoute right)
+        {
+            move = default;
+            right = default;
+            var i = Next(ulong.MaxValue);
+            var done = i == Current.Length && !Pending;
+            if (history.Expansion != null && history.Expansion.Completed != (done ? history.Released : 0UL))
+                return Step.Invalid;
+            if (history.Later)
+                return done ? Step.Done : Step.Invalid;
+            if (!MatchesMap(map))
+                return Step.Invalid;
+            if (i == Current.Length)
+                return done ? Step.Done : Step.Waiting;
+
+            move = plan[i];
+            if (Current[i] == move.Parent)
+                return Step.Split;
+            right = Current[i];
+            return Step.Transfer;
+        }
+
+        private static bool Active(RangeDecision? last, ulong reservation) => last != null && (last.Released == 0 || last.Released >= reservation);
+
+        private static bool Matches(RangeDecision decision, in RangeRoute parent, bool split, ulong cut, Guid target, HashSet<Guid> identities)
+        {
+            var change = decision.Change;
+            if (change.Parents.IsDefault || change.Parents.Length != 1 || change.Parents[0] != parent || change.Successors.IsDefault || change.Successors.Length != (split ? 2 : 1))
+                return false;
+
+            foreach (var child in change.Successors)
+            {
+                if (child.Id == Guid.Empty || !identities.Add(child.Id))
+                    return false;
+            }
+
+            var first = change.Successors[0];
+            var next = parent with { Id = first.Id, Epoch = parent.Epoch + 1 };
+            if (!split)
+                return first == next with { Owner = target };
+
+            var second = change.Successors[1];
+            var right = next with { Id = second.Id, Start = cut };
+            if (change.IsSplitTransfer)
+                right = right with { Owner = target, Epoch = parent.Epoch + 2 };
+            return change.After == null && change.Through == null && first == next with { End = cut } && second == right;
+        }
+
+        private static bool MatchesPublished(RangeCatalogState map, List<RangeRoute> expected, ulong revision, int retired)
+        {
+            if (retired != map.Metadata.Retired.Length || (revision != 0 && revision != map.Revision) || expected.Count != map.Routes.Length)
+                return false;
+            for (var i = 0; i < expected.Count; i++)
+            {
+                if (expected[i] != map.Routes[i])
+                    return false;
+            }
+
+            return true;
+        }
+
+        private bool Compatible(RangeDecision decision)
+        {
+            var active = 0;
+            foreach (var prior in _last)
+            {
+                if (prior == null || !Active(prior, decision.Reservation))
+                    continue;
+
+                if (prior.Released == decision.Reservation || !prior.Change.IsSplitTransfer || !decision.Change.IsSplitTransfer || ++active >= RangeExpansion.TargetLimit)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private bool MatchesMap(RangeCatalogState map)
+        {
+            var expected = new List<RangeRoute>(map.Routes.Length);
+            for (var i = 0; i < Current.Length; i++)
+            {
+                if (_left[i] != default)
+                    expected.Add(_left[i]);
+                expected.Add(Current[i]);
+            }
+
+            return MatchesPublished(map, expected, _revision, _retired);
+        }
+
+        private int Next(ulong reservation)
+        {
+            for (var i = 0; i < Current.Length; i++)
+            {
+                if (Current[i].Owner != _target && !Active(_last[i], reservation))
+                    return i;
+            }
+
+            return Current.Length;
+        }
     }
 }

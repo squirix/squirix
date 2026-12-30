@@ -51,7 +51,8 @@ internal sealed class RangeRouteMap
         ulong baseRevision,
         ulong revision,
         ReadOnlySpan<RangeRoute> parents,
-        ReadOnlySpan<RangeRoute> replacements)
+        ReadOnlySpan<RangeRoute> replacements,
+        bool splitTransfer = false)
     {
         var before = Volatile.Read(ref current);
         if (cluster != before.Cluster || baseRevision != before.Revision || revision <= baseRevision || parents.Length is < 1 or > 2 || replacements.Length is < 1 or > 2 ||
@@ -71,12 +72,8 @@ internal sealed class RangeRouteMap
         if (!Validate(changed, first.Start, last.End, Math.Max(first.Epoch, last.Epoch), ids))
             return false;
 
-        var transfer = parents.Length == 1 && changed.Length == 1;
-        foreach (var route in changed)
-        {
-            if (route.Owner != first.Owner != transfer)
-                return false;
-        }
+        if (!ValidOwners(parents, changed, splitTransfer))
+            return false;
 
         before._ranges.AsSpan(0, index).CopyTo(next);
         before._ranges.AsSpan(index + parents.Length).CopyTo(next.AsSpan(index + changed.Length));
@@ -126,6 +123,25 @@ internal sealed class RangeRouteMap
     }
 
     internal RangeRoute Lookup(ulong hash) => _ranges[Find(hash)];
+
+    private static bool ValidOwners(ReadOnlySpan<RangeRoute> parents, ReadOnlySpan<RangeRoute> changed, bool splitTransfer)
+    {
+        var first = parents[0];
+        if (splitTransfer)
+        {
+            return changed.Length == 2 && changed[0].Owner == first.Owner && changed[1].Owner != first.Owner && first.Epoch <= ulong.MaxValue - 2 &&
+                   changed[0].Epoch == first.Epoch + 1 && changed[1].Epoch == first.Epoch + 2;
+        }
+
+        var transfer = parents.Length == 1 && changed.Length == 1;
+        foreach (var route in changed)
+        {
+            if (route.Owner != first.Owner != transfer)
+                return false;
+        }
+
+        return true;
+    }
 
     private static bool Validate(ReadOnlySpan<RangeRoute> routes, ulong start, UInt128 end, ulong epochFloor, ImmutableHashSet<Guid>.Builder ids)
     {

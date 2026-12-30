@@ -159,6 +159,22 @@ internal sealed class RangeHandoffDriver
         }
     }
 
+    internal async Task<bool> ReserveTransferAsync(CatalogCheckpoint catalog, RangeChange change, CancellationToken token)
+    {
+        if (!RangeBatchLedger.ValidBounds(change) || _peers.CanReserve?.Invoke(catalog, change.Plan) == false)
+            return false;
+
+        var command = new RangeCatalogCommand(RangeCatalogAction.Reserve, catalog.Revision, change);
+        var updated = await _peers.DecideAsync(
+            new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: command),
+            token).ConfigureAwait(false);
+        var id = RangeHandoffProof.Identity(catalog.ClusterId, change);
+        var reserved = RangeHandoffProof.Find(updated, id) is { Released: 0 } reservation && reservation.Change.SameAs(change);
+        if (reserved)
+            _events?.Observe(id, "begun");
+        return reserved;
+    }
+
     private static bool ValidReply(RangeTransferRecord? record, Guid group, RangeTransferIdentity id)
     {
         if (record == null)
@@ -366,10 +382,9 @@ internal sealed class RangeHandoffDriver
             return false;
 
         var metadata = catalog.Ranges!.Metadata;
-        var keys = metadata.Expansion?.ExportFailures(metadata) == 1 ? 1 : lease.KeyBudget;
+        var keys = metadata.Expansion?.ExportFailures(metadata, id.Parent.Owner) == 1 ? 1 : lease.KeyBudget;
         var page = await _peers.PlanAsync(id, keys, lease.ByteBudget, token).ConfigureAwait(false);
-        if (page.More != (page.Through != null) || page.Count < 0 || page.Count > keys || page is { More: true, Count: 0 } || page.Bytes < 0 ||
-            (page.Count > 1 && page.Bytes > lease.ByteBudget))
+        if (!page.FitsPlan(keys, lease.ByteBudget))
             return false;
 
         var next = id.Parent with { Id = Guid.NewGuid(), Owner = id.Target, Epoch = checked(id.Parent.Epoch + 1) };
@@ -378,17 +393,7 @@ internal sealed class RangeHandoffDriver
             After = id.After,
             Through = page.Through,
         };
-        if (!RangeBatchLedger.ValidBounds(change) || _peers.CanReserve?.Invoke(catalog, id.Plan) == false)
-            return false;
-
-        var command = new RangeCatalogCommand(RangeCatalogAction.Reserve, catalog.Revision, change);
-        var updated = await _peers.DecideAsync(
-            new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: command),
-            token).ConfigureAwait(false);
-        var reserved = RangeHandoffProof.Find(updated, id with { Through = page.Through }) is { Released: 0 } reservation && reservation.Change.SameAs(change);
-        if (reserved)
-            _events?.Observe(id, "begun");
-        return reserved;
+        return await ReserveTransferAsync(catalog, change, token).ConfigureAwait(false);
     }
 
     /// <summary>Only authenticated leaders may implement these calls. Null denotes a proven absent attempt, never an unavailable peer.</summary>

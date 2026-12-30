@@ -66,12 +66,14 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } tenure } metadata)
         {
             using var term = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, tenure.Token);
+            var decisions = new CatalogHandoffBatch(metadata, tenure, _rangePeers.DecideAsync);
 
             // Planning can cross a term change or a hard resource limit. Recheck before proposing a reservation.
             var peers = _rangePeers with
             {
+                DecideAsync = _concurrency >= 2 ? decisions.SubmitAsync : _rangePeers.DecideAsync,
                 CanReserve = (state, plan) => ReferenceEquals(metadata.Tenure, tenure) && tenure.Authorized &&
-                                              !CatalogHandoffThrottle.Admission.Blocked(_load.ObserveCatalog(metadata).Pressure) &&
+                                              RangeBatchScheduler.AllowsReservation(state, _load.ObserveCatalog(metadata).Pressure) &&
                                               _rangePeers.CanReserve?.Invoke(state, plan) == true,
             };
             var worker = new RangeHandoffWorker(_clock, _catalog.LocalNodeId, _concurrency, peers, _events);

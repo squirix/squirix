@@ -6,6 +6,7 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.UnitTests.Node.Replication.RangeExpansionSetup;
 
 namespace Squirix.Server.UnitTests.Node.Replication;
 

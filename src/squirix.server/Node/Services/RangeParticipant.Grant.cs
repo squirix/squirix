@@ -45,7 +45,7 @@ internal sealed partial class RangeParticipant
 
         foreach (var change in ranges.Metadata.Decisions)
         {
-            if (change.Released == 0 && (change.Change.Parents[0].Owner == _group || change.Change.Successors[0].Owner == _group))
+            if (change.Released == 0 && (change.Change.Parents[0].Owner == _group || change.Change.Destination.Owner == _group))
                 return false;
         }
 

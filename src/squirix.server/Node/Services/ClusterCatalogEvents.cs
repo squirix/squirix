@@ -230,13 +230,16 @@ internal static class ClusterCatalogEvents
             _ => EventKind.OwnershipPublished,
         };
         var target = change.Successors[0];
-        log.Publish(new ClusterObservation(
+        var publication = new ClusterObservation(
             kind,
             decision.Published,
             target.Owner,
             OperationId: change.Attempt,
             RangeId: target.Id,
             Term: decision.PublicationTerm,
-            OperationRef: Reference(log, OperationKind.RangeChange, change.Attempt, decision.Reservation)));
+            OperationRef: Reference(log, OperationKind.RangeChange, change.Attempt, decision.Reservation));
+        log.Publish(publication);
+        if (change.IsSplitTransfer)
+            log.Publish(publication with { Kind = EventKind.OwnershipPublished, GroupId = change.Destination.Owner, RangeId = change.Destination.Id });
     }
 }

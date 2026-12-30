@@ -54,7 +54,7 @@ internal static class DynamicLargeTransferScenario
             _ = await Assert.That((ownerGroup, ownerEpoch)).IsEqualTo((target, epoch)).Because(Key(index));
         }
 
-        await VerifyValuesAsync(cache, deadlines, token);
+        await VerifyValuesAsync(cache, deadlines, "after transfer", token);
 
         var (victim, term) = await DynamicTopologyProbe.FindLeaderAsync(joined.Uri, Key(0), epoch, null, token);
         var failed = victim == joined.Uri ? joined : Array.Find(processes, process => process.Uri == victim);
@@ -69,7 +69,7 @@ internal static class DynamicLargeTransferScenario
         var recovered = await Eventually.SucceedsAsync(cache, static (current, stopping) => current.GetEntryAsync(Key(0), stopping), TimeSpan.FromSeconds(60), [], token);
         var recoveredAfter = Stopwatch.GetElapsedTime(faultAt);
         _ = await Assert.That(recovered.Found).IsTrue();
-        await VerifyValuesAsync(cache, deadlines, token);
+        await VerifyValuesAsync(cache, deadlines, "after failover", token);
         await SaveAsync(directory, (source, target, epoch, movedAfter), (victim, term, replacement, replacementTerm, recoveredAfter), token);
     }
 
@@ -85,7 +85,7 @@ internal static class DynamicLargeTransferScenario
         try
         {
             await SeedAsync(cache, token);
-            await VerifyValuesAsync(cache, deadlines, token);
+            await VerifyValuesAsync(cache, deadlines, "before join", token);
         }
         catch (Exception error) when (error is SquirixTransportException or CacheSdk.CommitOutcomeUnknownException)
         {
@@ -200,15 +200,17 @@ internal static class DynamicLargeTransferScenario
         }
     }
 
-    private static async Task VerifyValuesAsync(CacheSdk.ICache<string> cache, DeadlineWindow[] deadlines, CancellationToken token)
+    private static async Task VerifyValuesAsync(CacheSdk.ICache<string> cache, DeadlineWindow[] deadlines, string phase, CancellationToken token)
     {
         var expected = new char[ValueBytes];
         for (var index = 0; index < Markers.Length; index++)
         {
             var key = Key(index);
-            var started = DateTime.UtcNow;
+            var entryStamp = Stopwatch.GetTimestamp();
+            var entryStart = DateTime.UtcNow;
             var result = await cache.GetEntryAsync(key, token);
-            var elapsed = DateTime.UtcNow - started;
+            var entryEnd = DateTime.UtcNow;
+            var entryElapsed = Stopwatch.GetElapsedTime(entryStamp);
             _ = await Assert.That(result.Found).IsTrue();
             var entry = result.Entry!;
             var deadline = await Assert.That(entry.ExpiresUtc).IsNotNull();
@@ -217,17 +219,47 @@ internal static class DynamicLargeTransferScenario
             // Native returns remaining TTL. The SDK rebases it between the server read and receipt.
             // Relative TTL starts on the quorum clock. Use the first read as the reference,
             // intersecting all reads on the journal's UTC millisecond grid.
-            var window = deadlines[index].Intersect(deadline - elapsed, deadline);
-            started = DateTime.UtcNow;
+            var earliest = deadline - (entryEnd - entryStart);
+            var window = deadlines[index].Intersect(earliest, deadline);
+            var expirationStamp = Stopwatch.GetTimestamp();
+            var started = DateTime.UtcNow;
             var expiration = await cache.GetExpirationAsync(key, token);
             var finished = DateTime.UtcNow;
+            var expirationElapsed = Stopwatch.GetElapsedTime(expirationStamp);
             _ = await Assert.That(expiration is { Found: true, HasExpiration: true }).IsTrue().Because(key);
             var remaining = expiration.Expiration!.Value;
             window = window.Intersect(started + remaining, finished + remaining);
+            if (window.First > window.Last)
+            {
+                var entryRead = new DeadlineRead(entryStart, entryEnd, entryElapsed, earliest, deadline);
+                var expirationRead = new DeadlineRead(started, finished, expirationElapsed, started + remaining, finished + remaining);
+                ReportMismatch(phase, key, deadlines[index], in entryRead, in expirationRead, window);
+            }
+
             _ = await Assert.That(window.First).IsLessThanOrEqualTo(window.Last).Because(key);
             deadlines[index] = window;
             Array.Fill(expected, Markers[index]);
             _ = await Assert.That(expected.AsSpan().SequenceEqual(entry.Value)).IsTrue().Because(Key(index));
+        }
+    }
+
+    private static void ReportMismatch(string phase, string key, DeadlineWindow previous, in DeadlineRead entry, in DeadlineRead expiration, DeadlineWindow combined)
+    {
+        var output = TestContext.GetRequiredCurrent().Output;
+        var overlap = Math.Min(entry.Latest.Ticks, expiration.Latest.Ticks) - Math.Max(entry.Earliest.Ticks, expiration.Earliest.Ticks);
+        output.WriteLine($"TTL mismatch {phase}, key={key}, priorMs=[{previous.First},{previous.Last}], combinedMs=[{combined.First},{combined.Last}], overlapTicks={overlap}");
+        output.WriteLine($"GetEntryAsync expiresUtcTicks={entry.Latest.Ticks} {entry.Describe()}");
+        output.WriteLine($"GetExpirationAsync remainingTicks={(expiration.Latest - expiration.Finished).Ticks} {expiration.Describe()}");
+    }
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct DeadlineRead(DateTime Started, DateTime Finished, TimeSpan Elapsed, DateTime Earliest, DateTime Latest)
+    {
+        internal string Describe()
+        {
+            var grid = new DeadlineWindow(0, long.MaxValue).Intersect(Earliest, Latest);
+            var timing = $"utcTicks=[{Started.Ticks},{Finished.Ticks}] wallTicks={(Finished - Started).Ticks} monotonicElapsedTicks={Elapsed.Ticks}";
+            return $"{timing} deadlineTicks=[{Earliest.Ticks},{Latest.Ticks}] gridMs=[{grid.First},{grid.Last}]";
         }
     }
 

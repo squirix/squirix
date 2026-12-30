@@ -176,7 +176,7 @@ internal readonly record struct RangeGroupLifecycle(Guid Group, ulong ExpectedRe
         {
             // Catalog revisions and the two participants' log positions are independent clocks.
             var source = item.Change.Parents[0].Owner == proof.Group;
-            var target = item.Change.Successors[0].Owner == proof.Group;
+            var target = item.Change.Destination.Owner == proof.Group;
             if ((source || target) && (item.Released == 0 || item.Released > proof.Revision))
                 return false;
             if (source && (!After(item.Barrier) || !After(item.Cleanup)))

@@ -68,7 +68,7 @@ internal static class RangeExpansionPlan
     }
 
     /// <summary>
-    /// Split each parent at Cut, then transfer only the right child. The caller must
+    /// Keep the portion below Cut and move the right child. The caller must
     /// validate readiness and reserve each transition against the live catalog.
     /// </summary>
     /// <param name="Parent">The original range descriptor.</param>

@@ -25,7 +25,7 @@ using static Squirix.Testing.ServerHosting.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
-/// <summary>Exercises the operator path with real elections, background workers and one acknowledged key.</summary>
+/// <summary>Exercises the operator path with real elections, background workers and acknowledged keys on both sides of the cut.</summary>
 public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
 {
     /// <summary>Verifies workers expand ownership into the right half of the range.</summary>
@@ -160,9 +160,15 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
         const ulong cut = 1UL << 63;
         var right = parent with { Start = cut };
         var key = KeyInRange(in right, "right-half");
+        var left = parent with { End = cut };
+        var retained = KeyInRange(in left, "left-half");
         var (_, source, _) = await LeaderAsync(hosts, manifest, parent.Owner.ToString("N"), token);
         using (var channel = CreateBinaryChannel(source.NativeAddress))
-            await VerifyWriteAsync(new CacheWireClient(channel), key, token);
+        {
+            var writer = new CacheWireClient(channel);
+            await VerifyWriteAsync(writer, key, token);
+            await VerifyWriteAsync(writer, retained, token);
+        }
 
         var (coordinator, _, _) = await LeaderAsync(hosts, manifest, CatalogLogCommand.GroupId, token);
         var operation = Guid.NewGuid();
@@ -180,6 +186,14 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(completed.Operation?.OperationRef).IsEqualTo(reference);
         var expected = catalogs[0].Current!.Ranges!;
         await VerifyExpansionAsync(catalogs, parent, expected, target, operation);
+        var (_, retainedLeader, _) = await LeaderAsync(hosts, manifest, parent.Owner.ToString("N"), token);
+        using (var connection = CreateBinaryChannel(retainedLeader.NativeAddress))
+            await VerifyReadAsync(new CacheWireClient(connection), retained, token);
+        await VerifyMovedAsync(hosts, manifest, expected, target, key, token);
+    }
+
+    private static async Task VerifyMovedAsync(ServerApplication[] hosts, GenesisManifest manifest, RangeCatalogState expected, Guid target, string key, CancellationToken token)
+    {
         var (destination, local, term) = await LeaderAsync(hosts, manifest, target.ToString("N"), token);
         var current = destination.Services.Require<CatalogHostState>().Current!;
         _ = await Assert.That(NativeRangeAuthority.TryResolve(current, "default", key, out var owner)).IsTrue();
@@ -243,6 +257,10 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
             _ = await Assert.That((left.Start, left.End, left.Owner, left.Epoch)).IsEqualTo((0UL, (UInt128)cut, parent.Owner, parent.Epoch + 1));
             _ = await Assert.That((moved.Start, moved.End, moved.Owner, moved.Epoch)).IsEqualTo((cut, RangeBoundaryCodec.EndOfSpace, target, parent.Epoch + 2));
             _ = await Assert.That(map.Metadata.Overlays.IsEmpty).IsTrue();
+            _ = await Assert.That(map.Metadata.Decisions.Length).IsEqualTo(1);
+            _ = await Assert.That(map.Metadata.Decisions[0].Change.IsSplitTransfer).IsTrue();
+            _ = await Assert.That(map.Metadata.Retired.Length).IsEqualTo(1);
+            _ = await Assert.That(map.Metadata.Retired[0]).IsEqualTo(parent.Id);
             _ = await Assert.That(NativeRangeAuthority.HasPendingChanges(state)).IsFalse();
             var split = false;
             var transfer = false;

@@ -233,7 +233,7 @@ internal static class RangeGrantLedger
                 continue;
 
             var source = change.Change.Parents[0].Owner;
-            var target = change.Change.Successors[0].Owner;
+            var target = change.Change.Destination.Owner;
             if (source == intent.Donor || target == intent.Donor || source == intent.Recipient || target == intent.Recipient)
                 throw Invalid();
         }

@@ -1,10 +1,8 @@
 using System;
-using System.Collections.Immutable;
 using System.IO;
 using System.Threading.Tasks;
 using Squirix.Server.Clustering;
 using Squirix.Server.ClusterRuntime.Dynamic;
-using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
@@ -12,12 +10,80 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.UnitTests.Node.Replication.RangeExpansionSetup;
 
 namespace Squirix.Server.UnitTests.Node.Replication;
 
 /// <summary>Exercises the operator plan through the replicated range reducer and the restart codec.</summary>
 public sealed partial class RangeExpansionLedgerTests
 {
+    /// <summary>Each founder publishes both children together, including after replay of every catalog command.</summary>
+    [Test]
+    public async Task CombinedExpansionRetiresOnlyFounders()
+    {
+        var state = Create(out var target);
+        var founders = state.Ranges!.Routes;
+        state = Apply(state, new RangeCatalogCommand(RangeCatalogAction.Expand, state.Revision, Group: target.GroupId));
+        var accepted = state.Revision;
+        foreach (var parent in founders)
+        {
+            var expansion = Expansion(state);
+            var split = expansion.Split(state)!;
+            var change = expansion.Combine(state, split.Change!);
+            var id = RangeHandoffProof.Identity(state.ClusterId, change);
+            _ = await Assert.That(id.Parent).IsEqualTo(parent);
+            _ = await Assert.That(id.Start).IsEqualTo(change.Destination.Start);
+            _ = await Assert.That(RangeParticipant.Planning.CanPlan(state, id)).IsTrue();
+            _ = await Assert.That(RangeParticipant.Planning.CanPlan(state, id with { Start = id.Start - 1 })).IsFalse();
+            _ = await Assert.That(RangeServingPrefix.Inside(id, id.Start - 1, "cache", "left")).IsFalse();
+            _ = await Assert.That(RangeServingPrefix.Inside(id, id.Start, "cache", "right")).IsTrue();
+            var opened = Apply(state, split with { Change = change });
+            var pending = RangeHandoffWorker.Pending(opened);
+            _ = await Assert.That(pending.Count).IsEqualTo(1);
+            _ = await Assert.That(pending[0].Identity).IsEqualTo(id);
+            state = await CompleteAsync(state, split with { Change = change });
+            _ = await Assert.That(state.Ranges!.Routes.Contains(change.Successors[0])).IsTrue();
+            _ = await Assert.That(state.Ranges.Routes.Contains(change.Destination)).IsTrue();
+        }
+
+        _ = await Assert.That(state.Revision).IsEqualTo(accepted + (4UL * ulong.CreateChecked(founders.Length)));
+        _ = await Assert.That(Expansion(state).Completed).IsEqualTo(state.Revision);
+        _ = await Assert.That(state.Ranges!.Metadata.Retired.Length).IsEqualTo(founders.Length);
+        _ = await Assert.That(state.Ranges.Metadata.Decisions.Length).IsEqualTo(founders.Length);
+    }
+
+    /// <summary>A combined change cannot borrow another plan, move the cut or publish a stale generation.</summary>
+    [Test]
+    public async Task CombinedExpansionRequiresExactSuffix()
+    {
+        var initial = Create(out var target);
+        var state = Apply(initial, new RangeCatalogCommand(RangeCatalogAction.Expand, initial.Revision, Group: target.GroupId));
+        var expansion = Expansion(state);
+        var split = expansion.Split(state)!;
+        var combined = expansion.Combine(state, split.Change!);
+        var left = combined.Successors[0];
+        var right = combined.Destination;
+        Reject(initial, split with { ExpectedRevision = initial.Revision, Change = combined });
+        Reject(state, split with { Change = combined with { Plan = Id(101) } });
+        Reject(state, split with { Change = combined with { Successors = [left with { End = left.End - 1 }, right with { Start = right.Start - 1 }] } });
+        Reject(state, split with { Change = combined with { Successors = [left, right with { Epoch = left.Epoch }] } });
+        Reject(state, split with { Change = combined with { Successors = [left with { Owner = target.GroupId }, right] } });
+        Reject(state, split with { Change = combined with { TargetConfiguration = combined.TargetConfiguration + 1 } });
+        var reserved = Apply(state, split with { Change = combined });
+        var aborted = Apply(reserved, new RangeCatalogCommand(RangeCatalogAction.Abort, reserved.Revision, combined));
+        var released = Apply(aborted, new RangeCatalogCommand(RangeCatalogAction.Release, aborted.Revision, combined, Decision: aborted.Revision, Cleanup: new HandoffLogPosition(200, 4)));
+        _ = await Assert.That(released.Ranges!.Routes.AsSpan().SequenceEqual(initial.Ranges!.Routes.AsSpan())).IsTrue();
+        _ = await Assert.That(Expansion(released).ExportFailures(released.Ranges.Metadata)).IsEqualTo(1);
+        var fallback = Expansion(released).Split(released)!;
+        _ = await Assert.That(fallback.Change!.Parents[0]).IsEqualTo(combined.Parents[0]);
+        var divided = await CompleteAsync(released, fallback);
+        _ = await Assert.That(Expansion(divided).ExportFailures(divided.Ranges!.Metadata)).IsEqualTo(1);
+        var retry = Expansion(divided).Transfer(divided)!;
+        _ = await Assert.That(retry.Parent).IsEqualTo(fallback.Change.Successors[1]);
+        _ = await Assert.That(retry.Start).IsEqualTo(combined.Destination.Start);
+        _ = await Assert.That(retry.End).IsEqualTo(combined.Destination.End);
+    }
+
     /// <summary>A failed export releases the source but cannot start an unlimited retry loop across elections.</summary>
     [Test]
     public async Task OversizedBatchStopsAfterOneSmallerRetry()
@@ -147,7 +213,7 @@ public sealed partial class RangeExpansionLedgerTests
         _ = await Assert.That(Expansion(state)).IsEqualTo(new RangeExpansion(target.GroupId, target.OperationId, accepted));
         for (var i = 0; i < original.Length; i++)
         {
-            await VerifyClearAsync(state, false);
+            await History.VerifyClearAsync(state, false);
             var split = Expansion(state).Split(state)!;
             var change = split.Change!;
             _ = await Assert.That(change.Parents[0]).IsEqualTo(original[i]);
@@ -155,7 +221,7 @@ public sealed partial class RangeExpansionLedgerTests
             _ = await Assert.That(RangeDecisionLedger.Uses(state, original[i].Owner)).IsTrue();
             Reject(state, split with { Change = change with { Plan = Id(101) } });
             state = await CompleteAsync(state, split);
-            await VerifyClearAsync(state, false);
+            await History.VerifyClearAsync(state, false);
 
             var transfer = Expansion(state).Transfer(state)!;
             _ = await Assert.That(transfer.Parent).IsEqualTo(change.Successors[1]);
@@ -168,7 +234,7 @@ public sealed partial class RangeExpansionLedgerTests
         }
 
         _ = await Assert.That(Expansion(state)).IsEqualTo(new RangeExpansion(target.GroupId, target.OperationId, accepted, state.Revision));
-        await VerifyClearAsync(state, true);
+        await History.VerifyClearAsync(state, true);
         _ = await Assert.That(Expansion(state).Split(state)).IsNull();
         _ = await Assert.That(Expansion(state).Transfer(state)).IsNull();
         _ = await Assert.That(RangeDecisionLedger.Uses(state, target.GroupId)).IsFalse();
@@ -183,17 +249,6 @@ public sealed partial class RangeExpansionLedgerTests
         _ = await Assert.That(received).IsEqualTo(RangeBoundaryCodec.EndOfSpace / 4U);
         Reject(state, begin with { ExpectedRevision = state.Revision });
         await History.VerifyCompletedAsync(state);
-    }
-
-    private static CatalogCheckpoint Apply(CatalogCheckpoint before, RangeCatalogCommand command)
-    {
-        var next = RangeDecisionLedger.Apply(before, command, before.Revision + 1, 3);
-        if (next.Revision != before.Revision + 1)
-            throw new InvalidDataException($"Unexpected refusal of {command.Action} at {before.Revision}.");
-
-        var recovered = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next));
-        before.ValidateSuccessor(recovered);
-        return recovered;
     }
 
     private static async Task<CatalogCheckpoint> CompleteAsync(CatalogCheckpoint state, RangeCatalogCommand command, bool pauseAfterReserve = false)
@@ -217,104 +272,22 @@ public sealed partial class RangeExpansionLedgerTests
         _ = await Assert.That(Expansion(published).Completed).IsEqualTo(Expansion(state).Completed);
         _ = await Assert.That(Expansion(published).Split(published)).IsNull();
         _ = await Assert.That(Expansion(published).Transfer(published)).IsNull();
+        if (change.IsSplitTransfer)
+        {
+            await History.VerifyResumptionAsync(committed, published, change);
+            await History.VerifyEventsAsync(committed, published, change);
+        }
+
         var release = new RangeCatalogCommand(RangeCatalogAction.Release, published.Revision, change, Decision: committed.Revision, Cleanup: new HandoffLogPosition(index + 3, 4));
         Reject(published, release with { Decision = committed.Revision - 1 });
         return Apply(published, release);
     }
 
-    private static CatalogCheckpoint Create(out CatalogGroupPlan target)
-    {
-        var nodes = new[] { Node("alpha", 1), Node("bravo", 2), Node("charlie", 3) };
-        var budget = new RangePlacementBudget(1, 3, 8, 3, 2, [Host(nodes[0]), Host(nodes[1]), Host(nodes[2])]);
-        var manifest = new GenesisManifest(GenesisManifest.RangeVersion, Id(10), [.. nodes])
-        {
-            PlacementBudget = budget,
-            InitialGroups = 3,
-        }.Canonicalize();
-        var membership = CatalogMembership.Bootstrap(manifest, 1);
-        var founders = RangeGroupAllocation.CreatePlans(manifest);
-        target = RangeGroupAllocation.CreateOnline(manifest.ClusterId, Id(11), "alpha", founders[0].Voters);
-        var placements = ImmutableArray.CreateBuilder<CatalogGroupPlacement>(4);
-        ulong revision = 2;
-        foreach (var plan in founders.Add(target))
-        {
-            var proof = new CatalogGroupProof(plan.GroupId, plan.OperationId, 2, 2, 1);
-            placements.Add(new CatalogGroupPlacement(plan, revision, proof, revision + 1));
-            revision += 2;
-        }
-
-        var policy = new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1)
-        {
-            Execution = new RangePlacementExecution(false, false, true, true, false),
-        };
-        var metadata = new RangeCatalogMetadata(policy, [], [], [])
-        {
-            NamespaceQuota = RangeNamespaceQuota.From(manifest),
-            Budget = budget,
-        };
-        var state = new CatalogCheckpoint(manifest.ClusterId, revision, membership)
-        {
-            Groups = new CatalogGroupDirectory(placements.MoveToImmutable(), membership, revision),
-            Ranges = new RangeCatalogState(0, [], metadata),
-        };
-        return Apply(
-            state,
-            new RangeCatalogCommand(
-                RangeCatalogAction.Initial,
-                revision,
-                Owners: [founders[0].GroupId, founders[1].GroupId, founders[2].GroupId],
-                Ids:
-                [
-                    RangeGroupAllocation.InitialRangeId(manifest.ClusterId, 0),
-                    RangeGroupAllocation.InitialRangeId(manifest.ClusterId, 1),
-                    RangeGroupAllocation.InitialRangeId(manifest.ClusterId, 2),
-                ]));
-    }
-
     private static RangeExpansion Expansion(CatalogCheckpoint state) => state.Ranges!.Metadata.Expansion!;
-
-    private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) => new(
-        node.NodeId,
-        node.Incarnation,
-        node.NodeId,
-        node.NodeId,
-        true,
-        64,
-        32,
-        new RangePlacementResources(8L << 30, 64L << 30, 8 * TimeSpan.TicksPerSecond, 1L << 30, 100000),
-        default,
-        new RangePlacementResources(64L << 20, 512L << 20, 1000000, 8L << 20, 1000));
-
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
-
-    private static CatalogNodeIdentity Node(string name, int incarnation) => new(
-        name,
-        Id(incarnation),
-        new Uri($"https://{name}.example:5100"),
-        new Uri($"https://{name}.example:6100"),
-        new Uri($"rediss://{name}.example:7100"));
 
     private static CatalogCheckpoint Pause(CatalogCheckpoint state, bool paused) => Apply(
         state,
         new RangeCatalogCommand(RangeCatalogAction.Policy, state.Revision, Policy: state.Ranges!.Metadata.Policy with { Paused = paused }));
-
-    private static void Reject(CatalogCheckpoint state, RangeCatalogCommand command)
-    {
-        var before = CatalogCheckpointStore.Pack(state);
-        var after = RangeDecisionLedger.Apply(state, command, state.Revision + 1, 3);
-        if (!before.AsSpan().SequenceEqual(CatalogCheckpointStore.Pack(after)))
-            throw new InvalidDataException($"Unexpected acceptance of {command.Action} at {state.Revision}.");
-    }
-
-    private static async Task VerifyClearAsync(CatalogCheckpoint state, bool allowed)
-    {
-        _ = await Assert.That(NativeRangeAuthority.HasPendingChanges(state)).IsEqualTo(!allowed);
-        _ = await Assert.That(NativeRangeAuthority.TryResolve(state, "default", "key", out var owner)).IsTrue();
-        var direct = owner.Hint(state.ClusterId, 3);
-        _ = await Assert.That(NativeRangeAuthority.Matches(state, "default", "key", in direct)).IsTrue();
-        var clear = direct with { Range = direct.Range! with { ClearRevision = state.Revision } };
-        _ = await Assert.That(NativeRangeAuthority.Matches(state, "default", "key", in clear)).IsEqualTo(allowed);
-    }
 
     private static class History
     {
@@ -329,6 +302,54 @@ public sealed partial class RangeExpansionLedgerTests
             var last = metadata.Decisions[^1];
             var forged = last with { Change = last.Change with { Plan = Id(205) } };
             return metadata with { Decisions = metadata.Decisions.SetItem(metadata.Decisions.Length - 1, forged) };
+        }
+
+        internal static async Task VerifyClearAsync(CatalogCheckpoint state, bool allowed)
+        {
+            _ = await Assert.That(NativeRangeAuthority.HasPendingChanges(state)).IsEqualTo(!allowed);
+            _ = await Assert.That(NativeRangeAuthority.TryResolve(state, "default", "key", out var owner)).IsTrue();
+            var direct = owner.Hint(state.ClusterId, 3);
+            _ = await Assert.That(NativeRangeAuthority.Matches(state, "default", "key", in direct)).IsTrue();
+            var clear = direct with { Range = direct.Range! with { ClearRevision = state.Revision } };
+            _ = await Assert.That(NativeRangeAuthority.Matches(state, "default", "key", in clear)).IsEqualTo(allowed);
+        }
+
+        internal static async Task VerifyEventsAsync(CatalogCheckpoint committed, CatalogCheckpoint published, RangeChange change)
+        {
+            var log = new ClusterEventLog(committed.ClusterId, Guid.NewGuid(), TimeProvider.System);
+            var cursor = log.Capture();
+            ClusterCatalogEvents.Publish(log, committed.Revision, published);
+            _ = await Assert.That(log.ReadNext(cursor, out var catalog)).IsEqualTo(ClusterEventLog.ReadStatus.Available);
+            _ = await Assert.That(catalog!.Observation.Kind).IsEqualTo(EventKind.CatalogChanged);
+            _ = await Assert.That(log.ReadNext(catalog.Cursor, out var split)).IsEqualTo(ClusterEventLog.ReadStatus.Available);
+            _ = await Assert.That(split!.Observation.Kind).IsEqualTo(EventKind.RangeSplit);
+            _ = await Assert.That(split.Observation.RangeId).IsEqualTo(change.Successors[0].Id);
+            _ = await Assert.That(split.Observation.CatalogRevision).IsEqualTo(published.Revision);
+            _ = await Assert.That(log.ReadNext(split.Cursor, out var moved)).IsEqualTo(ClusterEventLog.ReadStatus.Available);
+            _ = await Assert.That(moved!.Observation.Kind).IsEqualTo(EventKind.OwnershipPublished);
+            _ = await Assert.That(moved.Observation.RangeId).IsEqualTo(change.Destination.Id);
+            _ = await Assert.That(moved.Observation.GroupId).IsEqualTo(change.Destination.Owner);
+            _ = await Assert.That(moved.Observation.CatalogRevision).IsEqualTo(published.Revision);
+            _ = await Assert.That(moved.Observation.OperationId).IsEqualTo(change.Attempt);
+        }
+
+        internal static async Task VerifyResumptionAsync(CatalogCheckpoint committed, CatalogCheckpoint published, RangeChange change)
+        {
+            var id = RangeHandoffProof.Identity(committed.ClusterId, change);
+            var proof = RangeHandoffProof.Find(published, id)!;
+            var position = proof.Barrier!.Value;
+            var freeze = new RangeTransferRecord(id, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
+            var seal = new RangeTransferRecord(id, proof.Ready!.Value, RangeTransferStep.Seal, position, 0, proof.Digest!, Seal: proof.Ready);
+            var activated = RangeHandoffProgress.ParticipantStep(committed, id, null, seal) with { Position = proof.Applied!.Value };
+            _ = await Assert.That(activated.Step).IsEqualTo(RangeTransferStep.Activate);
+            _ = await Assert.That(RangeHandoffProgress.Next(committed, id, null, activated, null)).IsEqualTo(RangeHandoffProgress.Action.Publish);
+            _ = await Assert.That(RangeHandoffProgress.Next(published, id, null, null, null)).IsEqualTo(RangeHandoffProgress.Action.Wait);
+            var confirmed = RangeHandoffProgress.ParticipantStep(published, id, null, activated) with { Position = new HandoffLogPosition(proof.Applied.Value.Index + 1, 5) };
+            _ = await Assert.That(confirmed.Step).IsEqualTo(RangeTransferStep.Publish);
+            _ = await Assert.That(RangeHandoffProgress.Next(published, id, freeze, confirmed, null)).IsEqualTo(RangeHandoffProgress.Action.Retire);
+            var widened = freeze with { Identity = id with { Start = id.Parent.Start } };
+            _ = await Assert.That(RangeHandoffProgress.Next(published, id, widened, confirmed, null)).IsEqualTo(RangeHandoffProgress.Action.Wait);
+            _ = await Assert.That(RangeHandoffProgress.Next(published, id, freeze, null, null)).IsEqualTo(RangeHandoffProgress.Action.Wait);
         }
 
         internal static async Task VerifyCompletedAsync(CatalogCheckpoint state)
