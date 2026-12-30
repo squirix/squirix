@@ -40,9 +40,12 @@ public sealed class DurableMutationCutStressTests : IsolatedStorageTestBase
     [Test]
     public async Task CutsCompleteUnderSustainedGroupedWrites(CancellationToken cancellationToken)
     {
-        await using var journal = await StallableJournal.CreateAsync(Dir, TimeSpan.FromMilliseconds(2), 32, cancellationToken);
+        await using var journal = new StallableJournal(Dir, cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance)
+        {
+            Wal = new WalMutationRoute(journal.Journal.ReadyQueue, static key => StringComparer.Ordinal.GetHashCode(key.Key) & 31),
+        };
         using var stop = new CancellationTokenSource();
         var writers = new List<Task>(WriterCount);
         for (var i = 0; i < WriterCount; i++)

@@ -7,6 +7,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Logging;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Threading;
 using Squirix.Server.Utils;
 
@@ -35,11 +36,15 @@ internal sealed class DurableMutationExecutor
     {
         Task<TResult> Completion { get; }
 
+        int? EntryBound => null;
+
         void Queued();
     }
 
     /// <summary>Gets the number of keys currently held or awaited by keyed cache operations.</summary>
     internal int HeldKeyCount => _keyLocks.Count;
+
+    internal WalMutationRoute? Wal { get; init; }
 
     internal ValueTask<TResult> ExecuteAsync<TState, TResult>(
         CacheKey conflictKey,
@@ -56,7 +61,7 @@ internal sealed class DurableMutationExecutor
 
         // A bounded durable put can write two keys. Keep its capacity decision stable until apply by serializing writes in its namespace.
         // The pre-apply durability wait still runs outside the global mutation gate and unrelated namespaces can share a flush.
-        return ExecuteKeyedAsync(MutationLockKey(conflictKey), precondition, pipeline, replicaApply, scope, group, cancellationToken);
+        return ExecuteKeyedAsync(conflictKey, precondition, pipeline, replicaApply, scope, group, cancellationToken);
     }
 
     internal async ValueTask<TResult> ReadUnderMutationLockAsync<TState, TResult>(
@@ -99,11 +104,28 @@ internal sealed class DurableMutationExecutor
         // A queued owner also serves followers. Cancellation is decided individually at take.
         if (group != null)
             cancellationToken = CancellationToken.None;
-        var acquisition = _keyLocks.LockAsync(conflictKey, cancellationToken, group);
+        var acquisition = _keyLocks.LockAsync(MutationLockKey(conflictKey), cancellationToken, group);
         group?.Queued();
         using var keyLease = await acquisition.ConfigureAwait(false);
         if (keyLease.Owner == null)
             return await group!.Completion.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        if (Wal != null)
+        {
+            var bound = group == null ? pipeline.EntryBound : group.EntryBound;
+            var reservation = await Wal.ReserveAsync(conflictKey, bound, _serializeNamespace, cancellationToken).ConfigureAwait(false);
+            return await ExecuteReservedAsync(reservation, precondition, pipeline, replicaApply, scope).ConfigureAwait(false);
+        }
+
+        return await ExecuteFrameAsync(precondition, pipeline, replicaApply, scope, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<TResult> ExecuteFrameAsync<TState, TResult>(
+        Func<TState, CancellationToken, ValueTask<DurableMutationCondition<TResult>>> precondition,
+        DurableMutationPipeline<TState, TResult> pipeline,
+        bool replicaApply,
+        object? scope,
+        CancellationToken cancellationToken)
+    {
         while (true)
         {
             var state = new KeyedExecutionState { LogScope = scope };
@@ -150,6 +172,54 @@ internal sealed class DurableMutationExecutor
                 if (state.PendingMemoryApply)
                     _journal.InFlightApplyGate.Exit();
             }
+        }
+    }
+
+    private async ValueTask<TResult> ExecuteReservedAsync<TState, TResult>(
+        WalReservation reservation,
+        Func<TState, CancellationToken, ValueTask<DurableMutationCondition<TResult>>> precondition,
+        DurableMutationPipeline<TState, TResult> pipeline,
+        bool replicaApply,
+        object? scope)
+    {
+        // Retain the conflict lease through apply, including a replica already committed in Raft.
+        try
+        {
+            var decision = await precondition(pipeline.State, CancellationToken.None).ConfigureAwait(false);
+            if (!decision.ShouldApply)
+                return decision.SkipResult ?? ThrowHelper.Throw<TResult>(new InvalidOperationException(SkipResultRequiresShouldApplyFalse));
+
+            if (replicaApply)
+                reservation.MarkReplica();
+
+            var context = new JournalAppendContext { Destination = reservation };
+            await pipeline.AppendJournal(pipeline.State, context, CancellationToken.None).ConfigureAwait(false);
+            if (reservation.IsTaken)
+                throw new InvalidOperationException("The mutation did not publish its reserved WAL effect.");
+        }
+        finally
+        {
+            if (reservation.IsTaken)
+                reservation.Abort();
+        }
+
+        try
+        {
+            return await reservation.ApplyAsync(pipeline, static async (work, token) =>
+            {
+                var result = await work.ApplyMemory(work.State, token).ConfigureAwait(false);
+                work.AfterApply?.Invoke(work.State, result);
+                return result;
+            }).ConfigureAwait(false);
+        }
+        catch (Exception error) when (!replicaApply && !reservation.Completion.IsCompletedSuccessfully)
+        {
+            throw ReportCommitOutcomeUnknown(error, scope);
+        }
+        catch (Exception error)
+        {
+            _journal.FailJournalPipeline(error);
+            throw;
         }
     }
 

@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Logging;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Threading;
 using Squirix.Server.Utils;
@@ -37,6 +40,8 @@ internal sealed class JournalCoordinatorHost : IAsyncDisposable
     /// <summary>Gets the owned journal coordinator.</summary>
     /// <exception cref="InvalidOperationException">Storage has not been opened.</exception>
     internal IJournalCoordinator Coordinator => ThrowHelper.Required(_coordinator, "Squirix storage is not opened; call MapSquirixServerAsync before starting the application.");
+
+    internal WalRecovery? Recovery { get; private set; }
 
     public async ValueTask DisposeAsync()
     {
@@ -72,12 +77,17 @@ internal sealed class JournalCoordinatorHost : IAsyncDisposable
     /// <param name="manifest">The current manifest state.</param>
     /// <param name="manifestStore">The manifest ledger.</param>
     /// <param name="gate">The recovery readiness gate.</param>
-    internal void Open(PersistenceOptions persistence, State manifest, Ledger manifestStore, AsyncManualResetEvent gate)
+    /// <param name="lanes">Physical mutation groups.</param>
+    /// <param name="token">Startup cancellation.</param>
+    internal void Open(PersistenceOptions persistence, State manifest, Ledger manifestStore, AsyncManualResetEvent gate, int lanes, CancellationToken token)
     {
         if (_coordinator != null)
             return;
 
-        _coordinator = JournalCoordinatorFactory.Create(persistence, manifest, manifestStore, gate, _loggerFactory, _timeProvider, out var repairs);
+        var repairs = new List<JournalRepair>();
+        var recovery = JournalCoordinatorFactory.PrepareHosted(persistence, manifest, repairs, token);
+        _coordinator = new WalCoordinator(persistence, manifestStore, (recovery, gate), lanes, _loggerFactory, _timeProvider);
+        Recovery = recovery;
         LogRepairs(repairs);
         var policy = new JournalSegmentPolicy(persistence);
         if (policy.LeavesHeadroomBelowHighWater)
@@ -95,7 +105,7 @@ internal sealed class JournalCoordinatorHost : IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The journal thread latched a failure other than a refused shutdown step.</exception>
     internal ValueTask StopAsync() => _coordinator is IJournalCoordinatorShutdown shutdown ? shutdown.StopAsync() : ValueTask.CompletedTask;
 
-    private void LogRepairs(IReadOnlyList<JournalRepair> repairs)
+    private void LogRepairs(List<JournalRepair> repairs)
     {
         for (var i = 0; i < repairs.Count; i++)
         {

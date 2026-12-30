@@ -3,11 +3,13 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Core;
 using Squirix.Server.Logging;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Codec;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
@@ -15,17 +17,18 @@ using Squirix.Server.Threading;
 
 namespace Squirix.Server.UnitTests.Support;
 
-/// <summary>A real <see cref="JournalCoordinator" /> over a <see cref="StallableJournalSegmentWriter" />, with a WAL replay view for divergence checks.</summary>
+/// <summary>A real <see cref="WalCoordinator" /> over a <see cref="StallableJournalSegmentWriter" />, with a WAL replay view for divergence checks.</summary>
 [Mutable]
 internal sealed class StallableJournal : IAsyncDisposable
 {
+    private readonly List<Task> _appends = [];
     private readonly string _dataDir;
     private readonly IServerLoggerFactory _loggerFactory;
     private int _disposed;
     private int _journalDisposed;
     private int _writerDisposed;
 
-    private StallableJournal(string dataDir, Ledger ledger, StallableJournalSegmentWriter writer, JournalCoordinator journal, IServerLoggerFactory loggerFactory)
+    private StallableJournal(string dataDir, Ledger ledger, StallableJournalSegmentWriter writer, WalCoordinator journal, IServerLoggerFactory loggerFactory)
     {
         _dataDir = dataDir;
         _loggerFactory = loggerFactory;
@@ -35,7 +38,9 @@ internal sealed class StallableJournal : IAsyncDisposable
     }
 
     /// <summary>Gets the journal under test.</summary>
-    internal JournalCoordinator Journal { get; }
+    internal WalCoordinator Journal { get; }
+
+    internal required PersistenceOptions Options { get; init; }
 
     /// <summary>Gets the manifest store the journal publishes to.</summary>
     internal Ledger Ledger { get; }
@@ -61,7 +66,7 @@ internal sealed class StallableJournal : IAsyncDisposable
         }
     }
 
-    /// <summary>Creates a journal over a fresh stallable writer; the periodic flush is effectively off so only explicit durability work fsyncs.</summary>
+    /// <summary>Creates a journal over a fresh stallable writer; the WAL writer syncs each completed batch.</summary>
     /// <param name="dataDir">Empty journal data directory.</param>
     /// <param name="groupCommit">Whether journal group commit is enabled.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -160,29 +165,11 @@ internal sealed class StallableJournal : IAsyncDisposable
         TimeSpan shutdownBudget,
         TimeSpan graceJoinFloor,
         IServerLogger log,
-        CancellationToken cancellationToken) => CreateAsync(dataDir, groupCommit, shutdownBudget, graceJoinFloor, TimeSpan.FromSeconds(1), log, cancellationToken);
-
-    /// <summary>Creates a journal with explicit shutdown budget, grace join floor, and stage floor.</summary>
-    /// <param name="dataDir">Empty journal data directory.</param>
-    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
-    /// <param name="shutdownBudget">Shared shutdown budget.</param>
-    /// <param name="graceJoinFloor">Least wait of the grace join that follows the budget.</param>
-    /// <param name="stageFloor">Least wait of the quiescence, marker, and first join stages once the budget is spent.</param>
-    /// <param name="log">Logger of the journal coordinator.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The started journal.</returns>
-    internal static Task<StallableJournal> CreateAsync(
-        string dataDir,
-        bool groupCommit,
-        TimeSpan shutdownBudget,
-        TimeSpan graceJoinFloor,
-        TimeSpan stageFloor,
-        IServerLogger log,
         CancellationToken cancellationToken) => CreateCoreAsync(
         dataDir,
         groupCommit ? TimeSpan.FromMilliseconds(20) : null,
         1,
-        (shutdownBudget, graceJoinFloor, stageFloor, log),
+        (shutdownBudget, graceJoinFloor, log),
         DefaultLimits(JournalSegmentLimits.DefaultMaxTotalBytesMb),
         TimeProvider.System,
         cancellationToken);
@@ -197,13 +184,21 @@ internal sealed class StallableJournal : IAsyncDisposable
         return string.Join(',', sorted);
     }
 
+    internal async Task EnqueueAsync(CacheKey key, byte[] payload, CancellationToken token)
+    {
+        var record = new JournalRecord { Key = key, Operation = JournalOperationKind.Put, PutPayload = payload };
+        var item = await Journal.ReadyQueue.TakeAsync(0, BinaryJournalCodec.PrepareEncode(record).BodyLength, token);
+        item.Publish([record]);
+        _appends.Add(item.ApplyAsync(0, static (value, _) => ValueTask.FromResult(value)).AsTask());
+    }
+
     /// <summary>Reads the sequence of the last put frame of every key the segments hold; readable while the journal thread is stalled.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The last put sequence per key in <c language="text">CacheKey.ToString</c> form.</returns>
     internal Dictionary<string, ulong> ReadPutSequences(CancellationToken cancellationToken)
     {
         var sequences = new Dictionary<string, ulong>(StringComparer.Ordinal);
-        using var records = JournalReadPath.ReadAll(_dataDir, 1, cancellationToken);
+        using var records = WalTestJournal.Replay(_dataDir, cancellationToken).GetEnumerator();
         while (records.MoveNext())
         {
             var record = records.Current;
@@ -223,7 +218,7 @@ internal sealed class StallableJournal : IAsyncDisposable
     internal string ReadStampedPuts(CancellationToken cancellationToken)
     {
         var puts = new List<string>();
-        using var records = JournalReadPath.ReadAll(_dataDir, 1, cancellationToken);
+        using var records = WalTestJournal.Replay(_dataDir, cancellationToken).GetEnumerator();
         while (records.MoveNext())
         {
             var record = records.Current;
@@ -244,8 +239,7 @@ internal sealed class StallableJournal : IAsyncDisposable
     internal async Task ReclaimLeakedAsync(TimeSpan joinTimeout)
     {
         Writer.ReleaseAll();
-        if (!await Journal.DurabilityPipeline.TryJoinJournalThreadAsync(joinTimeout))
-            throw new TimeoutException("released journal thread did not exit.");
+        await Journal.WaitForWriterAsync(joinTimeout, CancellationToken.None);
 
         if (Interlocked.Exchange(ref _writerDisposed, 1) == 0)
             Writer.Dispose();
@@ -263,7 +257,7 @@ internal sealed class StallableJournal : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         var keys = new HashSet<string>(snapshot.Split(',', StringSplitOptions.RemoveEmptyEntries), StringComparer.Ordinal);
-        using var records = JournalReadPath.ReadAll(_dataDir, 1, cancellationToken);
+        using var records = WalTestJournal.Replay(_dataDir, cancellationToken).GetEnumerator();
         while (records.MoveNext())
         {
             var record = records.Current;
@@ -289,21 +283,25 @@ internal sealed class StallableJournal : IAsyncDisposable
 
         if (Interlocked.Exchange(ref _journalDisposed, 1) == 0)
             await Journal.DisposeAsync();
+
+        if (_appends.Count > 0)
+        {
+            var all = Task.WhenAll(_appends);
+            await all.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (all.IsFaulted && Journal.GetJournalThreadFailure() == null && all.Exception.InnerException is not TimeoutException)
+                await all;
+        }
     }
 
     /// <summary>Stops the journal without releasing the stalls, as a host shutdown over a disk that never returns.</summary>
     /// <returns>The journal stop, which fails with a <see cref="TimeoutException" /> while the journal thread stays stuck.</returns>
-    internal Task StopStalledAsync()
-    {
-        _ = Interlocked.Exchange(ref _journalDisposed, 1);
-        return Journal.StopAsync().AsTask();
-    }
+    internal Task StopStalledAsync() => Journal.StopAsync().AsTask();
 
     private static async Task<StallableJournal> CreateCoreAsync(
         string dataDir,
         TimeSpan? groupCommitMaxWait,
         int groupCommitMaxBatch,
-        (TimeSpan Budget, TimeSpan GraceFloor, TimeSpan StageFloor, IServerLogger Log)? shutdown,
+        (TimeSpan Budget, TimeSpan GraceFloor, IServerLogger Log)? shutdown,
         (int TotalMb, int SegmentMb, int SegmentCount) limits,
         TimeProvider clock,
         CancellationToken cancellationToken)
@@ -323,17 +321,19 @@ internal sealed class StallableJournal : IAsyncDisposable
         try
         {
             var manifest = await ledger.ReadCurrentOrDefaultAsync(cancellationToken);
-            var journal = shutdown switch
+            var recovery = JournalCoordinatorFactory.PrepareHosted(options, manifest, [], cancellationToken);
+            if (recovery.Used == 0)
             {
-                { } stuck => new JournalCoordinator(options, manifest, ledger, new AsyncManualResetEvent(true), writer, loggerFactory, clock)
-                {
-                    ShutdownBudget = stuck.Budget,
-                    GraceJoinFloor = stuck.GraceFloor,
-                    StageFloor = stuck.StageFloor,
-                },
-                _ => new JournalCoordinator(options, manifest, ledger, new AsyncManualResetEvent(true), writer, loggerFactory, clock),
+                WalTestJournal.WriteSegment(JournalPaths.BuildSegmentPath(dataDir, recovery.Current));
+                recovery = JournalCoordinatorFactory.PrepareHosted(options, manifest, [], cancellationToken);
+            }
+
+            var journal = new WalCoordinator(options, ledger, (recovery, new AsyncManualResetEvent(true)), 1, loggerFactory, clock, writer)
+            {
+                ShutdownBudget = shutdown?.Budget ?? TimeSpan.FromSeconds(30),
+                GracePeriod = shutdown?.GraceFloor ?? TimeSpan.Zero,
             };
-            return new StallableJournal(dataDir, ledger, writer, journal, loggerFactory);
+            return new StallableJournal(dataDir, ledger, writer, journal, loggerFactory) { Options = options };
         }
         catch
         {

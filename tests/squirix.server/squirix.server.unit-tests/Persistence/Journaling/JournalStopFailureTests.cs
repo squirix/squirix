@@ -1,12 +1,10 @@
 using System;
-using System.Buffers;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -40,7 +38,7 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(10), log, cancellationToken);
         var failure = new IOException("final fsync failed");
         journal.Writer.Flush.Arm();
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), Payload, cancellationToken);
+        await journal.EnqueueAsync(CacheKey.Default("a"), Payload, cancellationToken);
 
         var dispose = journal.Journal.DisposeAsync().AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
@@ -57,7 +55,7 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
     {
         var log = new EventRecordingLogger();
         await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(5), log, cancellationToken);
-        TrackFrameNeverEnqueued(journal);
+        await FailAcceptedWriteAsync(journal, cancellationToken);
 
         await journal.Journal.DisposeAsync().AsTask().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
 
@@ -73,7 +71,7 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(10), log, cancellationToken);
         var failure = new IOException("final fsync failed");
         journal.Writer.Flush.Arm();
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), Payload, cancellationToken);
+        await journal.EnqueueAsync(CacheKey.Default("a"), Payload, cancellationToken);
 
         var stop = journal.Journal.StopAsync().AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
@@ -107,12 +105,12 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
     public async Task LostFramesFailStopForGood(CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(5), new EventRecordingLogger(), cancellationToken);
-        TrackFrameNeverEnqueued(journal);
+        await FailAcceptedWriteAsync(journal, cancellationToken);
 
         var first = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.Journal.StopAsync().AsTask(), StallTimeout, TimeProvider.System, cancellationToken);
         var later = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.Journal.StopAsync().AsTask(), StallTimeout, TimeProvider.System, cancellationToken);
 
-        _ = await Assert.That(first.Message).Contains("1 accepted journal frames", StringComparison.Ordinal);
+        _ = await Assert.That(first.Message).Contains("accepted WAL write failed", StringComparison.Ordinal);
         _ = await Assert.That(later).IsSameReferenceAs(first);
         _ = await Assert.That(journal.Writer.DisposeCount).IsEqualTo(1);
     }
@@ -124,13 +122,22 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
     {
         var log = new EventRecordingLogger();
         await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(10), log, cancellationToken);
-        var gate = new JournalProducerGate();
-        gate.InitiateShutdown();
-        var refusal = NodeExceptionAssert.For<JournalShutdownRefusedException>().Throws(gate, static g => g.ThrowIfShutdownInitiated());
+        journal.Journal.InFlightApplyGate.Enter();
+        var stop = journal.Journal.StopAsync().AsTask();
+        try
+        {
+            await WaitUntilAsync(() => journal.Journal.WriterStopped, cancellationToken);
+            var refused = journal.Journal.ReadyQueue.TakeAsync(0, 64, cancellationToken).AsTask();
+            var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(refused, StallTimeout, TimeProvider.System, cancellationToken);
+            _ = await Assert.That(error.InnerException).IsTypeOf<ObjectDisposedException>();
+        }
+        finally
+        {
+            journal.Journal.InFlightApplyGate.Exit();
+        }
 
-        _ = await StopWithLatchedFailureAsync(journal, refusal, cancellationToken);
-
-        _ = await Assert.That(log.Find(ShutdownInducedEventId)?.Level).IsEqualTo(ServerLogLevel.Debug);
+        await stop.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(journal.Journal.GetJournalThreadFailure()).IsNull();
         _ = await Assert.That(log.Count(FailureSurfacedEventId)).IsEqualTo(0);
     }
 
@@ -143,10 +150,10 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(5), log, cancellationToken);
         var failure = new IOException("write failed");
         journal.Writer.Write.Arm();
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), Payload, cancellationToken);
+        await journal.EnqueueAsync(CacheKey.Default("a"), Payload, cancellationToken);
         await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
         journal.Writer.Write.ReleaseWithFailure(failure);
-        _ = await Assert.That(await journal.Journal.DurabilityPipeline.TryJoinJournalThreadAsync(StallTimeout)).IsTrue();
+        await journal.Journal.WaitForWriterAsync(StallTimeout, cancellationToken);
 
         var reported = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.Journal.StopAsync().AsTask(), StallTimeout, TimeProvider.System, cancellationToken);
 
@@ -165,7 +172,7 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
         // An in-flight apply holds the stop in its teardown, after the journal thread exited, so the latch is set after the shutdown began.
         journal.Journal.InFlightApplyGate.Enter();
         var stop = journal.Journal.StopAsync().AsTask();
-        await WaitUntilAsync(() => journal.Journal.PendingAppends.Failure != null, cancellationToken);
+        await WaitUntilAsync(() => journal.Journal.WriterStopped, cancellationToken);
         journal.Journal.FailJournalPipeline(failure);
         journal.Journal.InFlightApplyGate.Exit();
         try
@@ -179,13 +186,13 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
         }
     }
 
-    /// <summary>Tracks an accepted append the journal thread will never see, as a frame lost between admission and the ring.</summary>
-    /// <param name="journal">Journal to plant the frame in.</param>
-    private static void TrackFrameNeverEnqueued(StallableJournal journal)
+    private static async Task FailAcceptedWriteAsync(StallableJournal journal, CancellationToken token)
     {
-        var frame = ArrayPool<byte>.Shared.Rent(16);
-        _ = Interlocked.Increment(ref journal.Journal.QueuedAppendsCounter.Value);
-        journal.Journal.PendingAppends.Track(JournalWorkItem.Append(frame, 16), frame, 16, null);
+        journal.Writer.Write.Arm();
+        await journal.EnqueueAsync(CacheKey.Default("lost"), Payload, token);
+        await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, token);
+        journal.Writer.Write.ReleaseWithFailure(new IOException("accepted WAL write failed"));
+        await journal.Journal.WaitForWriterAsync(StallTimeout, token);
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken cancellationToken)

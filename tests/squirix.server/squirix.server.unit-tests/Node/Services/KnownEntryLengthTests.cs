@@ -20,7 +20,6 @@ using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Snapshot.Binary;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Server.Utils;
 using Squirix.Testing;
@@ -410,19 +409,12 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         internal static async Task<Chain> OpenAsync(PersistenceOptions persistence, FakeTimeProvider clock, CancellationToken cancellationToken)
         {
             var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-            var journal = JournalCoordinatorFactory.Create(
-                persistence,
-                await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-                manifestStore,
-                new AsyncManualResetEvent(true),
-                NullLoggerFactory.Instance,
-                clock,
-                out _);
+            var journal = await WalTestJournal.OpenAsync(persistence, manifestStore, clock, cancellationToken);
             var physical = TestCache.CreateStoredValue(clock);
             var logging = new JournalLoggingCacheDecorator<StoredValue>(
                 new RequestCacheAdapter<StoredValue>(physical),
                 journal,
-                new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance),
+                WalTestJournal.Executor(journal),
                 clock,
                 physical.RawReader);
             return new Chain(manifestStore, journal, physical, new JournalPayloadPrepareCacheDecorator<StoredValue>(logging));

@@ -7,7 +7,6 @@ using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.TestKit;
-using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -58,7 +57,7 @@ public sealed class DurableMutationPhasesTests : IsolatedStorageTestBase
         CancellationToken cancellationToken,
         bool fail = false)
     {
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
         return executor.ExecuteAsync(
             Key,
             static (s, _) => ValueTask.FromResult(s.Condition),
@@ -67,7 +66,7 @@ public sealed class DurableMutationPhasesTests : IsolatedStorageTestBase
                 static (s, ownership, ct) =>
                 {
                     s.Log.Add("append");
-                    return s.Journal.AppendPutAsync(ownership, Key, JournalEntryPayloadKit.EncodePut("a"), ct);
+                    return ownership.Target(s.Journal).AppendPutAsync(ownership, Key, JournalEntryPayloadKit.EncodePut("a"), ct);
                 },
                 static (s, _) =>
                 {

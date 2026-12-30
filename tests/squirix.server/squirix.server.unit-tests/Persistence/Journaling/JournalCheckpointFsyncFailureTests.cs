@@ -6,10 +6,10 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
+using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -17,10 +17,7 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Persistence.Journaling;
 
-/// <summary>
-/// A durability checkpoint removes its ack from the registry before fsync, so the failure drain can
-/// no longer reach it: a failed fsync must fault that ack directly instead of leaving its waiter hung.
-/// </summary>
+/// <summary>An admitted WAL append must observe a failed sync even when the caller cancels while I/O is pending.</summary>
 [Immutable]
 public sealed class JournalCheckpointFsyncFailureTests : IsolatedStorageTestBase
 {
@@ -36,18 +33,9 @@ public sealed class JournalCheckpointFsyncFailureTests : IsolatedStorageTestBase
         var options = CreateOptions();
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         using var writer = new FailingFsyncSegmentWriter(true);
-        await using var journal = new JournalCoordinator(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            writer,
-            NullLoggerFactory.Instance,
-            TimeProvider.System);
-        await journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), Payload, cancellationToken);
-
+        await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, NullLoggerFactory.Instance, TimeProvider.System, cancellationToken);
         using var waiterCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var pending = journal.AwaitDurabilityCommitAsync(waiterCancellation.Token).AsTask();
+        var pending = journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), Payload, waiterCancellation.Token).AsTask();
         try
         {
             await writer.FsyncEntered.Task.WaitAsync(Bound, TimeProvider.System, cancellationToken);
@@ -60,7 +48,7 @@ public sealed class JournalCheckpointFsyncFailureTests : IsolatedStorageTestBase
 
         var thrown = await NodeAsyncAssert.ThrowsAsync<IOException>(pending, Bound, TimeProvider.System, cancellationToken);
         _ = await Assert.That(thrown).IsSameReferenceAs(writer.Failure);
-        _ = await Assert.That(await journal.DurabilityPipeline.TryJoinJournalThreadAsync(Bound)).IsTrue();
+        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.StopAsync(), Bound, TimeProvider.System, cancellationToken);
         _ = await Assert.That(journal.GetJournalThreadFailure()).IsNotNull();
     }
 
@@ -72,17 +60,8 @@ public sealed class JournalCheckpointFsyncFailureTests : IsolatedStorageTestBase
         var options = CreateOptions();
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         using var writer = new FailingFsyncSegmentWriter(false);
-        await using var journal = new JournalCoordinator(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            writer,
-            NullLoggerFactory.Instance,
-            TimeProvider.System);
-        await journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), Payload, cancellationToken);
-
-        var thrown = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.AwaitDurabilityCommitAsync(cancellationToken).AsTask(), Bound, TimeProvider.System, cancellationToken);
+        await using var journal = await WalTestJournal.OpenDeviceAsync(options, manifestStore, writer, NullLoggerFactory.Instance, TimeProvider.System, cancellationToken);
+        var thrown = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), Payload, cancellationToken), Bound, TimeProvider.System, cancellationToken);
 
         // The pipeline failure is latched before the checkpoint ack faults, so the faulted waiter already observes it.
         _ = await Assert.That(thrown).IsSameReferenceAs(writer.Failure);
@@ -107,7 +86,7 @@ public sealed class JournalCheckpointFsyncFailureTests : IsolatedStorageTestBase
             _fsyncRelease = new ManualResetEventSlim(!holdFsync);
         }
 
-        long IJournalSegmentWriter.Length => 0;
+        long IJournalSegmentWriter.Length => WalBlockHeader.Segment.Length;
 
         internal IOException Failure { get; } = new("simulated fsync failure");
 

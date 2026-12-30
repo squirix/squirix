@@ -9,7 +9,7 @@ namespace Squirix.Server.Benchmarks;
 
 /// <summary>
 /// Simulates a journal disk stall of S seconds in-process on the production journal path while K writers keep issuing durable mutations with a
-/// client deadline D, and measures how long the mutation gate is held, how deep the queues get, how writers fail, how much memory grows, how long
+/// client deadline D, and measures how long effect preparation takes, how deep the queues get, how writers fail, how much memory grows, how long
 /// recovery takes, and what an ideal fail-fast refusal after a threshold N would have given on the same timeline.
 /// </summary>
 internal static class JournalStallMeasurement

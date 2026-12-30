@@ -20,7 +20,7 @@ internal static class StallReport
         ArgumentNullException.ThrowIfNull(r);
         var errors = r.OtherErrors.Length > 0 ? ", errors: " + string.Join("; ", r.OtherErrors[..Math.Min(3, r.OtherErrors.Length)]) : string.Empty;
         return
-            $"gc={r.Cell.GcLabel} stall={r.Cell.StallSeconds}s K={r.Cell.Writers} D={r.Cell.DeadlineSeconds}s: hold max {MeasurementOutput.Seconds(r.MaxHoldMs)} s, peak inflight {r.PeakInflight}, " +
+            $"gc={r.Cell.GcLabel} stall={r.Cell.StallSeconds}s K={r.Cell.Writers} D={r.Cell.DeadlineSeconds}s: preparation max {MeasurementOutput.Seconds(r.MaxHoldMs)} s, peak inflight {r.PeakInflight}, " +
             $"ok {r.Counts[StallOutcome.Ok]}/{r.WindowRequests}, recovery {MeasurementOutput.Seconds(r.RecoveryMs)} s, drain {MeasurementOutput.Seconds(r.DrainMs)} s{errors}";
     }
 
@@ -29,13 +29,13 @@ internal static class StallReport
     internal static void Print(List<StallCellResult> results)
     {
         ArgumentNullException.ThrowIfNull(results);
-        var gate = new List<string>();
+        var preparation = new List<string>();
         var outcomes = new List<string>();
         var recovery = new List<string>();
         var failFast = new List<string>();
         foreach (var r in CollectionsMarshal.AsSpan(results))
         {
-            gate.Add(GateRow(r));
+            preparation.Add(PreparationRow(r));
             outcomes.Add(OutcomeRow(r));
             recovery.Add($"{r.Cell.Key()} {MeasurementOutput.Fixed0(r.BaselineOps)} | {MeasurementOutput.Seconds(r.RecoveryMs)} | {MeasurementOutput.Seconds(r.DrainMs)} |");
             foreach (var f in CollectionsMarshal.AsSpan(r.FailFast))
@@ -43,9 +43,9 @@ internal static class StallReport
         }
 
         MeasurementOutput.Table(
-            "Gate hold, queues and memory during the stall",
-            "| group commit | stall s | writers | deadline s | longest gate hold s | gate holds > 1 s | peak waiting at gate | peak appended awaiting durability | peak server in-flight | peak orphans | probe max I/O age s | peak managed MB | peak working set MB |",
-            gate);
+            "WAL preparation, queues and memory during the stall",
+            "| group commit | stall s | writers | deadline s | longest preparation s | preparations > 1 s | peak waiting for admission | peak appended awaiting durability | peak server in-flight | peak orphans | probe max I/O age s | peak managed MB | peak working set MB |",
+            preparation);
         MeasurementOutput.Table("What writers saw (requests in flight at some point during the stall)", OutcomeHeader(), outcomes);
         MeasurementOutput.Table(
             "Recovery after the stall ends",
@@ -71,7 +71,7 @@ internal static class StallReport
         var path = Path.Join(outDir, $"timeline-{cell.Kind}-gc{cell.GcLabel}-k{cell.Writers}-d{cell.DeadlineSeconds}-s{cell.StallSeconds}.csv");
         var text = new StringBuilder();
         _ = text.AppendLine(CultureInfo.InvariantCulture, $"# stallStartMs={stallStartMs:F0} stallEndMs={stallEndMs:F0}");
-        _ = text.AppendLine("timeMs,waitingAtGate,gateHeld,appendedAwaitingDurability,orphans,serverInflight,managedBytes,workingSetBytes,ioAgeMs");
+        _ = text.AppendLine("timeMs,waitingForAdmission,preparing,appendedAwaitingDurability,orphans,serverInflight,managedBytes,workingSetBytes,ioAgeMs");
         foreach (var s in CollectionsMarshal.AsSpan(timeline))
         {
             _ = text.AppendLine(
@@ -85,7 +85,7 @@ internal static class StallReport
     private static string FailFastRow(StallCellResult r, StallFailFast f) =>
         $"{r.Cell.Key()} {MeasurementOutput.Fixed0(f.ThresholdSeconds)} | {f.Refused} | {f.Collateral} | {MeasurementOutput.Fixed0(f.SavedClientSeconds)} | {f.UnknownAvoided} | {MeasurementOutput.Seconds(f.ObservedFailureP99Ms)} to {MeasurementOutput.Seconds(f.FailFastFailureP99Ms)} | {f.ObservedPeakInflight} to {f.PeakInflight} |";
 
-    private static string GateRow(StallCellResult r) =>
+    private static string PreparationRow(StallCellResult r) =>
         $"{r.Cell.Key()} {MeasurementOutput.Seconds(r.MaxHoldMs)} | {r.HoldsOverSecond} | {r.PeakWaiting} | {r.PeakAppended} | {r.PeakInflight} | {r.PeakOrphans} | {MeasurementOutput.Seconds(r.PeakIoAgeMs)} | +{MeasurementOutput.Fixed2(r.ManagedGrowthMb)} | +{MeasurementOutput.Fixed2(r.WorkingSetGrowthMb)} |";
 
     private static string OutcomeHeader()

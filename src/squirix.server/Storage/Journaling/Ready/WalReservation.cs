@@ -4,28 +4,32 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Core;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
 
 namespace Squirix.Server.Storage.Journaling.Ready;
 
 /// <summary>Each take creates a distinct generation. Ring reuse never revives a stale producer or writer.</summary>
-internal sealed class WalReservation
+internal sealed class WalReservation : IJournalMutationAppender
 {
     private const int Taken = 0;
     private const int Encoding = 1;
     private const int Published = 2;
     private const int Writing = 3;
     private const int Finished = 4;
+    private const int Durable = 5;
 
     private readonly WalReadyQueue _owner;
     private readonly WalReadyLane _lane;
     private readonly int _payloadBound;
-    private readonly int _recordBound;
     private readonly TaskCompletionSource<ulong> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _recordBound;
     private long _memory;
     private int _disk;
     private int _phase;
+    private int _slot;
+    private WalReplicaApply? _replica;
     private PreparedWalBlock? _block;
     private IDisposable? _tailOwner;
 
@@ -49,6 +53,18 @@ internal sealed class WalReservation
 
     internal ulong Dependency { get; private set; }
 
+    internal bool IsTaken => Volatile.Read(ref _phase) == Taken;
+
+    ValueTask IJournalMutationAppender.AppendPutAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, CancellationToken cancellationToken) =>
+        PublishEffectAsync(key, JournalOperationKind.Put, in entryBytes, null);
+
+    ValueTask IJournalMutationAppender.AppendPutWithEvictionAsync(
+        JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, string evictedKey, CancellationToken cancellationToken) =>
+        PublishEffectAsync(key, JournalOperationKind.Put, in entryBytes, evictedKey);
+
+    ValueTask IJournalMutationAppender.AppendRemoveAsync(JournalAppendContext ownership, CacheKey key, CancellationToken cancellationToken) =>
+        PublishEffectAsync(key, JournalOperationKind.Remove, default, null);
+
     internal static long MemoryBound(int payload, int records)
     {
         // The prefix bucket can round up while a segmented entry retains its immutable tail.
@@ -61,7 +77,38 @@ internal sealed class WalReservation
         Transition(Taken, Finished);
         _completion.SetCanceled(CancellationToken.None);
         _lane.Exit();
+        _owner.ApplyWindow?.Abandon(_recordBound);
         _owner.Finish(_memory, _disk);
+    }
+
+    internal async ValueTask<TResult> ApplyAsync<TState, TResult>(
+        TState state,
+        Func<TState, CancellationToken, ValueTask<TResult>> apply)
+    {
+        if (_replica != null)
+            return await _replica.ApplyAsync(state, apply).ConfigureAwait(false);
+
+        // Ownership passes exactly once, after sync. Completion dispatches continuations away from the writer.
+        var last = await Completion.ConfigureAwait(false);
+        Transition(Durable, Finished);
+        var window = _owner.ApplyWindow!;
+        TResult result;
+        try
+        {
+            if (_owner.Failure is { } failure)
+                throw new InvalidOperationException("WAL has stopped after a failure.", failure);
+
+            result = await apply(state, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            _owner.Latch(error);
+            window.Abandon(_recordBound);
+            throw;
+        }
+
+        window.Applied(last, _recordBound);
+        return result;
     }
 
     internal void Complete(ulong lastSequence, bool createdSegment)
@@ -74,8 +121,25 @@ internal sealed class WalReservation
         }
 
         Transition(Writing, Finished);
-        if (FinishWrite(createdSegment ? 0 : WalBlockHeader.Segment.Length))
-            _completion.SetResult(lastSequence);
+        if (!FinishWrite(createdSegment ? 0 : WalBlockHeader.Segment.Length))
+            return;
+
+        if (_replica == null && _owner.ApplyWindow is { } window)
+        {
+            Volatile.Write(ref _phase, Durable);
+            window.Untrack(_slot);
+            if (!_completion.TrySetResult(lastSequence))
+            {
+                // A timed-out caller has already released its key. Never apply this record out of order.
+                Volatile.Write(ref _phase, Finished);
+                window.Abandon(_recordBound);
+            }
+
+            return;
+        }
+
+        _replica?.Synced(lastSequence);
+        _completion.SetResult(lastSequence);
     }
 
     internal void Fail(Exception error)
@@ -85,7 +149,15 @@ internal sealed class WalReservation
         Transition(Writing, Finished);
         _owner.Latch(error);
         if (FinishWrite(_disk))
-            _completion.SetException(error);
+            FailCompletion(error);
+    }
+
+    internal void MarkReplica()
+    {
+        if (!IsTaken || _recordBound != 1 || _owner.ApplyWindow == null)
+            throw new InvalidOperationException("A replica requires one tracked WAL effect.");
+
+        _replica = new WalReplicaApply(_owner);
     }
 
     internal void Publish(ReadOnlySpan<JournalRecord> records, ulong dependency = 0, IDisposable? tailOwner = null)
@@ -100,6 +172,8 @@ internal sealed class WalReservation
 
             var block = PreparedWalBlock.Prepare(records, _payloadBound, true, tailOwner != null);
             _block = block;
+            _owner.ApplyWindow?.Refund(_recordBound - records.Length);
+            _recordBound = records.Length;
             var disk = block.TotalLength + WalBlockHeader.Segment.Length;
             _owner.Refund(_memory - block.RetainedBytes, _disk - disk);
             _memory = block.RetainedBytes;
@@ -112,16 +186,38 @@ internal sealed class WalReservation
             _completion.SetCanceled(CancellationToken.None);
             Volatile.Write(ref _phase, Finished);
             _lane.Exit();
+            _owner.ApplyWindow?.Abandon(_recordBound);
             Release(_disk);
             throw;
         }
 
+        if (_replica == null && _owner.ApplyWindow is { } window)
+            _slot = window.Track(_completion, ReadyAt);
+
         Volatile.Write(ref _phase, Published);
         _lane.Publish(this);
+        _owner.ApplyWindow?.Signal();
         _owner.Notify();
     }
 
     internal void Select() => Transition(Published, Writing);
+
+    private void FailCompletion(Exception error)
+    {
+        if (_replica == null)
+        {
+            _owner.ApplyWindow?.Untrack(_slot);
+            _owner.ApplyWindow?.Abandon(_recordBound);
+        }
+        else
+        {
+            _replica.Synced(0);
+        }
+
+        _ = _completion.TrySetException(error);
+        if (_replica != null)
+            _ = _completion.Task.Exception;
+    }
 
     private bool FinishWrite(int disk)
     {
@@ -133,8 +229,30 @@ internal sealed class WalReservation
         catch (Exception error)
         {
             _owner.Latch(error);
-            _completion.SetException(error);
+            FailCompletion(error);
             return false;
+        }
+    }
+
+    private ValueTask PublishEffectAsync(CacheKey key, JournalOperationKind operation, in JournalPutPayload payload, string? victim)
+    {
+        if (_owner.Failure is { } failure)
+            throw new InvalidOperationException("WAL failed before publication.", failure);
+
+        var record = JournalRecord.RentForAppend();
+        try
+        {
+            record.Key = key;
+            record.Operation = operation;
+            record.UnixMs = _owner.Clock.GetUtcNow().ToUnixTimeMilliseconds();
+            record.PutPayload = payload;
+            record.EvictedKey = victim;
+            Publish([record]);
+            return ValueTask.CompletedTask;
+        }
+        finally
+        {
+            record.ReturnToAppendPool();
         }
     }
 

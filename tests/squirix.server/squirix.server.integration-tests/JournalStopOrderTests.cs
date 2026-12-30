@@ -9,6 +9,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
@@ -61,11 +62,11 @@ public sealed class JournalStopOrderTests : NodeIntegrationTestBase
     private static List<string> ReadPutKeys(string dataDir, CancellationToken cancellationToken)
     {
         var keys = new List<string>();
-        using var records = JournalReadPath.ReadAll(dataDir, 1, cancellationToken);
-        while (records.MoveNext())
+        var plan = WalRecovery.Prepare(dataDir, new State(), [], cancellationToken);
+        foreach (var record in plan.Replay(cancellationToken))
         {
-            if (records.Current.Operation == JournalOperationKind.Put)
-                keys.Add(records.Current.Key.ToString());
+            if (record.Operation == JournalOperationKind.Put)
+                keys.Add(record.Key.ToString());
         }
 
         return keys;

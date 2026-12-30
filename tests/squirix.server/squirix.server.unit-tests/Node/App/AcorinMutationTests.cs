@@ -12,9 +12,13 @@ using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.App;
+using Squirix.Server.Node.App.Decorators;
+using Squirix.Server.Storage.Journaling;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
+using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -28,6 +32,56 @@ public sealed class AcorinMutationTests
 {
     private static readonly DateTimeOffset Start = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly SlotKey Key = new("кэш-東京", new string('é', 1024));
+
+    /// <summary>A stalled producer on one physical group cannot prevent sync and apply on a different group.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task IndependentWalGroups(CancellationToken token)
+    {
+        using var dir = new TempDirectory("wal-groups");
+        using var store = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), scratchRoot: dir);
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, (store, true));
+        var adapter = new AcorinCacheAdapter<StoredValue>(cache, TimeProvider.System, store);
+        var key = new CacheKey(Key.Namespace, Key.Key);
+        var group = adapter.MutationGroupIndex(key);
+        var peer = FindPeer(cache, (group + 1) % adapter.MutationGroupCount, "independent");
+        var other = new CacheKey(peer.Namespace, peer.Key);
+        var window = new WalApplyWindow(8, 0);
+        var queue = new WalReadyQueue(adapter.MutationGroupCount, 2, 65536, 65536, 16384, TimeProvider.System, window);
+        await using var journal = await StallableJournal.CreateAsync(dir, true, token);
+        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance)
+        {
+            Wal = new WalMutationRoute(queue, adapter.MutationGroupIndex),
+        };
+        var cacheLayer = new JournalLoggingCacheDecorator<StoredValue>(
+            new RequestCacheAdapter<StoredValue>(adapter), journal.Journal, executor, TimeProvider.System, adapter);
+        var path = Path.Join(dir, "isolated.wal");
+        using var device = JournalSegmentWriterFactory.Create();
+        using var owner = new WalGroupWriter(queue, device, _ => path, new WalFlushWindow(8, 512));
+        await using var writer = ThreadRace.Start((owner, queue), static s => s.owner.Run(), static s => s.queue.Close(), token);
+        var stalled = await queue.TakeAsync(group, 64, token);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(7), 1);
+        var pending = StartWriteAsync(cacheLayer, key, entry, token);
+        try
+        {
+            await cacheLayer.SetEntryAsync(string.Empty, other, entry, token).AsTask().WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That(pending.IsCompleted).IsFalse();
+            _ = await Assert.That(window.Through).IsEqualTo(1UL);
+            _ = await Assert.That(cache.GetEntry(peer, token)?.Value.Integer).IsEqualTo(7L);
+            _ = await Assert.That(cache.GetEntry(Key, token)).IsNull();
+        }
+        finally
+        {
+            stalled.Abort();
+        }
+
+        await pending.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        queue.Close();
+        await writer.Completion.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        _ = await Assert.That(window.Through).IsEqualTo(2UL);
+        _ = await Assert.That(cache.GetEntry(Key, token)?.Value.Integer).IsEqualTo(7L);
+        _ = await Assert.That(executor.HeldKeyCount).IsEqualTo(0);
+    }
 
     /// <summary>The scheduler and storage must agree after a rented encoding buffer has been returned.</summary>
     /// <param name="backed">Open real segmented scratch storage.</param>
@@ -197,6 +251,9 @@ public sealed class AcorinMutationTests
         _ = await Assert.That(cache.GetEntryRaw(second, cancellationToken)).IsNull();
         _ = await Assert.That(cache.GetEntry(third, cancellationToken)?.Version).IsEqualTo(3L);
     }
+
+    private static Task StartWriteAsync(JournalLoggingCacheDecorator<StoredValue> cache, CacheKey key, NodeCacheEntry<StoredValue> entry, CancellationToken token) =>
+        cache.SetEntryAsync(string.Empty, key, entry, token).AsTask();
 
     private static EntryWrite<SlotValue> Entry(int id)
     {

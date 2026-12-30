@@ -138,10 +138,14 @@ internal static class CachePipelineRegistration
     {
         if (persistenceEnabled)
         {
-            _ = services.Own(static sp => new DurableMutationExecutor(
-                sp.Require<IJournalCoordinator>(),
-                sp.Require<IServerLoggerFactory>().CreateLogger<DurableMutationExecutor>(),
-                UsesJournaledCapacity(sp)));
+            _ = services.Own(static sp =>
+            {
+                var journal = sp.Require<IJournalCoordinator>();
+                return new DurableMutationExecutor(journal, sp.Require<IServerLoggerFactory>().CreateLogger<DurableMutationExecutor>(), UsesJournaledCapacity(sp))
+                {
+                    Wal = journal is IWalReadySource { ReadyQueue: { } queue } ? new WalMutationRoute(queue, sp.Require<AcorinCacheAdapter<StoredValue>>().MutationGroupIndex) : null,
+                };
+            });
             _ = services.Own(sp => new JournalLoggingCacheDecorator<StoredValue>(
                 sp.Require<RequestCacheAdapter<StoredValue>>(),
                 sp.Require<IJournalCoordinator>(),

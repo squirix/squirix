@@ -12,7 +12,6 @@ using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -36,14 +35,7 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
     {
         var options = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 16 };
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var core = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var core = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         var beginCalls = new List<(JournalOperationKind Kind, JournalOperationTraceContext Context)>();
         await using var journal = new TracingJournalCoordinatorDecorator(core, CreateRecordingTracer(beginCalls));
 
@@ -151,15 +143,7 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
     {
         var options = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 16 };
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var state = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
-        await using var core = JournalCoordinatorFactory.Create(
-            options,
-            state,
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var core = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         var journal = new TracingJournalCoordinatorDecorator(core, IJournalOperationTracer.Mock(MockBehavior.Strict).Object);
 
         await journal.DisposeAsync();
@@ -176,15 +160,7 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
     {
         var options = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 16 };
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var state = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
-        await using var core = JournalCoordinatorFactory.Create(
-            options,
-            state,
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var core = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         var journal = new TracingJournalCoordinatorDecorator(core, IJournalOperationTracer.Mock(MockBehavior.Strict).Object);
         var forwarded = 0;
         journal.OnAppended += (_, _) => Interlocked.Increment(ref forwarded);
@@ -222,14 +198,7 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
         ActivitySource.AddActivityListener(listener);
         var options = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 16 };
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var core = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var core = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         await using var journal = new TracingJournalCoordinatorDecorator(core, new OpenTelemetryJournalOperationTracer());
 
         await journal.AppendPutUnderGateAsync(key, JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
@@ -302,14 +271,7 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
             JournalMaxSegmentMb = 16,
         };
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var core = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var core = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         var beginCalls = new List<(JournalOperationKind Kind, JournalOperationTraceContext Context)>();
         await using var journal = new TracingJournalCoordinatorDecorator(core, CreateRecordingTracer(beginCalls));
 

@@ -18,7 +18,9 @@ internal sealed class FlushSegmentWriter : IJournalSegmentWriter
         _flushFailure = flushFailure;
     }
 
-    long IJournalSegmentWriter.Length => 0;
+    long IJournalSegmentWriter.Length => InitialLength;
+
+    internal long InitialLength { get; init; }
 
     /// <summary>Releases test resources.</summary>
     public void Dispose()

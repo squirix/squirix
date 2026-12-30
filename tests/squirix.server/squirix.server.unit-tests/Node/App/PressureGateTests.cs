@@ -2,6 +2,7 @@ using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.MemoryPressure;
@@ -89,6 +90,40 @@ public sealed class PressureGateTests
 
         _ = await Assert.That(rejections.Value).IsEqualTo(1);
         _ = await Assert.That(sink.HasEvent(RejectionsInstrument, ("reason", reason), ("operation", AdmissionOperations.Set))).IsTrue();
+    }
+
+    /// <summary>A second producer checking the budget during the first check sees the pending growth.</summary>
+    [Test]
+    public async Task ConcurrentReplacementGrowth()
+    {
+        var accounting = IMemoryUsageAccounting.Mock(MockBehavior.Strict);
+        var options = new PressureOptions { MaxEstimatedCacheBytes = 1000, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
+        var gate = new PressureGate(new StateEvaluator(options), accounting.Object, "node-a", null);
+        var admission = new ReplacementAdmission<string>(gate, new AdmissionSizeEstimator<string>());
+        var before = new NodeCacheEntry<string>(string.Empty);
+        var after = new NodeCacheEntry<string>(new string('a', 30));
+        var rejections = 0;
+        var checking = false;
+        _ = accounting.RecordAdmissionRejection().Callback(() => rejections++);
+        _ = accounting.ReadEstimatedBytes().Returns(() =>
+        {
+            if (!checking)
+            {
+                checking = true;
+                _ = NodeExceptionAssert.For<ResourceExhaustedException>().Throws(
+                    (admission, before, after),
+                    static s => s.admission.ReserveJournalGrowth(CacheKey.Default("other"), s.before, s.after));
+            }
+
+            return 850L;
+        });
+        var first = admission.ReserveJournalGrowth(CacheKey.Default("first"), before, after);
+        admission.ReleaseJournalGrowth(first);
+        var retry = admission.ReserveJournalGrowth(CacheKey.Default("other"), before, after);
+        admission.ReleaseJournalGrowth(retry);
+        _ = await Assert.That(first).IsEqualTo(60L);
+        _ = await Assert.That(retry).IsEqualTo(first);
+        _ = await Assert.That(rejections).IsEqualTo(1);
     }
 
     /// <summary>Creates a gate over accounting that reports <paramref name="currentBytes" />.</summary>

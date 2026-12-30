@@ -2,8 +2,8 @@ namespace Squirix.Server.Benchmarks;
 
 /// <summary>One timeline sample of the stall measurement.</summary>
 /// <param name="TimeMs">Milliseconds since the run started.</param>
-/// <param name="Waiting">Requests waiting for the mutation gate.</param>
-/// <param name="Held">Requests holding the gate.</param>
+/// <param name="Waiting">Requests waiting for WAL admission.</param>
+/// <param name="Held">Requests preparing a WAL effect.</param>
 /// <param name="Appended">Requests whose frame is appended and that wait for durability.</param>
 /// <param name="Orphans">Requests the client already gave up on that the server still runs.</param>
 /// <param name="ServerInflight">All requests the server still runs.</param>

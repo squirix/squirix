@@ -5,7 +5,6 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
@@ -25,6 +24,36 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
 
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>A producer outside the mutation lock cannot enter until capture releases its admission pause.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    public async Task AdmissionClosedThroughoutCapture(CancellationToken cancellationToken)
+    {
+        await using var journal = await CreateWarmJournalAsync(cancellationToken);
+        var gate = journal.Journal.InFlightApplyGate;
+        var closed = await journal.Journal.ExecuteSnapshotCutAsync(
+            gate,
+            static (admission, _, _) =>
+            {
+                var entered = admission.TryEnter();
+                if (entered)
+                    admission.Exit();
+
+                return ValueTask.FromResult(!entered);
+            },
+            static (admission, _, paused, _) =>
+            {
+                var entered = admission.TryEnter();
+                if (entered)
+                    admission.Exit();
+
+                return ValueTask.FromResult(paused && entered);
+            },
+            cancellationToken);
+        _ = await Assert.That(closed).IsTrue();
+        _ = await Assert.That(gate.Pending).IsEqualTo(0);
+    }
+
     /// <summary>A cut cancelled while it drains reopens admission, so writers are admitted again.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -32,7 +61,7 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
     {
         await using var journal = await CreateWarmJournalAsync(cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
         using var cutCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         journal.Writer.Flush.Arm();
         bool admittedAfterCancel;
@@ -73,7 +102,7 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
     {
         await using var journal = await CreateWarmJournalAsync(cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
         journal.Writer.Flush.Arm();
         bool lateWriterPending;
         bool lateWriterAllocated;
@@ -127,7 +156,7 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
         await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
         await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
         journal.Writer.Flush.Arm();
         Exception cutError;
         Exception waitingError;
@@ -147,16 +176,16 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
 
             _ = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(journal.StopStalledAsync(), StallTimeout, TimeProvider.System, cancellationToken);
             _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(first, StallTimeout, TimeProvider.System, cancellationToken);
-            cutError = await NodeAsyncAssert.ThrowsAsync<JournalShutdownRefusedException>(cutTask, StallTimeout, TimeProvider.System, cancellationToken);
-            waitingError = await NodeAsyncAssert.ThrowsAsync<JournalShutdownRefusedException>(second, StallTimeout, TimeProvider.System, cancellationToken);
+            cutError = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(cutTask, StallTimeout, TimeProvider.System, cancellationToken);
+            waitingError = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(second, StallTimeout, TimeProvider.System, cancellationToken);
         }
         finally
         {
             await journal.ReclaimLeakedAsync(StallTimeout);
         }
 
-        _ = await Assert.That(cutError).IsTypeOf<ObjectDisposedException>().Because(cutError.ToString());
-        _ = await Assert.That(waitingError).IsNotTypeOf<OperationCanceledException>().Because(waitingError.ToString());
+        _ = await Assert.That(cutError.InnerException).IsTypeOf<TimeoutException>().Because(cutError.ToString());
+        _ = await Assert.That(waitingError.InnerException).IsTypeOf<ObjectDisposedException>().Because(waitingError.ToString());
         _ = await Assert.That(journal.Journal.InFlightApplyGate.HasPending).IsFalse();
         _ = await Assert.That(executor.HeldKeyCount).IsEqualTo(0);
         _ = await Assert.That(journal.ReadStampedPuts(cancellationToken)).IsEqualTo(StallableJournal.Describe([KeyA, CacheKey.Default("w").ToString()]));
@@ -169,7 +198,7 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
     public async Task UnexpectedAppendFailureReleasesAdmission(CancellationToken cancellationToken)
     {
         await using var journal = await CreateWarmJournalAsync(cancellationToken);
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
 
         var failing = executor.ExecuteAsync(
             CacheKey.Default("a"),

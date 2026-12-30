@@ -5,12 +5,10 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -31,7 +29,7 @@ public sealed class DurableMutationExecutorDurabilityTests : IsolatedStorageTest
     public async Task FsyncCompletesBeforeMemoryApply(int waitMilliseconds, CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, TimeSpan.FromMilliseconds(waitMilliseconds), 32, cancellationToken);
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
         var memory = new AppliedKeys();
         var timeout = TimeSpan.FromSeconds(10);
 
@@ -72,18 +70,14 @@ public sealed class DurableMutationExecutorDurabilityTests : IsolatedStorageTest
         };
 
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var journal = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
 
         try
         {
-            var executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance);
+            var executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance)
+            {
+                Wal = new WalMutationRoute(journal.ReadyQueue, static _ => 0),
+            };
             var applyState = new ApplyCounter();
 
             var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, int>(
@@ -92,7 +86,7 @@ public sealed class DurableMutationExecutorDurabilityTests : IsolatedStorageTest
                     static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
                     new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, ApplyCounter Apply), int>(
                         (journal, CacheKey.Default("k"), JournalEntryPayloadKit.EncodePut("v"), applyState),
-                        static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, s.Key, s.Payload, ct),
+                        static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
                         static (s, ct) => s.Apply.ApplyAsync(ct)),
                     cancellationToken),
                 TimeSpan.FromSeconds(30),
@@ -121,18 +115,14 @@ public sealed class DurableMutationExecutorDurabilityTests : IsolatedStorageTest
         };
 
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var journal = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
 
         try
         {
-            var executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance);
+            var executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance)
+            {
+                Wal = new WalMutationRoute(journal.ReadyQueue, static _ => 0),
+            };
             var applyState = new ApplyCounter(false);
 
             var result = await executor.ExecuteAsync(
@@ -140,7 +130,7 @@ public sealed class DurableMutationExecutorDurabilityTests : IsolatedStorageTest
                 static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Skip(99)),
                 new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, ApplyCounter Apply), int>(
                     (journal, CacheKey.Default("skip-key"), JournalEntryPayloadKit.EncodePut("v"), applyState),
-                    static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, s.Key, s.Payload, ct),
+                    static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
                     static (s, ct) => s.Apply.ApplyAsync(ct)),
                 cancellationToken);
 

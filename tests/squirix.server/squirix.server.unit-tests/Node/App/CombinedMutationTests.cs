@@ -8,8 +8,14 @@ using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
+using Squirix.Server.Storage;
+using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Ready;
+using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
+using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -32,18 +38,20 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
     [Arguments(129, 2UL)]
     public async Task HotKeyReplay(int count, ulong groups, CancellationToken token)
     {
-        await using var journal = await StallableJournal.CreateAsync(Dir, true, token);
+        using var ledger = CreateLedger(Dir);
+        using var device = new StallableJournalSegmentWriter();
+        await using var journal = await OpenAsync(Dir, ledger, device, token);
         var state = new Fixture(journal, TimeProvider.System);
         await state.SetAsync("warm", token);
-        var before = journal.Journal.NextSequence;
-        var flushes = journal.Writer.FlushCount;
-        journal.Writer.Flush.Arm();
+        var before = journal.NextSequence;
+        var flushes = device.FlushCount;
+        device.Flush.Arm();
         var first = state.SetAsync("blocked", token);
         var writes = new Task[count];
         var last = (count - 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
         try
         {
-            await journal.Writer.Flush.Entered.WaitAsync(Bound, TimeProvider.System, token);
+            await device.Flush.Entered.WaitAsync(Bound, TimeProvider.System, token);
             for (var i = 0; i < writes.Length; i++)
                 writes[i] = state.SetAsync(i.ToString(System.Globalization.CultureInfo.InvariantCulture), token);
             foreach (var write in writes)
@@ -52,16 +60,16 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
         }
         finally
         {
-            journal.Writer.ReleaseAll();
+            device.ReleaseAll();
         }
 
         await first.WaitAsync(Bound, TimeProvider.System, token);
         await Task.WhenAll(writes).WaitAsync(Bound, TimeProvider.System, token);
-        _ = await Assert.That(journal.Journal.NextSequence - before).IsEqualTo(groups + 1);
-        _ = await Assert.That(journal.Writer.FlushCount - flushes).IsEqualTo(int.CreateChecked(groups + 1));
+        _ = await Assert.That(journal.NextSequence - before).IsEqualTo(groups + 1);
+        _ = await Assert.That(device.FlushCount - flushes).IsEqualTo(int.CreateChecked(groups + 1));
         _ = await Assert.That(state.Read(token)?.Value).IsEqualTo(last);
         _ = await Assert.That(state.Executor.HeldKeyCount).IsEqualTo(0);
-        await journal.ShutdownAsync();
+        await journal.StopAsync();
         var recovered = await new JournalReplayKit(Dir, true).RecoverAsync(TimeProvider.System, token);
         _ = await Assert.That(recovered.GetEntry(Key, token)?.Value).IsEqualTo(last);
     }
@@ -74,29 +82,31 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
     [Arguments(true)]
     public async Task DependentResult(bool fail, CancellationToken token)
     {
-        await using var journal = await StallableJournal.CreateAsync(Dir, true, token);
+        using var ledger = CreateLedger(Dir);
+        using var device = new StallableJournalSegmentWriter();
+        await using var journal = await OpenAsync(Dir, ledger, device, token);
         var state = new Fixture(journal, TimeProvider.System);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
         var pause = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var held = state.HoldAsync(pause, token);
         var set = state.SetAsync("one", cancel.Token);
         var add = state.AddAsync("two", token);
-        journal.Writer.Flush.Arm();
+        device.Flush.Arm();
         pause.SetResult(true);
         _ = await held;
         try
         {
-            await journal.Writer.Flush.Entered.WaitAsync(Bound, TimeProvider.System, token);
+            await device.Flush.Entered.WaitAsync(Bound, TimeProvider.System, token);
             await cancel.CancelAsync();
             _ = await Assert.That(set.IsCompleted).IsFalse();
             _ = await Assert.That(add.IsCompleted).IsFalse();
             _ = await Assert.That(state.Read(token)).IsNull();
             if (fail)
-                journal.Writer.Flush.ReleaseWithFailure(new IOException("shared sync failed"));
+                device.Flush.ReleaseWithFailure(new IOException("shared sync failed"));
         }
         finally
         {
-            journal.Writer.ReleaseAll();
+            device.ReleaseAll();
         }
 
         if (fail)
@@ -126,7 +136,9 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
     public async Task MixedHistory(bool cancelFirst, CancellationToken token)
     {
         var clock = JournalReplayKit.CreateWriteClock(TimeSpan.Zero, 7);
-        await using var journal = await StallableJournal.CreateAsync(Dir, true, token);
+        using var ledger = CreateLedger(Dir);
+        using var device = new StallableJournalSegmentWriter();
+        await using var journal = await OpenAsync(Dir, ledger, device, token);
         var state = new Fixture(journal, clock);
         using var cancel = new CancellationTokenSource();
         var pause = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -148,7 +160,7 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
         _ = await Assert.That(await add.WaitAsync(token)).IsEqualTo(cancelFirst);
         _ = await Assert.That(await touch.WaitAsync(token)).IsTrue();
         _ = await Assert.That(await update.WaitAsync(token)).IsTrue();
-        await journal.ShutdownAsync();
+        await journal.StopAsync();
         var kit = new JournalReplayKit(Dir, true);
         _ = await Assert.That(kit.CountJournalRecords(token)).IsEqualTo(1);
         var recovered = await kit.RecoverAsync(clock, token);
@@ -166,17 +178,19 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
     [Test]
     public async Task CancellationDuringProjection(CancellationToken token)
     {
-        await using var journal = await StallableJournal.CreateAsync(Dir, true, token);
+        using var ledger = CreateLedger(Dir);
+        using var device = new StallableJournalSegmentWriter();
+        await using var journal = await OpenAsync(Dir, ledger, device, token);
         using var cancel = new CancellationTokenSource();
         var clock = new DecisionClock();
         var state = new Fixture(journal, clock);
         var pause = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var held = state.HoldAsync(pause, token);
-        var before = journal.Journal.NextSequence;
+        var before = journal.NextSequence;
         var set = state.SetAsync("one", cancel.Token);
         var add = state.AddAsync("two", token);
         var observed = ulong.MaxValue;
-        clock.OnRead = () => observed = journal.Journal.NextSequence;
+        clock.OnRead = () => observed = journal.NextSequence;
         clock.OnRead += cancel.Cancel;
         pause.SetResult(true);
         _ = await held;
@@ -196,8 +210,13 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
     public async Task MatchesScalarHistory(int seed, CancellationToken token)
     {
         var clock = JournalReplayKit.CreateWriteClock(TimeSpan.Zero, 37);
-        await using var journal = await StallableJournal.CreateAsync(Dir, true, token);
-        await using var control = await StallableJournal.CreateAsync(Path.Join(Dir, "scalar"), true, token);
+        using var ledger = CreateLedger(Dir);
+        using var device = new StallableJournalSegmentWriter();
+        await using var journal = await OpenAsync(Dir, ledger, device, token);
+        var directory = Directory.CreateDirectory(Path.Join(Dir, "scalar")).FullName;
+        using var scalarLedger = CreateLedger(directory);
+        using var scalarDevice = new StallableJournalSegmentWriter();
+        await using var control = await OpenAsync(directory, scalarLedger, scalarDevice, token);
         var state = new Fixture(journal, clock);
         var scalar = new Fixture(control, clock, false);
         var expected = new bool[100];
@@ -219,7 +238,7 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
         var results = await Task.WhenAll(pending).WaitAsync(Bound, TimeProvider.System, token);
         for (var i = 0; i < expected.Length; i++)
             _ = await Assert.That(results[i]).IsEqualTo(expected[i]);
-        await journal.ShutdownAsync();
+        await journal.StopAsync();
         var kit = new JournalReplayKit(Dir, true);
         _ = await Assert.That(kit.CountJournalRecords(token)).IsEqualTo(1);
         var replay = await kit.RecoverAsync(clock, token);
@@ -242,7 +261,9 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
     [Arguments(1)]
     public async Task ExpiredBeforeApply(int offset, CancellationToken token)
     {
-        await using var journal = await StallableJournal.CreateAsync(Dir, true, token);
+        using var ledger = CreateLedger(Dir);
+        using var device = new StallableJournalSegmentWriter();
+        await using var journal = await OpenAsync(Dir, ledger, device, token);
         var clock = JournalReplayKit.CreateWriteClock(TimeSpan.Zero);
         var state = new Fixture(journal, clock);
         await state.SetAsync("old", token);
@@ -252,33 +273,208 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
         var entry = new NodeCacheEntry<string>("new", 4, clock.GetUtcNow().UtcDateTime.Add(ttl));
         var set = state.Cache.SetEntryAsync(string.Empty, Key, entry, token).AsTask();
         var add = state.AddAsync("loser", token);
-        journal.Writer.Flush.Arm();
+        device.Flush.Arm();
         pause.SetResult(true);
         _ = await held;
         try
         {
-            await journal.Writer.Flush.Entered.WaitAsync(Bound, TimeProvider.System, token);
-            using var gate = await journal.Journal.MutationGate.LockAsync(token);
-            journal.Writer.Flush.Release();
-            await journal.Journal.AwaitDurabilityCommitAsync(token);
-            clock.Advance(ttl);
+            await device.Flush.Entered.WaitAsync(Bound, TimeProvider.System, token);
+
+            // The writer signals a durable block before waking its apply continuation.
+            journal.OnAppended += (_, _) => clock.Advance(ttl);
             _ = await Assert.That(state.Read(token)?.Value).IsEqualTo("old");
             _ = await Assert.That(set.IsCompleted).IsFalse();
             _ = await Assert.That(add.IsCompleted).IsFalse();
         }
         finally
         {
-            journal.Writer.ReleaseAll();
+            device.ReleaseAll();
         }
 
         await set.WaitAsync(Bound, TimeProvider.System, token);
         _ = await Assert.That(await add.WaitAsync(Bound, TimeProvider.System, token)).IsFalse();
         _ = await Assert.That(state.Read(token)).IsNull();
-        await journal.ShutdownAsync();
+        await journal.StopAsync();
         var kit = new JournalReplayKit(Dir, true);
         var recovered = await kit.RecoverAsync(clock, token);
         _ = await Assert.That(recovered.GetEntry(Key, token)).IsNull();
         _ = await Assert.That(kit.CountJournalRecords(token)).IsEqualTo(2);
+    }
+
+    /// <summary>The keyed executor publishes a single effect for a group and holds all outcomes through shared sync.</summary>
+    /// <param name="fail">Fail the sync before any apply.</param>
+    /// <param name="token">Test cancellation.</param>
+    /// <exception cref="InvalidOperationException">The fixture did not supply the Acorin engine.</exception>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WalDependentResult(bool fail, CancellationToken token)
+    {
+        using var ledger = CreateLedger(Dir);
+        using var device = new StallableJournalSegmentWriter();
+        await using var journal = await OpenAsync(Dir, ledger, device, token);
+        var cache = TestCache.Create<string>(TimeProvider.System);
+        if (cache is not AcorinCacheAdapter<string> physical)
+            throw new InvalidOperationException("Expected Acorin.");
+
+        var window = new WalApplyWindow(8, 0);
+        var queue = new WalReadyQueue(physical.MutationGroupCount, 2, 65536, 65536, 8192, TimeProvider.System, window);
+        var state = new Fixture(journal, TimeProvider.System, physical: physical, route: new WalMutationRoute(queue, physical.MutationGroupIndex));
+        var path = Path.Join(Dir, "isolated.wal");
+        using var file = new StallableJournalSegmentWriter();
+        using var owner = new WalGroupWriter(queue, file, _ => path, new WalFlushWindow(8, 512));
+        await using var writer = ThreadRace.Start((owner, queue), static s => s.owner.Run(), static s => s.queue.Close(), token);
+        var pause = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = state.HoldAsync(pause, token);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var set = state.SetAsync("one", cancel.Token);
+        var add = state.AddAsync("two", token);
+        file.Flush.Arm();
+        pause.SetResult(true);
+        _ = await held;
+        try
+        {
+            await file.Flush.Entered.WaitAsync(Bound, TimeProvider.System, token);
+            await cancel.CancelAsync();
+            _ = await Assert.That(set.IsCompleted).IsFalse();
+            _ = await Assert.That(add.IsCompleted).IsFalse();
+            _ = await Assert.That(state.Read(token)).IsNull();
+            if (fail)
+                file.Flush.ReleaseWithFailure(new IOException("shared sync failed"));
+        }
+        finally
+        {
+            file.Flush.Release();
+        }
+
+        await CheckWalResultAsync(set, add, fail, token);
+        queue.Close();
+        await writer.Completion.WaitAsync(Bound, TimeProvider.System, token);
+        _ = await Assert.That(window.Through).IsEqualTo(fail ? 0UL : 1UL);
+        _ = await Assert.That(owner.WrittenThrough).IsEqualTo(1UL);
+        _ = await Assert.That(state.Read(token)?.Value).IsEqualTo(fail ? null : "one");
+        _ = await Assert.That(state.Executor.HeldKeyCount).IsEqualTo(0);
+        _ = await Assert.That(window.Available).IsEqualTo(8);
+    }
+
+    /// <summary>Stop releases a dependent group while the writer keeps its stalled and queued blocks for retry.</summary>
+    /// <param name="fail">Fail the pending sync after the stop budget expires.</param>
+    /// <param name="token">Test cancellation.</param>
+    /// <exception cref="InvalidOperationException">The fixture did not supply the Acorin engine.</exception>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WalStopTimeout(bool fail, CancellationToken token)
+    {
+        var options = new PersistenceOptions { DataDir = Dir };
+        using var ledger = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        var recovery = WalRecovery.Prepare(Dir, new State(), [], token);
+        using var file = new StallableJournalSegmentWriter();
+        if (TestCache.Create<string>(TimeProvider.System) is not AcorinCacheAdapter<string> physical)
+            throw new InvalidOperationException("Expected Acorin.");
+
+        await using var journal = new WalCoordinator(
+            options,
+            ledger,
+            (recovery, new AsyncManualResetEvent(true)),
+            physical.MutationGroupCount,
+            NullLoggerFactory.Instance,
+            TimeProvider.System,
+            file);
+        var queue = journal.ReadyQueue;
+        var state = new Fixture(journal, TimeProvider.System, physical: physical, route: new WalMutationRoute(queue, physical.MutationGroupIndex));
+        await state.SetAsync("before", token);
+        var pause = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = state.HoldAsync(pause, token);
+        var set = state.SetAsync("after", token);
+        var add = state.AddAsync("dependent", token);
+        file.Flush.Arm();
+        pause.SetResult(true);
+        _ = await held;
+        try
+        {
+            await file.Flush.Entered.WaitAsync(Bound, TimeProvider.System, token);
+            await CheckTimeoutAsync(journal, token);
+            await CheckWalResultAsync(set, add, true, token);
+            _ = await Assert.That(state.Executor.HeldKeyCount).IsEqualTo(0);
+            _ = await Assert.That(file.DisposeCount).IsEqualTo(0);
+            _ = await Assert.That(queue.MemoryBytes).IsGreaterThan(0L);
+            if (fail)
+                file.Flush.ReleaseWithFailure(new IOException("late sync failure"));
+        }
+        finally
+        {
+            file.Flush.Release();
+        }
+
+        await CheckDrainAsync(journal, fail, token);
+        _ = await Assert.That(file.DisposeCount).IsEqualTo(1);
+        _ = await Assert.That(state.Read(token)?.Value).IsEqualTo("before");
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+        _ = await Assert.That(queue.ApplyWindow!.Through).IsEqualTo(1UL);
+        _ = await Assert.That(queue.ApplyWindow.Gate.Pending).IsEqualTo(0);
+        _ = await Assert.That(journal.NextSequence).IsEqualTo(fail ? 2UL : 5UL);
+
+        // The injected failure leaves the complete block on disk but prevents writing the queued suffix.
+        _ = await Assert.That(WalRecovery.Prepare(Dir, new State(), [], token).NextSequence).IsEqualTo(fail ? 3UL : 5UL);
+    }
+
+    private static Ledger CreateLedger(string directory) => new(Options(directory), NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+
+    private static PersistenceOptions Options(string directory) => new()
+    {
+        DataDir = directory,
+        JournalGroupCommitMaxWait = TimeSpan.FromMilliseconds(20),
+        JournalGroupCommitMaxBatch = 1,
+    };
+
+    private static Task<WalCoordinator> OpenAsync(string directory, Ledger ledger, StallableJournalSegmentWriter writer, CancellationToken token) =>
+        WalTestJournal.OpenDeviceAsync(Options(directory), ledger, writer, NullLoggerFactory.Instance, TimeProvider.System, token);
+
+    private static async Task CheckDrainAsync(WalCoordinator journal, bool fail, CancellationToken token)
+    {
+        if (!fail)
+        {
+            await journal.StopAsync();
+            return;
+        }
+
+        var error = await NodeAsyncAssert.ThrowsAsync<IOException>(journal.StopAsync().AsTask(), Bound, TimeProvider.System, token);
+        _ = await Assert.That(error.Message).IsEqualTo("late sync failure");
+        _ = await Assert.That(journal.GetJournalThreadFailure()).IsSameReferenceAs(error);
+    }
+
+    private static async Task CheckTimeoutAsync(WalCoordinator journal, CancellationToken token)
+    {
+        var pending = await journal.ReadyQueue.TakeAsync(0, 64, token);
+        pending.Publish([new JournalRecord { Key = CacheKey.Default("queued"), Operation = JournalOperationKind.Remove }]);
+        var late = await journal.ReadyQueue.TakeAsync(0, 64, token);
+        var fence = journal.AwaitDurabilityCommitAsync(token);
+        var stop = StopImmediatelyAsync(journal);
+        _ = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(stop, Bound, TimeProvider.System, token);
+        late.Publish([new JournalRecord { Key = CacheKey.Default("late"), Operation = JournalOperationKind.Remove }]);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(fence.AsTask(), Bound, TimeProvider.System, token);
+        foreach (var item in new[] { pending, late })
+            _ = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(item.Completion.AsTask(), Bound, TimeProvider.System, token);
+    }
+
+    private static Task StopImmediatelyAsync(WalCoordinator journal) => journal.StopAsync(TimeSpan.Zero).AsTask();
+
+    private static async Task CheckWalResultAsync(Task set, Task<bool> add, bool fail, CancellationToken token)
+    {
+        if (fail)
+        {
+            foreach (var task in new Task[] { set, add })
+            {
+                var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(task, Bound, TimeProvider.System, token);
+                _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+            }
+        }
+        else
+        {
+            await set.WaitAsync(Bound, TimeProvider.System, token);
+            _ = await Assert.That(await add.WaitAsync(Bound, TimeProvider.System, token)).IsFalse();
+        }
     }
 
     private sealed class DecisionClock : TimeProvider
@@ -298,11 +494,11 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
     {
         private readonly ICacheOwner<string> _physical;
 
-        internal Fixture(StallableJournal journal, TimeProvider clock, bool combine = true)
+        internal Fixture(WalCoordinator journal, TimeProvider clock, bool combine = true, ICacheOwner<string>? physical = null, WalMutationRoute? route = null)
         {
-            _physical = TestCache.Create<string>(clock);
-            Executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
-            Cache = new JournalLoggingCacheDecorator<string>(new RequestCacheAdapter<string>(_physical), journal.Journal, Executor, clock, _physical.RawReader, Key.Namespace)
+            _physical = physical ?? TestCache.Create<string>(clock);
+            Executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance) { Wal = route ?? new WalMutationRoute(journal.ReadyQueue, static _ => 0) };
+            Cache = new JournalLoggingCacheDecorator<string>(new RequestCacheAdapter<string>(_physical), journal, Executor, clock, _physical.RawReader, Key.Namespace)
             {
                 CombineLocalWrites = combine,
             };

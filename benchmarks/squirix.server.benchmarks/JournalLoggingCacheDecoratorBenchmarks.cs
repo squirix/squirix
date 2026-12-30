@@ -9,7 +9,6 @@ using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage;
-using Squirix.Server.TestKit.Logging;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
@@ -97,7 +96,7 @@ public class JournalLoggingCacheDecoratorBenchmarks
         _decorator = new JournalLoggingCacheDecorator<string>(
             cache,
             _host.Coordinator,
-            new DurableMutationExecutor(_host.Coordinator, NullLogger<DurableMutationExecutor>.Instance),
+            _host.Executor,
             TimeProvider.System,
             cache);
         _entry = new NodeCacheEntry<string> { Value = "v" };

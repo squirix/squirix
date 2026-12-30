@@ -67,7 +67,8 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
             await journal.Writer.Flush.Entered.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
             var second = harness.Cache.TryReplaceEntryAsync(string.Empty, new CacheKey(cacheName, secondKey), larger, cancellationToken).AsTask();
             _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(second, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-            _ = await Assert.That(journal.Journal.AppendedOps).IsEqualTo(3);
+            _ = await Assert.That(journal.Journal.AppendedOps).IsEqualTo(2);
+            _ = await Assert.That(journal.Journal.ReadyQueue.Outstanding).IsEqualTo(1);
         }
         finally
         {
@@ -75,6 +76,7 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
         }
 
         _ = await Assert.That(await first).IsTrue();
+        _ = await Assert.That(journal.Journal.AppendedOps).IsEqualTo(3);
         var unchanged = await harness.Cache.GetEntryAsync(new CacheKey(cacheName, secondKey), cancellationToken);
         _ = await Assert.That(unchanged!.Value.Memory.Span.SequenceEqual(initial.Value.Memory.Span)).IsTrue();
         _ = await Assert.That(await harness.Cache.TryReplaceEntryAsync(string.Empty, new CacheKey(cacheName, firstKey), initial, cancellationToken)).IsTrue();

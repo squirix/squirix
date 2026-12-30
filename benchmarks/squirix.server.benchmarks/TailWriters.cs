@@ -46,8 +46,9 @@ internal sealed class TailWriters
                 static (_, _) => ValueTask.FromResult(DurableMutationCondition<int>.Apply()),
                 new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, ReadOnlyMemory<byte> Payload), int>(
                     (journal, key, _payload),
-                    static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, s.Key, s.Payload, ct),
-                    static (_, _) => new ValueTask<int>(1)),
+                    static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
+                    static (_, _) => new ValueTask<int>(1),
+                    entryBound: _payload.Length),
                 CancellationToken.None).ConfigureAwait(false);
             if (Volatile.Read(ref _recording) != 0)
                 samples.Add(TimeProvider.System.GetElapsedTime(start));

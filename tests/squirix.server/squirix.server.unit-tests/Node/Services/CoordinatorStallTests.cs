@@ -47,7 +47,7 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
                         return ValueTask.CompletedTask;
                     });
         var opt = ServerJsonSerializer.Deserialize<TriggerOptions>("""{"minGapBetweenSnapshots":"00:00:00","snapshotEveryNOps":1}""")!;
-        var deps = new CoordinatorDependencies(capture.Object, StoreFactory.CreateWriter(journal.Journal.Options), journal.Ledger, "n", NoOpSnapshotTelemetry.Instance);
+        var deps = new CoordinatorDependencies(capture.Object, StoreFactory.CreateWriter(journal.Options), journal.Ledger, "n", NoOpSnapshotTelemetry.Instance);
         var snapshots = new Coordinator(opt, journal.Journal, deps, TimeProvider.System);
         await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
 
@@ -115,9 +115,11 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
         await StallNextFlushAsync(journal, cancellationToken);
         var snapshot = snapshots.SnapshotAsync(journal.Journal, cancellationToken).AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        journal.Writer.Flush.ReleaseWithFailure(new IOException("simulated fsync failure"));
+        var failure = new IOException("simulated fsync failure");
+        journal.Writer.Flush.ReleaseWithFailure(failure);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(snapshot, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(snapshot, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(error.InnerException).IsSameReferenceAs(failure);
         var manifest = await journal.Ledger.ReadCurrentOrDefaultAsync(cancellationToken);
         _ = await Assert.That(manifest.LastSnapshot).IsNull();
         _ = await Assert.That(snapshots.IsInFlight).IsFalse();
@@ -151,7 +153,7 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
 
     private static Coordinator CreateCoordinator(StallableJournal journal, ICacheOwner<StoredValue>? existingCache = null)
     {
-        var persistence = journal.Journal.Options;
+        var persistence = journal.Options;
         var opt = ServerJsonSerializer.Deserialize<TriggerOptions>("""{"minGapBetweenSnapshots":"00:00:00","snapshotEveryNOps":1}""")!;
         var cache = existingCache ?? TestCache.CreateStoredValue(TimeProvider.System);
         var deps = new CoordinatorDependencies(new CacheSnapshotCapture(cache), StoreFactory.CreateWriter(persistence), journal.Ledger, "n", NoOpSnapshotTelemetry.Instance);
@@ -160,8 +162,8 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
 
     private static async Task StallNextFlushAsync(StallableJournal journal, CancellationToken cancellationToken)
     {
-        // An unflushed frame makes the cut's checkpoint issue a real fsync, which is what the stall blocks.
         await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
         journal.Writer.Flush.Arm();
+        await journal.EnqueueAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
     }
 }

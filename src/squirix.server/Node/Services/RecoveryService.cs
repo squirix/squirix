@@ -56,6 +56,8 @@ internal sealed class RecoveryService<T> : INodeService
         _applicationLifetime = applicationLifetime;
     }
 
+    internal WalRecovery? Wal { get; init; }
+
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _ = await _manifestStore.ReadCurrentOrDefaultAsync(cancellationToken).ConfigureAwait(false);
@@ -246,6 +248,24 @@ internal sealed class RecoveryService<T> : INodeService
 
     private async Task ReplayJournalSegmentsAsync(int fromSegment, ulong lastAppliedSeq, CancellationToken cancellationToken)
     {
+        if (Wal != null)
+        {
+            var plan = Wal;
+            if (lastAppliedSeq != plan.Cut)
+            {
+                // A rejected snapshot can only fall back to a complete history from sequence one.
+                var full = new State { CurrentJournal = plan.Current, NextSequence = plan.NextSequence };
+                plan = WalRecovery.Prepare(_opt.DataDir, full, [], cancellationToken);
+                if (plan.NextSequence != Wal.NextSequence || plan.Used != Wal.Used)
+                    throw CreateJournalReplayBoundaryFailure();
+            }
+
+            foreach (var record in plan.Replay(cancellationToken))
+                await ApplyJournalRecordAsync(record, null, cancellationToken).ConfigureAwait(false);
+
+            return;
+        }
+
         using var records = JournalReadPath.ReadAll(_opt.DataDir, fromSegment, cancellationToken);
         while (records.MoveNext())
         {

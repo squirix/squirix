@@ -5,14 +5,12 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
-using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -42,20 +40,13 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
     {
         var options = CreateOptions(Dir);
         using var ledger = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await ledger.ReadCurrentOrDefaultAsync(cancellationToken),
-            ledger,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var journal = await WalTestJournal.OpenAsync(options, ledger, TimeProvider.System, cancellationToken);
         await journal.WaitForStartupAsync(cancellationToken);
-        var pipelined = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
+        var pipelined = (await Assert.That(journal).IsTypeOf<WalCoordinator>())!;
 
         var payload = JournalEntryPayloadKit.EncodePut("v");
         await journal.AppendPutDurablyUnderGateAsync(CacheKey.Default("seed"), payload, cancellationToken);
-        var baseline = pipelined.QueuedAppendsCounter.Value;
+        var baseline = pipelined.ReadyQueue.Outstanding;
 
         var overflowPayload = new byte[LargePayloadSize];
         Array.Fill(overflowPayload, Convert.ToByte('y'));
@@ -65,11 +56,9 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
         // A disposed ledger refuses every queued roll, so the journal-triggered roll fails.
         ledger.Dispose();
 
-        // The overflow append does not wait for durability, so the test continues while it parks
-        // on the roll-deferred frame. The durable followers queue behind it in ring order and never
-        // dequeue while it is parked, so the drain below faults all of them.
-        await journal.AppendPutUnderGateAsync(overflowKey, overflowPayload, cancellationToken);
+        var overflow = journal.AppendPutUnderGateAsync(overflowKey, overflowPayload, cancellationToken).AsTask();
         var pending = StartDurableAppends(journal, payload, AppendDurableAsync, cancellationToken);
+        pending.Add(overflow);
 
         await pipelined.WaitUntilAsync(static j => j.GetJournalThreadFailure() != null, TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
         _ = await Assert.That(journal.GetJournalThreadFailure()).IsNotNull();
@@ -86,24 +75,11 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
             _ = pending[i].Exception;
         }
 
-        _ = await Assert.That(pipelined.QueuedAppendsCounter.Value).IsEqualTo(baseline);
+        _ = await Assert.That(pipelined.ReadyQueue.Outstanding).IsEqualTo(baseline);
     }
 
-    /// <summary>
-    /// Starts a durable append with only its admission under the gate, so every frame queues on the ring behind the parked one while its
-    /// durability wait runs outside the gate. The roll may fail fast on the refused manifest while this thread is still queueing: the pipeline
-    /// may already be dead, and the refusal faults the returned task like the async drain path does; the asserts only require every append
-    /// to fault.
-    /// </summary>
-    /// <param name="journal">Journal to append to.</param>
-    /// <param name="key">Cache key.</param>
-    /// <param name="payload">Encoded cache entry.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>The durable append.</returns>
-    private static Task AppendDurableAsync(IJournalCoordinator journal, CacheKey key, byte[] payload, CancellationToken cancellationToken) => journal.AppendAdmittedUnderGateAsync(
-        (Key: key, Payload: payload),
-        static (appender, s, ownership, ct) => appender.AppendPutAndAwaitCommitAsync(ownership, s.Key, s.Payload, ct),
-        cancellationToken);
+    private static Task AppendDurableAsync(IJournalCoordinator journal, CacheKey key, byte[] payload, CancellationToken cancellationToken) =>
+        journal.AppendPutUnderGateAsync(key, payload, cancellationToken).AsTask();
 
     private static PersistenceOptions CreateOptions(string dataDir) => new()
     {
@@ -111,7 +87,7 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
         JournalMaxSegmentMb = 1,
     };
 
-    private static async Task FillSegmentOneForOverflowAsync(JournalCoordinator journal, int overflowFrameLen, CancellationToken cancellationToken)
+    private static async Task FillSegmentOneForOverflowAsync(WalCoordinator journal, int overflowFrameLen, CancellationToken cancellationToken)
     {
         var fillPayload = new byte[FillPayloadSize];
         Array.Fill(fillPayload, Convert.ToByte('x'));
@@ -121,10 +97,10 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
 
         for (var i = 0; i < 16_384 && journal.CurrentSegmentIndex == 1; i++)
         {
-            if (journal.EventLoop.ActiveSegmentWrittenBytes + overflowFrameLen > maxBytes)
+            if (journal.UsedBytes + overflowFrameLen > maxBytes)
                 break;
 
-            if (journal.EventLoop.ActiveSegmentWrittenBytes + fillFrameLen > maxBytes)
+            if (journal.UsedBytes + fillFrameLen > maxBytes)
                 break;
 
             await journal.AppendPutUnderGateAsync(fillKey, fillPayload, cancellationToken);
@@ -132,7 +108,7 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
         }
 
         _ = await Assert.That(journal.CurrentSegmentIndex).IsEqualTo(1);
-        _ = await Assert.That(journal.EventLoop.ActiveSegmentWrittenBytes + overflowFrameLen > maxBytes).IsTrue();
+        _ = await Assert.That(journal.UsedBytes + overflowFrameLen > maxBytes).IsTrue();
     }
 
     private static int FrameLength(ReadOnlyMemory<byte> payload, CacheKey key)
@@ -145,7 +121,7 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
             Key = key,
             PutEntryBytes = payload,
         };
-        return JournalFraming.FrameTotalLength(BinaryJournalCodec.PrepareEncode(record).BodyLength);
+        return PreparedWalBlock.Prepare([record]).TotalLength;
     }
 
     private static List<Task> StartDurableAppends<TTarget>(

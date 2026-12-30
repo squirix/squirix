@@ -51,6 +51,25 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
 
         Task<bool> DurableMutationExecutor.IGroup<bool>.Completion => _reply!.Task.WaitAsync(CancellationToken.None);
 
+        int? DurableMutationExecutor.IGroup<bool>.EntryBound
+        {
+            get
+            {
+                var bound = 0;
+                for (var item = this; item != null; item = item._next)
+                {
+                    if (item._change == Change.Delete)
+                        continue;
+                    if (item.Prepared == null)
+                        return null;
+
+                    bound = Math.Max(bound, item.Prepared.EncodedLength);
+                }
+
+                return bound;
+            }
+        }
+
         internal bool Cancelled { get; private set; }
 
         internal NodeCacheEntry<T>? Entry { get; init; }
@@ -120,8 +139,8 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
         }
 
         internal ValueTask AppendAsync(in JournalAppendContext ownership, CancellationToken token) => _payload == null
-            ? _cache._journal.AppendRemoveAsync(ownership, Key, token)
-            : _cache._journal.AppendPutAsync(ownership, Key, new JournalPutPayload(_payload), token);
+            ? ownership.Target(_cache._journal).AppendRemoveAsync(ownership, Key, token)
+            : ownership.Target(_cache._journal).AppendPutAsync(ownership, Key, new JournalPutPayload(_payload), token);
 
         internal async ValueTask<bool> ApplyAsync(CancellationToken token)
         {

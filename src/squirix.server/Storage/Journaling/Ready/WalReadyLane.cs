@@ -39,10 +39,10 @@ internal sealed class WalReadyLane
         return false;
     }
 
-    internal bool TryRead(ulong through, [NotNullWhen(true)] out WalReservation? item)
+    internal bool TryRead(ulong through, long readyThrough, [NotNullWhen(true)] out WalReservation? item)
     {
         var head = Volatile.Read(ref _ring[_read]);
-        if (head == null || head.Dependency > through)
+        if (head == null || head.Dependency > through || head.ReadyAt > readyThrough)
         {
             item = null;
             return false;

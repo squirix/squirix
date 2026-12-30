@@ -5,13 +5,14 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Threading;
 
 namespace Squirix.Server.Node.Observability;
 
 /// <summary>Adds OpenTelemetry spans around journal coordinator operations.</summary>
 [Immutable]
-internal sealed class TracingJournalCoordinatorDecorator : IJournalCoordinator
+internal sealed class TracingJournalCoordinatorDecorator : IJournalCoordinator, IWalReadySource
 {
     private readonly EventHandler _forwardOnAppended;
     private readonly IJournalCoordinator _inner;
@@ -28,6 +29,8 @@ internal sealed class TracingJournalCoordinatorDecorator : IJournalCoordinator
     }
 
     public event EventHandler? OnAppended;
+
+    public WalReadyQueue? ReadyQueue => (_inner as IWalReadySource)?.ReadyQueue;
 
     public long AppendedBytes => _inner.AppendedBytes;
 

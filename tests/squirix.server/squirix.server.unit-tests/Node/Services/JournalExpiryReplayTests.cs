@@ -5,11 +5,9 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App.Decorators;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
 using TUnit.Assertions;
@@ -67,14 +65,7 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
         var deadline = Restart.UtcDateTime.AddMinutes(-1);
         using (var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance))
         {
-            await using var journal = JournalCoordinatorFactory.Create(
-                persistence,
-                await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-                manifestStore,
-                new AsyncManualResetEvent(true),
-                NullLoggerFactory.Instance,
-                TimeProvider.System,
-                out _);
+            await using var journal = await WalTestJournal.OpenAsync(persistence, manifestStore, TimeProvider.System, cancellationToken);
             await journal.AppendPutUnderGateAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(new NodeCacheEntry<object?>("earlier")), cancellationToken);
             await journal.AppendPutUnderGateAsync(
                 new CacheKey(CacheName, Key),
@@ -113,14 +104,7 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
         var persistence = Kit.Persistence;
         using (var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance))
         {
-            await using var journal = JournalCoordinatorFactory.Create(
-                persistence,
-                await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-                manifestStore,
-                new AsyncManualResetEvent(true),
-                NullLoggerFactory.Instance,
-                TimeProvider.System,
-                out _);
+            await using var journal = await WalTestJournal.OpenAsync(persistence, manifestStore, TimeProvider.System, cancellationToken);
             var live = new NodeCacheEntry<object?>("earlier");
             var expired = new NodeCacheEntry<object?>("later", expiresUtc: Restart.UtcDateTime.AddMinutes(-1));
             await journal.AppendPutUnderGateAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(live), cancellationToken);
@@ -141,14 +125,7 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
         var persistence = Kit.Persistence;
         using (var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance))
         {
-            await using var journal = JournalCoordinatorFactory.Create(
-                persistence,
-                await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-                manifestStore,
-                new AsyncManualResetEvent(true),
-                NullLoggerFactory.Instance,
-                TimeProvider.System,
-                out _);
+            await using var journal = await WalTestJournal.OpenAsync(persistence, manifestStore, TimeProvider.System, cancellationToken);
             var expired = new NodeCacheEntry<object?>("v", expiresUtc: Restart.UtcDateTime.AddMinutes(-1));
             await journal.AppendPutUnderGateAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(expired), cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);

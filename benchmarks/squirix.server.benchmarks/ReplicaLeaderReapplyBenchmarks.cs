@@ -86,7 +86,7 @@ public class ReplicaLeaderReapplyBenchmarks
         _cache = new JournalLoggingCacheDecorator<StoredValue>(
             cache,
             _host.Coordinator,
-            new DurableMutationExecutor(_host.Coordinator, NullLogger<DurableMutationExecutor>.Instance),
+            _host.Executor,
             TimeProvider.System,
             cache);
         var entry = ReplicaCacheApplier.EncodeEntry(new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v"), Version = 1 });

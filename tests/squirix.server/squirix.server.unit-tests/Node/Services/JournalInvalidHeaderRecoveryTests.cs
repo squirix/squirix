@@ -7,9 +7,8 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Snapshot.Binary;
 using Squirix.Server.TestKit;
@@ -28,12 +27,11 @@ namespace Squirix.Server.UnitTests.Node.Services;
 [Immutable]
 public sealed class JournalInvalidHeaderRecoveryTests : DisposableServerUnitTestBase
 {
-    private static readonly byte[] InvalidJournalHeaderBad = [0x42, 0x41, 0x44, 0x21, 0x21];
     private static readonly byte[] InvalidJournalHeaderNope = [0x4E, 0x4F, 0x50, 0x45, 0x21];
 
     private readonly Meter _testMeter = new("test");
 
-    /// <summary>Appending to a segment with an invalid header rewrites a valid file header before new frames.</summary>
+    /// <summary>A torn prefix of the current header is repaired before new writes.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HeaderRewrittenAfterSegmentRepair(CancellationToken cancellationToken)
@@ -42,17 +40,10 @@ public sealed class JournalInvalidHeaderRecoveryTests : DisposableServerUnitTest
         var persistence = new PersistenceOptions { DataDir = dir, JournalMaxSegmentMb = 16 };
         using var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         var journalSegmentPath = PathKit.Combine(dir, $"{FilePrefixes.Journal}000001{FileExtensions.Journal}");
-        await File.WriteAllBytesAsync(journalSegmentPath, InvalidJournalHeaderBad, cancellationToken);
+        await File.WriteAllBytesAsync(journalSegmentPath, ReadOnlyMemory<byte>.Of(0x53, 0x4A), cancellationToken);
         await manifestStore.WriteAsync(new State { CurrentJournal = 1, NextSequence = 1, LastSnapshot = null }, cancellationToken);
 
-        await using (var journal = JournalCoordinatorFactory.Create(
-                         persistence,
-                         await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-                         manifestStore,
-                         new AsyncManualResetEvent(true),
-                         NullLoggerFactory.Instance,
-                         TimeProvider.System,
-                         out _))
+        await using (var journal = await WalTestJournal.OpenAsync(persistence, manifestStore, TimeProvider.System, cancellationToken))
         {
             await journal.AppendPutUnderGateAsync(CacheKey.Default("k"), BuildPutPayload("v"), cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
@@ -60,7 +51,7 @@ public sealed class JournalInvalidHeaderRecoveryTests : DisposableServerUnitTest
 
         var bytes = await File.ReadAllBytesAsync(journalSegmentPath, cancellationToken);
         _ = await Assert.That(bytes.AsSpan(0, 4).SequenceEqual("SJRN"u8)).IsTrue();
-        _ = await Assert.That(bytes[4]).IsEqualTo(JournalFraming.Version);
+        _ = await Assert.That(bytes[4]).IsEqualTo(WalBlockHeader.Segment[4]);
     }
 
     /// <summary>Recovery fails when a required journal segment has an invalid header; startup gate stays closed.</summary>

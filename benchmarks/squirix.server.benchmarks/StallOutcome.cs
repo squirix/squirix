@@ -3,10 +3,10 @@ namespace Squirix.Server.Benchmarks;
 /// <summary>What a writer saw for one durable mutation during the stall measurement.</summary>
 internal static class StallOutcome
 {
-    /// <summary>The server canceled the mutation while it waited for the mutation gate: a definite failure, nothing was appended.</summary>
-    internal const int CanceledAtGate = 1;
+    /// <summary>The server canceled the mutation while it waited for WAL admission: a definite failure, nothing was appended.</summary>
+    internal const int CanceledBeforeAdmission = 1;
 
-    /// <summary>The server canceled the mutation after it took the gate but before its frame was appended: a definite failure.</summary>
+    /// <summary>The server canceled the mutation after it reserved WAL space but before its frame was appended: a definite failure.</summary>
     internal const int CanceledInAppend = 2;
 
     /// <summary>The number of outcome values.</summary>
@@ -30,7 +30,7 @@ internal static class StallOutcome
     internal static string Title(int outcome) => outcome switch
     {
         Ok => "ok",
-        CanceledAtGate => "canceled at gate (definite)",
+        CanceledBeforeAdmission => "canceled before admission (definite)",
         CanceledInAppend => "canceled in append (definite)",
         TimedOutFrameQueued => "client timeout, frame queued (unknown)",
         TimedOutNotAppended => "client timeout, not appended",

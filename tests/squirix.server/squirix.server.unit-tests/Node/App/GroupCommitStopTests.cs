@@ -4,8 +4,8 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
@@ -39,7 +39,7 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
         await stallable.ShutdownAsync();
 
         await barrier.WaitAsync(Bound, TimeProvider.System, cancellationToken);
-        await CommitAsync(journal).WaitAsync(Bound, TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(CommitAsync(journal), Bound, TimeProvider.System, cancellationToken);
     }
 
     /// <summary>A grouped mutation started after the stop is refused before its append, so it never reaches the durability wait or reports commit-unknown.</summary>
@@ -53,7 +53,7 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
         var applied = 0;
         await stallable.ShutdownAsync();
 
-        var late = ExecutePutAsync(new DurableMutationExecutor(journal, log), journal, "late", () => Interlocked.Increment(ref applied));
+        var late = ExecutePutAsync(WalTestJournal.Executor(journal, log), journal, "late", () => Interlocked.Increment(ref applied));
         var refused = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(late, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(refused.InnerException).IsTypeOf<ObjectDisposedException>();
@@ -71,11 +71,11 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
         var journal = stallable.Journal;
         var log = new EventRecordingLogger();
         var applied = 0;
-        var executor = new DurableMutationExecutor(journal, log);
+        var executor = WalTestJournal.Executor(journal, log);
         var mutation = ExecutePutAsync(executor, journal, "k", () => Interlocked.Increment(ref applied));
 
         // The idle journal thread waits without a timeout until a waiter registers in the batch, so this pins the parked path.
-        await journal.WaitUntilAsync(static j => j.GroupCommit!.GetJournalThreadWaitTimeoutMs() != Timeout.Infinite, Bound, TimeProvider.System, cancellationToken);
+        await journal.WaitUntilAsync(static j => j.ReadyQueue.Outstanding != 0, Bound, TimeProvider.System, cancellationToken);
         _ = await Assert.That(mutation.IsCompleted).IsFalse();
 
         await stallable.ShutdownAsync();
@@ -95,32 +95,29 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
     {
         await using var stallable = await StallableJournal.CreateAsync(Dir, true, TimeSpan.FromMilliseconds(250), NullLogger.Instance, cancellationToken);
         var journal = stallable.Journal;
-        await journal.AppendPutUnderGateAsync(CacheKey.Default("k"), Payload, cancellationToken);
-
-        // Armed before the commit: a batch of one is due at once, so a commit issued first could reach the disk before the stall.
         stallable.Writer.Flush.Arm();
-        var parked = CommitAsync(journal);
+        var parked = journal.AppendPutUnderGateAsync(CacheKey.Default("k"), Payload, cancellationToken).AsTask();
         await stallable.Writer.Flush.Entered.WaitAsync(Bound, TimeProvider.System, cancellationToken);
 
         // The fsync blocks; the stop gives up, faults the reachable waiters and reports the stuck thread.
         await journal.DisposeAsync();
-        _ = await NodeAsyncAssert.ThrowsAsync<JournalShutdownRefusedException>(parked, Bound, TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(parked, Bound, TimeProvider.System, cancellationToken);
 
         // The slow fsync now succeeds and the thread exits cleanly, but the failure recorded by the stop wins.
         stallable.Writer.Flush.Release();
-        _ = await Assert.That(await journal.DurabilityPipeline.TryJoinJournalThreadAsync(Bound)).IsTrue();
+        await journal.WaitForWriterAsync(Bound, cancellationToken);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<JournalShutdownRefusedException>(CommitAsync(journal), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(CommitAsync(journal), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
 
-    private static Task CommitAsync(JournalCoordinator journal) => journal.AwaitDurabilityCommitAsync(CancellationToken.None).AsTask();
+    private static Task CommitAsync(WalCoordinator journal) => journal.AwaitDurabilityCommitAsync(CancellationToken.None).AsTask();
 
     private static Task<int> ExecutePutAsync(DurableMutationExecutor executor, IJournalCoordinator journal, string key, Func<int> apply) => executor.ExecuteAsync(
         CacheKey.Default(key),
         static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
         new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, Func<int> Apply), int>(
             (journal, CacheKey.Default(key), apply),
-            static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, s.Key, Payload, ct),
+            static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, Payload, ct),
             static (s, _) => ValueTask.FromResult(s.Apply())),
         CancellationToken.None).AsTask();
 }

@@ -6,10 +6,9 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
-using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Snapshot;
 using Squirix.Server.Storage.Snapshot.Binary;
@@ -53,15 +52,8 @@ public sealed class CutRecoveryConsistencyTests : DisposableServerUnitTestBase
             JournalMaxSegmentMb = 1,
         };
         using var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            persistence,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
-        var coordinator = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
+        await using var journal = await WalTestJournal.OpenAsync(persistence, manifestStore, TimeProvider.System, cancellationToken);
+        var coordinator = (await Assert.That(journal).IsTypeOf<WalCoordinator>())!;
         var writer = StoreFactory.CreateWriter(persistence);
         var overflowPayload = JournalEntryPayloadKit.EncodePut(new string('y', RollOverflowChars));
         var overflowFrameLen = PutFrameLength(overflowPayload, OverflowKey);
@@ -81,7 +73,7 @@ public sealed class CutRecoveryConsistencyTests : DisposableServerUnitTestBase
     protected override void DisposeManaged() => _testMeter.Dispose();
 
     private static async Task<SnapshotRef> CutSnapshotDuringSegmentRollAsync(
-        JournalCoordinator journal,
+        WalCoordinator journal,
         Ledger manifestStore,
         ISnapshotWriter writer,
         byte[] overflowPayload,
@@ -127,21 +119,21 @@ public sealed class CutRecoveryConsistencyTests : DisposableServerUnitTestBase
         return await snapshotTask.WaitAsync(TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
     }
 
-    private static async Task FillSegmentOneForRollAsync(JournalCoordinator journal, int overflowFrameLen, CancellationToken cancellationToken)
+    private static async Task FillSegmentOneForRollAsync(WalCoordinator journal, int overflowFrameLen, CancellationToken cancellationToken)
     {
         var fillPayload = JournalEntryPayloadKit.EncodePut(new string('x', FillChunkChars));
         var fillFrameLen = PutFrameLength(fillPayload, FillKey);
         const long maxSegmentBytes = 1024L * 1024L;
 
-        while (journal.CurrentSegmentIndex == 1 && journal.EventLoop.ActiveSegmentWrittenBytes + overflowFrameLen <= maxSegmentBytes &&
-               journal.EventLoop.ActiveSegmentWrittenBytes + fillFrameLen <= maxSegmentBytes)
+        while (journal.CurrentSegmentIndex == 1 && journal.UsedBytes + overflowFrameLen <= maxSegmentBytes &&
+               journal.UsedBytes + fillFrameLen <= maxSegmentBytes)
         {
             await journal.AppendPutUnderGateAsync(FillKey, fillPayload, cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
         }
 
         _ = await Assert.That(journal.CurrentSegmentIndex).IsEqualTo(1);
-        _ = await Assert.That(journal.EventLoop.ActiveSegmentWrittenBytes + overflowFrameLen > maxSegmentBytes).IsTrue();
+        _ = await Assert.That(journal.UsedBytes + overflowFrameLen > maxSegmentBytes).IsTrue();
     }
 
     private static int PutFrameLength(ReadOnlyMemory<byte> payload, CacheKey key)
@@ -154,7 +146,7 @@ public sealed class CutRecoveryConsistencyTests : DisposableServerUnitTestBase
             Key = key,
             PutEntryBytes = payload,
         };
-        return JournalFraming.FrameTotalLength(BinaryJournalCodec.PrepareEncode(journalRecord).BodyLength);
+        return PreparedWalBlock.Prepare([journalRecord]).TotalLength;
     }
 
     private async Task AssertTailRecoveredAfterSnapshotAsync(PersistenceOptions persistence, Ledger manifestStore, CancellationToken cancellationToken)
@@ -168,7 +160,10 @@ public sealed class CutRecoveryConsistencyTests : DisposableServerUnitTestBase
             StoreFactory.CreateReader(),
             TimeProvider.System);
         var options = new RecoveryOptions { BlockOnStart = true };
-        await new RecoveryService<object?>(options, NullLogger<RecoveryService<object?>>.Instance, recoveryDependencies).StartAsync(cancellationToken);
+        await new RecoveryService<object?>(options, NullLogger<RecoveryService<object?>>.Instance, recoveryDependencies)
+        {
+            Wal = await WalTestJournal.PrepareAsync(persistence, manifestStore, cancellationToken),
+        }.StartAsync(cancellationToken);
 
         _ = await Assert.That(cache.GetValue(BaseKey, cancellationToken).Value).IsEqualTo("base");
         var tailEntry = cache.GetValue(TailKey, cancellationToken);

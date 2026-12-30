@@ -18,8 +18,12 @@ internal readonly record struct JournalAppendContext(AsyncLockOwnership Ownershi
         void ReleaseGate();
     }
 
+    internal IJournalMutationAppender? Destination { get; init; }
+
     public static implicit operator JournalAppendContext(AsyncLockOwnership ownership)
     {
         return new JournalAppendContext(ownership, null);
     }
+
+    internal IJournalMutationAppender Target(IJournalMutationAppender journal) => Destination ?? journal;
 }

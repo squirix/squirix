@@ -8,6 +8,8 @@ using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Manifest;
+using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
 
@@ -20,6 +22,7 @@ public class JournalReplayBenchmarks
     private const int EntrySize = 64;
     private const int FrameCount = 100_000;
     private const int SegmentIndex = 1;
+    private WalRecovery? _plan;
     private string _dataDir = string.Empty;
 
     /// <summary>Removes the journal directory.</summary>
@@ -32,8 +35,7 @@ public class JournalReplayBenchmarks
     public int ReplayAll()
     {
         var count = 0;
-        using var records = JournalReadPath.ReadAll(_dataDir, SegmentIndex, CancellationToken.None);
-        while (records.MoveNext())
+        foreach (var record in ThrowHelper.Required(_plan, "Replay requires setup.").Replay(CancellationToken.None))
             count++;
 
         return count;
@@ -48,8 +50,7 @@ public class JournalReplayBenchmarks
         using var writer = JournalSegmentWriterFactory.Create();
         writer.OpenSegment(JournalReadPath.BuildSegmentPath(_dataDir, SegmentIndex), false);
 
-        Span<byte> header = stackalloc byte[JournalFraming.FileHeaderSize];
-        JournalFraming.WriteFileHeader(header);
+        var header = WalBlockHeader.Segment;
         writer.Write(header, 0);
 
         long offset = header.Length;
@@ -65,8 +66,8 @@ public class JournalReplayBenchmarks
                 Key = new CacheKey("bench", "key-" + i.ToString(CultureInfo.InvariantCulture)),
                 PutEntryBytes = new byte[EntrySize],
             };
-            var prepared = BinaryJournalCodec.PrepareEncode(record);
-            var frameLength = JournalFraming.FrameTotalLength(prepared.BodyLength);
+            var prepared = PreparedWalBlock.Prepare([record]);
+            var frameLength = prepared.TotalLength;
             if (used + frameLength > batch.Length)
             {
                 writer.Write(batch.AsSpan(0, used), offset);
@@ -75,12 +76,12 @@ public class JournalReplayBenchmarks
             }
 
             var frame = batch.AsSpan(used, frameLength);
-            _ = BinaryJournalCodec.Encode(record, frame[JournalFraming.FrameHeaderSize..^JournalFrameEnvelope.FooterSize], in prepared);
-            JournalFraming.SealFrame(frame);
+            prepared.CopyTo(frame, i);
             used += frameLength;
         }
 
         writer.Write(batch.AsSpan(0, used), offset);
         writer.FlushToDisk();
+        _plan = WalRecovery.Prepare(_dataDir, new State(), [], CancellationToken.None);
     }
 }

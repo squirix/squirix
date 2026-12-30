@@ -149,7 +149,7 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
         var put = target.PutAsync("a", cancellationToken);
 
         // The idle journal thread waits without a timeout until a waiter registers in the batch, so this pins the parked path.
-        await journal.Journal.WaitUntilAsync(static j => j.GroupCommit!.GetJournalThreadWaitTimeoutMs() != Timeout.Infinite, StallTimeout, TimeProvider.System, cancellationToken);
+        await journal.Journal.WaitUntilAsync(static j => j.ReadyQueue.Outstanding == 1, StallTimeout, TimeProvider.System, cancellationToken);
         await journal.ShutdownAsync();
 
         _ = await Assert.That((await put.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken)).Added).IsTrue();
@@ -205,11 +205,12 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
         var target = new Target(journal);
         journal.Writer.Flush.Arm();
         int applied;
-        bool flushEntered;
+        var beforeFlush = journal.Journal.NextSequence;
         try
         {
             applied = await ReplicatedPutAsync(target, "a", cancellationToken).WaitAsync(ShouldCompleteTimeout, TimeProvider.System, cancellationToken);
-            flushEntered = journal.Writer.Flush.Entered.IsCompleted;
+            await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            _ = await Assert.That(journal.Journal.NextSequence).IsEqualTo(beforeFlush);
         }
         finally
         {
@@ -217,7 +218,6 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
         }
 
         _ = await Assert.That(applied).IsEqualTo(1);
-        _ = await Assert.That(flushEntered).IsFalse();
         _ = await Assert.That(target.Memory.Snapshot).IsEqualTo(KeyA);
     }
 
@@ -302,7 +302,7 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
         {
             var log = new EventRecordingLogger();
             Journal = journal;
-            Executor = new DurableMutationExecutor(journal.Journal, log);
+            Executor = WalTestJournal.Executor(journal.Journal, log);
         }
 
         /// <summary>Gets the executor the mutations run through.</summary>
@@ -348,7 +348,7 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
                 static (s, _) => SignalPreconditionRanAsync(s.Ran),
                 new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, TaskCompletionSource Ran), int>(
                     (Journal.Journal, cacheKey, JournalEntryPayloadKit.EncodePut(key), preconditionRan),
-                    static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, s.Key, s.Payload, ct),
+                    static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
                     static (_, _) => ValueTask.FromResult(1)),
                 cancellationToken).AsTask();
         }
@@ -373,7 +373,7 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
                 static (s, _) => SkipWhenMemoryHoldsKeyAsync(s.Ran, s.Memory),
                 new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, TaskCompletionSource Ran, AppliedKeys Memory), int>(
                     (Journal.Journal, cacheKey, JournalEntryPayloadKit.EncodePut(key), preconditionRan, Memory),
-                    static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, s.Key, s.Payload, ct),
+                    static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
                     static (_, _) => ValueTask.FromResult(1)),
                 cancellationToken).AsTask();
         }

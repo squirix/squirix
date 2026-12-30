@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
@@ -28,13 +29,13 @@ public sealed class JournalSegmentSeedTests : IsolatedStorageTestBase
     public async Task FreshStartSeedsHeaderBytes(bool groupCommit, CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
-        var seeded = journal.Journal.EventLoop.ActiveSegmentWrittenBytes;
+        var seeded = journal.Journal.UsedBytes;
 
         await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
         await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
 
-        _ = await Assert.That(seeded).IsEqualTo(JournalFraming.FileHeaderSize);
-        _ = await Assert.That(journal.Journal.EventLoop.ActiveSegmentWrittenBytes).IsEqualTo(SegmentLength(1));
+        _ = await Assert.That(seeded).IsEqualTo(WalBlockHeader.Segment.Length);
+        _ = await Assert.That(journal.Journal.UsedBytes).IsEqualTo(SegmentLength(1));
     }
 
     /// <summary>A restart seeds the active segment counter with the current segment's on-disk length before any append opens it.</summary>
@@ -55,8 +56,8 @@ public sealed class JournalSegmentSeedTests : IsolatedStorageTestBase
         var onDisk = SegmentLength(1);
         await using var restarted = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
 
-        _ = await Assert.That(restarted.Journal.EventLoop.ActiveSegmentWrittenBytes).IsEqualTo(onDisk);
-        _ = await Assert.That(onDisk).IsGreaterThan(JournalFraming.FileHeaderSize);
+        _ = await Assert.That(restarted.Journal.UsedBytes).IsEqualTo(onDisk);
+        _ = await Assert.That(onDisk).IsGreaterThan(WalBlockHeader.Segment.Length);
     }
 
     private long SegmentLength(int segmentIndex) => new FileInfo(JournalReadPath.BuildSegmentPath(Dir, segmentIndex)).Length;

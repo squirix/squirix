@@ -8,37 +8,31 @@ using Squirix.Server.Utils;
 namespace Squirix.Server.Storage.Journaling.Read;
 
 /// <summary>Read-only scan of a stable segment. Only verified groups reach the callback.</summary>
-[System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "MA0182", Justification = "Offline format verifier used by recovery fixtures before activation.")]
 internal static class WalBlockScanner
 {
     internal static (ulong NextSequence, long ValidBytes, bool IncompleteTail) Scan(
         Stream stream, ulong expected, bool active, Action<JournalRecord[]> accept)
     {
-        ArgumentOutOfRangeException.ThrowIfZero(expected);
-        stream.Position = 0;
-        Span<byte> header = stackalloc byte[WalBlockHeader.Size];
-        var segment = ReadAvailable(stream, header[..WalBlockHeader.Segment.Length]);
-        if (!WalBlockHeader.Segment.StartsWith(segment))
-            throw new InvalidDataException("Unsupported WAL segment signature or version.");
+        using var input = new WalInput(stream);
+        return Scan(input, expected, active, accept);
+    }
 
+    internal static (ulong NextSequence, long ValidBytes, bool IncompleteTail) Scan(
+        WalInput stream, ulong expected, bool active, Action<JournalRecord[]> accept, bool restoreMagic = false)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(expected);
         long valid = 0;
-        if (segment.Length == WalBlockHeader.Segment.Length)
+        if (restoreMagic || ReadSegmentHeader(stream))
         {
             valid = stream.Position;
             while (valid < stream.Length)
             {
-                var bytes = ReadAvailable(stream, header);
-                WalBlockHeader.Validate(bytes, expected);
-                if (bytes.Length < header.Length)
-                    break;
-
-                var count = BinaryPrimitives.ReadInt32LittleEndian(header[12..]);
-                var records = ReadGroup(stream, header, expected, count);
+                var records = ReadNext(stream, expected);
                 if (records == null)
                     break;
 
                 accept(records);
-                expected += Convert.ToUInt64(count);
+                expected += Convert.ToUInt64(records.Length);
                 valid = stream.Position;
             }
 
@@ -47,6 +41,24 @@ internal static class WalBlockScanner
         }
 
         return active ? (expected, valid, true) : throw new InvalidDataException("Truncated sealed WAL segment.");
+    }
+
+    internal static bool ReadSegmentHeader(WalInput stream)
+    {
+        stream.Position = 0;
+        Span<byte> header = stackalloc byte[WalBlockHeader.Segment.Length];
+        var segment = ReadAvailable(stream, header);
+        return WalBlockHeader.Segment.StartsWith(segment)
+            ? segment.Length == header.Length
+            : throw new InvalidDataException("Unsupported WAL segment signature or version.");
+    }
+
+    internal static JournalRecord[]? ReadNext(WalInput stream, ulong expected)
+    {
+        Span<byte> header = stackalloc byte[WalBlockHeader.Size];
+        var bytes = ReadAvailable(stream, header);
+        WalBlockHeader.Validate(bytes, expected);
+        return bytes.Length < header.Length ? null : ReadGroup(stream, header, expected, BinaryPrimitives.ReadInt32LittleEndian(header[12..]));
     }
 
     private static JournalRecord[] Decode(byte[] payload, ulong first, int count)
@@ -71,14 +83,14 @@ internal static class WalBlockScanner
         return offset == payload.Length ? records : throw new InvalidDataException("Trailing WAL payload bytes.");
     }
 
-    private static ReadOnlySpan<byte> ReadAvailable(Stream stream, Span<byte> destination)
+    private static ReadOnlySpan<byte> ReadAvailable(WalInput stream, Span<byte> destination)
     {
         var bytes = destination[..Convert.ToInt32(Math.Min(destination.Length, stream.Length - stream.Position))];
         stream.ReadExactly(bytes);
         return bytes;
     }
 
-    private static JournalRecord[]? ReadGroup(Stream stream, ReadOnlySpan<byte> header, ulong expected, int count)
+    private static JournalRecord[]? ReadGroup(WalInput stream, ReadOnlySpan<byte> header, ulong expected, int count)
     {
         var length = BinaryPrimitives.ReadInt32LittleEndian(header[16..]);
         if (stream.Length - stream.Position < length)
@@ -93,7 +105,7 @@ internal static class WalBlockScanner
         return ReadTrailer(stream, header) ? records : null;
     }
 
-    private static bool ReadTrailer(Stream stream, ReadOnlySpan<byte> header)
+    private static bool ReadTrailer(WalInput stream, ReadOnlySpan<byte> header)
     {
         Span<byte> expected = stackalloc byte[WalBlockHeader.TrailerSize];
         Span<byte> trailer = stackalloc byte[WalBlockHeader.TrailerSize];

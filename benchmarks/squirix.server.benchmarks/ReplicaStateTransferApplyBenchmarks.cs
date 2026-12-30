@@ -111,7 +111,7 @@ public class ReplicaStateTransferApplyBenchmarks
         var logging = new JournalLoggingCacheDecorator<StoredValue>(
             client,
             _host.Coordinator,
-            new DurableMutationExecutor(_host.Coordinator, NullLogger<DurableMutationExecutor>.Instance),
+            _host.Executor,
             TimeProvider.System,
             physical.RawReader);
         var local = new JournalPayloadPrepareCacheDecorator<StoredValue>(logging);

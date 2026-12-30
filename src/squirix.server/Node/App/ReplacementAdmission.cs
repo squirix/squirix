@@ -36,11 +36,28 @@ internal sealed class ReplacementAdmission<T>
         if (growth == 0 && !magnitudeUnknown)
             return 0;
 
-        // The append gate serializes reservations. Apply or failure releases them.
-        var pending = Interlocked.Read(ref _pendingJournalGrowth);
-        var combined = Math.Min(pending, long.MaxValue - growth) + growth;
-        _gate.ThrowIfMemoryGrowingWriteRejected(combined, magnitudeUnknown, AdmissionOperations.Set);
-        _ = Interlocked.Add(ref _pendingJournalGrowth, growth);
-        return growth;
+        // Reserve before reading live accounting. A concurrent apply charges live bytes before releasing its claim.
+        var pending = Volatile.Read(ref _pendingJournalGrowth);
+        while (true)
+        {
+            var combined = checked(pending + growth);
+            var observed = Interlocked.CompareExchange(ref _pendingJournalGrowth, combined, pending);
+            if (observed != pending)
+            {
+                pending = observed;
+                continue;
+            }
+
+            try
+            {
+                _gate.ThrowIfMemoryGrowingWriteRejected(combined, magnitudeUnknown, AdmissionOperations.Set);
+                return growth;
+            }
+            catch
+            {
+                ReleaseJournalGrowth(growth);
+                throw;
+            }
+        }
     }
 }

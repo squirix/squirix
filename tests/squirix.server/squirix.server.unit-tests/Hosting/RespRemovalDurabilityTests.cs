@@ -97,5 +97,6 @@ public sealed class RespRemovalDurabilityTests : IsolatedStorageTestBase
         {
             _ = services.AddSingleton(clock);
             _ = services.AddSingleton<IJournalCoordinator>(gated.Journal);
+            _ = services.AddSingleton(WalTestJournal.Executor(gated.Journal));
         });
 }

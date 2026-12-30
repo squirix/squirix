@@ -48,7 +48,7 @@ internal sealed class AppliedKeys
             static (s, _) => new ValueTask<DurableMutationCondition<int>>(s.Memory.Contains(s.Key) ? DurableMutationCondition<int>.Skip(0) : DurableMutationCondition<int>.Apply()),
             new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, AppliedKeys Memory), int>(
                 (journal, cacheKey, JournalEntryPayloadKit.EncodePut(key), this),
-                static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, s.Key, s.Payload, ct),
+                static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
                 static (s, _) => s.Memory.ApplyAsync(s.Key)),
             cancellationToken).AsTask();
     }
@@ -82,13 +82,15 @@ internal sealed class AppliedKeys
     {
         ArgumentNullException.ThrowIfNull(executor);
         var cacheKey = CacheKey.Default(key);
+        var payload = JournalEntryPayloadKit.EncodePut(value);
         return executor.ExecuteAsync(
             cacheKey,
             static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
             new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, AppliedKeys Memory), int>(
-                (journal, cacheKey, JournalEntryPayloadKit.EncodePut(value), this),
-                static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, s.Key, s.Payload, ct),
-                static (s, _) => s.Memory.ApplyAsync(s.Key)),
+                (journal, cacheKey, payload, this),
+                static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, s.Key, s.Payload, ct),
+                static (s, _) => s.Memory.ApplyAsync(s.Key),
+                entryBound: payload.Length),
             cancellationToken,
             replicaApply,
             scope).AsTask();
@@ -109,12 +111,12 @@ internal sealed class AppliedKeys
             static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
             new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, AppliedKeys Memory), int>(
                 (journal, cacheKey, this),
-                static (s, ownership, ct) => s.Journal.AppendRemoveAsync(ownership, s.Key, ct),
+                static (s, ownership, ct) => ownership.Target(s.Journal).AppendRemoveAsync(ownership, s.Key, ct),
                 static (s, _) => s.Memory.UnapplyAsync(s.Key)),
             cancellationToken).AsTask();
     }
 
-    private ValueTask<int> ApplyAsync(CacheKey key)
+    internal ValueTask<int> ApplyAsync(CacheKey key)
     {
         _ = Signal(key).TrySetResult();
         return ValueTask.FromResult(1);

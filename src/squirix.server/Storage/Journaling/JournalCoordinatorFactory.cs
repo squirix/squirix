@@ -1,40 +1,18 @@
-using System;
 using System.Collections.Generic;
-using Squirix.Server.Logging;
-using Squirix.Server.Storage.Journaling.Abstractions;
+using System.Threading;
+using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Manifest;
-using Squirix.Server.Threading;
 
 namespace Squirix.Server.Storage.Journaling;
 
-/// <summary>Creates <see cref="IJournalCoordinator" /> instances.</summary>
+/// <summary>Prepares the verified WAL prefix before writer startup.</summary>
 internal static class JournalCoordinatorFactory
 {
-    /// <summary>Creates the coordinator and hands back the startup repairs so the caller can log them.</summary>
-    /// <param name="persistence">Persistence options.</param>
-    /// <param name="manifest">The current manifest.</param>
-    /// <param name="store">The manifest ledger.</param>
-    /// <param name="gate">The startup gate.</param>
-    /// <param name="loggerFactory">Creates the loggers of the coordinator and its components.</param>
-    /// <param name="timeProvider">The clock the journal stall probe and slow-operation warnings measure with.</param>
-    /// <param name="repairs">Every repair startup recovery applied to a segment file; empty when nothing changed.</param>
-    /// <returns>The coordinator.</returns>
-    internal static IJournalCoordinator Create(
-        PersistenceOptions persistence,
-        State manifest,
-        Ledger store,
-        AsyncManualResetEvent gate,
-        IServerLoggerFactory loggerFactory,
-        TimeProvider timeProvider,
-        out IReadOnlyList<JournalRepair> repairs)
+    internal static WalRecovery PrepareHosted(PersistenceOptions options, State manifest, List<JournalRepair> repairs, CancellationToken token)
     {
-        ArgumentNullException.ThrowIfNull(persistence);
-        ArgumentNullException.ThrowIfNull(loggerFactory);
-        ArgumentNullException.ThrowIfNull(timeProvider);
-        JournalRecoveryScan.DeleteOrphanedRollTempFiles(persistence.DataDir);
-        var prepared = JournalRecoveryScan.PrepareActiveSegmentForSequenceScan(manifest, persistence);
-        JournalRecoveryScan.ThrowIfFramesAboveCurrentSegment(manifest, persistence);
-        repairs = prepared;
-        return new JournalCoordinator(persistence, manifest, store, gate, loggerFactory, timeProvider);
+        token.ThrowIfCancellationRequested();
+        _ = System.IO.Directory.CreateDirectory(options.DataDir);
+        JournalRecoveryScan.DeleteOrphanedRollTempFiles(options.DataDir);
+        return WalRecovery.Prepare(options.DataDir, manifest, repairs, token);
     }
 }

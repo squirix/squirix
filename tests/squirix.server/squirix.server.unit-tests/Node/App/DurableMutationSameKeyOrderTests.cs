@@ -3,9 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.Node.App;
 using Squirix.Server.TestKit;
-using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -33,7 +31,7 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
     {
         await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
 
         _ = await memory.PutAsync(executor, journal.Journal, "k", cancellationToken);
         var added = await memory.AddIfAbsentAsync(executor, journal.Journal, "k", cancellationToken);
@@ -51,7 +49,7 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
     {
         await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
         journal.Writer.Flush.Arm();
         int put;
         int added;
@@ -94,7 +92,7 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
     {
         await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
         using var waiterCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         journal.Writer.Flush.Arm();
         try
@@ -133,7 +131,7 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
         // The stalled write keeps the first call in flight in both modes: grouped waits for the write ack, ungrouped for the flush behind it.
         await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
         journal.Writer.Write.Arm();
         bool pendingDuringStall;
         bool successorAllocated;
@@ -173,7 +171,7 @@ public sealed class DurableMutationSameKeyOrderTests : IsolatedStorageTestBase
     {
         await using var journal = await CreateWarmJournalAsync(groupCommit, cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
         journal.Writer.Flush.Arm();
         try
         {

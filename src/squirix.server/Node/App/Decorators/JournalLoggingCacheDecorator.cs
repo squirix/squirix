@@ -82,8 +82,9 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             ordered || retiredThrough.IsKnown ? EvaluateRemovePreconditionAsync : static (_, _) => ValueTask.FromResult(DurableMutationCondition<bool>.Apply()),
             new DurableMutationPipeline<RemoveMutationArgs, bool>(
                 new RemoveMutationArgs(this, cacheKey, operationId, ordered ? new StrongBox<bool>() : null) { RetiredThrough = retiredThrough },
-                static (s, ownership, ct) => s.Self._journal.AppendRemoveAsync(ownership, s.Key, ct),
-                ordered ? ApplyOrderedRemoveAsync : static (s, ct) => s.Self._inner.RemoveAsync(s.OperationId, s.Key, ct)),
+                static (s, ownership, ct) => ownership.Target(s.Self._journal).AppendRemoveAsync(ownership, s.Key, ct),
+                ordered ? ApplyOrderedRemoveAsync : static (s, ct) => s.Self._inner.RemoveAsync(s.OperationId, s.Key, ct),
+                entryBound: 0),
             cancellationToken,
             replicaApply,
             scope);
@@ -246,7 +247,8 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
                 (this, new PutJournalArgs(cacheKey, payload),
                     new SetMemoryArgs(operationId, cacheKey, entry, payload.Length, _capacityCache == null ? null : new CapacityDecision())),
                 static (s, ownership, ct) => CapacityDecision.AppendPutAsync(s.Self, in ownership, s.Journal.CacheKey, s.Journal.Payload, s.Memory.Capacity, ct),
-                static (s, ct) => s.Self.ApplySetEntryAsync(s.Memory, ct)),
+                static (s, ct) => s.Self.ApplySetEntryAsync(s.Memory, ct),
+                entryBound: payload.Length),
             cancellationToken,
             mutation.ReplicaApply,
             mutation.Scope).ConfigureAwait(false);
@@ -293,7 +295,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             static (s, ct) => EvaluateDecidedUpsertAsync(s, ct),
             new DurableMutationPipeline<DecidedUpsertState<TArgs>, bool>(
                 state,
-                static (s, ownership, ct) => s.Self._journal.AppendPutAsync(ownership, s.CacheKey, s.Upsert.Payload, ct),
+                static (s, ownership, ct) => ownership.Target(s.Self._journal).AppendPutAsync(ownership, s.CacheKey, s.Upsert.Payload, ct),
                 static (s, ct) => ApplyDecidedAsync(s, ct)),
             cancellationToken,
             false,
@@ -343,10 +345,14 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
                     // The precondition predicted an add under the key lock: an apply that refused it leaves a put frame the memory never took.
                     if (!actual)
                     {
-                        s.Self._journal.FailJournalPipeline(
-                            new InvalidOperationException("an add predicted to take effect was refused by memory after its journal frame entered the ring."));
+                        var failure = new InvalidOperationException("an add predicted to take effect was refused by memory after its journal frame entered the ring.");
+                        if (s.Self._executor.Wal != null)
+                            throw failure;
+
+                        s.Self._journal.FailJournalPipeline(failure);
                     }
-                }),
+                },
+                prepared.EncodedLength),
             cancellationToken,
             false,
             scope);
@@ -409,11 +415,11 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             CancellationToken cancellationToken)
         {
             if (capacity == null)
-                return cache._journal.AppendPutAsync(ownership, key, payload, cancellationToken);
+                return ownership.Target(cache._journal).AppendPutAsync(ownership, key, payload, cancellationToken);
             capacity.Victim = cache._capacityCache!.SelectCapacityVictim(key);
             return capacity.Victim is { } victim
-                ? cache._journal.AppendPutWithEvictionAsync(ownership, key, payload, victim.Key, cancellationToken)
-                : cache._journal.AppendPutAsync(ownership, key, payload, cancellationToken);
+                ? ownership.Target(cache._journal).AppendPutWithEvictionAsync(ownership, key, payload, victim.Key, cancellationToken)
+                : ownership.Target(cache._journal).AppendPutAsync(ownership, key, payload, cancellationToken);
         }
     }
 

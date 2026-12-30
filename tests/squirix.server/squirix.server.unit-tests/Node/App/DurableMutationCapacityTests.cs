@@ -4,9 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.Node.App;
 using Squirix.Server.TestKit;
-using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -42,7 +40,7 @@ public sealed class DurableMutationCapacityTests : IsolatedStorageTestBase
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, CapacityMb, cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
 
         _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
             memory.PutAsync(executor, journal.Journal, "big", OversizedValue(), cancellationToken),
@@ -74,7 +72,7 @@ public sealed class DurableMutationCapacityTests : IsolatedStorageTestBase
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, CapacityMb, cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
 
         _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
             memory.PutAsync(executor, journal.Journal, "a", OversizedValue(), cancellationToken),

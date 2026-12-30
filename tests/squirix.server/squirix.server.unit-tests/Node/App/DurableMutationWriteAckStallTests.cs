@@ -42,7 +42,7 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
     public async Task OtherKeyQueuesDuringStalledWrite(CancellationToken cancellationToken)
     {
         await using var journal = await CreateWarmJournalAsync(cancellationToken);
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
         var memory = new AppliedKeys();
         journal.Writer.Write.Arm();
         var first = memory.PutAsync(executor, journal.Journal, "a", cancellationToken);
@@ -52,12 +52,8 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
             await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             var before = journal.Journal.NextSequence;
             second = memory.PutAsync(executor, journal.Journal, "b", cancellationToken);
-            await journal.Journal.WaitUntilAsync(j => j.NextSequence > before, StallTimeout, TimeProvider.System, cancellationToken);
-
-            // Once the second sequence is allocated, taking the gate proves that its frame was published.
-            using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            bound.CancelAfter(StallTimeout);
-            using var gate = await journal.Journal.MutationGate.LockAsync(bound.Token);
+            await journal.Journal.WaitUntilAsync(static j => j.ReadyQueue.Outstanding == 2, StallTimeout, TimeProvider.System, cancellationToken);
+            _ = await Assert.That(journal.Journal.NextSequence).IsEqualTo(before);
             _ = await Assert.That(first.IsCompleted || second.IsCompleted).IsFalse();
             _ = await Assert.That(memory.Snapshot).IsEmpty();
         }
@@ -117,7 +113,7 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
         var reason = new IOException("journal device lost");
 
         // The latch lands under the mutation gate, after admission and before the append reaches the ring.
-        var put = new DurableMutationExecutor(journal.Journal, log).ExecuteAsync(
+        var put = WalTestJournal.Executor(journal.Journal, log).ExecuteAsync(
             CacheKey.Default("a"),
             static (s, _) =>
             {
@@ -126,7 +122,7 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
             },
             new DurableMutationPipeline<(IJournalCoordinator Journal, IOException Reason), int>(
                 (journal.Journal, reason),
-                static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), ct),
+                static (s, ownership, ct) => ownership.Target(s.Journal).AppendPutAsync(ownership, CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), ct),
                 static (_, _) => ValueTask.FromResult(1)),
             cancellationToken).AsTask();
         var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(put, StallTimeout, TimeProvider.System, cancellationToken);
@@ -148,7 +144,7 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
         await using var journal = await CreateWarmJournalAsync(cancellationToken);
         var memory = new AppliedKeys();
         journal.Writer.Write.Arm();
-        var put = memory.PutAsync(new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance), journal.Journal, "a", cancellationToken);
+        var put = memory.PutAsync(WalTestJournal.Executor(journal.Journal), journal.Journal, "a", cancellationToken);
         await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
 
         await DisposeOverStuckWriteAsync(journal, put, cancellationToken);
@@ -170,7 +166,7 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
         await using var journal = await CreateWarmJournalAsync(cancellationToken);
         var memory = new AppliedKeys();
         journal.Writer.Write.Arm();
-        var put = memory.PutAsync(new DurableMutationExecutor(journal.Journal, log), journal.Journal, "a", cancellationToken);
+        var put = memory.PutAsync(WalTestJournal.Executor(journal.Journal, log), journal.Journal, "a", cancellationToken);
         await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
 
         SquirixException error;
@@ -191,7 +187,7 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
         _ = await Assert.That(transport.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         _ = await Assert.That(transport.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
         _ = await Assert.That(logged?.Level).IsEqualTo(ServerLogLevel.Warning);
-        _ = await Assert.That(logged?.Cause).IsTypeOf<ObjectDisposedException>();
+        _ = await Assert.That(logged?.Cause).IsTypeOf<TimeoutException>();
         _ = await Assert.That(journal.Journal.InFlightApplyGate.HasPending).IsFalse();
         _ = await Assert.That(memory.Snapshot).IsEmpty();
     }
@@ -207,7 +203,7 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
         await using var journal = await CreateWarmJournalAsync(cancellationToken);
         var memory = new AppliedKeys();
         journal.Writer.AfterWrite.Arm();
-        var put = memory.PutAsync(new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance), journal.Journal, "a", cancellationToken);
+        var put = memory.PutAsync(WalTestJournal.Executor(journal.Journal), journal.Journal, "a", cancellationToken);
         await journal.Writer.AfterWrite.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
 
         string crashImage;

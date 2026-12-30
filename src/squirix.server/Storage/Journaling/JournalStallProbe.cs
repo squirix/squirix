@@ -32,6 +32,16 @@ internal sealed class JournalStallProbe
     /// <returns>The acquisition timestamp, taken from the probe clock.</returns>
     internal long GateAcquired(string holder) => _gate.Begin(holder, _timeProvider.GetTimestamp());
 
+    internal void ReportBarrierHold(long acquired, string holder) => _reporter.ReportMutationGateHold(acquired, holder);
+
+    internal void FinishFlush()
+    {
+        var active = _io.TryRead(out _, out var started);
+        IoFinished();
+        if (active)
+            _reporter.ReportFsync(started);
+    }
+
     /// <summary>Records that the mutation gate was released.</summary>
     internal void GateReleased() => _gate.End();
 

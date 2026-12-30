@@ -9,6 +9,7 @@ using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Journaling.Ready;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
@@ -50,6 +51,100 @@ public sealed class WalGroupWriterTests
         _ = await Assert.That(window.Delay).IsEqualTo(TimeSpan.FromMilliseconds(8));
     }
 
+    /// <summary>Out-of-order apply never closes a gap or releases space for a later wrap.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ApplyGap(CancellationToken token)
+    {
+        using var dir = new TempDirectory("wal-gap");
+        var window = new WalApplyWindow(2, 0);
+        var queue = new WalReadyQueue(2, 1, 4096, 4096, 4096, new FakeTimeProvider(), window);
+        using var file = new Device(dir);
+        using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(2, 512));
+        var first = Append(queue);
+        _ = await Assert.That(queue.TryTake(1, 64, 1, token, out var second)).IsTrue();
+        second!.Publish([Remove()]);
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slow = first.ApplyAsync(release, static (source, _) => new ValueTask<int>(source.Task)).AsTask();
+        var fast = second.ApplyAsync(2, static (value, _) => ValueTask.FromResult(value)).AsTask();
+        _ = await Assert.That(fast.IsCompleted).IsFalse();
+        _ = owner.Step();
+        _ = await Assert.That(await fast.WaitAsync(token)).IsEqualTo(2);
+        _ = await Assert.That(slow.IsCompleted).IsFalse();
+        _ = await Assert.That(owner.DurableThrough).IsEqualTo(2UL);
+        _ = await Assert.That(window.Through).IsEqualTo(0UL);
+        _ = await Assert.That(window.Available).IsEqualTo(0);
+        _ = await Assert.That(queue.TryTake(1, 64, 1, token, out _)).IsFalse();
+        var cut = owner.CaptureAsync(
+            queue,
+            static (q, through, ct) => ValueTask.FromResult((through, q.TryTake(1, 64, 1, ct, out _))),
+            token).AsTask();
+        _ = await Assert.That(cut.IsCompleted).IsFalse();
+        release.SetResult(1);
+        _ = await Assert.That(await slow.WaitAsync(token)).IsEqualTo(1);
+        _ = await Assert.That(await cut.WaitAsync(token)).IsEqualTo((2UL, false));
+        _ = await Assert.That(window.Available).IsEqualTo(2);
+
+        _ = await Assert.That(queue.TryTake(0, 60, 2, token, out var next)).IsTrue();
+        next!.Publish([Remove(), Remove()]);
+        _ = owner.Step();
+        _ = await Assert.That(await next.Completion).IsEqualTo(4UL);
+        _ = await next.ApplyAsync(4, static (value, _) => ValueTask.FromResult(value));
+        _ = await Assert.That(window.Through).IsEqualTo(4UL);
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+    }
+
+    /// <summary>Apply failure latches before releasing the drain. A durable gap cannot enter a snapshot.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ApplyFailure(CancellationToken token)
+    {
+        using var dir = new TempDirectory("wal-apply-failure");
+        var window = new WalApplyWindow(2, 7);
+        var queue = new WalReadyQueue(1, 2, 4096, 4096, 4096, new FakeTimeProvider(), window);
+        using var file = new Device(dir);
+        using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(2, 512), 7);
+        var first = Append(queue);
+        _ = owner.Step();
+        _ = await Assert.That(await first.Completion).IsEqualTo(8UL);
+        var cut = owner.CaptureAsync(0, static (_, through, _) => ValueTask.FromResult(through), token).AsTask();
+        var apply = first.ApplyAsync(0, static (_, _) => ValueTask.FromException<int>(new IOException("apply"))).AsTask();
+        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(apply, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(cut, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        _ = await Assert.That(queue.Failure).IsTypeOf<IOException>();
+        _ = await Assert.That(window.Through).IsEqualTo(7UL);
+        _ = await Assert.That(queue.Stopped).IsTrue();
+        _ = await Assert.That(window.Available).IsEqualTo(2);
+    }
+
+    /// <summary>All refusal paths and stop during a cut return the admission and byte claims.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ApplyDrain(CancellationToken token)
+    {
+        using var dir = new TempDirectory("wal-drain");
+        var window = new WalApplyWindow(2, 0);
+        var queue = new WalReadyQueue(1, 2, 4096, 4096, 4096, new FakeTimeProvider(), window);
+        using var file = new Device(dir) { Fault = "sync" };
+        using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(2, 512));
+        _ = await Assert.That(queue.TryTake(0, 64, 2, token, out var aborted)).IsTrue();
+        aborted!.Abort();
+        _ = await Assert.That(window.Available).IsEqualTo(2);
+        _ = await Assert.That(queue.TryTake(0, 64, 2, token, out var first)).IsTrue();
+        first!.Publish([Remove()]);
+        _ = await Assert.That(window.Available).IsEqualTo(1);
+        var pause = window.PauseAsync(token).AsTask();
+        _ = await Assert.That(queue.TryTake(0, 64, 1, token, out _)).IsFalse();
+        queue.Close();
+        owner.Run();
+        using var held = await pause.WaitAsync(token);
+        await FailedAsync(first);
+        _ = await Assert.That(window.Through).IsEqualTo(0UL);
+        _ = await Assert.That(window.Available).IsEqualTo(2);
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+        _ = await Assert.That(queue.DiskBytes).IsEqualTo(0L);
+    }
+
     /// <summary>During sync the next arrival remains outside the sealed range.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -84,6 +179,34 @@ public sealed class WalGroupWriterTests
         queue.Close();
         owner.Run();
         _ = await Assert.That(await file.ReplayAsync(1, token)).IsEqualTo(4UL);
+    }
+
+    /// <summary>A slow sync must not turn the next ready groups into one sync per request.</summary>
+    [Test]
+    public async Task OverdueBacklog()
+    {
+        using var dir = new TempDirectory("wal-overdue");
+        var clock = new FakeTimeProvider();
+        var queue = Create(clock);
+        using var file = new Device(dir);
+        using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(3, 512, TimeSpan.FromMilliseconds(2)));
+        _ = Append(queue);
+        _ = owner.Step();
+        clock.Advance(TimeSpan.FromMilliseconds(2));
+        file.DuringSync = () =>
+        {
+            for (var i = 0; i < 5; i++)
+                _ = Append(queue);
+            clock.Advance(TimeSpan.FromMilliseconds(5));
+        };
+        _ = owner.Step();
+        file.DuringSync = null;
+        _ = await Assert.That(owner.DurableThrough).IsEqualTo(1UL);
+        _ = await Assert.That(owner.Step()).IsEqualTo(TimeSpan.Zero);
+        _ = await Assert.That(owner.DurableThrough).IsEqualTo(4UL);
+        _ = await Assert.That(owner.Step()).IsEqualTo(TimeSpan.Zero);
+        _ = await Assert.That(owner.DurableThrough).IsEqualTo(6UL);
+        _ = await Assert.That(file.Syncs).IsEqualTo(3);
     }
 
     /// <summary>A due deadline wins before the next ready head. Count and byte caps seal early.</summary>
@@ -210,14 +333,15 @@ public sealed class WalGroupWriterTests
         var queue = Create(new FakeTimeProvider());
         using var file = new Device(dir);
         using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(2, 512, TimeSpan.FromSeconds(10)));
-        queue.Arm();
+        using var wake = new WalWriterWake();
+        queue.Arm(wake);
         var first = Append(queue);
         _ = await Assert.That(queue.TryTake(0, 64, 1, token, out var pending)).IsTrue();
         await using var thread = ThreadRace.Start(
-            (queue, owner),
+            (queue, owner, wake),
             static s =>
             {
-                s.queue.Wait(Timeout.InfiniteTimeSpan);
+                s.wake.Wait(Timeout.InfiniteTimeSpan);
                 s.owner.Run();
             },
             static s => s.queue.Close(),

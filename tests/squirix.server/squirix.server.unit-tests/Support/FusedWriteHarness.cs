@@ -17,7 +17,6 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Snapshot.Binary;
 using Squirix.Server.TestKit;
@@ -56,7 +55,7 @@ internal sealed class FusedWriteHarness
         Journal = journal;
         Clock = JournalReplayKit.CreateWriteClock(TimeSpan.Zero);
         Physical = TestCache.CreateStoredValue(Clock);
-        Executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        Executor = WalTestJournal.Executor(journal.Journal);
         Cache = new JournalLoggingCacheDecorator<StoredValue>(innerOverride ?? new RequestCacheAdapter<StoredValue>(Physical), journal.Journal, Executor, Clock, Physical.RawReader)
         {
             ReplacementAdmission = replacementAdmission?.Invoke(Physical),
@@ -151,7 +150,7 @@ internal sealed class FusedWriteHarness
     internal List<Frame> ReadFrames(CancellationToken cancellationToken)
     {
         var frames = new List<Frame>();
-        using var records = JournalReadPath.ReadAll(Dir, 1, cancellationToken);
+        using var records = WalTestJournal.Replay(Dir, cancellationToken).GetEnumerator();
         while (records.MoveNext())
         {
             var record = records.Current;
@@ -171,7 +170,10 @@ internal sealed class FusedWriteHarness
         var memory = TestCache.CreateStoredValue(Clock);
         var dependencies = new RecoveryDependencies<StoredValue>(persistence, ledger, memory, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), Clock);
         var options = new RecoveryOptions { BlockOnStart = true };
-        await new RecoveryService<StoredValue>(options, NullLogger<RecoveryService<StoredValue>>.Instance, dependencies).StartAsync(cancellationToken);
+        await new RecoveryService<StoredValue>(options, NullLogger<RecoveryService<StoredValue>>.Instance, dependencies)
+        {
+            Wal = await WalTestJournal.PrepareAsync(persistence, ledger, cancellationToken),
+        }.StartAsync(cancellationToken);
         return memory;
     }
 

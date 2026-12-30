@@ -5,16 +5,15 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Node.App;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 
 namespace Squirix.Server.Benchmarks;
 
 /// <summary>
-/// Hosts a production <see cref="JournalCoordinator" /> and <see cref="DurableMutationExecutor" /> over a <see cref="JournalMeasuringSegmentWriter" /> for the measurement
+/// Hosts a production <see cref="WalCoordinator" /> and <see cref="DurableMutationExecutor" /> over a <see cref="JournalMeasuringSegmentWriter" /> for the measurement
 /// runners.
 /// </summary>
 [Immutable]
@@ -23,7 +22,7 @@ internal sealed class JournalMeasurementHost : IAsyncDisposable
     private readonly string _dataDir;
     private readonly Ledger _ledger;
 
-    private JournalMeasurementHost(string dataDir, Ledger ledger, JournalMeasuringSegmentWriter writer, JournalCoordinator journal, DurableMutationExecutor executor)
+    private JournalMeasurementHost(string dataDir, Ledger ledger, JournalMeasuringSegmentWriter writer, WalCoordinator journal, DurableMutationExecutor executor)
     {
         _dataDir = dataDir;
         _ledger = ledger;
@@ -36,7 +35,7 @@ internal sealed class JournalMeasurementHost : IAsyncDisposable
     internal DurableMutationExecutor Executor { get; }
 
     /// <summary>Gets the production journal coordinator.</summary>
-    internal JournalCoordinator Journal { get; }
+    internal WalCoordinator Journal { get; }
 
     /// <summary>Gets the measuring and stallable writer injected into <see cref="Journal" />.</summary>
     internal JournalMeasuringSegmentWriter Writer { get; }
@@ -79,7 +78,7 @@ internal sealed class JournalMeasurementHost : IAsyncDisposable
         var ledger = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         var writer = new JournalMeasuringSegmentWriter();
         var manifest = await ledger.ReadCurrentOrDefaultAsync(CancellationToken.None).ConfigureAwait(false);
-        var journal = new JournalCoordinator(options, manifest, ledger, new AsyncManualResetEvent(true), writer, NullLoggerFactory.Instance, TimeProvider.System);
-        return new JournalMeasurementHost(dataDir, ledger, writer, journal, new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance));
+        var (journal, executor) = JournalBenchmarkHost.Open(options, manifest, ledger, writer, CancellationToken.None);
+        return new JournalMeasurementHost(dataDir, ledger, writer, journal, executor);
     }
 }

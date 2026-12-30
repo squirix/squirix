@@ -4,13 +4,12 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Diagnostics;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -44,14 +43,7 @@ public sealed class JournalAppendCancellationResilienceTests : IsolatedStorageTe
         };
 
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         await journal.WaitForStartupAsync(cancellationToken);
 
         const int iterations = 256;
@@ -84,15 +76,8 @@ public sealed class JournalAppendCancellationResilienceTests : IsolatedStorageTe
         };
 
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
-        var pipelined = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
+        await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
+        var pipelined = (await Assert.That(journal).IsTypeOf<WalCoordinator>())!;
 
         const int payloadSize = 16_000;
         var payload = new byte[payloadSize];
@@ -114,11 +99,7 @@ public sealed class JournalAppendCancellationResilienceTests : IsolatedStorageTe
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(cancelAfterMs));
         try
         {
-            // Only the admission runs under the gate: the durability waits overlap, so a cancellation can still land after the enqueue.
-            await journal.AppendAdmittedUnderGateAsync(
-                (Key: key, Payload: payload),
-                static (appender, s, ownership, ct) => appender.AppendPutAndAwaitCommitAsync(ownership, s.Key, s.Payload, ct),
-                cts.Token);
+            await journal.AppendPutUnderGateAsync(key, payload, cts.Token);
         }
         catch (OperationCanceledException ex)
         {

@@ -3,7 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.Storage.Journaling;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.TestKit;
 using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
@@ -21,7 +21,7 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class JournalAppendGateTests : IsolatedStorageTestBase
 {
     /// <summary>The message the journal refuses an append with when its caller does not hold the mutation gate.</summary>
-    internal const string GateRefusalMessage = "journal appends must hold the mutation gate (ExecuteUnderSnapshotBarrierAsync).";
+    internal const string GateRefusalMessage = "Direct WAL append requires the snapshot barrier.";
 
     private static readonly TimeSpan HolderEnterTimeout = TimeSpan.FromSeconds(10);
 
@@ -114,7 +114,7 @@ public sealed class JournalAppendGateTests : IsolatedStorageTestBase
     /// <param name="ownership">The gate ownership presented with each append.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The assertions.</returns>
-    private static async Task AssertEveryAppendRefusedAsync(JournalCoordinator journal, AsyncLockOwnership ownership, CancellationToken cancellationToken)
+    private static async Task AssertEveryAppendRefusedAsync(WalCoordinator journal, AsyncLockOwnership ownership, CancellationToken cancellationToken)
     {
         var call = (Journal: journal, Ownership: ownership, Payload: JournalEntryPayloadKit.EncodePut("a"), Token: cancellationToken);
 

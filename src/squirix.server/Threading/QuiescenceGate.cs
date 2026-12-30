@@ -24,66 +24,68 @@ namespace Squirix.Server.Threading;
 /// </remarks>
 internal sealed class QuiescenceGate
 {
+    private const long Closed = 1L << 31;
+    private const long Waiting = 1L << 30;
+    private const long CountMask = Waiting - 1;
     private readonly Lock _lock = new();
 
     private int _closers;
 
-    private int _count;
+    /// <summary>Upper word is the admission epoch. Low bits count owners and mark a pending drain and pause.</summary>
+    private long _state;
 
     private TaskCompletionSource? _drained;
 
     private TaskCompletionSource? _opened;
 
-    internal bool HasPending
-    {
-        get
-        {
-            lock (_lock)
-                return _count > 0;
-        }
-    }
+    internal bool HasPending => Pending != 0;
 
-    /// <summary>Gets the number of in-flight operations.</summary>
-    internal int Pending
-    {
-        get
-        {
-            lock (_lock)
-                return _count;
-        }
-    }
+    internal int Pending => Convert.ToInt32(Volatile.Read(ref _state) & CountMask);
 
     /// <summary>Refuses <see cref="TryEnter" /> until the matching <see cref="Open" />; closings nest, so the gate reopens when every closer has opened it.</summary>
     internal void Close()
     {
         lock (_lock)
-            _closers++;
+        {
+            if (_closers++ == 0)
+                _ = Interlocked.Or(ref _state, Closed);
+        }
     }
 
     /// <summary>Tracks one more in-flight operation regardless of <see cref="Close" />.</summary>
-    internal void Enter()
-    {
-        lock (_lock)
-            _count++;
-    }
+    internal void Enter() => TryAcquire(true);
 
     internal void Exit()
     {
-        TaskCompletionSource? drained = null;
-        lock (_lock)
+        var state = Volatile.Read(ref _state);
+        while (true)
         {
-            if (_count <= 0)
+            var count = state & CountMask;
+            if (count == 0)
                 throw new InvalidOperationException("No pending operation is tracked.");
 
-            _count--;
-            if (_count == 0)
+            if (count == 1 && (state & Waiting) != 0)
             {
-                drained = _drained;
-                _drained = null;
-            }
-        }
+                lock (_lock)
+                {
+                    if (Interlocked.CompareExchange(ref _state, state - Waiting - 1, state) == state)
+                    {
+                        _drained!.SetResult();
+                        _drained = null;
+                        return;
+                    }
+                }
 
-        drained?.SetResult();
+                state = Volatile.Read(ref _state);
+                continue;
+            }
+
+            var observed = Interlocked.CompareExchange(ref _state, state - 1, state);
+            if (observed == state)
+                return;
+
+            state = observed;
+        }
     }
 
     /// <summary>Withdraws one <see cref="Close" /> and wakes <see cref="WaitOpenAsync" /> waiters once the gate is open again.</summary>
@@ -99,6 +101,8 @@ internal sealed class QuiescenceGate
             _closers--;
             if (_closers == 0)
             {
+                // Carry the closed bit into the epoch so an old CAS cannot cross a pause.
+                _ = Interlocked.Add(ref _state, Closed);
                 opened = _opened;
                 _opened = null;
             }
@@ -109,25 +113,18 @@ internal sealed class QuiescenceGate
 
     /// <summary>Tracks one more in-flight operation unless the gate is closed.</summary>
     /// <returns><see langword="true" /> when the operation was admitted and must <see cref="Exit" />; <see langword="false" /> while the gate is closed.</returns>
-    internal bool TryEnter()
-    {
-        lock (_lock)
-        {
-            if (_closers > 0)
-                return false;
-
-            _count++;
-            return true;
-        }
-    }
+    internal bool TryEnter() => TryAcquire(false);
 
     internal ValueTask WaitAsync(CancellationToken cancellationToken)
     {
         Task task;
         lock (_lock)
         {
-            if (_count == 0)
+            if ((Interlocked.Or(ref _state, Waiting) & CountMask) == 0)
+            {
+                _ = Interlocked.And(ref _state, ~Waiting);
                 return ValueTask.CompletedTask;
+            }
 
             _drained ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             task = _drained.Task;
@@ -152,5 +149,23 @@ internal sealed class QuiescenceGate
         }
 
         return new ValueTask(task.WaitAsync(cancellationToken));
+    }
+
+    private bool TryAcquire(bool unconditional)
+    {
+        var state = Volatile.Read(ref _state);
+        while (unconditional || (state & Closed) == 0)
+        {
+            if ((state & CountMask) == CountMask)
+                throw new InvalidOperationException("Too many concurrent operations.");
+
+            var observed = Interlocked.CompareExchange(ref _state, state + 1, state);
+            if (observed == state)
+                return true;
+
+            state = observed;
+        }
+
+        return false;
     }
 }

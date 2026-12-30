@@ -10,7 +10,6 @@ using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Snapshot.Binary;
 using Squirix.Server.TestKit;
@@ -86,19 +85,12 @@ public sealed class ReplicaJsonValueTests : IsolatedStorageTestBase
     private static async Task ApplyThroughJournalAsync(PersistenceOptions persistence, FakeTimeProvider clock, ReplicaLogRecord record, CancellationToken cancellationToken)
     {
         using var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            persistence,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            clock,
-            out _);
+        await using var journal = await WalTestJournal.OpenAsync(persistence, manifestStore, clock, cancellationToken);
         var physical = TestCache.CreateStoredValue(clock);
         var cache = new JournalLoggingCacheDecorator<StoredValue>(
             new RequestCacheAdapter<StoredValue>(physical),
             journal,
-            new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance),
+            WalTestJournal.Executor(journal),
             clock,
             physical.RawReader);
         await ReplicaCacheApplier.ApplyAsync(cache, in record, cancellationToken);
@@ -109,8 +101,10 @@ public sealed class ReplicaJsonValueTests : IsolatedStorageTestBase
         using var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         var cache = TestCache.CreateStoredValue(clock);
         var dependencies = new RecoveryDependencies<StoredValue>(persistence, manifestStore, cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), clock);
-        await new RecoveryService<StoredValue>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<StoredValue>>.Instance, dependencies).StartAsync(
-            cancellationToken);
+        await new RecoveryService<StoredValue>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<StoredValue>>.Instance, dependencies)
+        {
+            Wal = await WalTestJournal.PrepareAsync(persistence, manifestStore, cancellationToken),
+        }.StartAsync(cancellationToken);
         return cache;
     }
 

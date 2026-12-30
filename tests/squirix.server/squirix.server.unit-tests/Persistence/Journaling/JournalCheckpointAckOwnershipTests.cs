@@ -7,7 +7,6 @@ using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -24,10 +23,10 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 [Immutable]
 public sealed class JournalCheckpointAckOwnershipTests : IsolatedStorageTestBase
 {
-    /// <summary>A foreign checkpoint flush completes only its own ack and leaves earlier registered acks pending.</summary>
+    /// <summary>Cancelling one fence cannot release another while an admitted block is pending.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task ForeignFlushLeavesAckPending(CancellationToken cancellationToken)
+    public async Task CanceledFenceLeavesOtherFencePending(CancellationToken cancellationToken)
     {
         var options = new PersistenceOptions
         {
@@ -36,37 +35,25 @@ public sealed class JournalCheckpointAckOwnershipTests : IsolatedStorageTestBase
         };
 
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         await journal.WaitForStartupAsync(cancellationToken);
-        var coordinator = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
-
-        TaskCompletionSource[] registered =
-        [
-            new(TaskCreationOptions.RunContinuationsAsynchronously),
-            new(TaskCreationOptions.RunContinuationsAsynchronously),
-            new(TaskCreationOptions.RunContinuationsAsynchronously),
-        ];
-        foreach (var ack in registered)
-            coordinator.DurabilityAcks.Add(ack);
-
-        // A later caller registers and enqueues its own checkpoint; processing it must not touch
-        // the ack registered above.
-        for (var i = 0; i < 3; i++)
+        var pending = await journal.ReadyQueue.TakeAsync(0, 64, cancellationToken);
+        using var stop = new CancellationTokenSource();
+        try
         {
-            await journal.AwaitDurabilityCommitAsync(cancellationToken);
-            foreach (var ack in registered)
-                _ = await Assert.That(ack.Task.IsCompleted).IsFalse();
+            var first = AsSingleUseTaskAsync(journal.AwaitDurabilityCommitAsync(stop.Token));
+            var second = AsSingleUseTaskAsync(journal.AwaitDurabilityCommitAsync(cancellationToken));
+            await stop.CancelAsync();
+            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(first, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await Assert.That(second.IsCompleted).IsFalse();
+            pending.Abort();
+            await second.WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
         }
-
-        foreach (var ack in registered)
-            _ = await Assert.That(coordinator.DurabilityAcks.Remove(ack)).IsTrue();
+        finally
+        {
+            if (pending.IsTaken)
+                pending.Abort();
+        }
     }
 
     /// <summary>An ack handed to the journal thread for its fsync can no longer be removed by its caller, and is released only by the thread.</summary>
@@ -203,4 +190,6 @@ public sealed class JournalCheckpointAckOwnershipTests : IsolatedStorageTestBase
         _ = await Assert.That(drainedAgain).IsEmpty();
         _ = await Assert.That(inFlightAgain).IsEqualTo(0);
     }
+
+    private static Task AsSingleUseTaskAsync(ValueTask valueTask) => valueTask.AsTask();
 }

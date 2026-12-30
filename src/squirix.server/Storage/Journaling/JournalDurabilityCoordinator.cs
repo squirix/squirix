@@ -274,11 +274,7 @@ internal sealed class JournalDurabilityCoordinator
 
     /// <summary>Stops admitting grouped writers, waits for the admitted ones to finish their apply, and takes the mutation gate for the cut.</summary>
     /// <param name="cancellationToken">Cancels the wait; admission reopens on cancellation or failure.</param>
-    /// <returns>The mutation gate holder, with admission already reopened.</returns>
-    /// <remarks>
-    /// Without the closed admission, writers that keep entering would hold the in-flight count above zero for ever. Admission reopens only after the gate is
-    /// held: a writer enters only under the gate, so none can slip in between the reopening and the capture.
-    /// </remarks>
+    /// <returns>The mutation gate holder. The caller keeps admission closed through capture.</returns>
     internal async ValueTask<AsyncLockHolder> WaitForSnapshotCutAdmissionAsync(CancellationToken cancellationToken)
     {
         var admission = _snapshot.InFlightApplyGate;
@@ -290,10 +286,7 @@ internal sealed class JournalDurabilityCoordinator
                 await admission.WaitAsync(cancellationToken).ConfigureAwait(false);
                 var gateGuard = await _snapshot.MutationGate.LockAsync(cancellationToken).ConfigureAwait(false);
                 if (!admission.HasPending)
-                {
-                    admission.Open();
                     return gateGuard;
-                }
 
                 gateGuard.Dispose();
             }
