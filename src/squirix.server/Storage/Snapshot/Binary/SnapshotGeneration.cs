@@ -41,13 +41,13 @@ internal sealed class SnapshotGeneration
             read += count;
         }
 
-        if (bytes[..read].StartsWith("SQSS"u8))
+        if (!IsGeneration(bytes[..read]))
             return null;
 
-        if (read >= 8 && bytes.StartsWith("SQPG"u8) && BinaryPrimitives.ReadInt32LittleEndian(bytes[4..]) != 1)
+        if (read >= 8 && BinaryPrimitives.ReadInt32LittleEndian(bytes[4..]) != 1)
             throw new UnsupportedSnapshotVersionException("Unsupported snapshot generation version.");
 
-        if (read != Size || RandomAccess.GetLength(handle) != Size || !bytes.StartsWith("SQPG"u8) ||
+        if (read != Size || RandomAccess.GetLength(handle) != Size ||
             Crc32C.Compute(bytes[..^4]) != BinaryPrimitives.ReadUInt32LittleEndian(bytes[^4..]))
             throw new InvalidDataException("Invalid snapshot generation directory.");
 
@@ -113,6 +113,18 @@ internal sealed class SnapshotGeneration
         {
             _ = FileEx.TryDeleteFile(temp);
         }
+    }
+
+    private static bool IsGeneration(ReadOnlySpan<byte> header)
+    {
+        if (header.StartsWith("SQPG"u8))
+            return true;
+
+        if (header.Length < SnapshotCodec.FileHeaderSize + SnapshotCodec.FileFooterSize)
+            throw new InvalidDataException("Binary snapshot file is truncated.");
+
+        SnapshotCodec.ValidateFileHeader(header);
+        return false;
     }
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]

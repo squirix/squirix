@@ -62,10 +62,11 @@ internal sealed class WireMutation
     /// <param name="cacheName">The cache name.</param>
     /// <param name="key">The key.</param>
     /// <param name="value">The value.</param>
+    /// <param name="expiresUtc">The absolute deadline retained by every send.</param>
     /// <returns>The mutation.</returns>
-    internal static WireMutation Set(string cacheName, string key, string value)
+    internal static WireMutation Set(string cacheName, string key, string value, DateTime? expiresUtc = null)
     {
-        var request = new SetEntryAsyncRequest { OperationId = NewOperationId(), CacheName = Canonical(cacheName), Key = key, Entry = Entry(value) };
+        var request = new SetEntryAsyncRequest { OperationId = NewOperationId(), CacheName = Canonical(cacheName), Key = key, Entry = Entry(value) with { ExpiresUtc = expiresUtc } };
         return new WireMutation(request.OperationId, (client, deadline, cancellationToken) => SetAsync(client, request, deadline, cancellationToken));
     }
 

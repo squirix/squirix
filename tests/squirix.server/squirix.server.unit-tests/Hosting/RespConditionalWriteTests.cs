@@ -11,7 +11,6 @@ using Squirix.Server.Core;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
-using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -30,7 +29,7 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
     [Timeout(30_000)]
     public async Task ConcurrentInsertHasOneWinner(bool persistent, CancellationToken cancellationToken)
     {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var clock = new RespTestHost.ExpiryClock();
         await using var host = await StartAsync(clock, persistent, cancellationToken);
         await using var first = await host.ConnectAsync(cancellationToken);
         await using var second = await host.ConnectAsync(cancellationToken);
@@ -74,7 +73,7 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
     [Timeout(30_000)]
     public async Task FailedConditionsPreserveState(bool persistent, CancellationToken cancellationToken)
     {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var clock = new RespTestHost.ExpiryClock();
         await using var host = await StartAsync(clock, persistent, cancellationToken);
         await using var stream = await host.ConnectAsync(cancellationToken);
         await RespExchange.ExchangeAsync(stream, RespTestHost.Command("SET", "live", "old", "PX", "1200"), "+OK\r\n", cancellationToken);
@@ -98,7 +97,7 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
     [Timeout(30_000)]
     public async Task ReplacementDeadlineSurvivesRestart(CancellationToken cancellationToken)
     {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var clock = new RespTestHost.ExpiryClock();
         await using (var first = await StartAsync(clock, true, cancellationToken))
         await using (var stream = await first.ConnectAsync(cancellationToken))
         {
@@ -121,7 +120,7 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
     [Timeout(30_000)]
     public async Task ReplacementPairsValueAndDeadline(bool persistent, CancellationToken cancellationToken)
     {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var clock = new RespTestHost.ExpiryClock();
         await using var host = await StartAsync(clock, persistent, cancellationToken);
         await using var stream = await host.ConnectAsync(cancellationToken);
         await RespExchange.ExchangeAsync(stream, RespTestHost.Command("SET", "x", "old", "PX", "1200"), "+OK\r\n", cancellationToken);

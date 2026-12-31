@@ -73,6 +73,61 @@ public sealed class GenerationConcurrencyTests : IsolatedStorageTestBase
         _ = await Assert.That(cache.GetEntry(other, token)?.Value.Integer).IsEqualTo(5L);
     }
 
+    /// <summary>A failed partition cannot publish a partial image or leave a sibling writing after the pin is released.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task FailedPartitionJoinsOtherWriters(CancellationToken token)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, true, token);
+        var writes = CapacityWriteTests.Writes(journal.Journal, TestCache.CreateStoredValue(TimeProvider.System));
+        using var release = new ManualResetEventSlim();
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = 0;
+        var writer = new SnapshotWriter(Dir)
+        {
+            ObserveSync = (path, after) =>
+            {
+                if (after || !path.EndsWith(".tmp", StringComparison.Ordinal) || !path.Contains(".part", StringComparison.Ordinal))
+                    return;
+
+                var position = Interlocked.Increment(ref started);
+                if (position == 1 && !release.Wait(Limit, CancellationToken.None))
+                    throw new TimeoutException("Sibling flush stayed blocked.");
+
+                if (position == 2)
+                {
+                    failed.SetResult();
+                    throw new IOException("Partition sync failed.");
+                }
+            },
+        };
+        var snapshots = Create(journal, writer);
+        for (var i = 0; i < 32; i++)
+            await CapacityWriteTests.PutAsync(writes, CacheKey.Default($"partition-{i}"), i, token);
+
+        var pending = Task.Run(() => snapshots.SnapshotAsync(journal.Journal, token).AsTask(), token);
+        try
+        {
+            await failed.Task.WaitAsync(Limit, TimeProvider.System, token);
+            _ = await Assert.That(pending.IsCompleted).IsFalse();
+            _ = await Assert.That(snapshots.IsInFlight).IsTrue();
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        var error = await NodeAsyncAssert.ThrowsAsync<IOException, bool>(new ValueTask<bool>(pending), Limit, TimeProvider.System, token);
+        _ = await Assert.That(error.Message).IsEqualTo("Partition sync failed.");
+        _ = await Assert.That((await journal.Ledger.ReadCurrentOrDefaultAsync(token)).LastSnapshot).IsNull();
+        _ = await Assert.That(Directory.GetFiles(Dir, "snp-*.tmp")).IsEmpty();
+        _ = await Assert.That(await snapshots.SnapshotAsync(journal.Journal, token)).IsTrue();
+        var state = await journal.Ledger.ReadCurrentOrDefaultAsync(token);
+        var path = SnapshotFileName.BuildPath(Dir, state.LastSnapshot!.Index);
+        var image = await StoreFactory.CreateReader().LoadStrictAsync<StoredValue>(path, null, token);
+        _ = await Assert.That(image.Entries.Count).IsEqualTo(32);
+    }
+
     /// <summary>A failed directory sync releases ownership and the retention pin before a retry.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]

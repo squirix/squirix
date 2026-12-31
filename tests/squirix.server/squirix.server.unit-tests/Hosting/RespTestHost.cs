@@ -12,6 +12,7 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.UnitTests.Support;
+using Squirix.Testing;
 
 namespace Squirix.Server.UnitTests.Hosting;
 
@@ -147,5 +148,16 @@ internal sealed class RespTestHost : IAsyncDisposable
             socket.Dispose();
             throw;
         }
+    }
+
+    /// <summary>Step expiry time explicitly while the WAL collection window uses real elapsed time.</summary>
+    internal sealed class ExpiryClock : TimeProvider
+    {
+        private readonly FakeTimeProvider _wall = new(DateTimeOffset.UnixEpoch);
+
+        /// <inheritdoc />
+        public override DateTimeOffset GetUtcNow() => _wall.GetUtcNow();
+
+        internal void Advance(TimeSpan delta) => _wall.Advance(delta);
     }
 }

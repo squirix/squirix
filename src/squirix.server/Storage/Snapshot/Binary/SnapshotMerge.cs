@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using System.Threading;
+using System.Threading.Tasks;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Manifest;
@@ -98,23 +100,43 @@ internal sealed class SnapshotMerge : IDisposable
         foreach (var record in WalRecovery.ReadPrefix(_directory, basis, segment, through, _token))
             Apply(record);
 
+        var cutoff = expiredAsOf?.Ticks ?? -1;
+        if (_scratch.Count == 0 && _batch.Count > 1)
+        {
+            // The bounded batch is sorted by partition and key. Share row references, never the merge cursor.
+            var groups = new List<SnapshotRow>?[SnapshotGeneration.Width];
+            foreach (var row in _batch)
+                (groups[row.Number] ??= []).Add(row);
+
+            PublishBatch(groups, MergeOne);
+            return;
+        }
+
+        MergeStream(MergeOne);
+
+        void MergeOne(int number, IEnumerable<SnapshotRow>? delta)
+        {
+            _token.ThrowIfCancellationRequested();
+            var part = previous?.Parts[number] ?? default;
+            if (delta == null && CanReuse(previous, number, cutoff))
+            {
+                target.Parts[number] = part;
+                return;
+            }
+
+            IEnumerable<SnapshotRow> older = part.Count == 0 ? [] : ReadPartition(previous!, number, _token);
+            var rows = SnapshotRun.Merge(older, delta ?? []);
+            target.Parts[number] = PublishPartition(SnapshotGeneration.PartPath(target.Path, number), rows, index, cutoff);
+        }
+    }
+
+    private void MergeStream(Action<int, IEnumerable<SnapshotRow>?> merge)
+    {
+        // Spilled runs have one forward-only cursor and must remain streaming.
         using var changes = Finish().GetEnumerator();
         var more = changes.MoveNext();
         for (var i = 0; i < SnapshotGeneration.Width; i++)
-        {
-            _token.ThrowIfCancellationRequested();
-            var part = previous?.Parts[i] ?? default;
-            var cutoff = expiredAsOf?.Ticks ?? -1;
-            if ((!more || changes.Current.Number != i) && CanReuse(previous, i, cutoff))
-            {
-                target.Parts[i] = part;
-                continue;
-            }
-
-            IEnumerable<SnapshotRow> older = part.Count == 0 ? [] : ReadPartition(previous!, i, _token);
-            var rows = SnapshotRun.Merge(older, TakeChanges(i));
-            target.Parts[i] = PublishPartition(SnapshotGeneration.PartPath(target.Path, i), rows, index, cutoff);
-        }
+            merge(i, more && changes.Current.Number == i ? TakeChanges(i) : null);
 
         IEnumerable<SnapshotRow> TakeChanges(int number)
         {
@@ -123,6 +145,20 @@ internal sealed class SnapshotMerge : IDisposable
                 yield return changes.Current;
                 more = changes.MoveNext();
             }
+        }
+    }
+
+    private void PublishBatch(List<SnapshotRow>?[] groups, Action<int, IEnumerable<SnapshotRow>?> merge)
+    {
+        // Limit simultaneous partition buffers and disk flushes. Join all writers before publishing the directory.
+        var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = _token };
+        try
+        {
+            _ = Parallel.For(0, groups.Length, options, i => merge(i, groups[i]));
+        }
+        catch (AggregateException error) when (error.InnerExceptions.Count == 1)
+        {
+            ExceptionDispatchInfo.Throw(error.InnerExceptions[0]);
         }
     }
 
