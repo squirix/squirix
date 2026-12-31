@@ -15,14 +15,6 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>Durable write coordination for log frames and metadata.</summary>
 internal static class FollowerLogDurable
 {
-    private const int MaximumJournalWorkers = 4;
-
-    /// <summary>Shared across groups. Each log owns its write order, acknowledgments and shutdown drain.</summary>
-    private static readonly DedicatedWorkerPool<TrackedDurableWorkBase> Writes = new(
-        static work => work.Execute(),
-        static (work, error) => work.Fail(error),
-        maximumWorkers: MaximumJournalWorkers);
-
     internal static async Task AppendFramesDurableAsync(
         FollowerLogJournal journal,
         IFollowerLogContext owner,
@@ -246,6 +238,57 @@ internal static class FollowerLogDurable
     [Immutable]
     private readonly record struct ScheduledFrames(Task Durable, List<KeyValuePair<ulong, long>> Offsets, long LogLength);
 
+    /// <summary>Durable work whose acknowledgment is tracked by the owning log.</summary>
+    /// <remarks>
+    /// The journal worker owns the outcome of the operation: it completes the ack with the result or the failure of
+    /// <see cref="Run" /> and then untracks it. The only other writer is the shutdown drain of the owning log, which
+    /// faults the ack with <see cref="ObjectDisposedException" />; the first writer wins, so a late outcome is a no-op.
+    /// </remarks>
+    [Immutable]
+    internal abstract class TrackedDurableWorkBase
+    {
+        private readonly TaskCompletionSource _ack = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected TrackedDurableWorkBase(FollowerLogAckRegistry acks)
+        {
+            Acks = acks;
+        }
+
+        /// <summary>Gets the registry that tracks the acks of the owning log until their outcome is written.</summary>
+        protected FollowerLogAckRegistry Acks { get; }
+
+        internal void Execute()
+        {
+            // A group may have exhausted its shutdown budget while waiting behind other groups.
+            if (Acks.IsClosed)
+                return;
+
+            Run();
+            _ = _ack.TrySetResult();
+            Acks.Complete(_ack);
+        }
+
+        internal void Fail(Exception error)
+        {
+            _ = _ack.TrySetException(error);
+            Acks.Complete(_ack);
+        }
+
+        /// <summary>Tracks the ack and schedules the work item on a journal worker.</summary>
+        /// <remarks>Synchronous up to the scheduling: a throw means nothing was scheduled, which callers rely on to tell a definite failure from an unconfirmed one.</remarks>
+        /// <returns>The ack task completed by the worker or the shutdown drain.</returns>
+        /// <exception cref="ObjectDisposedException">The owning log was disposed; nothing was scheduled.</exception>
+        [SuppressMessage("Usage", "VSTHRD003", Justification = "Only the worker's success or failure path and the shutdown drain can complete this acknowledgment.")]
+        internal Task RunTrackedAsync()
+        {
+            Acks.Schedule(_ack, this);
+            return _ack.Task;
+        }
+
+        /// <summary>Performs the durable operation on the journal worker.</summary>
+        protected abstract void Run();
+    }
+
     /// <summary>Background work that durably writes appended frames and flushes them.</summary>
     [Immutable]
     private sealed class AppendDurableWork : TrackedDurableWorkBase
@@ -458,63 +501,6 @@ internal static class FollowerLogDurable
             GroupLogFrameCopy.Copy(_sourcePath, destination, (start, _retained.End, _staged.Last + 1UL, _retained.Last), outputStart, CancellationToken.None);
             return true;
         }
-    }
-
-    /// <summary>Durable work whose acknowledgment is tracked by the owning log.</summary>
-    /// <remarks>
-    /// The journal worker owns the outcome of the operation: it completes the ack with the result or the failure of
-    /// <see cref="Run" /> and then untracks it. The only other writer is the shutdown drain of the owning log, which
-    /// faults the ack with <see cref="ObjectDisposedException" />; the first writer wins, so a late outcome is a no-op.
-    /// </remarks>
-    [Immutable]
-    private abstract class TrackedDurableWorkBase
-    {
-        private readonly TaskCompletionSource _ack = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        protected TrackedDurableWorkBase(FollowerLogAckRegistry acks)
-        {
-            Acks = acks;
-        }
-
-        /// <summary>Gets the registry that tracks the acks of the owning log until their outcome is written.</summary>
-        protected FollowerLogAckRegistry Acks { get; }
-
-        internal void Execute()
-        {
-            Run();
-            _ = _ack.TrySetResult();
-            Acks.Complete(_ack);
-        }
-
-        internal void Fail(Exception error)
-        {
-            _ = _ack.TrySetException(error);
-            Acks.Complete(_ack);
-        }
-
-        /// <summary>Tracks the ack and schedules the work item on a journal worker.</summary>
-        /// <remarks>Synchronous up to the scheduling: a throw means nothing was scheduled, which callers rely on to tell a definite failure from an unconfirmed one.</remarks>
-        /// <returns>The ack task completed by the worker or the shutdown drain.</returns>
-        /// <exception cref="ObjectDisposedException">The owning log was disposed; nothing was scheduled.</exception>
-        [SuppressMessage("Usage", "VSTHRD003", Justification = "Only the worker's success or failure path and the shutdown drain can complete this acknowledgment.")]
-        internal Task RunTrackedAsync()
-        {
-            Acks.Track(_ack);
-            try
-            {
-                ObjectDisposedException.ThrowIf(!Writes.TryPost(this), Writes);
-            }
-            catch
-            {
-                Acks.Complete(_ack);
-                throw;
-            }
-
-            return _ack.Task;
-        }
-
-        /// <summary>Performs the durable operation on the journal worker.</summary>
-        protected abstract void Run();
     }
 
     /// <summary>Background work that durably truncates the log before a conflicting tail is rewritten.</summary>

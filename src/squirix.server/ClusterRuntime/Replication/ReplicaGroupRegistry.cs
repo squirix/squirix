@@ -30,6 +30,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     private readonly FollowerLogOptions _options;
     private readonly int _replicaCount;
     private readonly string _root;
+    private readonly FollowerLogWriters _writers = new();
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _disposed;
     private FrozenDictionary<string, GroupState>? _groups;
@@ -116,6 +117,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
+        using var writers = _writers;
         FrozenDictionary<string, GroupState>? groups;
         using (await _groupChanges.LockAsync(CancellationToken.None).ConfigureAwait(false))
             groups = Volatile.Read(ref _groups);
@@ -347,7 +349,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         try
         {
             var composition = plan == null && !learner ? _composition : GroupComposition.Create(groupId);
-            log = new FollowerLog(_root, groupId, composition, _loggerFactory.CreateLogger<FollowerLog>(), _options, plan == null ? null : EntryPolicy.RangeCluster);
+            log = new FollowerLog(_root, groupId, composition, _loggerFactory.CreateLogger<FollowerLog>(), _options, plan == null ? null : EntryPolicy.RangeCluster, _writers);
             await log.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             // Refused before the committer applies anything from the log.

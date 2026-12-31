@@ -22,6 +22,24 @@ public sealed class FollowerLogScheduleTests : IsolatedStorageTestBase
     private const string GroupId = "group";
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(15);
 
+    /// <summary>Four stalled group journals must leave a fifth group able to persist and recover a frame.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FourStallsAllowIndependentWrite(CancellationToken cancellationToken)
+    {
+        using var writers = new FollowerLogWriters();
+        await using (var independent = OpenGroup(GroupId, writers, null))
+        {
+            await independent.OpenSeededAsync(cancellationToken);
+            await HoldWritesAsync(writers, independent, 4, cancellationToken);
+        }
+
+        await using var reopened = new FollowerLog(Dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await reopened.OpenAsync(cancellationToken);
+        var status = await reopened.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((status.LastLogIndex, status.CommitIndex)).IsEqualTo((1UL, 0UL));
+    }
+
     /// <summary>A blocked frame flush must not prevent another group from persisting and recovering its own entry.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -177,4 +195,41 @@ public sealed class FollowerLogScheduleTests : IsolatedStorageTestBase
     }
 
     private static FollowerLogAppendRequest Request() => new("leader", 1, 0, 0, 0, new FollowerLogEntry[] { new(1, 1, Encoding.UTF8.GetBytes("payload")) });
+
+    private async Task HoldWritesAsync(FollowerLogWriters writers, FollowerLog independent, int remaining, CancellationToken cancellationToken)
+    {
+        var guard = TimeSpan.FromSeconds(5);
+        if (remaining == 0)
+        {
+            var progress = independent.AppendLeaderAsync(Request(), static () => { }, cancellationToken);
+            _ = await Assert.That((await progress.WaitAsync(guard, TimeProvider.System, cancellationToken)).Success).IsTrue();
+            return;
+        }
+
+        var id = $"blocked-{remaining}";
+        using var hooks = new StallableFollowerLogFaultHooks();
+        await using var log = OpenGroup(id, writers, hooks);
+        await log.OpenSeededAsync(cancellationToken);
+        hooks.StallNextFrameWrite();
+        var append = log.AppendLeaderAsync(Request(), static () => { }, cancellationToken);
+        try
+        {
+            await hooks.Entered.WaitAsync(guard, TimeProvider.System, cancellationToken);
+            _ = await Assert.That(hooks.UsesThreadPool).IsFalse();
+            await HoldWritesAsync(writers, independent, remaining - 1, cancellationToken);
+            _ = await Assert.That(append.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            hooks.Release();
+        }
+
+        _ = await Assert.That((await append.WaitAsync(guard, TimeProvider.System, cancellationToken)).Success).IsTrue();
+    }
+
+    private FollowerLog OpenGroup(string id, FollowerLogWriters writers, IFollowerLogFaultHooks? hooks)
+    {
+        var options = new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System, FaultHooks = hooks };
+        return new FollowerLog(Dir, id, GroupComposition.Create(id), NullLogger<FollowerLog>.Instance, options, writers: writers);
+    }
 }

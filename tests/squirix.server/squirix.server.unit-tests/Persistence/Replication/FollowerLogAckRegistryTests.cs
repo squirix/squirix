@@ -18,7 +18,7 @@ public sealed class FollowerLogAckRegistryTests : ServerUnitTestBase
     [Test]
     public async Task CompleteAfterFaultIsNoOp()
     {
-        var registry = new FollowerLogAckRegistry();
+        using var registry = new FollowerLogAckRegistry();
         var ack = NewAck();
         registry.Track(ack);
         _ = registry.FaultAll(new ObjectDisposedException(nameof(FollowerLog)));
@@ -34,7 +34,7 @@ public sealed class FollowerLogAckRegistryTests : ServerUnitTestBase
     [Test]
     public async Task FaultAllCountsInFlightAcks()
     {
-        var registry = new FollowerLogAckRegistry();
+        using var registry = new FollowerLogAckRegistry();
         var first = NewAck();
         var second = NewAck();
         var settled = NewAck();
@@ -60,7 +60,7 @@ public sealed class FollowerLogAckRegistryTests : ServerUnitTestBase
     [Test]
     public async Task TrackAfterFaultAllFailsFast()
     {
-        var registry = new FollowerLogAckRegistry();
+        using var registry = new FollowerLogAckRegistry();
         var reason = new ObjectDisposedException(nameof(FollowerLog));
         _ = registry.FaultAll(reason);
 
