@@ -1,7 +1,8 @@
 ;; Called with a pre-resolved classpath. Never resolves or installs dependencies.
 (require '[clojure.edn :as edn]
          '[knossos.competition :as competition]
-         '[knossos.model :as model])
+         '[knossos.model :as model]
+         '[knossos.search :as search])
 
 ;; A new version is opaque until observed. A subsequent read binds it once.
 ;; Receipts belong to logical mutations, not to individual transport attempts.
@@ -47,7 +48,7 @@
     (println "KNOSSOS" i (if valid "PASS" "REJECT"))
     (flush)))
 
-(try
+(defn run-checks []
   (when-not (= "1.12.4" (clojure-version))
     (throw (ex-info "Unexpected Clojure runtime" {})))
   (if (= ["--stream"] (vec *command-line-args*))
@@ -62,5 +63,11 @@
       (when-not (and (vector? cases) (seq cases))
         (throw (ex-info "Missing cases" {})))
       (doseq [[i history] (map-indexed vector cases)]
-        (check i history true))))
+        (check i history true)))))
+
+(try
+  ;; This JVM runs checks serially. Knossos 0.3.17 otherwise leaves a progress
+  ;; reporter sleeping for five seconds per history. Keep its cleanup callback.
+  (with-redefs [search/reporter (fn [_ _] (fn [] nil))]
+    (run-checks))
   (finally (shutdown-agents)))
