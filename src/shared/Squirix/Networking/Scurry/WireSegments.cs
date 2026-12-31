@@ -1,6 +1,5 @@
 using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,7 +12,8 @@ internal sealed class WireSegments : IBufferWriter<byte>, IDisposable
     private const int ChunkBytes = 1024 * 1024;
     private const int MetadataBytes = 16 * 1024;
 
-    private List<Segment>? _segments;
+    private Segment[]? _segments;
+    private int _segmentCount;
     private byte[]? _current;
     private Memory<byte> _frame;
     private Memory<byte> _scratch;
@@ -24,8 +24,6 @@ internal sealed class WireSegments : IBufferWriter<byte>, IDisposable
         _scratch = scratch;
     }
 
-    private List<Segment> Segments => _segments ??= [];
-
     public void Advance(int count) => _used += count;
 
     public void Dispose()
@@ -35,13 +33,15 @@ internal sealed class WireSegments : IBufferWriter<byte>, IDisposable
 
         if (_segments != null)
         {
-            for (var i = 0; i < _segments.Count; i++)
+            for (var i = 0; i < _segmentCount; i++)
             {
                 if (_segments[i].Buffer is { } buffer)
                     ArrayPool<byte>.Shared.Return(buffer, true);
             }
 
-            _segments.Clear();
+            ArrayPool<Segment>.Shared.Return(_segments, true);
+            _segments = null;
+            _segmentCount = 0;
         }
 
         _current = null;
@@ -86,19 +86,34 @@ internal sealed class WireSegments : IBufferWriter<byte>, IDisposable
     internal void Write(ReadOnlyMemory<byte> value)
     {
         Seal();
-        Segments.Add(new Segment(value, null));
+        AddSegment(new Segment(value, null));
+    }
+
+    private void AddSegment(in Segment segment)
+    {
+        var segments = _segments ??= ArrayPool<Segment>.Shared.Rent(4);
+        if (_segmentCount == segments.Length)
+        {
+            var larger = ArrayPool<Segment>.Shared.Rent(checked(segments.Length * 2));
+            segments.CopyTo(larger, 0);
+            ArrayPool<Segment>.Shared.Return(segments, true);
+            _segments = larger;
+            segments = larger;
+        }
+
+        segments[_segmentCount++] = segment;
     }
 
     private void Seal()
     {
         if (_current != null)
         {
-            Segments.Add(new Segment(_current.AsMemory(0, _used), _current));
+            AddSegment(new Segment(_current.AsMemory(0, _used), _current));
             _current = null;
         }
         else if (_used != 0)
         {
-            Segments.Add(new Segment(_scratch[.._used], null));
+            AddSegment(new Segment(_scratch[.._used], null));
             _scratch = _scratch[_used..];
         }
 
@@ -129,10 +144,10 @@ internal sealed class WireSegments : IBufferWriter<byte>, IDisposable
 
             while (_remaining.IsEmpty)
             {
-                if (_owner._segments is not { } segments || _index >= segments.Count)
+                if (_index >= _owner._segmentCount)
                     return false;
 
-                _remaining = segments[_index++].Bytes;
+                _remaining = _owner._segments![_index++].Bytes;
             }
 
             var count = Math.Min(ChunkBytes, _remaining.Length);
