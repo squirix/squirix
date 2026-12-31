@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -325,6 +326,7 @@ internal sealed class RoutedCacheOperations<T>
                 return SetAsyncResponse.Instance;
             }
 
+            [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
             internal async ValueTask<SetAsyncResponse> SetEntryAsyncCoreAsync(
                 SetEntryAsyncRequest request,
                 CancellationToken cancellationToken,

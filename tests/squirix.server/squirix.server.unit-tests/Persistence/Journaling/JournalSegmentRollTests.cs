@@ -243,6 +243,10 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
             cancellationToken);
         _ = await Assert.That((await ledger.ReadCurrentOrDefaultAsync(cancellationToken)).CurrentJournal).IsEqualTo(1);
         _ = await Assert.That(journal.GetJournalThreadFailure()).IsTypeOf<InvalidDataException>();
+
+        // The failed append can complete before the writer releases its handle on the target.
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            pipelined.StopAsync(), TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
         _ = await Assert.That(Convert.ToHexString(await File.ReadAllBytesAsync(path, cancellationToken))).IsEqualTo(Convert.ToHexString(invalid));
     }
 

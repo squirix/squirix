@@ -115,17 +115,16 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
         var timedOutStages = log.Count(JoinTimedOutEventId);
         journal.Writer.Write.Release();
 
-        // The parked producer settles once the queue drains: it is admitted, or refused when the shutdown began before it entered the gate.
+        // Stop closed admission before the writer released the first credit.
+        var refusal = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(parked, StallTimeout, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(refusal.InnerException).IsTypeOf<ObjectDisposedException>();
+
         // The retry starts only after the drain, so its budget does not depend on how fast the machine writes the full queue.
-        _ = await Task.WhenAny(parked).WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
         await WaitUntilAsync(() => journal.Journal.ReadyQueue.Outstanding == 0, cancellationToken);
         await journal.Journal.StopAsync().AsTask().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
         var acknowledged = new List<string> { CacheKey.Default("first").ToString() };
         for (var i = 0; i < QueueCapacity - 1; i++)
             acknowledged.Add(CacheKey.Default($"k{i}").ToString());
-
-        if (parked.IsCompletedSuccessfully)
-            acknowledged.Add(CacheKey.Default("parked").ToString());
 
         _ = await Assert.That(writerDisposedOnFullQueue).IsEqualTo(0);
         _ = await Assert.That(timedOutStages).IsEqualTo(1);

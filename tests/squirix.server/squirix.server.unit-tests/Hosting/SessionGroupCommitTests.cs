@@ -111,11 +111,21 @@ public sealed class SessionGroupCommitTests : IsolatedStorageTestBase
             _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(second, Bound, TimeProvider.System, token);
         }
 
+        // Selecting the head frees the lane before sync. Hold admission across this step so
+        // the waiting producer cannot refill the slot during the same collection pass.
+        var draining = window.PauseAsync(token).AsTask();
+        _ = await Assert.That(draining.IsCompleted).IsFalse();
         _ = owner.Step();
-        await first.WaitAsync(Bound, TimeProvider.System, token);
-        _ = await Assert.That(owner.DurableThrough).IsEqualTo(1UL);
-        _ = await Assert.That(memory.GetEntry(A, token)?.Value).IsEqualTo("first");
-        _ = await Assert.That(memory.GetEntry(B, token)).IsNull();
+        using (await draining.WaitAsync(Bound, TimeProvider.System, token))
+        {
+            await first.WaitAsync(Bound, TimeProvider.System, token);
+            _ = await Assert.That(owner.DurableThrough).IsEqualTo(1UL);
+            _ = await Assert.That(memory.GetEntry(A, token)?.Value).IsEqualTo("first");
+            _ = await Assert.That(memory.GetEntry(B, token)).IsNull();
+            if (!cancel)
+                _ = await Assert.That(second.IsCompleted).IsFalse();
+        }
+
         if (!cancel)
         {
             _ = await tail.Submitted.WaitForLaneAsync().WaitAsync(Bound, TimeProvider.System, token);
@@ -125,9 +135,7 @@ public sealed class SessionGroupCommitTests : IsolatedStorageTestBase
 
         _ = await Assert.That(memory.GetEntry(B, token)?.Value).IsEqualTo(cancel ? null : "second");
         _ = await Assert.That(window.Through).IsEqualTo(cancel ? 1UL : 2UL);
-        _ = await Assert.That(window.Available).IsEqualTo(2);
-        _ = await Assert.That(queue.Outstanding).IsEqualTo(0);
-        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+        _ = await Assert.That((window.Available, queue.Outstanding, queue.MemoryBytes)).IsEqualTo((2, 0, 0L));
         IJournalSegmentWriter segment = file;
         _ = await Assert.That(queue.DiskBytes).IsEqualTo(segment.Length);
         _ = await Assert.That(executor.HeldKeyCount).IsEqualTo(0);

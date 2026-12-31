@@ -258,6 +258,7 @@ internal sealed class ConnectionHandler
         return new Submission(completion, borrowed);
     }
 
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<PendingResponse?> CompleteCallAsync(QueuedCall call, Submission submitted)
     {
         try

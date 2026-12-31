@@ -118,6 +118,7 @@ internal static class SessionProtocol
         return await state.Administration(Unsafe.BitCast<int, BinaryOperation>(id), body, state.Connection, token).ConfigureAwait(false);
     }
 
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private static async ValueTask<BinaryResponse> ProcessAsync(CallState state, ConnectionHandler.RequestFrame frame, ReadOnlyMemory<byte> body, TimeSpan elapsed, Task predecessor)
     {
         var timeout = TimeSpan.FromMilliseconds(Math.Min(frame.Control & 0xffff, RpcAttemptTimeout.OperationDeadline.TotalMilliseconds)) - elapsed;

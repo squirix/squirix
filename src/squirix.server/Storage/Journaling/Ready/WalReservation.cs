@@ -89,6 +89,7 @@ internal sealed class WalReservation
         _owner.Finish(_memory, _disk);
     }
 
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     internal async ValueTask<TResult> ApplyAsync<TState, TResult>(
         TState state,
         Func<TState, CancellationToken, ValueTask<TResult>> apply)

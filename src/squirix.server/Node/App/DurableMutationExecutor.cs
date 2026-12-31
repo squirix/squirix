@@ -116,6 +116,7 @@ internal sealed class DurableMutationExecutor
         }
     }
 
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<TResult> ExecuteReservedAsync<TState, TResult>(
         CacheKey key,
         WalReservation reservation,
