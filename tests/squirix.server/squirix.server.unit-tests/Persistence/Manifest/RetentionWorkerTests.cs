@@ -126,9 +126,19 @@ public sealed class RetentionWorkerTests : ServerUnitTestBase
         worker.ScheduleRetentionCleanup(new State { CurrentJournal = 1 });
         await probe.WaitUntilEndingAsync();
         worker.ScheduleRetentionCleanup(new State { CurrentJournal = 2 });
-        worker.Stop();
+
+        var stopping = Task.Factory.StartNew(worker.Stop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            await worker.WaitUntilAsync(static w => w.IsStopped, cancellationToken);
+            _ = await Assert.That(stopping.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            await Task.WhenAll(probe.ReleaseAsync(), stopping);
+        }
+
         worker.ScheduleRetentionCleanup(new State { CurrentJournal = 3 });
-        await probe.ReleaseAsync();
 
         // A further pass on the empty directory would report within milliseconds; the window only bounds how long the test waits for it.
         _ = await Assert.That(await probe.WaitForSecondPassAsync(TimeSpan.FromMilliseconds(500))).IsFalse();

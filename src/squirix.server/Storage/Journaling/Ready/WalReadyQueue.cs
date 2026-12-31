@@ -7,6 +7,7 @@ using Squirix.Server.Errors;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Threading;
+using Squirix.Server.Utils;
 
 namespace Squirix.Server.Storage.Journaling.Ready;
 
@@ -159,7 +160,7 @@ internal sealed class WalReadyQueue : IJournalDurabilityCoordinator
 
     internal async ValueTask<WalReservation> TakeAsync(int lane, int bound, CancellationToken token)
     {
-        var window = ApplyWindow ?? Squirix.Server.Utils.ThrowHelper.Throw<WalApplyWindow>(new InvalidOperationException("Apply tracking is required."));
+        var window = ApplyWindow ?? ThrowHelper.Throw<WalApplyWindow>(new InvalidOperationException("Apply tracking is required."));
         var bytes = bound + Envelope + WalBlockHeader.Segment.Length;
         ValidateSize(bytes);
 
