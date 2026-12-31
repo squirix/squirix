@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Clustering;
 using Squirix.Server.ClusterRuntime.Dynamic;
@@ -85,8 +86,9 @@ public sealed partial class RangeExpansionLedgerTests
     }
 
     /// <summary>A failed export releases the source but cannot start an unlimited retry loop across elections.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task OversizedBatchStopsAfterOneSmallerRetry()
+    public async Task OversizedBatchStopsAfterOneSmallerRetry(CancellationToken token)
     {
         var state = Create(out var target);
         state = Apply(state, new RangeCatalogCommand(RangeCatalogAction.Expand, state.Revision, Group: target.GroupId));
@@ -119,14 +121,14 @@ public sealed partial class RangeExpansionLedgerTests
         _ = await Assert.That(proposal).IsNull();
         _ = await Assert.That(stalled?.Code).IsEqualTo(CommandCode.Blocked);
         _ = await Assert.That(stalled?.Outcome).IsEqualTo(CommandOutcome.Accepted);
-        var cluster = new Clustering.Cluster(null, default);
-        var result = await cluster.WaitAsync(stalled!, default);
+        var cluster = new Clustering.Cluster(null, token);
+        var result = await cluster.WaitAsync(stalled!, token);
         _ = await Assert.That(result.Code).IsEqualTo(CommandCode.Blocked);
         _ = await Assert.That(result.Operation?.Reason).IsEqualTo("ExportFailures");
         _ = await Assert.That(GroupCommands.Expansion(state, owner.Owner)?.Code).IsEqualTo(CommandCode.OperationConflict);
-        var blocked = new Snapshot(new Topology(), state, string.Empty, default).Expansion!;
+        var blocked = new Snapshot(new Topology(), state, string.Empty, token).Expansion!;
         var query = new PageQuery { TargetGroupId = target.GroupId };
-        var operation = ClusterOperationReader.Read(state, query, default).Operations![0];
+        var operation = ClusterOperationReader.Read(state, query, token).Operations![0];
         _ = await Assert.That(operation.Status).IsEqualTo(OperationState.Blocked);
         _ = await Assert.That(operation.OperationId).IsEqualTo(blocked.OperationId);
         _ = await Assert.That(operation.TerminalRevision).IsNull();
@@ -199,8 +201,9 @@ public sealed partial class RangeExpansionLedgerTests
     }
 
     /// <summary>Every catalog transition survives recovery, including publication before cleanup.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task ResumesThroughFinalRelease()
+    public async Task ResumesThroughFinalRelease(CancellationToken token)
     {
         var state = Create(out var target);
         var original = state.Ranges!.Routes;
@@ -248,7 +251,7 @@ public sealed partial class RangeExpansionLedgerTests
 
         _ = await Assert.That(received).IsEqualTo(RangeBoundaryCodec.EndOfSpace / 4U);
         Reject(state, begin with { ExpectedRevision = state.Revision });
-        await History.VerifyCompletedAsync(state);
+        await History.VerifyCompletedAsync(state, token);
     }
 
     private static async Task<CatalogCheckpoint> CompleteAsync(CatalogCheckpoint state, RangeCatalogCommand command, bool pauseAfterReserve = false)
@@ -352,7 +355,7 @@ public sealed partial class RangeExpansionLedgerTests
             _ = await Assert.That(RangeHandoffProgress.Next(published, id, freeze, null, null)).IsEqualTo(RangeHandoffProgress.Action.Wait);
         }
 
-        internal static async Task VerifyCompletedAsync(CatalogCheckpoint state)
+        internal static async Task VerifyCompletedAsync(CatalogCheckpoint state, CancellationToken token)
         {
             var metadata = state.Ranges!.Metadata;
             var completed = Expansion(state);
@@ -362,10 +365,10 @@ public sealed partial class RangeExpansionLedgerTests
             _ = await Assert.That(declared.OperationId).IsEqualTo(expansion.OperationId);
             _ = await Assert.That(declared.OperationRef).IsNotEqualTo(expansion.OperationRef);
             var query = new PageQuery { OperationId = completed.Plan, OperationKind = OperationKind.Expansion };
-            var operation = ClusterOperationReader.Read(state, query, default).Operations![0];
+            var operation = ClusterOperationReader.Read(state, query, token).Operations![0];
             _ = await Assert.That(operation.Status).IsEqualTo(OperationState.Completed);
             _ = await Assert.That(operation.TerminalRevision).IsEqualTo(completed.Completed);
-            var view = new Snapshot(new Topology(), state, string.Empty, default).Expansion!;
+            var view = new Snapshot(new Topology(), state, string.Empty, token).Expansion!;
             _ = await Assert.That(view.OperationId).IsEqualTo(completed.Plan);
             _ = await Assert.That(view.CompletedRevision).IsEqualTo(completed.Completed);
             _ = await Assert.That(view.IsBlocked).IsFalse();

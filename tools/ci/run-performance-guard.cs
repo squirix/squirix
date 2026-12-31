@@ -57,7 +57,6 @@ static async Task<int> RunAsync(string manifestPath, string artifactsPath, strin
     var entryDirectory = AppContext.GetData("EntryPointFileDirectoryPath") as string ?? Path.Join(Environment.CurrentDirectory, "tools", "ci");
     var root = ResolveLinks(Path.Join(entryDirectory, "..", ".."));
     var manifest = await PerformanceComparison.LoadManifestAsync(manifestPath).ConfigureAwait(false);
-    var sourceSuites = manifest["suites"]!.AsArray();
     var firstSuiteIndex = selectedSuite == null ? 0 : PerformanceComparison.SelectSuite(manifest, selectedSuite);
     var artifacts = ResolveLinks(artifactsPath);
     if (ContainsPath(artifacts, root))
@@ -69,11 +68,20 @@ static async Task<int> RunAsync(string manifestPath, string artifactsPath, strin
         throw new InvalidDataException("Use a fresh artifact directory; stale reports must not satisfy the guard.");
 
     var logs = Path.Join(artifacts, "logs");
-    var baselineCommit = manifest["baselineCommit"]!.GetValue<string>();
     var suites = manifest["suites"]!.AsArray();
     var sdkPin = Path.Join(root, "global.json");
     var markers = new List<string>();
     var currentCommit = await PerformanceProcess.GitCommitAsync(root, cancellationToken).ConfigureAwait(false);
+    var baselineCommit = Environment.GetEnvironmentVariable("SQUIRIX_PERFORMANCE_BASELINE");
+    if (baselineCommit == null)
+    {
+        var develop = await PerformanceProcess.GitCommitAsync(root, cancellationToken, "origin/develop").ConfigureAwait(false);
+        baselineCommit = string.Equals(develop, currentCommit, StringComparison.Ordinal)
+            ? await PerformanceProcess.GitCommitAsync(root, cancellationToken, "HEAD^1").ConfigureAwait(false)
+            : develop;
+    }
+
+    PerformanceComparison.PinBaseline(manifest, baselineCommit, currentCommit);
     var releaseRoot = Path.GetFullPath(Path.Join(Environment.GetEnvironmentVariable("RUNNER_TEMP") ?? Path.GetTempPath(), $"squirix-perf-release-{Guid.NewGuid():N}"));
     var registered = false;
     try
@@ -86,36 +94,8 @@ static async Task<int> RunAsync(string manifestPath, string artifactsPath, strin
             cancellationToken).ConfigureAwait(false);
         registered = true;
         File.Copy(sdkPin, Path.Join(releaseRoot, "global.json"), true);
-        var server = Path.Join(releaseRoot, "src", "squirix.server");
-        var legacyCluster = Directory.Exists(Path.Join(server, "Cluster")) && !Directory.Exists(Path.Join(server, "ClusterRuntime"));
 
-        // Match the source tree used by the unsharded guard, including the other suites' shared sources.
-        foreach (var suite in sourceSuites)
-        {
-            var project = RepoPath(root, suite!["project"]!.GetValue<string>());
-            var projectDirectory = Path.GetDirectoryName(project)!;
-            var relativeDirectory = Path.GetRelativePath(root, projectDirectory);
-            foreach (var source in suite["sources"]!.AsArray())
-            {
-                var relative = source!.GetValue<string>();
-                var original = RepoPath(projectDirectory, relative);
-                var target = RepoPath(releaseRoot, Path.Join(relativeDirectory, relative));
-                _ = Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                if (relative.EndsWith(".cs", StringComparison.Ordinal))
-                {
-                    var code = await File.ReadAllTextAsync(original, cancellationToken).ConfigureAwait(false);
-                    var adapted = PerformanceComparison.BaselineSource(code, legacyCluster);
-                    if (!ReferenceEquals(code, adapted))
-                    {
-                        await File.WriteAllTextAsync(target, adapted, cancellationToken).ConfigureAwait(false);
-                        continue;
-                    }
-                }
-
-                File.Copy(original, target, true);
-            }
-        }
-
+        // Each revision builds its own workloads against its own APIs. Both must report the exact cases in the current policy.
         for (var i = 0; i < suites.Count; i++)
             await RunPairAsync(i, suites[i]!, 1, reports).ConfigureAwait(false);
 

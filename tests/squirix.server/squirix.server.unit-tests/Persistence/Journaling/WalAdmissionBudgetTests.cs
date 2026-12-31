@@ -32,11 +32,13 @@ public sealed class WalAdmissionBudgetTests
 
         _ = await Assert.That(queue.TryTake(0, payload, 1, token, out var first)).IsTrue();
         var retained = queue.MemoryBytes;
-        _ = await Assert.That(queue.TryTake(0, payload, 1, token, out _)).IsFalse();
+        _ = await Assert.That(queue.TryTake(0, payload, 1, token, out var busy)).IsFalse();
+        _ = await Assert.That(busy).IsNull();
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(retained);
         _ = await Assert.That(queue.DiskBytes).IsEqualTo(used + cost);
         var admitted = queue.TryTake(1, payload, 1, token, out var second);
         _ = await Assert.That(admitted).IsEqualTo(remaining >= 0);
+        _ = await Assert.That(second != null).IsEqualTo(admitted);
         _ = await Assert.That(queue.DiskBytes).IsEqualTo(used + ((admitted ? 2 : 1) * cost));
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(admitted ? retained * 2 : retained);
 

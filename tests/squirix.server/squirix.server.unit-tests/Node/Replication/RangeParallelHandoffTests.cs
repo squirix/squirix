@@ -66,12 +66,13 @@ public sealed class RangeParallelHandoffTests
         _ = await Assert.That(recovered.Count).IsEqualTo(busy ? 1 : 2);
         foreach (var work in recovered)
             _ = await Assert.That(sources.Contains(work.Identity.Parent.Owner)).IsTrue();
+        return;
 
         async Task<RangeTransferRecord?> ReadAsync(Guid group, RangeTransferIdentity id, CancellationToken cancellation)
         {
             if (group == id.Parent.Owner)
                 _ = sources.Add(group);
-            await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, clock, cancellation);
+            await Task.Delay(Timeout.InfiniteTimeSpan, clock, cancellation);
             return null;
         }
     }

@@ -125,7 +125,7 @@ public sealed class RegisterWorkloadTests
         var write = history.Snapshot().Writes[0];
         _ = await Assert.That(write.Stamp.Operation).IsEqualTo(sent);
         _ = await Assert.That(write.Stamp.Refused).IsTrue();
-        _ = await Assert.That(history.Check(token)).IsNotEmpty();
+        _ = await Assert.That(await history.VerifyAsync(token)).IsNotEmpty();
     }
 
     /// <summary>A workload bounded by a task runs until the task completes, then the given number of operations per writer and reader.</summary>

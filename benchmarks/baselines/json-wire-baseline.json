@@ -1,6 +1,4 @@
 {
-  "baselineTag": "json-wire@475eef0ad7a4",
-  "baselineCommit": "475eef0ad7a40347bfa23ee55c5b145684916307",
   "timeTolerance": 0.2,
   "allocationTolerance": 0.05,
   "maxRelativeStandardError": 0.05,
@@ -10,9 +8,6 @@
       "name": "server-json",
       "project": "benchmarks/squirix.server.benchmarks/Squirix.Server.Benchmarks.csproj",
       "entryPoint": "tools/ci/performance-guard/Program.cs",
-      "sources": [
-        "CacheEntryJsonValueBenchmarks.cs"
-      ],
       "filters": [
         "*CacheValueWireBenchmarks.MapStoredJson",
         "*CacheValueWireBenchmarks.MapElementToWire",

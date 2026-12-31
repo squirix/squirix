@@ -127,6 +127,7 @@ internal static class DynamicDocumentationScenario
             CacheName = "docs-distributed",
             ClientOptions =
             {
+                BearerTokenProvider = null, Serializer = null,
             },
         };
         options.ClientOptions.Endpoints.Add(seed.Uri);

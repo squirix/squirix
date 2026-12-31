@@ -8,10 +8,8 @@ namespace Squirix.RegisterTestKit;
 /// <summary>Provides metadata for portable process-history artifacts.</summary>
 [JsonSourceGenerationOptions(RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
 [JsonSerializable(typeof(List<RegisterEffectAudit.Effect>), TypeInfoPropertyName = "Effects")]
-[JsonSerializable(typeof(List<Verdict>), TypeInfoPropertyName = "Verdicts")]
 [JsonSerializable(typeof(int[]))]
 [JsonSerializable(typeof(PartitionEvidence), TypeInfoPropertyName = "PartitionEvidenceInfo")]
-[JsonSerializable(typeof(Verdict), TypeInfoPropertyName = "VerdictInfo")]
 [JsonSerializable(typeof(Manifest), TypeInfoPropertyName = "ManifestInfo")]
 [JsonSerializable(typeof(Recovery), TypeInfoPropertyName = "RecoveryInfo")]
 [JsonSerializable(typeof(Overlap), TypeInfoPropertyName = "OverlapInfo")]
@@ -53,6 +51,4 @@ internal sealed partial class HistoryJsonContext : JsonSerializerContext
         string PartitionKey,
         [property: JsonPropertyName("readback")]
         long[] Readback);
-
-    internal sealed record Verdict(string Path, string Sha256, bool Expected, bool Accepted, List<string> Violations);
 }

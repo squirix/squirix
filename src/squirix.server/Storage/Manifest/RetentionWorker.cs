@@ -9,13 +9,14 @@ using Squirix.Server.Utils;
 
 namespace Squirix.Server.Storage.Manifest;
 
-/// <summary>Background fire-and-forget worker that schedules and runs manifest retention cleanup.</summary>
+/// <summary>Runs manifest retention in the background and drains active cleanup before directory release.</summary>
 internal sealed class RetentionWorker : IWorkPoolItem
 {
     private readonly JournalCapacityResyncSignal _capacityResync;
     private readonly RetentionContext _retentionContext;
     private readonly IRetentionCleanupReadinessStatus? _retentionReadiness;
     private readonly Lock _pinGate = new();
+    private readonly Lock _cleanupGate = new();
     private volatile State? _pendingRetention;
     private int _pins;
     private int _retentionWorkerScheduled;
@@ -38,15 +39,20 @@ internal sealed class RetentionWorker : IWorkPoolItem
         {
             while (true)
             {
-                // Checked right before each pass, so a stop that lands while a pass runs prevents the next one.
                 State? pending;
                 lock (_pinGate)
                     pending = _pins == 0 ? Interlocked.Exchange(ref _pendingRetention, null) : null;
-                if (pending == null || IsStopped)
+                if (pending == null)
                     break;
 
-                var cleanupFailed = RetentionCleanup.Run(_retentionContext, pending, _capacityResync);
-                _retentionReadiness?.RecordWriteOutcome(cleanupFailed);
+                lock (_cleanupGate)
+                {
+                    if (IsStopped)
+                        break;
+
+                    var cleanupFailed = RetentionCleanup.Run(_retentionContext, pending, _capacityResync);
+                    _retentionReadiness?.RecordWriteOutcome(cleanupFailed);
+                }
             }
         }
         finally
@@ -79,11 +85,13 @@ internal sealed class RetentionWorker : IWorkPoolItem
         StartRetentionWorkerLoop();
     }
 
-    /// <summary>
-    /// Stops the worker: work scheduled from now on is ignored, and a pass that has not yet taken its work does not start. A pass already
-    /// running, or one that took its work just before the stop, finishes.
-    /// </summary>
-    internal void Stop() => Volatile.Write(ref _stopped, 1);
+    /// <summary>Prevents new passes and drains active cleanup before the host releases the directory lock.</summary>
+    internal void Stop()
+    {
+        Volatile.Write(ref _stopped, 1);
+        lock (_cleanupGate)
+            _pendingRetention = null;
+    }
 
     private void StartRetentionWorkerLoop() => _ = WorkPool.RunAsync(this, TaskCreationOptions.LongRunning, CancellationToken.None);
 

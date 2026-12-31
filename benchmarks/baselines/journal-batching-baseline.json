@@ -1,6 +1,4 @@
 {
-  "baselineTag": "journal-write-batching@c693eb300",
-  "baselineCommit": "c693eb300ffe489cf5a110e3fcef66d966e4c728",
   "timeTolerance": 0.2,
   "allocationTolerance": 0.05,
   "maxRelativeStandardError": 0.05,
@@ -9,9 +7,6 @@
     {
       "name": "journal",
       "project": "benchmarks/squirix.server.benchmarks/Squirix.Server.Benchmarks.csproj",
-      "sources": [
-        "JournalDecidedEntryContentionBenchmarks.cs"
-      ],
       "filters": [
         "*JournalDecidedEntryContentionBenchmarks.ConcurrentIndependentSetsAsync"
       ],

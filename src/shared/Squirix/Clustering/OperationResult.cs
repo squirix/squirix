@@ -22,7 +22,7 @@ public sealed partial class OperationResult
         CatalogRevision = page.CatalogRevision;
         IsConfirmed = page.IsConfirmed;
         Status = page.Status;
-        if (page.IsConfirmed && page.Items is [var match] && page.Continuation == null)
+        if (page is { IsConfirmed: true, Items: [var match], Continuation: null })
             Operation = match;
         else if (page.IsSuccess)
             Status = ReadStatus.OperationUnknown;

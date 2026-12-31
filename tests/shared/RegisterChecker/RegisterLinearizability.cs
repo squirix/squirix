@@ -1,160 +1,135 @@
 using System;
 using System.Collections.Generic;
-using System.Numerics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Squirix.RegisterTestKit;
 
-/// <summary>Searches for a legal sequential register history respecting real-time precedence, independently for each key.</summary>
+/// <summary>Checks one independent Knossos register per key, with zero as its initial value.</summary>
 internal static class RegisterLinearizability
 {
-    /// <summary>Returns violations after the per-writer precheck and an exhaustive memoized search.</summary>
-    /// <param name="writes">Acknowledged and ambiguous writes with unique positive values per key, increasing per writer.</param>
-    /// <param name="reads">Successful reads; zero denotes the initial state.</param>
-    /// <param name="cancellationToken">Cancels the search without reporting a verdict.</param>
-    /// <returns>One or more violations, or an empty list only when a legal order exists for every key.</returns>
-    /// <exception cref="ArgumentException">A read ends before it starts.</exception>
-    internal static List<string> Check(IReadOnlyList<RegisterWrite> writes, IReadOnlyList<RegisterRead> reads, CancellationToken cancellationToken = default)
+    internal static async Task<List<string>> CheckAsync(IReadOnlyList<RegisterWrite> writes, IReadOnlyList<RegisterRead> reads, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var violations = RegisterHistory.Check(writes, reads);
+
+        // Writer identities, unique values and sequential writes are constraints of the workload.
+        // Send all successful reads to Knossos, including observations already known to be stale.
+        var violations = ValidateWriters(writes);
         if (violations.Count != 0)
             return violations;
 
-        var keys = new SortedDictionary<string, List<Operation>>(StringComparer.Ordinal);
-        var observed = new HashSet<(string Key, long Value)>();
-        for (var i = 0; i < reads.Count; i++)
+        foreach (var (key, events) in GroupByKey(writes, reads))
         {
-            var read = reads[i];
-            if (read.End < read.Start)
-                throw new ArgumentException("A read ends before it starts.", nameof(reads));
-            Add(read.Key, new Operation(read.Start, read.End, read.Observed, true, true));
-            _ = observed.Add((read.Key, read.Observed));
-        }
-
-        for (var i = 0; i < writes.Count; i++)
-        {
-            var write = writes[i];
-
-            // An unobserved ambiguous write can be omitted from any legal order without changing a read.
-            // Keeping it would enumerate invisible overwrites and their permutations during backtracking.
-            if (!write.Acked && !observed.Contains((write.Key, write.Value)))
-                continue;
-
-            // A timeout is not a completion: the request may apply arbitrarily late, or be omitted.
-            Add(write.Key, new Operation(write.Start, write.Acked ? write.End : long.MaxValue, write.Value, false, write.Acked));
-        }
-
-        foreach (var (key, operations) in keys)
-        {
-            if (!new Search([.. operations], cancellationToken).Run())
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!await Knossos.CheckAsync(Encode(events), cancellationToken).ConfigureAwait(false))
                 violations.Add($"key {key}: no linearization exists for the complete history");
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return violations;
-
-        void Add(string key, Operation operation)
-        {
-            if (!keys.TryGetValue(key, out var operations))
-            {
-                operations = [];
-                keys.Add(key, operations);
-            }
-
-            operations.Add(operation);
-        }
     }
 
-    private readonly record struct Operation(long Start, long End, long Value, bool Read, bool Required);
-
-    private sealed class Search
+    internal static List<string> ValidateWriters(IReadOnlyList<RegisterWrite> writes)
     {
-        private readonly CancellationToken _cancellationToken;
-        private readonly Operation[] _operations;
-        private readonly HashSet<(BigInteger Remaining, long Value)> _rejected = [];
-        private readonly bool[] _used;
-
-        internal Search(Operation[] operations, CancellationToken cancellationToken)
+        var byKey = new SortedDictionary<string, List<RegisterWrite>>(StringComparer.Ordinal);
+        foreach (var write in writes)
         {
-            _operations = operations;
-            _cancellationToken = cancellationToken;
-            _used = new bool[operations.Length];
-            Array.Sort(_operations, static (a, b) => a.End.CompareTo(b.End));
-        }
-
-        internal bool Run()
-        {
-            var remaining = (BigInteger.One << _operations.Length) - 1;
-            var required = 0;
-            foreach (var operation in _operations)
-                required += operation.Required ? 1 : 0;
-            var frames = new Stack<Frame>();
-            frames.Push(new Frame(0, 0, -1));
-            while (frames.Count != 0)
+            if (!byKey.TryGetValue(write.Key, out var list))
             {
-                _cancellationToken.ThrowIfCancellationRequested();
-                if (required == 0)
-                    return true;
-                if (Advance(frames, ref remaining, ref required))
-                    continue;
-                var frame = frames.Pop();
-                _ = _rejected.Add((remaining, frame.Value));
-                if (frame.Applied < 0)
-                    continue;
-                _used[frame.Applied] = false;
-                remaining |= BigInteger.One << frame.Applied;
-                required += _operations[frame.Applied].Required ? 1 : 0;
+                list = [];
+                byKey.Add(write.Key, list);
             }
 
-            return false;
+            list.Add(write);
         }
 
-        private bool Advance(Stack<Frame> frames, ref BigInteger remaining, ref int required)
-        {
-            var frame = frames.Peek();
-            var earliestEnd = _operations[frame.First].End;
-            while (frame.Next < _operations.Length)
-            {
-                var index = frame.Next++;
-                var operation = _operations[index];
+        var violations = new List<string>();
+        foreach (var (key, calls) in byKey)
+            CheckWriters(key, calls, violations);
+        return violations;
+    }
 
-                // Equal endpoints overlap. The earliest remaining response bounds the next eligible invocation.
-                if (_used[index] || operation.Start > earliestEnd || (operation.Read && operation.Value != frame.Value))
-                    continue;
-                var next = remaining ^ (BigInteger.One << index);
-                var value = operation.Read ? frame.Value : operation.Value;
-                if (_rejected.Contains((next, value)))
-                    continue;
-                _used[index] = true;
-                remaining = next;
-                required -= operation.Required ? 1 : 0;
-                var first = frame.First;
-                while (first < _used.Length && _used[first])
-                    first++;
-                frames.Push(new Frame(value, first, index));
-                return true;
+    private static void CheckWriters(string key, List<RegisterWrite> writes, List<string> violations)
+    {
+        writes.Sort(static (a, b) => a.Start.CompareTo(b.Start));
+        var anonymous = writes[0].Stamp.Client == Guid.Empty;
+        var previous = new Dictionary<Guid, RegisterWrite>();
+        var values = new HashSet<long>();
+        foreach (ref readonly var write in CollectionsMarshal.AsSpan(writes))
+        {
+            var writer = write.Stamp.Client;
+            if (!values.Add(write.Value) || (writer == Guid.Empty) != anonymous)
+            {
+                violations.Add($"key {key}: missing writer identity or repeated register value");
+                return;
             }
 
-            return false;
-        }
-
-        private sealed class Frame
-        {
-            internal Frame(long value, int first, int applied)
+            if (write.Value <= 0 || write.End < write.Start ||
+                (previous.TryGetValue(writer, out var last) && (write.Value <= last.Value || write.Start < last.End)))
             {
-                Value = value;
-                First = first;
-                Next = first;
-                Applied = applied;
+                violations.Add(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"key {key}: write of {write.Value} at [{write.Start}, {write.End}] breaks the single writer contract: positive values, increasing, one call at a time"));
+                return;
             }
 
-            internal int Applied { get; }
-
-            internal int First { get; }
-
-            internal int Next { get; set; }
-
-            internal long Value { get; }
+            previous[writer] = write;
         }
     }
+
+    private static SortedDictionary<string, List<Event>> GroupByKey(IReadOnlyList<RegisterWrite> writes, IReadOnlyList<RegisterRead> reads)
+    {
+        var keys = new SortedDictionary<string, List<Event>>(StringComparer.Ordinal);
+        var observed = new HashSet<(string Key, long Value)>();
+        foreach (var read in reads)
+        {
+            if (read.End < read.Start)
+                throw new ArgumentException("A read ends before it starts.", nameof(reads));
+            Add(read.Key, read.Start, read.End, read.Observed, true, true);
+            _ = observed.Add((read.Key, read.Observed));
+        }
+
+        foreach (var write in writes)
+        {
+            // A timeout may take effect arbitrarily late. Invisible writes can always be omitted.
+            if (write.Acked || observed.Contains((write.Key, write.Value)))
+                Add(write.Key, write.Start, write.End, write.Value, false, write.Acked);
+        }
+
+        return keys;
+
+        void Add(string key, long start, long end, long value, bool read, bool acknowledged)
+        {
+            if (!keys.TryGetValue(key, out var events))
+            {
+                events = [];
+                keys.Add(key, events);
+            }
+
+            // Distinct processes let an indeterminate call stay pending across later invocations.
+            var process = events.Count / 2;
+            var operation = read ? "read" : "write";
+            events.Add(new Event(start, false, process, operation, "invoke", read ? null : value));
+            events.Add(new Event(end, true, process, operation, acknowledged ? "ok" : "info", value));
+        }
+    }
+
+    private static string Encode(List<Event> events)
+    {
+        // Only a strictly earlier completion forces precedence. Observer positions never tie.
+        events.Sort(static (x, y) => (x.Time, x.Response, x.Process).CompareTo((y.Time, y.Response, y.Process)));
+        var buffer = new StringBuilder("{:initial 0 :events [");
+        foreach (ref readonly var item in CollectionsMarshal.AsSpan(events))
+        {
+            var value = item.Value?.ToString(CultureInfo.InvariantCulture) ?? "nil";
+            _ = buffer.Append(CultureInfo.InvariantCulture, $"{{:process {item.Process} :time {item.Time} :type :{item.Type} :f :{item.Function} :value {value}}}");
+        }
+
+        return buffer.Append("]}").ToString();
+    }
+
+    private readonly record struct Event(long Time, bool Response, int Process, string Function, string Type, long? Value);
 }

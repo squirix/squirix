@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Immutable;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Clustering;
 using Squirix.Server.ClusterRuntime.Dynamic;
@@ -293,8 +294,9 @@ public sealed class RangePlacementBudgetTests
     }
 
     /// <summary>Terminal removal survives snapshots and reserves every identity even for a spare without votes.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task RetirementFencesOldVolume()
+    public async Task RetirementFencesOldVolume(CancellationToken token)
     {
         var (state, manifest, original) = Removal();
         var genesis = new CatalogGenesisFile("a", original.Incarnation, manifest, new string('A', 64));
@@ -315,10 +317,10 @@ public sealed class RangePlacementBudgetTests
         _ = await Assert.That(repeat.Ranges!.Metadata.Removal).IsNull();
         _ = await Assert.That(repeat.Ranges.Metadata.Budget!.ActiveHosts(repeat.Membership).Length).IsEqualTo(3);
         var query = new PageQuery { OperationKind = OperationKind.NodeRemoval, OperationId = request.OperationId };
-        var accepted = ClusterOperationReader.Read(draining, query, default).Operations![0];
+        var accepted = ClusterOperationReader.Read(draining, query, token).Operations![0];
         _ = await Assert.That(accepted.Status).IsEqualTo(OperationState.Accepted);
         var lookup = new PageQuery { OperationKey = OperationKey.Decode(accepted.OperationRef) };
-        var completed = ClusterOperationReader.Read(repeat, lookup, default).Operation!;
+        var completed = ClusterOperationReader.Read(repeat, lookup, token).Operation!;
         _ = await Assert.That(completed.OperationRef).IsEqualTo(accepted.OperationRef);
         _ = await Assert.That(completed.Status).IsEqualTo(OperationState.Completed);
         _ = await Assert.That(completed.TerminalRevision).IsEqualTo(retired.Revision);

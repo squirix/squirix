@@ -51,6 +51,13 @@ public static class Genesis
         }
 
         hosts.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.NodeId, right.NodeId));
+        var budget = new RangePlacementBudget(
+            1,
+            options.ReplicaCount,
+            options.MaxDataGroups,
+            options.MinimumFailureDomains,
+            options.MinimumSurvivingReplicas,
+            hosts.MoveToImmutable());
         var manifest = new GenesisManifest(GenesisManifest.RangeVersion, options.ClusterId, voters.ToImmutable())
         {
             EnableLeadershipTransfers = options.EnableLeadershipTransfers,
@@ -58,7 +65,7 @@ public static class Genesis
             DataMembers = members.ToImmutable(),
             InitialGroups = options.InitialGroupCount,
             NamespaceCapacity = options.NamespaceCapacity,
-            PlacementBudget = new RangePlacementBudget(1, options.ReplicaCount, options.MaxDataGroups, options.MinimumFailureDomains, options.MinimumSurvivingReplicas, hosts.MoveToImmutable()),
+            PlacementBudget = budget,
         }.Canonicalize();
         _ = RangeGroupAdmission.Initial(manifest);
         var digest = CatalogGenesisStore.ComputeDigest(manifest);
@@ -83,7 +90,11 @@ public static class Genesis
             node.ReplicaDemand.Snapshot())
         {
             Foreground = node.ForegroundBudget is { } budget
-                ? new RangeForegroundBudget(budget.DiskWriteBytesPerSecond, budget.ReservedDiskWriteBytesPerSecond, budget.BaselineP99LatencyTicks, budget.BaselineRequestsPerSecond)
+                ? new RangeForegroundBudget(
+                    budget.DiskWriteBytesPerSecond,
+                    budget.ReservedDiskWriteBytesPerSecond,
+                    budget.BaselineP99LatencyTicks,
+                    budget.BaselineRequestsPerSecond)
                 : null,
         };
     }

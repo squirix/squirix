@@ -70,7 +70,7 @@ public sealed class LeaderStopSeriesTests
         {
             var (history, keys) = series[i];
             await FailoverSteps.ReadFinalAsync(history, reader, keys, cancellationToken);
-            var errors = history.Check(cancellationToken);
+            var errors = await history.VerifyAsync(cancellationToken);
             _ = await Assert.That(errors).IsEmpty().Because(errors.Count == 0 ? string.Empty : $"stop {i + 1}: {history.Summary()}");
         }
     }
@@ -126,7 +126,7 @@ public sealed class LeaderStopSeriesTests
             _ = await Assert.That(run.StoppedWhileAcked).IsTrue();
             _ = await Assert.That(run.Acked.Term).IsGreaterThan(stop.FormerTerm);
             _ = await Assert.That(stop.Survivors).Contains(run.Acked.NodeId);
-            _ = await Assert.That(history.Check(CancellationToken.None)).IsEmpty();
+            _ = await Assert.That(await history.VerifyAsync(CancellationToken.None)).IsEmpty();
             _ = await Assert.That(FailoverFault.CoversAfter(history, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue();
             _ = await Assert.That(sample.RecoverySinceDownMs).IsGreaterThanOrEqualTo(0);
             _ = await Assert.That(HasNegativePhase(sample)).IsFalse().Because("a phase was seen before the stop began");

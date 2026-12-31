@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 
 namespace Squirix.Tools;
 
-/// <summary>Validates native benchmark measurements made on the same runner against a pinned release.</summary>
+/// <summary>Validates native benchmark measurements made on the same runner against a pinned revision.</summary>
 internal static partial class PerformanceComparison
 {
     private static readonly string[] HostFields =
@@ -23,18 +23,15 @@ internal static partial class PerformanceComparison
     [GeneratedRegex("\\A[0-9a-f]{40}\\z", RegexOptions.CultureInvariant, 1000)]
     private static partial Regex CommitSha { get; }
 
-    [GeneratedRegex(@"^using Squirix\.Server\.ClusterRuntime(?=[.;])", RegexOptions.Multiline | RegexOptions.CultureInvariant, 1000)]
-    private static partial Regex ClusterImport { get; }
-
     [GeneratedRegex("\\A[a-z][a-z0-9-]*\\z", RegexOptions.CultureInvariant, 1000)]
     private static partial Regex SuiteName { get; }
 
-    /// <summary>Adapts only benchmark imports when building against a server predating the cluster namespace rename.</summary>
-    /// <param name="source">Current benchmark source.</param>
-    /// <param name="legacyCluster">Whether the pinned server still uses the original namespace.</param>
-    /// <returns>The source with the imports expected by the pinned server.</returns>
-    internal static string BaselineSource(string source, bool legacyCluster) =>
-        legacyCluster ? ClusterImport.Replace(source, "using Squirix.Server.Cluster") : source;
+    internal static void PinBaseline(JsonObject manifest, string baseline, string current)
+    {
+        Require(CommitSha.IsMatch(baseline), "The baseline must be an immutable full commit SHA.");
+        Require(!string.Equals(baseline, current, StringComparison.Ordinal), "The baseline and tested commit must differ.");
+        manifest["baselineCommit"] = baseline;
+    }
 
     /// <summary>Reads the manifest and validates the fields needed to select and compare measurements.</summary>
     /// <param name="path">The manifest file.</param>
@@ -42,8 +39,12 @@ internal static partial class PerformanceComparison
     internal static async Task<JsonObject> LoadManifestAsync(string path)
     {
         var manifest = JsonNode.Parse(await File.ReadAllTextAsync(path, CancellationToken.None).ConfigureAwait(false))!.AsObject();
-        var sha = manifest["baselineCommit"]!.GetValue<string>();
-        Require(CommitSha.IsMatch(sha), "The baseline must be an immutable full commit SHA.");
+        if (manifest["baselineCommit"] is { } revision)
+        {
+            Require(
+                revision is JsonValue value && value.TryGetValue<string>(out var sha) && CommitSha.IsMatch(sha),
+                "The baseline must be an immutable full commit SHA.");
+        }
 
         foreach (var name in new[] { "timeTolerance", "allocationTolerance", "maxRelativeStandardError" })
             Require(FiniteNumber(manifest[name], name) < 1, $"Invalid {name}.");
@@ -59,8 +60,8 @@ internal static partial class PerformanceComparison
             var name = suite?["name"]?.GetValue<string>() ?? string.Empty;
             Require(SuiteName.IsMatch(name) && suites.Add(name), "Suite names must be unique lowercase path components using letters, digits and hyphens.");
             Require(
-                suite!["filters"]!.AsArray().Count > 0 && suite["sources"]!.AsArray().Count > 0,
-                "Each suite needs filters and shared benchmark sources.");
+                suite!["filters"]!.AsArray().Count > 0 && !string.IsNullOrWhiteSpace(suite["project"]?.GetValue<string>()),
+                "Each suite needs filters and a benchmark project.");
 
             foreach (var item in suite["cases"]!.AsArray())
             {
@@ -128,13 +129,13 @@ internal static partial class PerformanceComparison
         var failures = new SortedDictionary<string, List<string>>(StringComparer.Ordinal);
         var lines = new List<string>
         {
-            "### Pinned-source performance guard",
+            "### Performance comparison",
             string.Empty,
-            $"Baseline commit: {manifest["baselineCommit"]}.",
+            manifest["baselineCommit"] == null ? "Comparing supplied reports." : $"Baseline commit: {manifest["baselineCommit"]}.",
             string.Create(CultureInfo.InvariantCulture, $"Time budget: +{timeTolerance:0%}; allocation budget: +{allocationTolerance:0%}."),
             "Times are medians from native child processes on this runner. Timing warnings do not affect allocation checks.",
             string.Empty,
-            "| Benchmark | Release ns/op | Current ns/op | Time change | Release B/op | Current B/op | Result |",
+            "| Benchmark | Baseline ns/op | Current ns/op | Time change | Baseline B/op | Current B/op | Result |",
             "|---|---:|---:|---:|---:|---:|---|",
         };
         foreach (var (name, checkTime) in cases)
@@ -151,7 +152,7 @@ internal static partial class PerformanceComparison
             if (checkTime)
             {
                 if (old.Mean == 0 || (old.Error / old.Mean) > noise)
-                    timing.Add("noisy release measurement; rerun");
+                    timing.Add("noisy baseline measurement; rerun");
                 if (sample.Mean == 0 || (sample.Error / sample.Mean) > noise)
                     timing.Add("noisy current measurement; rerun");
                 if (old.Median == 0 || change > timeTolerance + 1e-12)

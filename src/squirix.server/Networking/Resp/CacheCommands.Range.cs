@@ -110,7 +110,6 @@ internal sealed partial class CacheCommands
         }
 
         call.DirectCall = new ClusterDirectCall { Operation = operation, Hint = route.Hint };
-        call.RequiredLocalGroup = route.Hint.GroupId;
         call.Deadline = budget;
         if (!atomic)
             return await DispatchAsync(operation, request, call, operationId).ConfigureAwait(false);

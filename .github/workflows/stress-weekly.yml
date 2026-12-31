@@ -54,6 +54,9 @@ jobs:
                 shell: bash
                 run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
+            -   name: Prepare register checks
+                uses: ./.github/actions/setup-knossos
+
             -   name: Run resilience tests
                 run: dotnet run --file ./tools/internal/sqr-resiliency-repeat.cs -- -Iterations 5 -Configuration Release -NoBuild
 

@@ -8,7 +8,7 @@ using TUnit.Core;
 
 namespace Squirix.E2ETests.Cache.MultiNode.Failover;
 
-/// <summary>The register history checker accepts linearizable single-writer histories and names each kind of violation.</summary>
+/// <summary>Checks single-writer histories, recovery evidence and observer ordering.</summary>
 public sealed class RegisterHistoryTests
 {
     private const string Key = "k";
@@ -22,11 +22,10 @@ public sealed class RegisterHistoryTests
         RegisterRead[] clean = [Read(45, 50, 1), Read(51, 55, 2), Read(56, 60, 2)];
         RegisterRead[] backwards = [Read(45, 50, 2), Read(51, 55, 1)];
 
-        var violations = RegisterHistory.Check(writes, backwards);
+        var violations = await RegisterLinearizability.CheckAsync(writes, backwards, CancellationToken.None);
 
-        _ = await Assert.That(RegisterHistory.Check(writes, clean)).IsEmpty();
+        _ = await Assert.That(await RegisterLinearizability.CheckAsync(writes, clean, CancellationToken.None)).IsEmpty();
         _ = await Assert.That(violations).HasSingleItem();
-        _ = await Assert.That(violations[0]).Contains("below 2, seen by the read [45, 50]", StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -40,7 +39,7 @@ public sealed class RegisterHistoryTests
         RegisterWrite[] writes = [Write(1, 10, 20), Write(2, 30, 40, false), Write(3, 50, 60)];
         RegisterRead[] reads = [Read(65, 70, 3), Read(75, 80, 2), Read(85, 90, 2)];
 
-        _ = await Assert.That(RegisterHistory.Check(writes, reads)).IsEmpty();
+        _ = await Assert.That(await RegisterLinearizability.CheckAsync(writes, reads, CancellationToken.None)).IsEmpty();
     }
 
     /// <summary>Writes of one key that do not increase, or that overlap, break the single-writer contract and stop the check of that key.</summary>
@@ -51,7 +50,7 @@ public sealed class RegisterHistoryTests
         RegisterWrite[] writes = [Write(2, 10, 20), Write(1, 30, 40)];
         RegisterRead[] reads = [Read(41, 50, 9)];
 
-        var violations = RegisterHistory.Check(writes, reads);
+        var violations = await RegisterLinearizability.CheckAsync(writes, reads, CancellationToken.None);
 
         _ = await Assert.That(violations).HasSingleItem();
         _ = await Assert.That(violations[0]).Contains("breaks the single writer contract", StringComparison.Ordinal);
@@ -65,7 +64,7 @@ public sealed class RegisterHistoryTests
         RegisterWrite[] writes = [Write(1, 10, 20), Write(2, 30, 40)];
         RegisterRead[] reads = [Read(0, 15, 0), Read(5, 25, 1), Read(32, 38, 1), Read(33, 39, 2), Read(41, 50, 2)];
 
-        _ = await Assert.That(RegisterHistory.Check(writes, reads)).IsEmpty();
+        _ = await Assert.That(await RegisterLinearizability.CheckAsync(writes, reads, CancellationToken.None)).IsEmpty();
     }
 
     /// <summary>Only acknowledged writes and successful reads that started at or after the point in time are counted.</summary>
@@ -97,12 +96,12 @@ public sealed class RegisterHistoryTests
         RegisterRead[] adjacent = [Read(35, 50, 2), Read(50, 55, 1)];
         RegisterRead[] apart = [Read(35, 50, 2), Read(51, 55, 1)];
 
-        _ = await Assert.That(RegisterHistory.Check(first, [Read(20, 25, 0)])).IsEmpty();
-        _ = await Assert.That(RegisterHistory.Check(first, [Read(5, 10, 1)])).IsEmpty();
-        _ = await Assert.That(RegisterHistory.Check(first, [Read(21, 25, 0)])).HasSingleItem();
-        _ = await Assert.That(RegisterHistory.Check(first, [Read(5, 9, 1)])).HasSingleItem();
-        _ = await Assert.That(RegisterHistory.Check(writes, adjacent)).IsEmpty();
-        _ = await Assert.That(RegisterHistory.Check(writes, apart)).HasSingleItem();
+        _ = await Assert.That(await RegisterLinearizability.CheckAsync(first, [Read(20, 25, 0)], CancellationToken.None)).IsEmpty();
+        _ = await Assert.That(await RegisterLinearizability.CheckAsync(first, [Read(5, 10, 1)], CancellationToken.None)).IsEmpty();
+        _ = await Assert.That(await RegisterLinearizability.CheckAsync(first, [Read(21, 25, 0)], CancellationToken.None)).HasSingleItem();
+        _ = await Assert.That(await RegisterLinearizability.CheckAsync(first, [Read(5, 9, 1)], CancellationToken.None)).HasSingleItem();
+        _ = await Assert.That(await RegisterLinearizability.CheckAsync(writes, adjacent, CancellationToken.None)).IsEmpty();
+        _ = await Assert.That(await RegisterLinearizability.CheckAsync(writes, apart, CancellationToken.None)).HasSingleItem();
     }
 
     /// <summary>An acknowledged value read after a newer write was acknowledged is a lost write, even with an ambiguous write in between.</summary>
@@ -113,12 +112,11 @@ public sealed class RegisterHistoryTests
         RegisterWrite[] writes = [Write(1, 10, 20), Write(2, 30, 40, false), Write(3, 50, 60)];
         RegisterRead[] reads = [Read(65, 70, 1), Read(75, 80, 0)];
 
-        var violations = RegisterHistory.Check(writes, reads);
+        var violations = await RegisterLinearizability.CheckAsync(writes, reads, CancellationToken.None);
 
-        _ = await Assert.That(violations.Count).IsEqualTo(3);
-        _ = await Assert.That(violations[0]).Contains("saw 1, a value below 3, acknowledged before the read started", StringComparison.Ordinal);
-        _ = await Assert.That(violations[1]).Contains("saw 0, a value below 3, acknowledged before the read started", StringComparison.Ordinal);
-        _ = await Assert.That(violations[2]).Contains("saw 0, a value below 1, seen by the read [65, 70]", StringComparison.Ordinal);
+        _ = await Assert.That(violations).HasSingleItem();
+        _ = await Assert.That(await RegisterLinearizability.CheckAsync(writes, [reads[0]], CancellationToken.None)).HasSingleItem();
+        _ = await Assert.That(await RegisterLinearizability.CheckAsync(writes, [reads[1]], CancellationToken.None)).HasSingleItem();
     }
 
     /// <summary>A pre-fault success and failed tail remain insufficient even when another key recovers.</summary>
@@ -148,7 +146,7 @@ public sealed class RegisterHistoryTests
         RegisterWrite[] writes = [Write(1, 10, 20), Write(2, 30, 40)];
         RegisterRead[] reads = [Read(32, 45, 2), Read(35, 38, 1)];
 
-        _ = await Assert.That(RegisterHistory.Check(writes, reads)).IsEmpty();
+        _ = await Assert.That(await RegisterLinearizability.CheckAsync(writes, reads, CancellationToken.None)).IsEmpty();
     }
 
     /// <summary>A read that sees the value of a write started after the read returned has seen the future.</summary>
@@ -159,10 +157,9 @@ public sealed class RegisterHistoryTests
         RegisterWrite[] writes = [Write(1, 10, 20), Write(2, 30, 40)];
         RegisterRead[] reads = [Read(21, 25, 2)];
 
-        var violations = RegisterHistory.Check(writes, reads);
+        var violations = await RegisterLinearizability.CheckAsync(writes, reads, CancellationToken.None);
 
         _ = await Assert.That(violations).HasSingleItem();
-        _ = await Assert.That(violations[0]).Contains("a value whose write started after the read returned", StringComparison.Ordinal);
     }
 
     /// <summary>The recorded history is checked per key, so the writes of one key never excuse the reads of another.</summary>
@@ -178,7 +175,7 @@ public sealed class RegisterHistoryTests
         history.RecordRead(new RegisterRead("c", 25, 30, 1));
         history.RecordReadFailure("a", 31, 35);
 
-        var violations = history.Check(CancellationToken.None);
+        var violations = await history.VerifyAsync(CancellationToken.None);
 
         _ = await Assert.That(violations).HasSingleItem();
         _ = await Assert.That(violations[0]).StartsWith("key c:", StringComparison.Ordinal);
@@ -212,10 +209,9 @@ public sealed class RegisterHistoryTests
         RegisterWrite[] writes = [Write(1, 10, 20), Write(2, 30, 40)];
         RegisterRead[] reads = [Read(41, 50, 1)];
 
-        var violations = RegisterHistory.Check(writes, reads);
+        var violations = await RegisterLinearizability.CheckAsync(writes, reads, CancellationToken.None);
 
         _ = await Assert.That(violations).HasSingleItem();
-        _ = await Assert.That(violations[0]).Contains("below 2, acknowledged before the read started", StringComparison.Ordinal);
     }
 
     /// <summary>A read that sees a value no write wrote is a violation.</summary>
@@ -226,10 +222,9 @@ public sealed class RegisterHistoryTests
         RegisterWrite[] writes = [Write(1, 10, 20)];
         RegisterRead[] reads = [Read(21, 25, 7)];
 
-        var violations = RegisterHistory.Check(writes, reads);
+        var violations = await RegisterLinearizability.CheckAsync(writes, reads, CancellationToken.None);
 
         _ = await Assert.That(violations).HasSingleItem();
-        _ = await Assert.That(violations[0]).Contains("a value no write wrote", StringComparison.Ordinal);
     }
 
     private static RegisterRead Read(long start, long end, long observed) => new(Key, start, end, observed);

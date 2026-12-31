@@ -75,12 +75,12 @@ public sealed class SegmentedAcorinHostingTests
             throw new ScratchCapacityException();
         };
 
-        var stalled = StartAsync(() => cache.ApplyDecided(blocked, [new(left, entry)]));
+        var stalled = StartAsync(() => cache.ApplyDecided(blocked, [new DecidedMutation<SlotValue>(left, entry)]));
         var progressing = Task.CompletedTask;
         try
         {
             await pause.Entered.WaitAsync(WaitTimeout, TimeProvider.System, cancellationToken);
-            progressing = StartAsync(() => cache.ApplyDecided(independent, [new(right, entry), new(peer, entry with { Value = SlotValue.FromInteger(42) })]));
+            progressing = StartAsync(() => cache.ApplyDecided(independent, [new DecidedMutation<SlotValue>(right, entry), new DecidedMutation<SlotValue>(peer, entry with { Value = SlotValue.FromInteger(42) })]));
             await progressing.WaitAsync(WaitTimeout, TimeProvider.System, cancellationToken);
             _ = await Assert.That(stalled.IsCompleted).IsFalse();
             _ = await Assert.That(cache.GetEntry(right, cancellationToken)?.Value.Memory.Length).IsEqualTo(OffloadedBytes);
@@ -97,7 +97,7 @@ public sealed class SegmentedAcorinHostingTests
         _ = await Assert.That(cache.GetEntryRaw(left, cancellationToken)).IsNull();
         _ = await Assert.That(cache.EntryCount).IsEqualTo(2);
         _ = await Assert.That(cache.EstimatedBytes).IsGreaterThan(0L);
-        cache.ApplyDecided(independent, [new(right, null), new(peer, null)]);
+        cache.ApplyDecided(independent, [new DecidedMutation<SlotValue>(right, null), new DecidedMutation<SlotValue>(peer, null)]);
         _ = await Assert.That(cache.EstimatedBytes).IsEqualTo(0L);
     }
 

@@ -7,6 +7,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
@@ -111,7 +112,7 @@ public sealed class ReplicaRelativeExpiryTests : ServerUnitTestBase
         var prefix = new RangeServingPrefix(RangeParticipantSetup.Image(RangeParticipantSetup.Source));
         var image = prefix.Image with
         {
-            Applied = new(2, 7),
+            Applied = new HandoffLogPosition(2, 7),
             Receipts = [ReplicaOutcomeRecovery.OutcomeOf(in record, true)],
         };
         prefix = prefix.AfterMutation(image, image.Restore());
@@ -141,7 +142,7 @@ public sealed class ReplicaRelativeExpiryTests : ServerUnitTestBase
         var record = ReplicaLogCodec.DecodeBorrowed(touch.CanonicalPayload)!.Value;
         var image = RangeParticipantSetup.Image(RangeParticipantSetup.Source) with
         {
-            Applied = new(3, 7),
+            Applied = new HandoffLogPosition(3, 7),
             Receipts = [ReplicaOutcomeRecovery.OutcomeOf(in record, true)],
         };
         var prefix = new RangeServingPrefix(image);

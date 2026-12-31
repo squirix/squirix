@@ -26,20 +26,26 @@ if (args.Length == 1 && string.Equals(args[0], "--control-child", StringComparis
 var scratch = Directory.CreateTempSubdirectory("squirix-performance-controls-");
 try
 {
-    const string imports = "using Squirix.Server.ClusterRuntime;\r\nusing Squirix.Server.ClusterRuntime.Replication;\n";
-    const string original = "using Squirix.Server.Cluster;\r\nusing Squirix.Server.Cluster.Replication;\n";
-    const string body = "using Squirix.Server.ClusterRuntimeOther;\nvar text = \"using Squirix.Server.ClusterRuntime;\";";
-    Check(string.Equals(PerformanceComparison.BaselineSource(imports + body, true), original + body, StringComparison.Ordinal), "Only legacy cluster imports may change.");
-    Check(string.Equals(PerformanceComparison.BaselineSource(imports + body, false), imports + body, StringComparison.Ordinal), "Modern sources must remain unchanged.");
-
     const string name = "Bench.Hit";
     const string noTiming = "Bench.Zero";
     var policy = JsonNode.Parse("""
-        {"baselineCommit":"0123456789abcdef0123456789abcdef01234567","timeTolerance":0.2,"allocationTolerance":0.05,"maxRelativeStandardError":0.05,"minSamples":5,"suites":[{"name":"server","project":"src/Benchmark.csproj","filters":["*Bench.*"],"sources":["Bench.cs"],"cases":[{"name":"Bench.Hit","checkTime":true},{"name":"Bench.Zero","checkTime":false}]}]}
+        {"timeTolerance":0.2,"allocationTolerance":0.05,"maxRelativeStandardError":0.05,"minSamples":5,"suites":[{"name":"server","project":"src/Benchmark.csproj","filters":["*Bench.*"],"cases":[{"name":"Bench.Hit","checkTime":true},{"name":"Bench.Zero","checkTime":false}]}]}
         """)!.AsObject();
     var path = Path.Join(scratch.FullName, "manifest.json");
     await WriteAsync(path, policy).ConfigureAwait(false);
     var manifest = await PerformanceComparison.LoadManifestAsync(path).ConfigureAwait(false);
+    const string tested = "abcdef0123456789abcdef0123456789abcdef01";
+    const string referenceCommit = "0123456789abcdef0123456789abcdef01234567";
+    await MustRejectAsync(
+        manifest,
+        static value =>
+        {
+            PerformanceComparison.PinBaseline(value, tested, tested);
+            return Task.FromResult(value);
+        },
+        "must differ").ConfigureAwait(false);
+    PerformanceComparison.PinBaseline(manifest, referenceCommit, tested);
+    Check(string.Equals(manifest["baselineCommit"]!.GetValue<string>(), referenceCommit, StringComparison.Ordinal), "The report must identify the exact baseline.");
     var sharded = manifest.DeepClone().AsObject();
     var second = sharded["suites"]![0]!.DeepClone();
     second["name"] = "client";
@@ -78,6 +84,7 @@ try
     [
         ("Benchmark set mismatch", static x => x["Benchmarks"]!.AsArray().RemoveAt(0)),
         ("Benchmark set mismatch", static x => x["Benchmarks"]![0]!["Method"] = "Unexpected"),
+        ("Benchmark set mismatch", static x => x["Benchmarks"]![0]!["Parameters"] = "Length=42"),
         ("Duplicate result", static x => x["Benchmarks"]!.AsArray().Add(x["Benchmarks"]![0]!.DeepClone())),
         ("native child processes", static x => x["Benchmarks"]![0]!["DisplayInfo"] = "Job(InProcess)"),
         ("insufficient measurement", static x => x["Benchmarks"]![0]!["Statistics"]!["N"] = 4),
@@ -98,9 +105,16 @@ try
             message).ConfigureAwait(false);
     }
 
-    policy["baselineCommit"] = "develop";
+    policy["baselineCommit"] = null;
     await WriteAsync(path, policy).ConfigureAwait(false);
-    await MustRejectAsync(path, PerformanceComparison.LoadManifestAsync, "immutable full commit SHA").ConfigureAwait(false);
+    _ = await PerformanceComparison.LoadManifestAsync(path).ConfigureAwait(false);
+    foreach (var invalidCommit in new JsonNode[] { new JsonObject(), new JsonArray(), true, 42, "develop" })
+    {
+        policy["baselineCommit"] = invalidCommit;
+        await WriteAsync(path, policy).ConfigureAwait(false);
+        await MustRejectAsync(path, PerformanceComparison.LoadManifestAsync, "immutable full commit SHA").ConfigureAwait(false);
+    }
+
     policy["baselineCommit"] = manifest["baselineCommit"]!.DeepClone();
     policy["suites"]![0]!["name"] = "../escape";
     await WriteAsync(path, policy).ConfigureAwait(false);
@@ -135,7 +149,7 @@ try
     Check(
         failures.Count == 0 && warnings.Count == 1
         && summary.Contains("Timing warning", StringComparison.Ordinal)
-        && warnings[0].Contains("noisy release", StringComparison.Ordinal)
+        && warnings[0].Contains("noisy baseline", StringComparison.Ordinal)
         && warnings[0].Contains("noisy current", StringComparison.Ordinal)
         && warnings[0].Contains("time regression", StringComparison.Ordinal),
         "Report noisy I/O and timing overruns as warnings.");

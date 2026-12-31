@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Threading;
+using Squirix.Server.Errors;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Journaling.Read;
@@ -107,7 +108,7 @@ internal sealed class WalSegmentStore
         if (!File.Exists(path))
         {
             if (_count >= MaxSegments)
-                throw new Squirix.Server.Errors.JournalCapacityExceededException();
+                throw new JournalCapacityExceededException();
 
             _ = Interlocked.Increment(ref _count);
         }

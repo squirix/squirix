@@ -30,6 +30,7 @@ public sealed class ReplicaFollowerFanOutTests : ServerUnitTestBase
         _ = await Assert.That(allocated).IsEqualTo(0L);
         _ = await Assert.That(run.Count).IsEqualTo(1);
         _ = await Assert.That(ReferenceEquals(run[0], mutation) && ReferenceEquals(run[^1], mutation)).IsTrue();
+        return;
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         static OneOrMany<PreparedReplicaMutation> Single(PreparedReplicaMutation entry)

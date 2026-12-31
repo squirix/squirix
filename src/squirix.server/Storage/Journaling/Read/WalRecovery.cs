@@ -6,6 +6,7 @@ using System.Threading;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Manifest;
+using Squirix.Server.Utils;
 
 namespace Squirix.Server.Storage.Journaling.Read;
 
@@ -146,7 +147,7 @@ internal sealed class WalRecovery
 
     private static JournalRecord[] SelectGroup(JournalRecord[] group, ulong cut, ulong through)
     {
-        JournalRecord[] selected = group[0].Sequence > cut ? group : [];
+        var selected = group[0].Sequence > cut ? group : [];
         return (group[0].Sequence <= cut && group[^1].Sequence > cut) || group[^1].Sequence > through
             ? throw new InvalidDataException("Incremental snapshot splits a WAL group.")
             : selected;
@@ -174,7 +175,7 @@ internal sealed class WalRecovery
     private static JournalRecord[] ReadRequired(WalInput stream, ulong next)
     {
         var records = WalBlockScanner.ReadNext(stream, next);
-        return records ?? Squirix.Server.Utils.ThrowHelper.Throw<JournalRecord[]>(new InvalidDataException("WAL group disappeared during recovery."));
+        return records ?? ThrowHelper.Throw<JournalRecord[]>(new InvalidDataException("WAL group disappeared during recovery."));
     }
 
     private static void ValidateLength(WalInput stream, long limit)

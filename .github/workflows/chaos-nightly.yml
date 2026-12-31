@@ -47,6 +47,9 @@ jobs:
                   if ($LASTEXITCODE) { throw 'Atomic history controls failed.' }
                   dotnet run --file tools/ci/verify-parallel-clients.cs -- --test
 
+            - name: Prepare register checks
+              uses: ./.github/actions/setup-knossos
+
             - name: Check register model
               run: |
                   dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj \
@@ -293,10 +296,10 @@ jobs:
                   if ($LASTEXITCODE) { throw 'Geometry history replay failed.' }
                   $env:SQUIRIX_REGISTER_REPLAY = Join-Path $PWD 'TestResults/dynamic-histories/knossos'
                   dotnet test --project tests/squirix.chaos.tests/Squirix.ChaosTests.csproj `
-                    -c Release --no-build --treenode-filter '/*/*/JointRegisterReplayTests/ReplayCapturedBatch' `
+                    -c Release --no-build --treenode-filter '/*/*/RegisterArchiveTests/VerifyCapturedBatch' `
                     --minimum-expected-tests 1 --zero-tests-policy strict --results-directory $env:SQUIRIX_REGISTER_REPLAY `
-                    --report-trx --report-trx-filename internal.trx
-                  if ($LASTEXITCODE) { throw 'Internal geometry replay failed.' }
+                    --report-trx --report-trx-filename archive.trx
+                  if ($LASTEXITCODE) { throw 'Geometry archive validation failed.' }
 
             - name: Upload cluster results
               if: always()
@@ -482,6 +485,9 @@ jobs:
               with:
                   net10-runtime: 'true'
 
+            - name: Prepare register checks
+              uses: ./.github/actions/setup-knossos
+
             - name: Record seed
               shell: bash
               env:
@@ -504,6 +510,9 @@ jobs:
                     -r linux-x64 --self-contained false -o "$CHAOS_ROOT/bundle/server"
                   dotnet publish tools/chaos/run-dynamic-process.cs -c Release --self-contained false -o "$CHAOS_ROOT/bundle/runner"
                   cp tools/chaos/start.sh "$CHAOS_ROOT/bundle/start.sh"
+                  mkdir -p "$CHAOS_ROOT/bundle/artifacts" "$CHAOS_ROOT/bundle/tools/ci/knossos"
+                  cp -r artifacts/knossos "$CHAOS_ROOT/bundle/artifacts/"
+                  cp tools/ci/knossos/check.clj "$CHAOS_ROOT/bundle/tools/ci/knossos/"
                   docker build -f tools/chaos/Dockerfile -t squirix-chaos:local "$CHAOS_ROOT/bundle"
 
             - name: Test RF3 and RF5 handoffs
@@ -572,14 +581,13 @@ jobs:
                       exit "$status"
                     }
 
-            - name: Cross-check register verdicts
-              if: ${{ !cancelled() && steps.build-image.outcome == 'success' }}
+            - name: Verify archived register histories
               run: |
                   export SQUIRIX_REGISTER_REPLAY="$CHAOS_ROOT/knossos"
                   dotnet exec "$CHAOS_ROOT/bundle/client/Squirix.ChaosTests.dll" \
-                    --treenode-filter '/*/*/JointRegisterReplayTests/ReplayCapturedBatch' \
+                    --treenode-filter '/*/*/RegisterArchiveTests/VerifyCapturedBatch' \
                     --maximum-parallel-tests 1 --minimum-expected-tests 1 --zero-tests-policy strict \
-                    --results-directory "$SQUIRIX_REGISTER_REPLAY" --report-trx --report-trx-filename internal.trx
+                    --results-directory "$SQUIRIX_REGISTER_REPLAY" --report-trx --report-trx-filename archive.trx
 
             - name: Upload chaos results
               if: always()

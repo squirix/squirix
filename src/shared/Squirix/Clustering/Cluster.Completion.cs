@@ -134,7 +134,7 @@ public sealed partial class Cluster
     }
 
     private static bool Matches(OperationResult read, Guid clusterId, string reference) =>
-        read.IsSuccess && read.IsConfirmed && read.Operation.ClusterId == clusterId &&
+        read is { IsSuccess: true, IsConfirmed: true } && read.Operation.ClusterId == clusterId &&
         string.Equals(read.Operation.OperationRef, reference, StringComparison.Ordinal);
 
     private static CommandResult UnknownProgress(Operation operation, string reference, ulong? revision) =>

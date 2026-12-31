@@ -30,8 +30,9 @@ public sealed class RangeDecisionLedgerTests
     private static readonly RangeChange Transfer = new(Id(12), Id(13), 1, 1, [Parent], [Parent with { Id = Id(7), Owner = Target, Epoch = 2 }]);
 
     /// <summary>Full reads respect the combined record limit while pages project only the requested intervals.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task OversizedViewRequiresPages()
+    public async Task OversizedViewRequiresPages(CancellationToken token)
     {
         var state = Create();
         var routes = new RangeRoute[Capabilities.ProjectionLimit - 6];
@@ -57,11 +58,11 @@ public sealed class RangeDecisionLedgerTests
         _ = await Assert.That(ClusterTopologyReader.ExceedsLimit(active, ClusterCollection.Snapshot)).IsTrue();
         _ = await Assert.That(ClusterTopologyReader.ExceedsLimit(cleaned, ClusterCollection.Snapshot)).IsFalse();
         var view = new ClusterReadView(ReadStatus.ProjectionTooLarge, larger) { EventCursor = "before" };
-        var result = new ConfirmedSnapshotResult(view, default);
+        var result = new ConfirmedSnapshotResult(view, token);
         _ = await Assert.That(result.Snapshot).IsNull();
         _ = await Assert.That(result.EventCursor).IsEqualTo("before");
         _ = await Assert.That(result.CatalogRevision).IsEqualTo(larger.Revision);
-        var page = ClusterTopologyReader.ReadIntervals(larger, new PageQuery { Limit = 500 }, default);
+        var page = ClusterTopologyReader.ReadIntervals(larger, new PageQuery { Limit = 500 }, token);
         _ = await Assert.That(page.Ranges!.Count).IsEqualTo(500);
         _ = await Assert.That(page.Continuation).IsNotNull();
         var invalid = new PageQuery { Limit = 501 };
@@ -69,18 +70,19 @@ public sealed class RangeDecisionLedgerTests
     }
 
     /// <summary>Abort remains exclusive until the participant acknowledges cleanup.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task AbortBlocksLateCommitAndAttemptReuse()
+    public async Task AbortBlocksLateCommitAndAttemptReuse(CancellationToken token)
     {
         var reserved = Apply(Create(), new RangeCatalogCommand(RangeCatalogAction.Reserve, 13, Transfer));
         var aborted = Apply(reserved, new RangeCatalogCommand(RangeCatalogAction.Abort, 14, Transfer));
-        await VerifySnapshotAsync(aborted, RangeTransitionStage.Aborted);
+        await VerifySnapshotAsync(aborted, RangeTransitionStage.Aborted, token);
         _ = await Assert.That(aborted.Ranges!.Metadata.Decisions[0].Aborted).IsTrue();
         Reject(aborted, Commit(15, Transfer));
         Reject(aborted, new RangeCatalogCommand(RangeCatalogAction.Reserve, 15, Split));
         var released = Apply(aborted, new RangeCatalogCommand(RangeCatalogAction.Release, 15, Transfer, Decision: 15, Cleanup: new HandoffLogPosition(102, 4)));
         var history = new PageQuery { OperationKind = OperationKind.RangeChange, OperationId = Transfer.Attempt };
-        var operation = ClusterOperationReader.Read(released, history, default).Operations![0];
+        var operation = ClusterOperationReader.Read(released, history, token).Operations![0];
         _ = await Assert.That(operation.Status).IsEqualTo(OperationState.Rejected);
         _ = await Assert.That(operation.Reason).IsEqualTo("Aborted");
         _ = await Assert.That(operation.TerminalRevision).IsEqualTo(16UL);
@@ -111,42 +113,43 @@ public sealed class RangeDecisionLedgerTests
     }
 
     /// <summary>A split and subsequent merge replace whole parent sets and never reuse retired identities.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task GeometryPublicationIsAtomicOnRecovery()
+    public async Task GeometryPublicationIsAtomicOnRecovery(CancellationToken token)
     {
         var opened = Apply(Create(), new RangeCatalogCommand(RangeCatalogAction.Reserve, 13, Split));
-        await VerifySnapshotAsync(opened, RangeTransitionStage.AwaitingDecision);
+        await VerifySnapshotAsync(opened, RangeTransitionStage.AwaitingDecision, token);
         var fence = new RangeGeometryRecord(Id(1), Split, 14, RangeGeometryStep.Fence, new HandoffLogPosition(100, 4), new HandoffLogPosition(100, 4));
         Reject(opened, Commit(14, Split));
         Reject(opened, Commit(14, Split) with { Digest = (fence with { Reservation = 13 }).FenceDigest() });
         var fenced = Apply(opened, Commit(14, Split) with { Digest = fence.FenceDigest() });
-        await VerifySnapshotAsync(fenced, RangeTransitionStage.Committed);
+        await VerifySnapshotAsync(fenced, RangeTransitionStage.Committed, token);
         _ = await Assert.That(fenced.Ranges!.Routes.Length).IsEqualTo(1);
         var split = Apply(fenced, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, Split, Decision: 15, Applied: new HandoffLogPosition(102, 4)));
-        await VerifySnapshotAsync(split, RangeTransitionStage.Published);
+        await VerifySnapshotAsync(split, RangeTransitionStage.Published, token);
         await ClusterEventLogTests.VerifyPublicationAsync(fenced, split, EventKind.RangeSplit);
         _ = await Assert.That(split.Ranges!.Routes.AsSpan().SequenceEqual(Split.Successors.AsSpan())).IsTrue();
         var released = Apply(split, new RangeCatalogCommand(RangeCatalogAction.Release, 16, Split, Decision: 15, Cleanup: new HandoffLogPosition(103, 4)));
-        await VerifySnapshotAsync(released, null);
+        await VerifySnapshotAsync(released, null, token);
         var successor = Parent with { Id = Id(18), Epoch = 3 };
         var merge = new RangeChange(Id(16), Id(17), 1, 1, [Left, Right], [successor]);
         Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, merge with { Successors = [successor with { Id = Parent.Id }] }));
         var merging = Apply(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, merge));
-        await VerifySnapshotAsync(merging, RangeTransitionStage.AwaitingDecision);
+        await VerifySnapshotAsync(merging, RangeTransitionStage.AwaitingDecision, token);
         Reject(merging, Commit(18, merge));
         var mergedFence = new RangeGeometryRecord(Id(1), merge, 18, RangeGeometryStep.Fence, new HandoffLogPosition(104, 4), new HandoffLogPosition(104, 4));
         Reject(merging, Commit(18, merge) with { Barrier = mergedFence.Position, Digest = fence.FenceDigest() });
         var committed = Apply(merging, Commit(18, merge) with { Barrier = mergedFence.Position, Digest = mergedFence.FenceDigest() });
-        await VerifySnapshotAsync(committed, RangeTransitionStage.Committed);
+        await VerifySnapshotAsync(committed, RangeTransitionStage.Committed, token);
         _ = await Assert.That(committed.Ranges!.Routes.Length).IsEqualTo(2);
         var merged = Apply(committed, new RangeCatalogCommand(RangeCatalogAction.Publish, 19, merge, Decision: 19, Applied: new HandoffLogPosition(105, 4)));
-        await VerifySnapshotAsync(merged, RangeTransitionStage.Published);
+        await VerifySnapshotAsync(merged, RangeTransitionStage.Published, token);
         await ClusterEventLogTests.VerifyPublicationAsync(committed, merged, EventKind.RangeMerged);
-        await VerifyRangePageAsync(split, merged);
+        await VerifyRangePageAsync(split, merged, token);
         _ = await Assert.That(merged.Ranges!.Routes.Length).IsEqualTo(1);
         _ = await Assert.That(merged.Ranges.Routes[0]).IsEqualTo(successor);
         var cleaned = Apply(merged, new RangeCatalogCommand(RangeCatalogAction.Release, 20, merge, Decision: 19, Cleanup: new HandoffLogPosition(106, 4)));
-        await VerifySnapshotAsync(cleaned, null);
+        await VerifySnapshotAsync(cleaned, null, token);
         _ = await Assert.That(merged.Ranges.Metadata.Retired.Length).IsEqualTo(3);
     }
 
@@ -261,8 +264,9 @@ public sealed class RangeDecisionLedgerTests
     }
 
     /// <summary>A prefix moves only once and keeps both voter sets pinned through final cleanup.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task PrefixSurvivesEveryCatalogRestart()
+    public async Task PrefixSurvivesEveryCatalogRestart(CancellationToken token)
     {
         var cursor = HandoffBoundary.FromKey("cache", "abc"u8);
         var first = Transfer with { Through = cursor };
@@ -278,19 +282,19 @@ public sealed class RangeDecisionLedgerTests
         Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, Split));
         Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, next with { After = null }));
         Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, next with { Through = cursor }));
-        _ = await Assert.That(Snapshot(active).ActiveRangeChanges[0].IsPartial).IsTrue();
-        _ = await Assert.That(Snapshot(released).ActiveRangeChanges.IsEmpty).IsTrue();
-        var page = new RangesResult(ClusterTopologyReader.ReadIntervals(released, new PageQuery(), default), false);
+        _ = await Assert.That(Snapshot(active, token).ActiveRangeChanges[0].IsPartial).IsTrue();
+        _ = await Assert.That(Snapshot(released, token).ActiveRangeChanges.IsEmpty).IsTrue();
+        var page = new RangesResult(ClusterTopologyReader.ReadIntervals(released, new PageQuery(), token), false);
         _ = await Assert.That(page.HasRangeOverlays).IsTrue();
         _ = await Assert.That(page.RangeMapRevision).IsEqualTo(released.Ranges!.Revision);
-        _ = await Assert.That(Snapshot(released).PartialTransfers[0].TargetGroupId).IsEqualTo(Target);
-        _ = await Assert.That(Snapshot(released).Topology.Ranges[0].OwnerGroupId).IsEqualTo(Source);
+        _ = await Assert.That(Snapshot(released, token).PartialTransfers[0].TargetGroupId).IsEqualTo(Target);
+        _ = await Assert.That(Snapshot(released, token).Topology.Ranges[0].OwnerGroupId).IsEqualTo(Source);
         var final = Apply(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, next));
         Reject(final, Commit(18, next) with { Barrier = new HandoffLogPosition(101, 4), Ready = new HandoffLogPosition(83, 6) });
         Reject(final, Commit(18, next) with { Barrier = new HandoffLogPosition(103, 5), Ready = new HandoffLogPosition(81, 5) });
         var decided = Apply(final, Commit(18, next) with { Barrier = new HandoffLogPosition(103, 5), Ready = new HandoffLogPosition(83, 6) });
         var published = Apply(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 19, next, Decision: 19, Applied: new HandoffLogPosition(84, 6)));
-        _ = await Assert.That(Snapshot(published).PartialTransfers.IsEmpty).IsTrue();
+        _ = await Assert.That(Snapshot(published, token).PartialTransfers.IsEmpty).IsTrue();
         _ = await Assert.That(published.Ranges!.Metadata.Overlays.IsEmpty).IsTrue();
         _ = await Assert.That(published.Ranges.Routes[0]).IsEqualTo(next.Successors[0]);
         var done = Apply(published, new RangeCatalogCommand(RangeCatalogAction.Release, 20, next, Decision: 19, Cleanup: new HandoffLogPosition(104, 5)));
@@ -303,12 +307,13 @@ public sealed class RangeDecisionLedgerTests
     }
 
     /// <summary>A decision alone cannot publish an owner or erase another attempt's fence.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task TransferKeepsActivationEvidence()
+    public async Task TransferKeepsActivationEvidence(CancellationToken token)
     {
         var before = Create();
         var reserved = Apply(before, new RangeCatalogCommand(RangeCatalogAction.Reserve, 13, Transfer));
-        await VerifySnapshotAsync(reserved, RangeTransitionStage.AwaitingDecision);
+        await VerifySnapshotAsync(reserved, RangeTransitionStage.AwaitingDecision, token);
         Reject(reserved, new RangeCatalogCommand(RangeCatalogAction.Reserve, 13, Split));
         Reject(reserved, new RangeCatalogCommand(RangeCatalogAction.Reserve, 14, Split));
         Reject(reserved, new RangeCatalogCommand(RangeCatalogAction.Abort, 14, Split));
@@ -316,7 +321,7 @@ public sealed class RangeDecisionLedgerTests
         Reject(reserved, Commit(14, Transfer) with { Barrier = new HandoffLogPosition(1, 1) });
         Reject(reserved, Commit(14, Transfer) with { Ready = new HandoffLogPosition(2, 2) });
         var decided = Apply(reserved, Commit(14, Transfer));
-        await VerifySnapshotAsync(decided, RangeTransitionStage.Committed);
+        await VerifySnapshotAsync(decided, RangeTransitionStage.Committed, token);
         _ = await Assert.That(decided.Ranges!.Routes[0]).IsEqualTo(Parent);
         _ = await Assert.That(decided.Ranges.Metadata.Decisions[0].Decision).IsEqualTo(15UL);
         Reject(decided, new RangeCatalogCommand(RangeCatalogAction.Abort, 15, Transfer));
@@ -324,11 +329,11 @@ public sealed class RangeDecisionLedgerTests
         Reject(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, Transfer, Decision: 14, Applied: new HandoffLogPosition(82, 5)));
         Reject(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, Transfer, Decision: 15, Applied: new HandoffLogPosition(80, 5)));
         var published = Apply(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, Transfer, Decision: 15, Applied: new HandoffLogPosition(82, 5)));
-        await VerifySnapshotAsync(published, RangeTransitionStage.Published);
+        await VerifySnapshotAsync(published, RangeTransitionStage.Published, token);
         _ = await Assert.That(published.Ranges!.Routes[0]).IsEqualTo(Transfer.Successors[0]);
         _ = await Assert.That(RangeDecisionLedger.Uses(published, Source)).IsTrue();
         var released = Apply(published, new RangeCatalogCommand(RangeCatalogAction.Release, 16, Transfer, Decision: 15, Cleanup: new HandoffLogPosition(102, 4)));
-        await VerifySnapshotAsync(released, null);
+        await VerifySnapshotAsync(released, null, token);
         _ = await Assert.That(RangeDecisionLedger.Uses(released, Source)).IsFalse();
         _ = await Assert.That(released.Ranges!.Metadata.Decisions[0].Released).IsEqualTo(17UL);
         Reject(released, new RangeCatalogCommand(RangeCatalogAction.Abort, 17, Transfer));
@@ -405,19 +410,19 @@ public sealed class RangeDecisionLedgerTests
         new CatalogGroupProof(group, operation, 2, 2, 1),
         revision + 1);
 
-    private static Snapshot Snapshot(CatalogCheckpoint state)
+    private static Snapshot Snapshot(CatalogCheckpoint state, CancellationToken token)
     {
         var topology = new Topology
         {
             CatalogRevision = state.Revision,
-            Ranges = ClusterTopologyReader.ReadRanges(state.Ranges!.Routes, default),
+            Ranges = ClusterTopologyReader.ReadRanges(state.Ranges!.Routes, token),
         };
-        return new Snapshot(topology, state, string.Empty, default);
+        return new Snapshot(topology, state, string.Empty, token);
     }
 
-    private static async Task VerifyRangePageAsync(CatalogCheckpoint split, CatalogCheckpoint merged)
+    private static async Task VerifyRangePageAsync(CatalogCheckpoint split, CatalogCheckpoint merged, CancellationToken token)
     {
-        var first = ClusterTopologyReader.ReadIntervals(split, new PageQuery { Limit = 1, OwnerGroupId = Source }, default);
+        var first = ClusterTopologyReader.ReadIntervals(split, new PageQuery { Limit = 1, OwnerGroupId = Source }, token);
         var next = new PageQuery { Continuation = first.Continuation, OwnerGroupId = Source };
         _ = await Assert.That(first.Ranges![0].RangeId).IsEqualTo(Left.Id);
         _ = await Assert.That(ClusterTopologyReader.IsValidPage(next, ClusterCollection.Ranges, split.ClusterId)).IsTrue();
@@ -426,14 +431,14 @@ public sealed class RangeDecisionLedgerTests
         _ = await Assert.That(ClusterTopologyReader.IsValidPage(changed, ClusterCollection.Ranges, split.ClusterId)).IsFalse();
         _ = await Assert.That(ClusterTopologyReader.MatchesRevision(merged, next)).IsFalse();
         _ = await Assert.That(ClusterTopologyReader.MatchesRevision(split, next)).IsTrue();
-        var last = ClusterTopologyReader.ReadIntervals(split, next, default);
+        var last = ClusterTopologyReader.ReadIntervals(split, next, token);
         _ = await Assert.That(last.Ranges![0].RangeId).IsEqualTo(Right.Id);
         _ = await Assert.That(last.Continuation).IsNull();
     }
 
-    private static async Task VerifySnapshotAsync(CatalogCheckpoint state, RangeTransitionStage? stage)
+    private static async Task VerifySnapshotAsync(CatalogCheckpoint state, RangeTransitionStage? stage, CancellationToken token)
     {
-        var snapshot = Snapshot(state);
+        var snapshot = Snapshot(state, token);
         _ = await Assert.That(snapshot.ActiveRangeChanges.Length).IsEqualTo(stage == null ? 0 : 1);
         if (stage is { } expected)
             _ = await Assert.That(snapshot.ActiveRangeChanges[0].Stage).IsEqualTo(expected);

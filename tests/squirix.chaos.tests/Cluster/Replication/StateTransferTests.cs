@@ -579,9 +579,12 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
 
     /// <summary>A snapshot writer that fails every snapshot with an I/O error the snapshot service retries.</summary>
     [Immutable]
-    private sealed class FailingSnapshotWriter : ISnapshotWriter
+    private sealed class FailingSnapshotWriter : ISnapshotWriter, IIncrementalSnapshotWriter
     {
         public int AllocateIndex(int publishedIndex) => publishedIndex + 1;
+
+        public (string Path, int Count) WriteGeneration(int index, SnapshotRef? basis, int segment, ulong through, DateTime? cutoff, CancellationToken token) =>
+            throw new IOException("The test fails every snapshot.");
 
         public ValueTask<string> WriteAsync<T>(
             int index,

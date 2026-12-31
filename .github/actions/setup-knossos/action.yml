@@ -1,0 +1,10 @@
+name: Prepare Knossos
+description: Resolve the pinned test dependencies before running register histories.
+runs:
+    using: composite
+    steps:
+        - name: Resolve Knossos
+          shell: pwsh
+          run: |
+              $jars = Join-Path $env:GITHUB_WORKSPACE 'artifacts/knossos'
+              mvn -B -q -f tools/ci/knossos/pom.xml dependency:copy-dependencies "-DoutputDirectory=$jars" "-DincludeScope=runtime"

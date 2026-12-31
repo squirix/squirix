@@ -110,7 +110,7 @@ public sealed class AcorinMutationTests
         var wrong = (expected + 1) % adapter.MutationGroupCount;
         _ = NodeExceptionAssert.For<ArgumentException>().Throws(
             (cache, wrong),
-            static state => state.cache.ApplyDecided(state.wrong, [new(Key, Entry(99))]));
+            static state => state.cache.ApplyDecided(state.wrong, [new DecidedMutation<SlotValue>(Key, Entry(99))]));
         _ = await Assert.That(cache.EntryCount).IsEqualTo(0);
         MutationScheduler<int, int>.IExecution? taken = null;
         var scheduler = new MutationScheduler<int, int>(
@@ -124,7 +124,7 @@ public sealed class AcorinMutationTests
         var ticket = await scheduler.SubmitAsync(key, adapter.MutationGroupIndex(key), 64, cancellationToken);
         var work = await Assert.That(taken).IsNotNull();
         _ = await Assert.That(scheduler.Inspect(expected).Calls).IsEqualTo(1);
-        cache.ApplyDecided(work.Command, [new(Key, Entry(7))]);
+        cache.ApplyDecided(work.Command, [new DecidedMutation<SlotValue>(Key, Entry(7))]);
         _ = await Assert.That(work.TryComplete(work.Command)).IsTrue();
         _ = await Assert.That(await ticket.Completion.WaitAsync(cancellationToken)).IsEqualTo(expected);
         await scheduler.StopAsync().WaitAsync(cancellationToken);
@@ -160,7 +160,7 @@ public sealed class AcorinMutationTests
         scalar.Set(Key, replacement, cancellationToken);
         _ = scalar.Remove(remove, cancellationToken);
         scalar.Set(insert, Entry(3), cancellationToken);
-        batch.ApplyDecided(route, [new(Key, replacement), new(remove, null), new(insert, Entry(3))]);
+        batch.ApplyDecided(route, [new DecidedMutation<SlotValue>(Key, replacement), new DecidedMutation<SlotValue>(remove, null), new DecidedMutation<SlotValue>(insert, Entry(3))]);
         _ = await Assert.That(batch.EntryCount).IsEqualTo(2);
         _ = await Assert.That(batch.EstimatedBytes).IsEqualTo(scalar.EstimatedBytes);
         _ = await Assert.That(batch.EstimatedBytes).IsGreaterThan(0L);
@@ -197,7 +197,7 @@ public sealed class AcorinMutationTests
         };
 
         var writer = Task.Factory.StartNew(
-            () => cache.ApplyDecided(0, [new(Key, replacement), new(SlotKey.Default("b"), Entry(3))]),
+            () => cache.ApplyDecided(0, [new DecidedMutation<SlotValue>(Key, replacement), new DecidedMutation<SlotValue>(SlotKey.Default("b"), Entry(3))]),
             CancellationToken.None,
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default);
@@ -226,11 +226,11 @@ public sealed class AcorinMutationTests
     {
         var cache = new NodeCache<SlotValue>(TimeProvider.System, null);
         _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(cache, static c => c.ApplyDecided(0, new DecidedMutation<SlotValue>[33]));
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(cache, static c => c.ApplyDecided(1, [new(Key, Entry(1))]));
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(cache, static c => c.ApplyDecided(1, [new DecidedMutation<SlotValue>(Key, Entry(1))]));
         var relative = Entry(2) with { Expiration = TimeSpan.FromSeconds(1) };
         _ = NodeExceptionAssert.For<ArgumentException>().Throws(
             (cache, relative),
-            static state => state.cache.ApplyDecided(0, [new(Key, Entry(1)), new(SlotKey.Default("b"), state.relative)]));
+            static state => state.cache.ApplyDecided(0, [new DecidedMutation<SlotValue>(Key, Entry(1)), new DecidedMutation<SlotValue>(SlotKey.Default("b"), state.relative)]));
         _ = await Assert.That(cache.EntryCount).IsEqualTo(0);
         _ = await Assert.That(cache.GetEntryRaw(Key, cancellationToken)).IsNull();
     }
@@ -245,7 +245,7 @@ public sealed class AcorinMutationTests
         var third = new SlotKey(Key.Namespace, "third");
         cache.Set(Key, Entry(1), cancellationToken);
         cache.Set(second, Entry(2), cancellationToken);
-        cache.ApplyDecided(0, [new(third, Entry(3), Victim: second)]);
+        cache.ApplyDecided(0, [new DecidedMutation<SlotValue>(third, Entry(3), Victim: second)]);
         _ = await Assert.That(cache.EntryCount).IsEqualTo(2);
         _ = await Assert.That(cache.GetEntry(Key, cancellationToken)?.Version).IsEqualTo(1L);
         _ = await Assert.That(cache.GetEntryRaw(second, cancellationToken)).IsNull();

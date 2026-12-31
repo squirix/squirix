@@ -160,7 +160,7 @@ public sealed class FaultScheduleTests
         {
             var (registers, keys) = history[i];
             await FailoverSteps.ReadFinalAsync(registers, rig.Clients.Reader, keys, cancellationToken);
-            var errors = registers.Check(cancellationToken);
+            var errors = await registers.VerifyAsync(cancellationToken);
             _ = await Assert.That(errors).IsEmpty().Because(errors.Count == 0 ? string.Empty : $"step {i + 1}: {registers.Summary()}");
         }
     }
@@ -210,7 +210,7 @@ public sealed class FaultScheduleTests
             {
                 _ = await Assert.That(read).IsEqualTo(new CacheValueResult<long>(true, index));
                 _ = await Assert.That(elapsed).IsLessThanOrEqualTo(FailoverSteps.RecoveryBound);
-                _ = await Assert.That(registers.History.Check(cancellationToken)).IsEmpty();
+                _ = await Assert.That(await registers.History.VerifyAsync(cancellationToken)).IsEmpty();
                 if (timeline != null)
                     _ = await Assert.That(FailoverFault.CoversAfter(registers.History, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue();
             }

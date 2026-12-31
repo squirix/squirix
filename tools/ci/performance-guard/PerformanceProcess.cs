@@ -36,13 +36,14 @@ internal static class PerformanceProcess
         RequireSuccess(process, arguments[0]);
     }
 
-    /// <summary>Gets the commit checked out in the source repository.</summary>
+    /// <summary>Resolves a local revision to its full commit SHA.</summary>
     /// <param name="directory">The repository root.</param>
     /// <param name="cancellationToken">Cancels execution.</param>
+    /// <param name="revision">The branch or commit to resolve.</param>
     /// <returns>The full commit SHA.</returns>
-    internal static async Task<string> GitCommitAsync(string directory, CancellationToken cancellationToken)
+    internal static async Task<string> GitCommitAsync(string directory, CancellationToken cancellationToken, string revision = "HEAD")
     {
-        using var process = Start(["git", "rev-parse", "HEAD"], directory);
+        using var process = Start(["git", "rev-parse", "--verify", $"{revision}^{{commit}}"], directory);
         var output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
         var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
         await WaitAsync(process, 60, cancellationToken).ConfigureAwait(false);

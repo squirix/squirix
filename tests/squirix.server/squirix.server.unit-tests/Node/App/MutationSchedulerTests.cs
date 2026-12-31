@@ -99,7 +99,7 @@ public sealed class MutationSchedulerTests
         var old = await probe.NextAsync(1, cancellationToken);
         _ = await Assert.That(old.TryFail(new InvalidOperationException("flush"))).IsTrue();
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(first.Completion, Bound, TimeProvider.System, cancellationToken);
-        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default(Scheduler.Counts));
+        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default);
         var second = await scheduler.SubmitAsync(A, 2, 1, cancellationToken);
         var current = await probe.NextAsync(2, cancellationToken);
         _ = await Assert.That(old.TryComplete(99)).IsFalse();
@@ -140,7 +140,7 @@ public sealed class MutationSchedulerTests
         _ = await Assert.That(stop.IsCompleted).IsFalse();
         release.SetResult();
         await Task.WhenAll(first.Completion, other.Completion, stop, cut).WaitAsync(Bound, TimeProvider.System, cancellationToken);
-        _ = await Assert.That(scheduler.Inspect(1)).IsEqualTo(default(Scheduler.Counts));
+        _ = await Assert.That(scheduler.Inspect(1)).IsEqualTo(default);
         await VerifyDrainedAsync(scheduler, cancellationToken);
     }
 
@@ -200,7 +200,7 @@ public sealed class MutationSchedulerTests
     private static async Task VerifyDrainedAsync(Scheduler scheduler, CancellationToken cancellationToken)
     {
         await scheduler.StopAsync().WaitAsync(Bound, TimeProvider.System, cancellationToken);
-        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default(Scheduler.Counts));
+        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default);
     }
 
     private sealed class Probe

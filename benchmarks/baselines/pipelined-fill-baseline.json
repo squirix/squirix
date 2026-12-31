@@ -1,6 +1,4 @@
 {
-  "baselineTag": "develop@f3603553338e",
-  "baselineCommit": "f3603553338e75728f1a79f49c2928e88410b94e",
   "timeTolerance": 0.1,
   "allocationTolerance": 0.1,
   "maxRelativeStandardError": 0.05,
@@ -10,9 +8,6 @@
       "name": "pipelined-fill",
       "project": "benchmarks/squirix.e2e.benchmarks/Squirix.E2EBenchmarks.csproj",
       "entryPoint": "tools/ci/performance-guard/Program.cs",
-      "sources": [
-        "Cache/PipelinedCacheFillBenchmarks.cs"
-      ],
       "filters": [
         "*PipelinedCacheFillBenchmarks.FillAsync"
       ],

@@ -78,9 +78,7 @@ internal sealed class RangeGrantTrace
                     _ = _owners.Remove(move.Key);
                 break;
             case RangeGrantStep.Seal when move.Key != null && debited && !aborted:
-                break;
             case RangeGrantStep.Commit when debited && !aborted && (move.Key == null || Has(id, RangeGrantStep.Seal)):
-                break;
             case RangeGrantStep.Abort when !committed:
                 break;
             case RangeGrantStep.Credit when committed:

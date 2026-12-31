@@ -38,7 +38,7 @@ jobs:
         runs-on: ubuntu-latest
         outputs:
             commit: ${{ steps.checkout.outputs.commit }}
-            routing_baseline: ${{ steps.routing.outputs.commit }}
+            baseline: ${{ steps.baseline.outputs.commit }}
             pinned_comparisons: ${{ steps.comparisons.outputs.matrix }}
             guard_suites: ${{ steps.guard.outputs.suites }}
         steps:
@@ -47,26 +47,28 @@ jobs:
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     ref: ${{ github.event_name == 'schedule' && 'develop' || github.sha }}
+                    fetch-depth: 2
                     persist-credentials: false
-            -   name: Pin routing baseline
-                id: routing
+            -   name: Pin comparison baseline
+                id: baseline
                 if: ${{ !inputs.handoff_only }}
                 env:
                     GH_TOKEN: ${{ github.token }}
                 run: |
-                    # A run on develop compares with its first parent, never with itself.
-                    baseline=$(gh api "repos/$GITHUB_REPOSITORY/commits/develop" |
-                      jq -er --arg tested "$(git rev-parse HEAD)" 'if .sha == $tested then .parents[0].sha else .sha end')
+                    if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_REF" == refs/heads/develop ]]; then
+                        baseline=$(git rev-parse HEAD^1)
+                    else
+                        baseline=$(gh api "repos/$GITHUB_REPOSITORY/commits/develop" --jq .sha)
+                        if [[ "$baseline" == "$(git rev-parse HEAD)" ]]; then
+                            baseline=$(git rev-parse HEAD^1)
+                        fi
+                    fi
                     echo "commit=$baseline" >> "$GITHUB_OUTPUT"
-                    echo "Dynamic routing baseline: $baseline" >> "$GITHUB_STEP_SUMMARY"
+                    echo "Performance baseline: $baseline" >> "$GITHUB_STEP_SUMMARY"
 
             -   name: Record revisions
                 run: |
                     echo "Workflow revision: $GITHUB_WORKFLOW_SHA; tested revision: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
-                    for manifest in performance-ci-baseline replicated-read-baseline journal-batching-baseline pipelined-fill-baseline; do
-                        baseline=$(jq -er '.baselineCommit' "benchmarks/baselines/$manifest.json")
-                        echo "$manifest: $baseline" >> "$GITHUB_STEP_SUMMARY"
-                    done
 
             -   name: Select performance guard suites
                 id: guard
@@ -218,12 +220,12 @@ jobs:
 
             -   name: Compare hot paths
                 env:
+                    SQUIRIX_PERFORMANCE_BASELINE: ${{ needs.revision.outputs.baseline }}
                     GUARD_SUITE: ${{ matrix.suite }}
                     GUARD_MANIFEST: ${{ matrix.manifest || 'performance-ci-baseline' }}
                 run: |
                     manifest="benchmarks/baselines/$GUARD_MANIFEST.json"
-                    ref=$(jq -er '.baselineCommit' "$manifest")
-                    git cat-file -e "$ref^{commit}" 2>/dev/null || git fetch --no-tags origin "$ref"
+                    git cat-file -e "$SQUIRIX_PERFORMANCE_BASELINE^{commit}" || git fetch --no-tags origin "$SQUIRIX_PERFORMANCE_BASELINE"
                     dotnet run --file tools/ci/run-performance-guard.cs -- "$manifest" "$RUNNER_TEMP/performance-guard" "$GUARD_SUITE"
 
             -   name: Upload comparison
@@ -279,10 +281,10 @@ jobs:
 
             -   name: Compare with baseline
                 env:
+                    SQUIRIX_PERFORMANCE_BASELINE: ${{ needs.revision.outputs.baseline }}
                     MANIFEST: benchmarks/baselines/${{ matrix.manifest }}.json
                 run: |
-                    ref=$(jq -er '.baselineCommit' "$MANIFEST")
-                    git cat-file -e "$ref^{commit}" || git fetch --no-tags origin "$ref"
+                    git cat-file -e "$SQUIRIX_PERFORMANCE_BASELINE^{commit}" || git fetch --no-tags origin "$SQUIRIX_PERFORMANCE_BASELINE"
                     dotnet run --file tools/ci/run-performance-guard.cs -- "$MANIFEST" "$RUNNER_TEMP/performance-guard"
 
             -   name: Upload comparison
@@ -318,6 +320,9 @@ jobs:
 
             - name: Check HTTPS certificate
               run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
+
+            - name: Prepare register checks
+              uses: ./.github/actions/setup-knossos
 
             - name: Measure client recovery
               env:
@@ -356,7 +361,7 @@ jobs:
             matrix:
                 keys: [uniform, tagged]
         env:
-            ROUTING_BASELINE: ${{ needs.revision.outputs.routing_baseline }}
+            ROUTING_BASELINE: ${{ needs.revision.outputs.baseline }}
             SQUIRIX_BENCH_KEY_FORMAT: ${{ matrix.keys }}
             SQUIRIX_E2E_BENCHMARK_IN_PROCESS: '1'
             SQUIRIX_BENCH_ROUTING_ONLY: '1'
@@ -376,7 +381,7 @@ jobs:
             - name: Check HTTPS certificate
               run: dotnet run --file tools/ci/ensure-dev-https-cert.cs --
 
-            - name: Prepare identical routing workloads
+            - name: Prepare routing comparison
               shell: bash
               run: |
                   set -euo pipefail
@@ -385,10 +390,7 @@ jobs:
                   # Keep the two .globalconfig files in separate directory trees.
                   baseline="$RUNNER_TEMP/routing-baseline"
                   git worktree add --detach "$baseline" "$ROUTING_BASELINE"
-                  cache=benchmarks/squirix.e2e.benchmarks/Cache
-                  host=tests/squirix.server/squirix.server.testkit/Hosting/TestCluster.cs
-                  cp "$cache"/{ReplicatedWriteThroughputBenchmarks,RespReplicatedRoutingBenchmarks}.cs "$baseline/$cache/"
-                  cp "$host" "$baseline/$host"
+                  cp global.json "$baseline/global.json"
                   jq -n --arg workflow "$GITHUB_WORKFLOW_SHA" --arg tested "$(git rev-parse HEAD)" \
                     --arg workload "$SQUIRIX_BENCH_KEY_FORMAT" --arg baseline "$(git -C "$baseline" rev-parse HEAD)" \
                     '{workflow: $workflow, tested: $tested, workload: $workload, baseline: $baseline}' > "$root/revision.json"
@@ -458,6 +460,8 @@ jobs:
                     --treenode-filter '/*/*/*/*[Category=RespHandoff]' `
                     --maximum-parallel-tests 1 --minimum-expected-tests 2 --zero-tests-policy strict `
                     --results-directory $env:SQUIRIX_DYNAMIC_TEST_RESULTS --report-trx --report-trx-filename resp-handoff.trx
+            - name: Prepare register checks
+              uses: ./.github/actions/setup-knossos
             - name: Record Native history
               shell: pwsh
               run: |

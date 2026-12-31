@@ -10,6 +10,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
+using Squirix.Clustering;
 using Squirix.Networking.Scurry;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Mtls;
@@ -86,6 +87,7 @@ public sealed class BinaryMultiplexingTests
     public async Task UnconfirmedMutationDoesNotRetry(bool closeConnection, CancellationToken cancellationToken)
     {
         await WithPeerAsync(WriteAsync, cancellationToken);
+        return;
 
         async Task WriteAsync(ISquirixClient client, TcpClient socket, SslStream stream, CancellationToken token)
         {
@@ -117,7 +119,7 @@ public sealed class BinaryMultiplexingTests
         return WithPeerAsync(
             static async (client, socket, stream, token) =>
             {
-                var request = new Clustering.RemoveNodeRequest { ClusterId = Guid.NewGuid(), NodeId = "n3", Incarnation = Guid.NewGuid() };
+                var request = new RemoveNodeRequest { ClusterId = Guid.NewGuid(), NodeId = "n3", Incarnation = Guid.NewGuid() };
                 var pending = client.Cluster.RemoveNodeAsync(request, token);
                 var header = GC.AllocateUninitializedArray<byte>(Frames.RequestBytes);
                 await stream.ReadExactlyAsync(header, token);
@@ -127,7 +129,7 @@ public sealed class BinaryMultiplexingTests
                 await stream.ReadExactlyAsync(body, token);
                 socket.Close();
                 var result = await pending;
-                _ = await Assert.That(result.Code).IsEqualTo(Clustering.CommandCode.Unknown);
+                _ = await Assert.That(result.Code).IsEqualTo(CommandCode.Unknown);
                 _ = await Assert.That(result.OperationId).IsEqualTo(request.OperationId);
                 _ = await Assert.That(result.Operation).IsNull();
             },
@@ -147,26 +149,26 @@ public sealed class BinaryMultiplexingTests
                 var cluster = client.Cluster;
                 var id = Guid.NewGuid();
                 var child = Guid.NewGuid();
-                var request = new Clustering.RebalanceRequest { ClusterId = id, ExpectedCatalogRevision = 1, ExpectedPolicyRevision = 1 };
+                var request = new RebalanceRequest { ClusterId = id, ExpectedCatalogRevision = 1, ExpectedPolicyRevision = 1 };
                 var pending = cluster.RebalanceAsync(request, ct);
-                var evaluation = Recorded(id, request.OperationId, "evaluation", Clustering.OperationKind.PlacementEvaluation);
+                var evaluation = Recorded(id, request.OperationId, "evaluation", OperationKind.PlacementEvaluation);
                 evaluation["PlacementOperationRef"] = "placement";
-                var reply = new JsonObject { ["Operation"] = evaluation, ["Code"] = Unsafe.BitCast<Clustering.CommandCode, int>(Clustering.CommandCode.Completed) };
-                _ = await ExchangeAsync(stream, Clustering.ClusterMethod.Rebalance, reply, ct);
-                var placement = Recorded(id, child, "placement", Clustering.OperationKind.Placement);
+                var reply = new JsonObject { ["Operation"] = evaluation, ["Code"] = Unsafe.BitCast<CommandCode, int>(CommandCode.Completed) };
+                _ = await ExchangeAsync(stream, ClusterMethod.Rebalance, reply, ct);
+                var placement = Recorded(id, child, "placement", OperationKind.Placement);
                 var completed = new JsonObject { ["IsConfirmed"] = true, ["Operation"] = placement };
-                var missing = new JsonObject { ["Status"] = Unsafe.BitCast<Clustering.ReadStatus, int>(Clustering.ReadStatus.QuorumUnavailable) };
-                var lookup = await ExchangeAsync(stream, Clustering.ClusterMethod.GetOperation, interrupt ? missing : completed, ct);
+                var missing = new JsonObject { ["Status"] = Unsafe.BitCast<ReadStatus, int>(ReadStatus.QuorumUnavailable) };
+                var lookup = await ExchangeAsync(stream, ClusterMethod.GetOperation, interrupt ? missing : completed, ct);
                 _ = await Assert.That(lookup["OperationRef"]!.GetValue<string>()).IsEqualTo("placement");
                 var result = await pending;
                 _ = await Assert.That(result.RequestId).IsEqualTo(request.OperationId);
                 _ = await Assert.That(result.OperationRef).IsEqualTo("placement");
                 if (interrupt)
                 {
-                    _ = await Assert.That(result.Code).IsEqualTo(Clustering.CommandCode.Unknown);
+                    _ = await Assert.That(result.Code).IsEqualTo(CommandCode.Unknown);
                     _ = await Assert.That(result.Operation).IsNull();
                     var recovery = cluster.GetOperationAsync(result, ct);
-                    var retry = await ExchangeAsync(stream, Clustering.ClusterMethod.GetOperation, completed, ct);
+                    var retry = await ExchangeAsync(stream, ClusterMethod.GetOperation, completed, ct);
                     _ = await Assert.That(retry["OperationRef"]!.GetValue<string>()).IsEqualTo("placement");
                     _ = await Assert.That((await recovery).Operation!.OperationId).IsEqualTo(child);
                 }
@@ -186,16 +188,16 @@ public sealed class BinaryMultiplexingTests
             static async (client, stream, ct) =>
             {
                 var cluster = client.Cluster;
-                var request = new Clustering.RemoveNodeRequest { ClusterId = Guid.NewGuid(), NodeId = "n3", Incarnation = Guid.NewGuid() };
+                var request = new RemoveNodeRequest { ClusterId = Guid.NewGuid(), NodeId = "n3", Incarnation = Guid.NewGuid() };
                 var pending = cluster.RemoveNodeAsync(request, ct);
-                _ = await ExchangeAsync(stream, Clustering.ClusterMethod.RemoveNode, new JsonObject { ["Code"] = Unsafe.BitCast<Clustering.CommandCode, int>(Clustering.CommandCode.Unknown) }, ct);
+                _ = await ExchangeAsync(stream, ClusterMethod.RemoveNode, new JsonObject { ["Code"] = Unsafe.BitCast<CommandCode, int>(CommandCode.Unknown) }, ct);
                 var recovery = cluster.GetOperationAsync(await pending, ct);
-                var item = Recorded(request.ClusterId, request.OperationId, "removed", Clustering.OperationKind.NodeRemoval);
+                var item = Recorded(request.ClusterId, request.OperationId, "removed", OperationKind.NodeRemoval);
                 var page = new JsonObject { ["IsConfirmed"] = true, ["Items"] = new JsonArray(item), ["ClusterId"] = request.ClusterId };
-                var query = await ExchangeAsync(stream, Clustering.ClusterMethod.GetOperations, page, ct);
+                var query = await ExchangeAsync(stream, ClusterMethod.GetOperations, page, ct);
                 _ = await Assert.That(query["ExpectedClusterId"]!.GetValue<Guid>()).IsEqualTo(request.ClusterId);
                 _ = await Assert.That(query["OperationId"]!.GetValue<Guid>()).IsEqualTo(request.OperationId);
-                _ = await Assert.That(query["OperationKind"]!.GetValue<int>()).IsEqualTo(Unsafe.BitCast<Clustering.OperationKind, int>(Clustering.OperationKind.NodeRemoval));
+                _ = await Assert.That(query["OperationKind"]!.GetValue<int>()).IsEqualTo(Unsafe.BitCast<OperationKind, int>(OperationKind.NodeRemoval));
                 _ = await Assert.That(query["Confirmed"]!.GetValue<bool>()).IsTrue();
                 _ = await Assert.That((await recovery).Operation!.OperationRef).IsEqualTo("removed");
             },
@@ -212,48 +214,48 @@ public sealed class BinaryMultiplexingTests
             async (client, stream, ct) =>
             {
                 var cluster = client.Cluster;
-                var response = new JsonObject { ["Status"] = Unsafe.BitCast<Clustering.ReadStatus, int>(Clustering.ReadStatus.ProjectionTooLarge), ["CatalogRevision"] = 20, ["PageCursor"] = "start" };
+                var response = new JsonObject { ["Status"] = Unsafe.BitCast<ReadStatus, int>(ReadStatus.ProjectionTooLarge), ["CatalogRevision"] = 20, ["PageCursor"] = "start" };
                 string? cursor;
                 if (confirmed)
                 {
                     var pending = cluster.GetConfirmedSnapshotAsync(cancellationToken: ct);
-                    _ = await ExchangeAsync(stream, Clustering.ClusterMethod.GetConfirmedSnapshot, response, ct);
+                    _ = await ExchangeAsync(stream, ClusterMethod.GetConfirmedSnapshot, response, ct);
                     cursor = (await pending).EventCursor;
                 }
                 else
                 {
                     var pending = cluster.GetSnapshotAsync(cancellationToken: ct);
-                    _ = await ExchangeAsync(stream, Clustering.ClusterMethod.GetSnapshot, response, ct);
+                    _ = await ExchangeAsync(stream, ClusterMethod.GetSnapshot, response, ct);
                     cursor = (await pending).EventCursor;
                 }
 
-                var scan = cluster.GetNodesAsync(new Clustering.PageQuery { ExpectedCatalogRevision = 20, Confirmed = confirmed }, ct);
+                var scan = cluster.GetNodesAsync(new PageQuery { ExpectedCatalogRevision = 20, Confirmed = confirmed }, ct);
                 var page = new JsonObject { ["Items"] = new JsonArray(), ["CatalogRevision"] = 20, ["IsConfirmed"] = confirmed };
-                _ = await ExchangeAsync(stream, Clustering.ClusterMethod.GetNodes, page, ct);
+                _ = await ExchangeAsync(stream, ClusterMethod.GetNodes, page, ct);
                 _ = await Assert.That((await scan).IsSuccess).IsTrue();
                 await using var events = cluster.WatchAsync(cursor!, ct).GetAsyncEnumerator(ct);
                 var next = events.MoveNextAsync();
                 var change = new JsonObject { ["ReportingNodeId"] = "n1", ["CatalogRevision"] = 21, ["Cursor"] = "next" };
-                var position = await ExchangeAsync(stream, Clustering.ClusterMethod.Watch, change, ct);
+                var position = await ExchangeAsync(stream, ClusterMethod.Watch, change, ct);
                 _ = await Assert.That(position.GetValue<string>()).IsEqualTo("start");
                 _ = await Assert.That(await next).IsTrue();
                 _ = await Assert.That(events.Current.CatalogRevision).IsEqualTo(21UL);
             },
             token);
 
-    private static JsonObject Recorded(Guid cluster, Guid id, string reference, Clustering.OperationKind kind) => new()
+    private static JsonObject Recorded(Guid cluster, Guid id, string reference, OperationKind kind) => new()
     {
         ["ClusterId"] = cluster,
         ["OperationId"] = id,
         ["OperationRef"] = reference,
-        ["Kind"] = Unsafe.BitCast<Clustering.OperationKind, int>(kind),
+        ["Kind"] = Unsafe.BitCast<OperationKind, int>(kind),
         ["Stage"] = "Completed",
         ["TerminalRevision"] = 3,
         ["CatalogRevision"] = 3,
-        ["Status"] = Unsafe.BitCast<Clustering.OperationState, int>(Clustering.OperationState.Completed),
+        ["Status"] = Unsafe.BitCast<OperationState, int>(OperationState.Completed),
     };
 
-    private static async Task<JsonNode> ExchangeAsync(SslStream stream, Clustering.ClusterMethod method, JsonObject result, CancellationToken token)
+    private static async Task<JsonNode> ExchangeAsync(SslStream stream, ClusterMethod method, JsonObject result, CancellationToken token)
     {
         var header = GC.AllocateUninitializedArray<byte>(Frames.RequestBytes);
         await stream.ReadExactlyAsync(header, token);
@@ -263,7 +265,7 @@ public sealed class BinaryMultiplexingTests
         var request = (control & Frames.TracedRequest) == 0
             ? AdministrationRequest.Parser.ParseFrom(body)
             : AdministrationRequest.Parser.ParseFrom(BinaryTracedRequest.Parser.ParseFrom(body).Payload.Span);
-        _ = await Assert.That(request.Method).IsEqualTo(Unsafe.BitCast<Clustering.ClusterMethod, uint>(method));
+        _ = await Assert.That(request.Method).IsEqualTo(Unsafe.BitCast<ClusterMethod, uint>(method));
         var payload = JsonNode.Parse(request.Payload.Span) ?? new JsonObject();
         var reply = new AdministrationResponse { Version = 1, Payload = Encoding.UTF8.GetBytes(result.ToJsonString()) };
         var length = reply.CalculateSize();

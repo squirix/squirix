@@ -46,6 +46,10 @@ runs:
         SUITE: ${{ inputs.suite }}
       run: dotnet run --file tools/ci/select-test-suite.cs -- "$SUITE" >> "$GITHUB_OUTPUT"
 
+    - name: Prepare register checks
+      if: contains(steps.select.outputs.runs, 'e2e-failover') || contains(steps.select.outputs.runs, 'protocol-model') || contains(steps.select.outputs.runs, 'Squirix.ChaosTests')
+      uses: ./.github/actions/setup-knossos
+
     # Creating and trusting the certificate costs 1-13 s of SDK start-up per job, so suites that cannot host a server skip it.
     - name: Check HTTPS certificate
       if: steps.select.outputs.https_cert == 'true'

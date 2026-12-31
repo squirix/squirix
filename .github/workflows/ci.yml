@@ -1249,6 +1249,25 @@ jobs:
                 if: steps.gate.outputs.smoke == 'true'
                 run: dotnet build benchmarks/squirix.server.benchmarks/Squirix.Server.Benchmarks.csproj --configuration Release -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false
 
+            -   name: Check performance benchmark filters
+                if: steps.gate.outputs.smoke == 'true'
+                shell: pwsh
+                run: |
+                    dotnet build benchmarks/squirix.benchmarks/Squirix.Benchmarks.csproj -c Release -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false
+                    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+                    $policies = Get-ChildItem benchmarks/baselines/*.json | ForEach-Object { Get-Content $_ -Raw | ConvertFrom-Json } | Where-Object suites
+                    if (!$policies) { throw "No performance suites found" }
+                    foreach ($suite in $policies.suites) {
+                        $filters = $suite.filters
+                        $listing = dotnet run --project $suite.project -c Release --no-build -- --list flat --filter @filters
+                        if ($LASTEXITCODE) { throw "Benchmark discovery failed for $($suite.name)" }
+                        $methods = @(@($listing) -match '^\S+\.\w+\.\w+$' -replace '^.*\.(\w+\.\w+)$', '$1' | Sort-Object -Unique)
+                        $expected = @($suite.cases.name -replace '\(.*$', '' | Sort-Object -Unique)
+                        $difference = Compare-Object $expected $methods -CaseSensitive
+                        if ($difference) { throw "$($suite.name) benchmark mismatch: $($difference | Out-String)" }
+                        Write-Host "$($suite.name) matched $($methods.Count) benchmark methods"
+                    }
+
             -   name: Check HTTPS certificate
                 if: steps.gate.outputs.smoke == 'true'
                 shell: bash

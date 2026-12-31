@@ -111,7 +111,7 @@ public sealed class ProcessChaosTests
                 _ = await Assert.That(workload.History.HasAcknowledgedWriteSince(key, recoveredAt)).IsTrue().Because($"{prefix}: key {key} must accept a write after recovery");
             var (_, reads) = workload.History.StartedAfter(0);
             _ = await Assert.That(reads).IsGreaterThan(0);
-            _ = await Assert.That(workload.History.Check(cancellationToken)).IsEmpty().Because(prefix);
+            _ = await Assert.That(await workload.History.VerifyAsync(cancellationToken)).IsEmpty().Because(prefix);
         }
 
         await VerifyRestartAsync(control, endpoints, ranges, histories, partitionKey, cancellationToken);
@@ -347,7 +347,7 @@ public sealed class ProcessChaosTests
             await RegisterHistoryFile.SaveAsync(path, history, CancellationToken.None, complete);
         }
 
-        _ = await Assert.That(history.Check(cancellationToken)).IsEmpty().Because(path);
+        _ = await Assert.That(await history.VerifyAsync(cancellationToken)).IsEmpty().Because(path);
     }
 
     private static async Task VerifyRestartAsync(

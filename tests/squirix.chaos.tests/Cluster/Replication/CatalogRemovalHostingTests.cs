@@ -57,7 +57,7 @@ public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
             await using var a = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token);
             await using var b = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token);
             await a.Services.Require<CatalogHostState>().WaitUntilAsync(static view => view.Current?.Ranges?.Revision > 0, ProgressTimeout, TimeProvider.System, token);
-            await using (var applicant = await StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(root, "d"), token, (join, manifest.ClusterId)))
+            await using (var unused = await StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(root, "d"), token, (join, manifest.ClusterId)))
                 await EnrollHostAsync((a, b), candidate.NodeId, token);
 
             var (observer, removal) = await RemoveLeaderAsync(a, b, manifest, token);
@@ -148,6 +148,7 @@ public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
         var wrong = await cluster.RemoveNodeAsync(ToRequest(removal.Request with { Incarnation = Guid.NewGuid() }), token);
         _ = await Assert.That(wrong.Code).IsEqualTo(CommandCode.InvalidIdentity);
         _ = await Assert.That(wrong.Operation).IsNull();
+        return;
 
         static bool IsLeader(ServerApplication host)
         {

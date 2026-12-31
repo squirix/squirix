@@ -15,7 +15,7 @@ internal static class JournalCoordinatorFactory
     internal static WalRecovery PrepareHosted(PersistenceOptions options, State manifest, List<JournalRepair> repairs, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        _ = System.IO.Directory.CreateDirectory(options.DataDir);
+        _ = Directory.CreateDirectory(options.DataDir);
         DeleteOrphanedRollTempFiles(options.DataDir);
         return WalRecovery.Prepare(options.DataDir, manifest, repairs, token);
     }

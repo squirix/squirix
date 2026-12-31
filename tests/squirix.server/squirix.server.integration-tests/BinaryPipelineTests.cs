@@ -13,6 +13,7 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Ready;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Testing;
@@ -229,6 +230,7 @@ public sealed class BinaryPipelineTests : NodeIntegrationTestBase
             await using var registration = abort.Register(closed.SetResult);
             socket.Close(0);
             await closed.Task.WaitAsync(bound, TimeProvider.System, token);
+            await journal.WaitUntilAsync(BothStaged, bound, TimeProvider.System, token);
             _ = await Assert.That(journal.NextSequence).IsEqualTo(before);
         }
         finally
@@ -404,6 +406,17 @@ public sealed class BinaryPipelineTests : NodeIntegrationTestBase
             }
         }
     }
+
+    /// <summary>Handoff publishes to the lane. Expiring the window before selection can split the two writes.</summary>
+    /// <param name="journal">The node's WAL coordinator.</param>
+    /// <returns>Whether both records are in the writer's current batch.</returns>
+    private static bool BothStaged(WalCoordinator journal) => Volatile.Read(ref StagedRecords(Writer(journal))) == 2;
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_writer")]
+    private static extern ref WalGroupWriter Writer(WalCoordinator journal);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_records")]
+    private static extern ref int StagedRecords(WalGroupWriter writer);
 
     private sealed class Stall
     {

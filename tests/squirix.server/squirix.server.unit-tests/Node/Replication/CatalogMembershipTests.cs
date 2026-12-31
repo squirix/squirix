@@ -190,6 +190,7 @@ public sealed class CatalogMembershipTests
         RangeGroupAdmission.RequireAgreement(manifest, restored!);
         _ = await Assert.That(restored!.MetadataVoting!.Voters.AsSpan().SequenceEqual(["a", "b", "c", "d", "f"])).IsTrue();
         _ = await Assert.That(restored.MetadataLearners[0].PromotionRevision).IsEqualTo(state.Revision);
+        return;
 
         CatalogCheckpoint Apply(CatalogCheckpoint current, ReplicaVotingConfiguration configuration)
         {

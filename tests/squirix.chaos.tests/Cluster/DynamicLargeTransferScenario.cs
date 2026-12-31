@@ -217,8 +217,7 @@ internal static class DynamicLargeTransferScenario
             _ = await Assert.That(deadline).IsGreaterThan(DateTime.UtcNow);
 
             // Native returns remaining TTL. The SDK rebases it between the server read and receipt.
-            // Relative TTL starts on the quorum clock. Use the first read as the reference,
-            // intersecting all reads on the journal's UTC millisecond grid.
+            // Keep tick precision across all reads. A valid common deadline can fall between milliseconds.
             var earliest = deadline - (entryEnd - entryStart);
             var window = deadlines[index].Intersect(earliest, deadline);
             var expirationStamp = Stopwatch.GetTimestamp();
@@ -247,9 +246,17 @@ internal static class DynamicLargeTransferScenario
     {
         var output = TestContext.GetRequiredCurrent().Output;
         var overlap = Math.Min(entry.Latest.Ticks, expiration.Latest.Ticks) - Math.Max(entry.Earliest.Ticks, expiration.Earliest.Ticks);
-        output.WriteLine($"TTL mismatch {phase}, key={key}, priorMs=[{previous.First},{previous.Last}], combinedMs=[{combined.First},{combined.Last}], overlapTicks={overlap}");
+        output.WriteLine($"TTL mismatch {phase}, key={key}, priorTicks=[{previous.First},{previous.Last}], combinedTicks=[{combined.First},{combined.Last}], overlapTicks={overlap}");
         output.WriteLine($"GetEntryAsync expiresUtcTicks={entry.Latest.Ticks} {entry.Describe()}");
         output.WriteLine($"GetExpirationAsync remainingTicks={(expiration.Latest - expiration.Finished).Ticks} {expiration.Describe()}");
+    }
+
+    [StructLayout(LayoutKind.Auto)]
+    internal readonly record struct DeadlineWindow(long First, long Last)
+    {
+        internal DeadlineWindow Intersect(DateTime earliest, DateTime latest) => new(
+            Math.Max(First, earliest.Ticks),
+            Math.Min(Last, latest.Ticks));
     }
 
     [StructLayout(LayoutKind.Auto)]
@@ -257,19 +264,8 @@ internal static class DynamicLargeTransferScenario
     {
         internal string Describe()
         {
-            var grid = new DeadlineWindow(0, long.MaxValue).Intersect(Earliest, Latest);
             var timing = $"utcTicks=[{Started.Ticks},{Finished.Ticks}] wallTicks={(Finished - Started).Ticks} monotonicElapsedTicks={Elapsed.Ticks}";
-            return $"{timing} deadlineTicks=[{Earliest.Ticks},{Latest.Ticks}] gridMs=[{grid.First},{grid.Last}]";
+            return $"{timing} deadlineTicks=[{Earliest.Ticks},{Latest.Ticks}]";
         }
-    }
-
-    [StructLayout(LayoutKind.Auto)]
-    private readonly record struct DeadlineWindow(long First, long Last)
-    {
-        internal DeadlineWindow Intersect(DateTime earliest, DateTime latest) => new(
-            Math.Max(First, CeilingMilliseconds(earliest)),
-            Math.Min(Last, latest.Ticks / TimeSpan.TicksPerMillisecond));
-
-        private static long CeilingMilliseconds(DateTime time) => (time.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond;
     }
 }

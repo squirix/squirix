@@ -1,6 +1,4 @@
 {
-  "baselineTag": "dynamic-cluster@5f9c90557d28",
-  "baselineCommit": "5f9c90557d28440bbed71261147caf63c7ed6135",
   "timeTolerance": 0.2,
   "allocationTolerance": 0.05,
   "maxRelativeStandardError": 0.05,
@@ -10,16 +8,6 @@
       "name": "server",
       "project": "benchmarks/squirix.server.benchmarks/Squirix.Server.Benchmarks.csproj",
       "entryPoint": "tools/ci/performance-guard/Program.cs",
-      "sources": [
-        "NodeCacheValueReadBenchmarks.cs",
-        "ReplicatedCacheValueReadBenchmarks.cs",
-        "CacheWriteSizingBenchmarks.cs",
-        "CacheMetricsListenerBenchmarks.cs",
-        "JournalFrameEncodeBenchmarks.cs",
-        "ReplicaLogCodecEncodeBenchmarks.cs",
-        "ReplicaLogDecodeBenchmarks.cs",
-        "CacheEntryJsonValueBenchmarks.cs"
-      ],
       "filters": [
         "*NodeCacheValueReadBenchmarks.*",
         "*ReplicatedCacheValueReadBenchmarks.LocalEntryReadAsync",
@@ -105,11 +93,11 @@
           "checkTime": true
         },
         {
-          "name": "JournalFrameEncodeBenchmarks.EncodePutWithOperationId",
+          "name": "JournalFrameEncodeBenchmarks.EncodePut",
           "checkTime": true
         },
         {
-          "name": "JournalFrameEncodeBenchmarks.EncodeRemoveWithOperationId",
+          "name": "JournalFrameEncodeBenchmarks.EncodeRemove",
           "checkTime": true
         },
         {
@@ -157,11 +145,6 @@
     {
       "name": "client",
       "project": "benchmarks/squirix.benchmarks/Squirix.Benchmarks.csproj",
-      "sources": [
-        "Program.cs",
-        "Config/SquirixBenchmarkConfig.cs",
-        "Client/PolicyOverheadBenchmarks.cs"
-      ],
       "filters": [
         "*PolicyOverheadBenchmarks.CallPolicyCompletedValueTaskBatchedAsync",
         "*PolicyOverheadBenchmarks.BootstrapCallPolicyDoneVtBatchedAsync"
@@ -181,15 +164,6 @@
       "name": "server-extended",
       "project": "benchmarks/squirix.server.benchmarks/Squirix.Server.Benchmarks.csproj",
       "entryPoint": "tools/ci/performance-guard/Program.cs",
-      "sources": [
-        "CachePipelineDecoratorBenchmarks.cs",
-        "AdmissionGateBenchmarks.cs",
-        "KeyedAsyncLockBenchmarks.cs",
-        "ReplicaStateTransferApplyBenchmarks.cs",
-        "SnapshotLoadBenchmarks.cs",
-        "JournalRecoveryScanBenchmarks.cs",
-        "KeyValidationBenchmarks.cs"
-      ],
       "filters": [
         "*CachePipelineDecoratorBenchmarks.*",
         "*AdmissionGateBenchmarks.*",

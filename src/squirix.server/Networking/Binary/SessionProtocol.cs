@@ -101,10 +101,13 @@ internal static class SessionProtocol
         return failure;
     }
 
-    private static void AssignBody(in ConnectionHandler.RequestFrame frame, int operationId, CacheRequestContext call)
+    private static void AssignWriteState(in ConnectionHandler.RequestFrame frame, int operationId, CacheRequestContext call)
     {
         if (frame.DedicatedBody is { } owned && Unsafe.BitCast<int, BinaryOperation>(operationId) == BinaryOperation.SetDistributed)
             call.SetDistributedBody(owned);
+
+        if (frame.Write is { } write)
+            call.Write = write;
     }
 
     private static bool IsAdministration(int id) =>
@@ -148,8 +151,7 @@ internal static class SessionProtocol
             if (IsAdministration(operationId))
                 return await AdministerAsync(state, call, operationId, body, predecessor, deadline.Token).ConfigureAwait(false);
 
-            AssignBody(in frame, operationId, call);
-            call.Write = frame.Write;
+            AssignWriteState(in frame, operationId, call);
             var callContext = new CacheRequestDispatcher.Request(call, budget, predecessor, ValueBytes: frame.ValueBytes, ReportUnknownMutationOutcome: call.ClusterDirectHint != null, Names: state.Connection.Names);
 #if SQUIRIX_RPC_TRACE
             trace?.Invoke("execute", port, frame.Id, operationId);
