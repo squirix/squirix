@@ -42,7 +42,7 @@ public static class Genesis
         var hosts = ImmutableArray.CreateBuilder<RangePlacementBudgetHost>(options.Members.Length);
         foreach (var node in options.Members)
         {
-            if (node == null)
+            if (node is not { Capacity: not null, ReplicaDemand: not null })
                 throw new InvalidDataException("Each founding member requires capacity and per-replica demand.");
 
             var identity = new CatalogNodeIdentity(node.NodeId, node.Incarnation, node.PeerAddress, node.NativeAddress, node.RespAddress);

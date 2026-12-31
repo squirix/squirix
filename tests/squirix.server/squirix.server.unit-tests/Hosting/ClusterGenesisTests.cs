@@ -181,6 +181,10 @@ public sealed class ClusterGenesisTests
         Reject(Options([a, b, Member("c", 1)]));
         Reject(Options([a, b, Member("c", 3, peer: a.PeerAddress)]));
         Reject(Options([a, b, Member("c", 3, false)]));
+#pragma warning disable CS8625 // Exercise runtime validation of required budgets supplied by nullable-oblivious callers.
+        Reject(Options([a, b, Member("c", 3, null, Resources(1))]));
+        Reject(Options([a, b, Member("c", 3, Resources(1000), null)]));
+#pragma warning restore CS8625
         Reject(Options([a, b, Member("c", 3, domain: "a")]));
         Reject(Options([a, b, Member("c", 3, domain: new string('x', 65536))]));
         Reject(Options([a, b, c], replicas: 4));
@@ -217,7 +221,10 @@ public sealed class ClusterGenesisTests
         EnablePlacementEvaluations = evaluations,
     };
 
-    private static GenesisMember Member(string id, int volume, bool voter = true, string? domain = null, Uri? peer = null) => new()
+    private static GenesisMember Member(string id, int volume, bool voter = true, string? domain = null, Uri? peer = null) =>
+        Member(id, volume, Resources(1000), Resources(1), voter, domain, peer);
+
+    private static GenesisMember Member(string id, int volume, ResourceBudget capacity, ResourceBudget demand, bool voter = true, string? domain = null, Uri? peer = null) => new()
     {
         NodeId = id,
         Incarnation = new Guid(volume, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
@@ -227,8 +234,8 @@ public sealed class ClusterGenesisTests
         PeerAddress = peer ?? new Uri($"https://{id}.example:5100"),
         NativeAddress = new Uri($"https://{id}.example:6000"),
         RespAddress = new Uri($"rediss://{id}.example:7200"),
-        Capacity = Resources(1000),
-        ReplicaDemand = Resources(1),
+        Capacity = capacity,
+        ReplicaDemand = demand,
         MaxPreferredLeaders = 32,
         MaxReplicas = 64,
         ForegroundBudget = new ForegroundBudget { BaselineP99LatencyTicks = 50, BaselineRequestsPerSecond = 100, DiskWriteBytesPerSecond = 1000 },
