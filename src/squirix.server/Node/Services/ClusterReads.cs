@@ -8,37 +8,34 @@ namespace Squirix.Server.Node.Services;
 
 internal static class ClusterReads
 {
-    internal static async Task<T> ReadPageAsync<T>(
-        this Clustering.Cluster handle,
-        ClusterCollection collection,
-        PageQuery query,
-        Func<ClusterReadView, bool, T> project,
-        CancellationToken token)
+    extension(Cluster handle)
     {
-        var view = await handle.ReadViewAsync(collection, query.ExpectedClusterId, query.Confirmed, query, token).ConfigureAwait(false);
-        return project(view, query.Confirmed);
-    }
-
-    internal static async Task<ClusterReadView> ReadViewAsync(
-        this Clustering.Cluster handle,
-        ClusterCollection collection,
-        Guid? expectedClusterId,
-        bool confirmed,
-        PageQuery? page,
-        CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (handle.FindPlacement() is not { } placement)
-            return new ClusterReadView(ReadStatus.DynamicClusterDisabled);
-
-        try
+        internal async Task<T> ReadPageAsync<T>(ClusterCollection collection, PageQuery query, Func<ClusterReadView, bool, T> project, CancellationToken token)
         {
-            return await placement.ReadViewAsync(collection, expectedClusterId, confirmed, page, cancellationToken).ConfigureAwait(false);
+            var view = await handle.ReadViewAsync(collection, query.ExpectedClusterId, query.Confirmed, query, token).ConfigureAwait(false);
+            return project(view, query.Confirmed);
         }
-        catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded or FrameStatus.Aborted)
+
+        internal async Task<ClusterReadView> ReadViewAsync(
+            ClusterCollection collection,
+            Guid? expectedClusterId,
+            bool confirmed,
+            PageQuery? page,
+            CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return new ClusterReadView(ReadStatus.QuorumUnavailable);
+            if (handle.FindPlacement() is not { } placement)
+                return new ClusterReadView(ReadStatus.DynamicClusterDisabled);
+
+            try
+            {
+                return await placement.ReadViewAsync(collection, expectedClusterId, confirmed, page, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded or FrameStatus.Aborted)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return new ClusterReadView(ReadStatus.QuorumUnavailable);
+            }
         }
     }
 }

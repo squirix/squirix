@@ -217,7 +217,7 @@ internal sealed class ReplicaGroupApplier
         if (applied <= status.LastAppliedIndex)
             return;
 
-        IJournalDurabilityCoordinator fence = durability is IWalReadySource { ReadyQueue: { } queue } ? queue : durability;
+        var fence = durability is IWalReadySource { ReadyQueue: { } queue } ? queue : durability;
         await fence.AwaitDurabilityCommitAsync(cancellationToken).ConfigureAwait(false);
         var result = await log.AdvanceAppliedAsync(applied, cancellationToken).ConfigureAwait(false);
         if (!result.Success)

@@ -287,10 +287,11 @@ public sealed class RangeAdaptivePlannerTests
         _ = await Assert.That(effective.IsObserveOnly).IsFalse();
         foreach (var kind in Enum.GetValues<RangePlacementKind>())
             _ = await Assert.That(next.Ranges!.Metadata.Policy.Execution.Allows(kind)).IsEqualTo(kind == RangePlacementKind.Leader);
+        return;
 
         RangeCatalogCommand? Prepare(CatalogCheckpoint checkpoint)
         {
-            _ = Squirix.Server.Node.Services.PlacementEdit.From(edit.ToRequest()).Prepare(checkpoint, out var update);
+            _ = PlacementEdit.From(edit.ToRequest()).Prepare(checkpoint, out var update);
             return update;
         }
     }

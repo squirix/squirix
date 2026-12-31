@@ -37,7 +37,7 @@ public sealed class MutationHistoryTests
             {
                 0 or 1 => new CacheKey("one", "a"),
                 2 => new CacheKey("two", "a"),
-                _ => new CacheKey(((i * seed) % 17) < 8 ? "one" : "two", ((i * seed) % 23) < 7 ? "b" : "a"),
+                _ => new CacheKey((i * seed) % 17 < 8 ? "one" : "two", (i * seed) % 23 < 7 ? "b" : "a"),
             };
             keys[i] = key;
             expected[i] = model[key] = model.GetValueOrDefault(key) + i + 1;
@@ -54,7 +54,7 @@ public sealed class MutationHistoryTests
         _ = await Assert.That(history.Events.Count).IsEqualTo(Count * 5);
         _ = await Assert.That(history.Events[0]).IsEqualTo((0, "take"));
         _ = await Assert.That(history.Events[5]).IsEqualTo((2, "take"));
-        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default(Scheduler.Counts));
+        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default);
     }
 
     /// <summary>Concurrent producers repeatedly reclaim the same two lanes without losing a wake or a command.</summary>
@@ -92,7 +92,8 @@ public sealed class MutationHistoryTests
         }
 
         _ = await Assert.That(order.Count).IsEqualTo(Count);
-        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default(Scheduler.Counts));
+        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default);
+        return;
 
         async Task ProduceAsync(int producer)
         {
@@ -146,7 +147,7 @@ public sealed class MutationHistoryTests
         _ = await Assert.That(premature).IsFalse();
         _ = await Assert.That(captured).IsEqualTo(5);
         await scheduler.StopAsync().WaitAsync(cancellationToken);
-        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default(Scheduler.Counts));
+        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default);
     }
 
     private sealed class History

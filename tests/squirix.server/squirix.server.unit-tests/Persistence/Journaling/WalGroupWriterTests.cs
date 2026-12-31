@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,8 +26,9 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class WalGroupWriterTests
 {
     /// <summary>Adaptive delay shrinks on isolated arrivals and grows only up to the configured limit.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task Adaptive()
+    public async Task Adaptive(CancellationToken token)
     {
         using var dir = new TempDirectory("wal-adaptive");
         var clock = new FakeTimeProvider();
@@ -35,15 +37,15 @@ public sealed class WalGroupWriterTests
         using var file = new Device(dir);
         using var owner = new WalGroupWriter(queue, file, file.PathFor, window);
         _ = await Assert.That(owner.Step()).IsEqualTo(Timeout.InfiniteTimeSpan);
-        _ = Append(queue);
+        _ = Append(queue, token);
         _ = await Assert.That(owner.Step()).IsEqualTo(TimeSpan.FromMilliseconds(4));
         clock.Advance(TimeSpan.FromMilliseconds(4));
         _ = owner.Step();
         _ = await Assert.That(window.Delay).IsEqualTo(TimeSpan.FromMilliseconds(2));
         for (var i = 0; i < 3; i++)
         {
-            _ = Append(queue);
-            _ = Append(queue);
+            _ = Append(queue, token);
+            _ = Append(queue, token);
             _ = owner.Step();
             clock.Advance(window.Delay);
             _ = owner.Step();
@@ -62,7 +64,7 @@ public sealed class WalGroupWriterTests
         var queue = new WalReadyQueue(2, 1, 4096, 4096, 4096, new FakeTimeProvider(), window);
         using var file = new Device(dir);
         using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(2, 512));
-        var first = Append(queue);
+        var first = Append(queue, token);
         _ = await Assert.That(queue.TryTake(1, 64, 1, token, out var second)).IsTrue();
         second!.Publish([new JournalRecord { Operation = JournalOperationKind.Remove, Key = new CacheKey("n", "other") }]);
         var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -117,7 +119,7 @@ public sealed class WalGroupWriterTests
         var queue = new WalReadyQueue(1, 2, 4096, 4096, 4096, new FakeTimeProvider(), window);
         using var file = new Device(dir);
         using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(2, 512), 7);
-        var first = Append(queue);
+        var first = Append(queue, token);
         _ = owner.Step();
         _ = await Assert.That(await first.Completion).IsEqualTo(8UL);
         var cut = owner.CaptureAsync(0, static (_, through, _) => ValueTask.FromResult(through), token).AsTask();
@@ -167,8 +169,8 @@ public sealed class WalGroupWriterTests
         var queue = Create(new FakeTimeProvider());
         using var file = new Device(dir);
         using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(8, 512));
-        var first = Append(queue);
-        var second = Append(queue);
+        var first = Append(queue, token);
+        var second = Append(queue, token);
         WalReservation? third = null;
         ulong written = 0;
         ulong durable = 99;
@@ -176,7 +178,7 @@ public sealed class WalGroupWriterTests
         {
             written = owner.WrittenThrough;
             durable = owner.DurableThrough;
-            third = Append(queue);
+            third = Append(queue, token);
         };
         _ = owner.Step();
         _ = await Assert.That(written).IsEqualTo(2UL);
@@ -195,21 +197,22 @@ public sealed class WalGroupWriterTests
     }
 
     /// <summary>A slow sync must not turn the next ready groups into one sync per request.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task OverdueBacklog()
+    public async Task OverdueBacklog(CancellationToken token)
     {
         using var dir = new TempDirectory("wal-overdue");
         var clock = new FakeTimeProvider();
         var queue = Create(clock);
         using var file = new Device(dir);
         using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(3, 512, TimeSpan.FromMilliseconds(2)));
-        _ = Append(queue);
+        _ = Append(queue, token);
         _ = owner.Step();
         clock.Advance(TimeSpan.FromMilliseconds(2));
         file.DuringSync = () =>
         {
             for (var i = 0; i < 5; i++)
-                _ = Append(queue);
+                _ = Append(queue, token);
             clock.Advance(TimeSpan.FromMilliseconds(5));
         };
         _ = owner.Step();
@@ -223,20 +226,21 @@ public sealed class WalGroupWriterTests
     }
 
     /// <summary>A due deadline wins before the next ready head. Count and byte caps seal early.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task Backlog()
+    public async Task Backlog(CancellationToken token)
     {
         using var dir = new TempDirectory("wal-busy");
         var clock = new FakeTimeProvider();
         var queue = Create(clock);
         using var file = new Device(dir);
         using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(4, 126, TimeSpan.FromMilliseconds(10)));
-        _ = Append(queue);
+        _ = Append(queue, token);
         _ = owner.Step();
         clock.Advance(TimeSpan.FromMilliseconds(10));
-        var next = Append(queue);
-        _ = Append(queue);
-        _ = Append(queue);
+        var next = Append(queue, token);
+        _ = Append(queue, token);
+        _ = Append(queue, token);
         _ = owner.Step();
         _ = await Assert.That(owner.DurableThrough).IsEqualTo(1UL);
         _ = await Assert.That(next.Completion.IsCompleted).IsFalse();
@@ -263,11 +267,11 @@ public sealed class WalGroupWriterTests
         var queue = Create(new FakeTimeProvider(), string.Equals(fault, "roll", StringComparison.Ordinal) ? 105 : 4096);
         using var file = new Device(dir);
         using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(2, 512));
-        var first = Append(queue);
+        var first = Append(queue, token);
         _ = owner.Step();
         file.Fault = fault;
-        var second = Append(queue);
-        var third = Append(queue);
+        var second = Append(queue, token);
+        var third = Append(queue, token);
         queue.Close();
         owner.Run();
         _ = await Assert.That(await first.Completion).IsEqualTo(1UL);
@@ -302,7 +306,7 @@ public sealed class WalGroupWriterTests
         pair!.Publish([Remove(), Remove()]);
         _ = owner.Step();
         _ = await Assert.That(await pair.Completion).IsEqualTo(2UL);
-        var next = Append(queue);
+        var next = Append(queue, token);
         queue.Close();
         owner.Run();
         _ = await Assert.That(await next.Completion).IsEqualTo(3UL);
@@ -322,7 +326,7 @@ public sealed class WalGroupWriterTests
         using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(8, 130));
         var pending = new WalReservation[7];
         for (var i = 0; i < pending.Length; i++)
-            pending[i] = Append(queue);
+            pending[i] = Append(queue, token);
 
         _ = owner.Step();
         _ = await Assert.That(queue.Stopped).IsTrue();
@@ -348,7 +352,7 @@ public sealed class WalGroupWriterTests
         using var owner = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(2, 512, TimeSpan.FromSeconds(10)));
         using var wake = new WalWriterWake();
         queue.Arm(wake);
-        var first = Append(queue);
+        var first = Append(queue, token);
         _ = await Assert.That(queue.TryTake(0, 64, 1, token, out var pending)).IsTrue();
         await using var thread = ThreadRace.Start(
             (queue, owner, wake),
@@ -372,21 +376,22 @@ public sealed class WalGroupWriterTests
 
     /// <summary>Wall clock jumps cannot shorten or prolong the first reservation's monotonic deadline.</summary>
     /// <param name="seconds">Wall time adjustment.</param>
+    /// <param name="token">Test cancellation.</param>
     [Test]
     [Arguments(-30)]
     [Arguments(30)]
-    public async Task MonotonicDeadline(int seconds)
+    public async Task MonotonicDeadline(int seconds, CancellationToken token)
     {
         using var dir = new TempDirectory("wal-wall-step");
         var clock = new WallSteppedClock();
         var queue = Create(clock);
         using var file = new Device(dir);
         using var writer = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(8, 512, TimeSpan.FromMilliseconds(2)));
-        var first = Append(queue);
+        var first = Append(queue, token);
         _ = await Assert.That(writer.Step()).IsEqualTo(TimeSpan.FromMilliseconds(2));
         clock.StepWallClock(TimeSpan.FromSeconds(seconds));
         clock.Advance(TimeSpan.FromTicks(19999));
-        var second = Append(queue);
+        var second = Append(queue, token);
         _ = await Assert.That(writer.Step()).IsEqualTo(TimeSpan.FromTicks(1));
         _ = await Assert.That(first.Completion.IsCompleted || second.Completion.IsCompleted).IsFalse();
         clock.Advance(TimeSpan.FromTicks(1));
@@ -399,19 +404,20 @@ public sealed class WalGroupWriterTests
 
     /// <summary>Filling the batch just before, at, or after the timer fires cannot trigger a second flush.</summary>
     /// <param name="ticks">Elapsed monotonic ticks.</param>
+    /// <param name="token">Test cancellation.</param>
     [Test]
     [Arguments(9999)]
     [Arguments(10000)]
     [Arguments(10001)]
-    public async Task BatchLimitAtDeadline(int ticks)
+    public async Task BatchLimitAtDeadline(int ticks, CancellationToken token)
     {
         using var dir = new TempDirectory("wal-limit-deadline");
         var clock = new FakeTimeProvider();
         var queue = Create(clock);
         using var file = new Device(dir);
         using var writer = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(2, 512, TimeSpan.FromMilliseconds(1)));
-        var first = Append(queue);
-        var second = Append(queue);
+        var first = Append(queue, token);
+        var second = Append(queue, token);
         clock.Advance(TimeSpan.FromTicks(ticks));
         _ = writer.Step();
         _ = await Assert.That(writer.DurableThrough).IsEqualTo(2UL);
@@ -425,6 +431,7 @@ public sealed class WalGroupWriterTests
     /// <summary>Cancellation of an admitted producer never removes its block or faults its peers.</summary>
     /// <param name="duringSync">Cancel after sealing, inside the sync callback.</param>
     /// <param name="index">The canceled producer.</param>
+    /// <param name="token">Test cancellation.</param>
     /// <exception cref="InvalidOperationException">The initial reservations do not fit.</exception>
     [Test]
     [Arguments(false, 0)]
@@ -433,18 +440,18 @@ public sealed class WalGroupWriterTests
     [Arguments(true, 0)]
     [Arguments(true, 1)]
     [Arguments(true, 2)]
-    public async Task CancelAfterAdmission(bool duringSync, int index)
+    public async Task CancelAfterAdmission(bool duringSync, int index, CancellationToken token)
     {
         using var dir = new TempDirectory("wal-commit-cancel");
         var queue = Create(new FakeTimeProvider());
         using var file = new Device(dir);
         using var writer = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(3, 512));
-        using var source = new CancellationTokenSource();
+        using var source = CancellationTokenSource.CreateLinkedTokenSource(token);
         var items = new WalReservation[3];
         for (var i = 0; i < items.Length; i++)
         {
-            var token = i == index ? source.Token : CancellationToken.None;
-            if (!queue.TryTake(0, 64, 1, token, out var reservation))
+            var producerToken = i == index ? source.Token : token;
+            if (!queue.TryTake(0, 64, 1, producerToken, out var reservation))
                 throw new InvalidOperationException("Unexpected admission refusal.");
 
             items[i] = reservation;
@@ -471,7 +478,7 @@ public sealed class WalGroupWriterTests
             _ = await Assert.That(await items[i].Completion).IsEqualTo(Convert.ToUInt64(i + 1));
 
         file.DuringSync = null;
-        var next = Append(queue);
+        var next = Append(queue, token);
         _ = writer.Step();
         _ = await Assert.That(await next.Completion).IsEqualTo(4UL);
         _ = await Assert.That(queue.Drained).IsTrue();
@@ -480,22 +487,19 @@ public sealed class WalGroupWriterTests
 
     /// <summary>Both immediate and delayed sync failures latch before any waiter can admit a replacement.</summary>
     /// <param name="delay">Maximum group wait in milliseconds.</param>
+    /// <param name="token">Test cancellation.</param>
     [Test]
     [Arguments(0)]
     [Arguments(5)]
-    public async Task SyncFailureClosesAdmission(int delay)
+    public async Task SyncFailureClosesAdmission(int delay, CancellationToken token)
     {
         using var dir = new TempDirectory("wal-commit-failure");
         var clock = new FakeTimeProvider();
         var queue = Create(clock);
         using var file = new Device(dir) { Fault = "sync" };
         using var writer = new WalGroupWriter(queue, file, file.PathFor, new WalFlushWindow(8, 512, TimeSpan.FromMilliseconds(delay)));
-        var first = Append(queue);
-        var second = Append(queue);
-        static Task<ulong> CompletionOfAsync(WalReservation item)
-        {
-            return item.Completion.AsTask();
-        }
+        var first = Append(queue, token);
+        var second = Append(queue, token);
 
         var firstResult = CompletionOfAsync(first);
         var secondResult = CompletionOfAsync(second);
@@ -508,12 +512,18 @@ public sealed class WalGroupWriterTests
 
         _ = writer.Step();
         _ = await Assert.That(queue.Failure).IsTypeOf<IOException>();
-        _ = await Assert.That(queue.TryTake(0, 64, 1, default, out _)).IsFalse();
+        _ = await Assert.That(queue.TryTake(0, 64, 1, token, out _)).IsFalse();
         _ = await Assert.That(firstResult.Exception?.InnerException).IsSameReferenceAs(queue.Failure);
         _ = await Assert.That(secondResult.Exception?.InnerException).IsSameReferenceAs(queue.Failure);
         _ = await Assert.That(writer.DurableThrough).IsEqualTo(0UL);
         _ = await Assert.That(queue.Outstanding).IsEqualTo(0);
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+        return;
+
+        static Task<ulong> CompletionOfAsync(WalReservation item)
+        {
+            return item.Completion.AsTask();
+        }
     }
 
     /// <summary>Mixed block sizes must charge exactly the bytes replayed on disk, including each new segment header.</summary>
@@ -573,9 +583,9 @@ public sealed class WalGroupWriterTests
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
     }
 
-    private static WalReservation Append(WalReadyQueue queue)
+    private static WalReservation Append(WalReadyQueue queue, CancellationToken token)
     {
-        if (!queue.TryTake(0, 64, 1, default, out var item))
+        if (!queue.TryTake(0, 64, 1, token, out var item))
             throw new InvalidOperationException("Admission refused.");
 
         item.Publish([Remove()]);
@@ -652,7 +662,7 @@ public sealed class WalGroupWriterTests
             _inner.Write(buffer, fileOffset);
         }
 
-        internal string PathFor(ulong first) => Path.Join(_directory, first.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        internal string PathFor(ulong first) => Path.Join(_directory, first.ToString(CultureInfo.InvariantCulture));
 
         internal async Task<ulong> ReplayAsync(ulong first, CancellationToken token)
         {

@@ -44,7 +44,7 @@ public sealed class SessionWriteTests
         }
 
         await scheduler.StopAsync().WaitAsync(Bound, TimeProvider.System, token);
-        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default(Scheduler.Counts));
+        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default);
     }
 
     /// <summary>Both session heads can finish while their successors wait on opposite keys.</summary>
@@ -73,6 +73,6 @@ public sealed class SessionWriteTests
         }
 
         await scheduler.StopAsync().WaitAsync(Bound, TimeProvider.System, token);
-        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default(Scheduler.Counts));
+        _ = await Assert.That(scheduler.Inspect(0)).IsEqualTo(default);
     }
 }

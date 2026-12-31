@@ -19,7 +19,7 @@ internal static class ClusterCommandSubmission
         _ => null,
     };
 
-    internal static Task<CommandResult> SubmitAsync(this Clustering.Cluster handle, ICatalogEdit edit, CancellationToken token)
+    internal static Task<CommandResult> SubmitAsync(this Cluster handle, ICatalogEdit edit, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         return handle.FindPlacement() is { } worker

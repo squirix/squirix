@@ -113,6 +113,7 @@ internal sealed class SnapshotMerge : IDisposable
         }
 
         MergeStream(MergeOne);
+        return;
 
         void MergeOne(int number, IEnumerable<SnapshotRow>? delta)
         {
@@ -124,7 +125,7 @@ internal sealed class SnapshotMerge : IDisposable
                 return;
             }
 
-            IEnumerable<SnapshotRow> older = part.Count == 0 ? [] : ReadPartition(previous!, number, _token);
+            var older = part.Count == 0 ? [] : ReadPartition(previous!, number, _token);
             var rows = SnapshotRun.Merge(older, delta ?? []);
             target.Parts[number] = PublishPartition(SnapshotGeneration.PartPath(target.Path, number), rows, index, cutoff);
         }
@@ -137,6 +138,7 @@ internal sealed class SnapshotMerge : IDisposable
         var more = changes.MoveNext();
         for (var i = 0; i < SnapshotGeneration.Width; i++)
             merge(i, more && changes.Current.Number == i ? TakeChanges(i) : null);
+        return;
 
         IEnumerable<SnapshotRow> TakeChanges(int number)
         {

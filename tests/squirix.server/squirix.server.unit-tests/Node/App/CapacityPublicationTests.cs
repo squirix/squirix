@@ -64,7 +64,7 @@ public sealed class CapacityPublicationTests : IsolatedStorageTestBase
     {
         using var payloads = backed ? CapacityWriteTests.Storage(Dir) : null;
         var adapter = payloads == null ? null : CapacityWriteTests.Owner(payloads);
-        ICacheOwner<StoredValue> memory = adapter ?? CapacityWriteTests.EmptyOwner();
+        var memory = adapter ?? CapacityWriteTests.EmptyOwner();
         var target = adapter == null ? First : CapacityWriteTests.Peer(payloads!.BackingStore!, adapter, Victim, Victim.Namespace);
         await using var journal = await StallableJournal.CreateAsync(Dir, true, token);
         var (cache, executor) = CapacityWriteTests.TrackWrites(journal.Journal, memory);
@@ -142,6 +142,7 @@ public sealed class CapacityPublicationTests : IsolatedStorageTestBase
         _ = await Assert.That(recovered.EntryCount).IsEqualTo(1);
         _ = await Assert.That(recovered.GetEntry(First, token)).IsNull();
         _ = await Assert.That(recovered.GetEntry(Victim, token)?.Value.Integer).IsEqualTo(1L);
+        return;
 
         static ICacheOwner<StoredValue> CreateLfu()
         {

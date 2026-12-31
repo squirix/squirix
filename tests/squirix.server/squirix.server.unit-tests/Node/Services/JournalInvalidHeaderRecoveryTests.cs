@@ -74,6 +74,15 @@ public sealed class JournalInvalidHeaderRecoveryTests : DisposableServerUnitTest
 
         var gate = new AsyncManualResetEvent();
         var persistence = new PersistenceOptions { DataDir = scenario.DataDir, JournalMaxSegmentMb = 16 };
+
+        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(RecoverAsync(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(ex.Message).Contains("Invalid WAL segment", StringComparison.Ordinal);
+
+        using var gateWait = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(gate.WaitAsync(gateWait.Token), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        return;
+
         async Task RecoverAsync()
         {
             var recovery = new RecoveryService<object?>(
@@ -85,13 +94,6 @@ public sealed class JournalInvalidHeaderRecoveryTests : DisposableServerUnitTest
             };
             await recovery.StartAsync(cancellationToken);
         }
-
-        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(RecoverAsync(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(ex.Message).Contains("Invalid WAL segment", StringComparison.Ordinal);
-
-        using var gateWait = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(gate.WaitAsync(gateWait.Token), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
 
     /// <inheritdoc />

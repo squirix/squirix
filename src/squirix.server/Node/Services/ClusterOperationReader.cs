@@ -61,11 +61,10 @@ internal static class ClusterOperationReader
                 yield return new Entry(OperationKind.PlacementEvaluation, evaluation.OperationId, evaluation.Accepted, evaluation);
         }
 
-        if (metadata is { Transfers.IsDefault: false })
-        {
-            foreach (var receipt in metadata.Transfers)
-                yield return new Entry(OperationKind.LeadershipTransfer, receipt.Plan.Manual!.OperationId, receipt.Accepted, receipt);
-        }
+        if (metadata is not { Transfers.IsDefault: false })
+            yield break;
+        foreach (var receipt in metadata.Transfers)
+            yield return new Entry(OperationKind.LeadershipTransfer, receipt.Plan.Manual!.OperationId, receipt.Accepted, receipt);
     }
 
     private static IEnumerable<Entry> Enumerate(CatalogCheckpoint state)

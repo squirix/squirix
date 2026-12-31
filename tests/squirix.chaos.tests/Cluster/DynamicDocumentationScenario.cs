@@ -1,5 +1,4 @@
 extern alias Sdk;
-
 using System;
 using System.IO;
 using System.Text;
@@ -127,6 +126,7 @@ internal static class DynamicDocumentationScenario
             CacheName = "docs-distributed",
             ClientOptions =
             {
+                BearerTokenProvider = null, Serializer = null,
             },
         };
         options.ClientOptions.Endpoints.Add(seed.Uri);

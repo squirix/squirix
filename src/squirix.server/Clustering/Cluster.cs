@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Utils;
 
 namespace Squirix.Server.Clustering;
 
@@ -32,10 +33,10 @@ public sealed partial class Cluster
 
     /// <summary>Gets the embedded features supported by this server mode.</summary>
     internal Capabilities Capabilities => FindPlacement() is { } worker
-        ? new(true, worker.SupportsLeadershipTransfer, worker.SupportsRebalance)
-        : new(false);
+        ? new Capabilities(true, worker.SupportsLeadershipTransfer, worker.SupportsRebalance)
+        : new Capabilities(false);
 
-    internal RangePlacementWorker Placement => Utils.ThrowHelper.Required(FindPlacement(), "Placement controls require a range cluster.");
+    internal RangePlacementWorker Placement => ThrowHelper.Required(FindPlacement(), "Placement controls require a range cluster.");
 
     /// <summary>Reads the capabilities supported by this server.</summary>
     /// <param name="cancellationToken">Cancels the read.</param>

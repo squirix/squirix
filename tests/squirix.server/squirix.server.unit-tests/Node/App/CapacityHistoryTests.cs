@@ -67,6 +67,7 @@ public sealed class CapacityHistoryTests : IsolatedStorageTestBase
         var left = replace ? 0 : Burst - 1;
         var right = replace ? 1 : Burst;
         await CheckBothAsync(owner, TimeProvider.System, (left, Burst - 1), (right, Burst), token);
+        return;
 
         async Task ReplaceAsync(int index)
         {

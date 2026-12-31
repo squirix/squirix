@@ -70,9 +70,22 @@ internal sealed record CatalogLogCommand(
 
     private bool ValidEvaluation() => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Evaluation?.ValidCommand() == true;
 
-    private bool ValidIntent() => (Operation == CatalogOperation.TransferLeadership) == (Intent?.Intent?.Manual != null) &&
-        Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Intent?.HasShape() == true &&
-        (Intent.Intent.EvaluationId == Guid.Empty || (Intent.Intent.Manual == null && (Intent.Complete || Intent.AssignReplica)));
+    private bool ValidIntent()
+    {
+        if (Version != RangeVersion || !HasNoAdmission() || !HasNoPlacement())
+            return false;
+
+        var command = Intent;
+        if (command?.Intent is not { } plan || !command.HasShape())
+            return false;
+
+        if (Operation != plan.Operation)
+            return false;
+
+        // An evaluated plan is already queued. Only its follow-up steps belong here.
+        var advancesPlan = plan.Manual == null && (command.Complete || command.AssignReplica);
+        return plan.EvaluationId == Guid.Empty || advancesPlan;
+    }
 
     private bool HasMatchingPayload() => (Operation == CatalogOperation.EvaluatePlacement || Evaluation == null) &&
                                          (Operation == CatalogOperation.Range || Range == null) &&

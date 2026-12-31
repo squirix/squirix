@@ -277,7 +277,7 @@ internal sealed class MutationScheduler<T, TResult>
                     {
                         RemoveWaiter(node.Value);
                         _ = node.Value.Registration.Unregister();
-                        node.Value.Admission!.SetException(new ObjectDisposedException(nameof(MutationScheduler<T, TResult>)));
+                        node.Value.Admission!.SetException(new ObjectDisposedException(nameof(MutationScheduler<,>)));
                     }
                 }
 

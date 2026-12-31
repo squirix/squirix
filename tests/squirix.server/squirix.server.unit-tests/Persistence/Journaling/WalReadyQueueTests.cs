@@ -24,11 +24,12 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class WalReadyQueueTests
 {
     /// <summary>Cancellation ends at take. A full cut still accepts stop and waits for actual completion.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task CutAndStop()
+    public async Task CutAndStop(CancellationToken token)
     {
         var queue = Create();
-        using var cancel = new CancellationTokenSource();
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
         var first = Take(queue, 0, cancel.Token);
         var second = Take(queue, 1, cancel.Token);
         await cancel.CancelAsync();
@@ -36,7 +37,7 @@ public sealed class WalReadyQueueTests
         queue.BeginCut();
         first.Publish([Remove()]);
         second.Abort();
-        _ = await Assert.That(queue.TryTake(1, 64, 1, default, out _)).IsFalse();
+        _ = await Assert.That(queue.TryTake(1, 64, 1, token, out _)).IsFalse();
         _ = await Assert.That(queue.TryReopen()).IsFalse();
         queue.Close();
         var selected = Select(queue);
@@ -132,8 +133,9 @@ public sealed class WalReadyQueueTests
     }
 
     /// <summary>A large immutable tail stays charged and pinned until the writer finishes.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task LargeSegmentedBlock()
+    public async Task LargeSegmentedBlock(CancellationToken token)
     {
         const int bound = PreparedWalBlock.MaxGroupBytes + 512;
         var queue = new WalReadyQueue(1, 1, WalReservation.MemoryBound(bound, 1), bound + 41, bound + 41, TimeProvider.System);
@@ -147,7 +149,7 @@ public sealed class WalReadyQueueTests
             PutPayload = new JournalPutPayload(PreparedJournalEntryBase.From(entry)),
         };
         using var pin = new Pin();
-        _ = await Assert.That(queue.TryTake(0, bound, 1, default, out var taken)).IsTrue();
+        _ = await Assert.That(queue.TryTake(0, bound, 1, token, out var taken)).IsTrue();
         taken!.Publish([record], tailOwner: pin);
         var selected = Select(queue);
         _ = await Assert.That(queue.MemoryBytes).IsGreaterThan(data.Length);
@@ -162,27 +164,28 @@ public sealed class WalReadyQueueTests
     }
 
     /// <summary>Credits include scratch space, rounded buffers, roll headers and durable bytes.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task Limits()
+    public async Task Limits(CancellationToken token)
     {
         var bound = WalReservation.MemoryBound(64, 1);
         var queue = new WalReadyQueue(2, 1, bound + 32, 173, 105, TimeProvider.System);
-        var first = Take(queue, 0, CancellationToken.None);
+        var first = Take(queue, 0, token);
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(bound);
-        _ = await Assert.That(queue.TryTake(1, 64, 1, default, out _)).IsFalse();
+        _ = await Assert.That(queue.TryTake(1, 64, 1, token, out _)).IsFalse();
         first.Publish([Remove()]);
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(32L);
         _ = await Assert.That(queue.DiskBytes).IsEqualTo(68L);
-        var second = Take(queue, 1, CancellationToken.None);
+        var second = Take(queue, 1, token);
         _ = await Assert.That(queue.DiskBytes).IsEqualTo(173L);
         second.Abort();
         Select(queue).Complete(1, false);
         _ = await Assert.That(queue.DiskBytes).IsEqualTo(63L);
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(queue, static q => q.TryTake(1, 65, 1, default, out _));
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws((queue, token), static s => s.queue.TryTake(1, 65, 1, s.token, out _));
         var quota = new WalReadyQueue(2, 1, 4096, 105, 105, TimeProvider.System);
-        var taken = Take(quota, 0, CancellationToken.None);
-        _ = await Assert.That(quota.TryTake(1, 64, 1, default, out _)).IsFalse();
+        var taken = Take(quota, 0, token);
+        _ = await Assert.That(quota.TryTake(1, 64, 1, token, out _)).IsFalse();
         _ = await Assert.That(quota.MemoryBytes).IsEqualTo(bound);
         taken.Abort();
         _ = await Assert.That(quota.MemoryBytes).IsEqualTo(0L);
@@ -219,19 +222,20 @@ public sealed class WalReadyQueueTests
     }
 
     /// <summary>Reuse a bounded ring and skip a lane until its prerequisite is durable.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task WrapAndDependencies()
+    public async Task WrapAndDependencies(CancellationToken token)
     {
         var queue = new WalReadyQueue(2, 2, 4096, 100000, 4096, TimeProvider.System);
         for (ulong i = 0; i < 100; i++)
         {
-            var a = Take(queue, 0, CancellationToken.None);
+            var a = Take(queue, 0, token);
             a.Publish([Remove()], i + 1);
-            var b = Take(queue, 0, CancellationToken.None);
+            var b = Take(queue, 0, token);
             b.Publish([Remove()]);
-            var c = Take(queue, 1, CancellationToken.None);
+            var c = Take(queue, 1, token);
             c.Publish([Remove()]);
-            _ = await Assert.That(queue.TryTake(0, 64, 1, default, out _)).IsFalse();
+            _ = await Assert.That(queue.TryTake(0, 64, 1, token, out _)).IsFalse();
             _ = await Assert.That(queue.TrySelect(i, out var first)).IsTrue();
             _ = await Assert.That(ReferenceEquals(first, c)).IsTrue();
             first!.Complete(i + 1, false);
@@ -247,7 +251,7 @@ public sealed class WalReadyQueueTests
 
         queue.BeginCut();
         _ = await Assert.That(queue.TryReopen()).IsTrue();
-        Take(queue, 0, CancellationToken.None).Abort();
+        Take(queue, 0, token).Abort();
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
         _ = await Assert.That(queue.Drained).IsTrue();
     }
