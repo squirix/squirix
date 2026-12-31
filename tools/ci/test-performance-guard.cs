@@ -105,9 +105,16 @@ try
             message).ConfigureAwait(false);
     }
 
-    policy["baselineCommit"] = "develop";
+    policy["baselineCommit"] = null;
     await WriteAsync(path, policy).ConfigureAwait(false);
-    await MustRejectAsync(path, PerformanceComparison.LoadManifestAsync, "immutable full commit SHA").ConfigureAwait(false);
+    _ = await PerformanceComparison.LoadManifestAsync(path).ConfigureAwait(false);
+    foreach (var invalidCommit in new JsonNode[] { new JsonObject(), new JsonArray(), true, 42, "develop" })
+    {
+        policy["baselineCommit"] = invalidCommit;
+        await WriteAsync(path, policy).ConfigureAwait(false);
+        await MustRejectAsync(path, PerformanceComparison.LoadManifestAsync, "immutable full commit SHA").ConfigureAwait(false);
+    }
+
     policy["baselineCommit"] = manifest["baselineCommit"]!.DeepClone();
     policy["suites"]![0]!["name"] = "../escape";
     await WriteAsync(path, policy).ConfigureAwait(false);

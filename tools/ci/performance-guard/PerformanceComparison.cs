@@ -39,8 +39,12 @@ internal static partial class PerformanceComparison
     internal static async Task<JsonObject> LoadManifestAsync(string path)
     {
         var manifest = JsonNode.Parse(await File.ReadAllTextAsync(path, CancellationToken.None).ConfigureAwait(false))!.AsObject();
-        if (manifest["baselineCommit"] is JsonValue revision)
-            Require(CommitSha.IsMatch(revision.GetValue<string>()), "The baseline must be an immutable full commit SHA.");
+        if (manifest["baselineCommit"] is { } revision)
+        {
+            Require(
+                revision is JsonValue value && value.TryGetValue<string>(out var sha) && CommitSha.IsMatch(sha),
+                "The baseline must be an immutable full commit SHA.");
+        }
 
         foreach (var name in new[] { "timeTolerance", "allocationTolerance", "maxRelativeStandardError" })
             Require(FiniteNumber(manifest[name], name) < 1, $"Invalid {name}.");
