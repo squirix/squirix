@@ -26,7 +26,11 @@ internal static class RegisterHistoryFile
         var root = document.RootElement;
         var version = root.GetProperty("version").GetInt32();
         if (version == 2)
-            return ReplayCaptured(root, cancellationToken);
+        {
+            var (capturedWrites, capturedReads) = DecodeCaptured(root, cancellationToken);
+            return await RegisterHistory.CheckCapturedAsync(capturedWrites, capturedReads, cancellationToken).ConfigureAwait(false);
+        }
+
         if (version != 1)
             throw new InvalidDataException("Unsupported register history version.");
         var writes = new List<RegisterWrite>();
@@ -35,10 +39,10 @@ internal static class RegisterHistoryFile
             writes.Add(new RegisterWrite(item[0].GetString()!, item[1].GetInt64(), item[2].GetInt64(), item[3].GetInt64(), item[4].GetBoolean()));
         foreach (var item in root.GetProperty("reads").EnumerateArray())
             reads.Add(new RegisterRead(item[0].GetString()!, item[1].GetInt64(), item[2].GetInt64(), item[3].GetInt64()));
-        return RegisterLinearizability.Check(writes, reads, cancellationToken);
+        return await RegisterLinearizability.CheckAsync(writes, reads, cancellationToken).ConfigureAwait(false);
     }
 
-    internal static List<string> ReplayCaptured(JsonElement root, CancellationToken token)
+    internal static (RegisterWrite[] Writes, RegisterRead[] Reads) DecodeCaptured(JsonElement root, CancellationToken token)
     {
         var keys = ReadKeys(root);
         var failed = root.GetProperty("failedReadCalls");
@@ -75,7 +79,7 @@ internal static class RegisterHistoryFile
 
         ValidateClock(events);
         return confirmed.SetEquals(keys) && observed.SetEquals(keys)
-            ? RegisterHistory.CheckCaptured([.. mutations], [.. observations], token)
+            ? ([.. mutations], [.. observations])
             : throw new InvalidDataException("Every declared register needs a confirmed write and a successful read.");
 
         RegisterStamp Validate(JsonElement item, int position, int start, string? expected)

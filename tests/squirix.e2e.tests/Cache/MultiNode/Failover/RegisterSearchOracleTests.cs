@@ -29,12 +29,12 @@ public sealed class RegisterSearchOracleTests
                 ? [new RegisterRead("k", 6, 12, first), new RegisterRead("k", 7, 11, second), new RegisterRead("k", 8, 10, third)]
                 : [new RegisterRead("k", 9, 10, first), new RegisterRead("k", 11, 12, second), new RegisterRead("k", 13, 14, third)];
             var expected = Permits(writes, reads, false) || Permits(writes, reads, true);
-            var actual = RegisterLinearizability.Check(writes, reads, CancellationToken.None).Count == 0;
+            var actual = (await RegisterLinearizability.CheckAsync(writes, reads, CancellationToken.None)).Count == 0;
             _ = await Assert.That(actual).IsEqualTo(expected).Because($"observations {first}, {second}, {third}; overlap={overlap}");
         }
     }
 
-    /// <summary>Long histories use a heap-backed search stack rather than exhausting the process call stack.</summary>
+    /// <summary>Long histories must survive encoding, transport and analysis in the worker.</summary>
     [Test]
     public async Task LongHistoryDoesNotExhaustCallStack()
     {
@@ -46,7 +46,7 @@ public sealed class RegisterSearchOracleTests
             reads[i] = new RegisterRead("k", (i * 4) + 2, (i * 4) + 3, i + 1);
         }
 
-        _ = await Assert.That(RegisterLinearizability.Check(writes, reads, CancellationToken.None)).IsEmpty();
+        _ = await Assert.That(await RegisterLinearizability.CheckAsync(writes, reads, CancellationToken.None)).IsEmpty();
     }
 
     private static bool IsLegal((long Start, long End, long Value, bool Read)[] operations)

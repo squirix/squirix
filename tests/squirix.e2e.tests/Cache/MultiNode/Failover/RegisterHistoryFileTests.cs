@@ -52,7 +52,7 @@ public sealed class RegisterHistoryFileTests
         _ = await Assert.That(root.GetProperty("eventCount").GetInt64()).IsEqualTo(6L);
         _ = await Assert.That(root.GetProperty("writes")[1][5][4].GetString()).IsEqualTo(refused ? "fail" : "info");
         _ = await Assert.That((await RegisterHistoryFile.CheckAsync(path, token)).Count > 0).IsEqualTo(refused);
-        _ = await Assert.That(history.Check(token).Count > 0).IsEqualTo(refused);
+        _ = await Assert.That((await history.VerifyAsync(token)).Count > 0).IsEqualTo(refused);
     }
 
     /// <summary>Cleanup preserves a controller failure, while independent workload cancellation still propagates.</summary>

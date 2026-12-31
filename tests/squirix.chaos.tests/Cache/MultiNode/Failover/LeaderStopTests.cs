@@ -88,8 +88,8 @@ public sealed class LeaderStopTests
                 _ = await Assert.That(second.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
                 _ = await Assert.That(second.Acked).IsEqualTo(leader).Because(dump);
                 _ = await Assert.That(second.StoppedWhileAcked).IsTrue().Because(dump);
-                _ = await Assert.That(first.Workload.History.Check(cancellationToken)).IsEmpty().Because(first.Workload.History.Summary());
-                _ = await Assert.That(second.Workload.History.Check(cancellationToken)).IsEmpty().Because(second.Workload.History.Summary());
+                _ = await Assert.That(await first.Workload.History.VerifyAsync(cancellationToken)).IsEmpty().Because(first.Workload.History.Summary());
+                _ = await Assert.That(await second.Workload.History.VerifyAsync(cancellationToken)).IsEmpty().Because(second.Workload.History.Summary());
                 _ = await Assert.That(FailoverFault.CoversAfter(first.Workload.History, elected)).IsTrue().Because(first.Workload.History.Summary() + dump);
                 _ = await Assert.That(FailoverFault.CoversAfter(second.Workload.History, second.Down)).IsTrue().Because(second.Workload.History.Summary() + dump);
                 _ = await Assert.That(leader.Term).IsGreaterThan(formerTerm).Because(dump);
@@ -151,7 +151,7 @@ public sealed class LeaderStopTests
                 _ = await Assert.That(run.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
                 _ = await Assert.That(run.Acked.Term).IsGreaterThan(formerTerm).Because(dump);
                 _ = await Assert.That(survivors).Contains(run.Acked.NodeId).Because(dump);
-                _ = await Assert.That(history.Check(cancellationToken)).IsEmpty().Because(history.Summary());
+                _ = await Assert.That(await history.VerifyAsync(cancellationToken)).IsEmpty().Because(history.Summary());
                 _ = await Assert.That(FailoverFault.CoversAfter(history, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue()
                                 .Because(history.Summary() + dump);
                 _ = await Assert.That(survivors).Contains(leader).Because(dump);

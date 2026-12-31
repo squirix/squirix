@@ -338,7 +338,7 @@ internal static class DynamicRegisterHandoff
     private static async Task VerifyRecordedHistoryAsync(RegisterHistory history, string prefix, CancellationToken token)
     {
         _ = await Assert.That(await RegisterHistoryFile.CheckAsync(prefix + ".before-restart.history.json", token)).IsEmpty();
-        _ = await Assert.That(history.Check(token)).IsEmpty();
+        _ = await Assert.That(await history.VerifyAsync(token)).IsEmpty();
         _ = await Assert.That(await RegisterHistoryFile.CheckAsync(prefix + ".history.json", token)).IsEmpty();
     }
 

@@ -38,7 +38,7 @@ public sealed class BrokenModeHistoryTests
         _ = await Assert.That(scenario.HealthyRead()).IsTrue();
         var history = scenario.History();
         _ = await Assert.That(history.Snapshot().Reads[0].Observed).IsEqualTo(1);
-        _ = await Assert.That(history.Check(cancellationToken)).IsEmpty();
+        _ = await Assert.That(await history.VerifyAsync(cancellationToken)).IsEmpty();
     }
 
     [Test]
@@ -96,7 +96,7 @@ public sealed class BrokenModeHistoryTests
             _ = await Assert.That(reads[0].Start).IsGreaterThan(writes[0].End);
         }
 
-        _ = await Assert.That(history.Check(cancellationToken).Count > 0).IsEqualTo(broken);
+        _ = await Assert.That((await history.VerifyAsync(cancellationToken)).Count > 0).IsEqualTo(broken);
     }
 
     [Test]
@@ -118,7 +118,7 @@ public sealed class BrokenModeHistoryTests
         _ = await Assert.That(reads[0].Observed).IsEqualTo(0);
         _ = await Assert.That(reads[0].Start).IsGreaterThan(writes[0].End);
         _ = await Assert.That(reads[0].End).IsGreaterThan(reads[0].Start);
-        _ = await Assert.That(history.Check(cancellationToken)).IsNotEmpty();
+        _ = await Assert.That(await history.VerifyAsync(cancellationToken)).IsNotEmpty();
 
         // One model-generated history exercises the file round trip.
         if (broken != BrokenMode.ReadIndex)
