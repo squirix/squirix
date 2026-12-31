@@ -29,7 +29,12 @@ internal static class PersistenceServiceRegistration
         _ = services.Use(options);
 
         // The runtime is created without I/O so the container owns it from the first resolve; OpenPersistenceAsync opens it after the host is built.
-        _ = services.Own(sp => new PersistenceRuntime(options, new ManifestRetentionFailureMetrics(sp.Find<Meter>()), sp.Require<IServerLoggerFactory>(), ResolveClock(sp)));
+        _ = services.Own(sp => new PersistenceRuntime(
+            options,
+            new ManifestRetentionFailureMetrics(sp.Find<Meter>()),
+            sp.Require<IServerLoggerFactory>(),
+            ResolveClock(sp),
+            sp.Find<IStorageFileOperations>()));
 
         RegisterPersistenceHostedServices(services, waitForRecovery, metricsEnabled);
         RegisterPersistenceRuntime(services);
@@ -194,12 +199,17 @@ internal static class PersistenceServiceRegistration
         private int _disposed;
         private int _opened;
 
-        internal PersistenceRuntime(PersistenceOptions options, ManifestRetentionFailureMetrics failureMetrics, IServerLoggerFactory loggerFactory, TimeProvider timeProvider)
+        internal PersistenceRuntime(
+            PersistenceOptions options,
+            ManifestRetentionFailureMetrics failureMetrics,
+            IServerLoggerFactory loggerFactory,
+            TimeProvider timeProvider,
+            IStorageFileOperations? retentionFiles)
         {
             ArgumentNullException.ThrowIfNull(loggerFactory);
             _options = options;
             Retention = new RetentionCleanupReadiness(options, timeProvider);
-            Ledger = new Ledger(options, loggerFactory.CreateLogger<Ledger>(), failureMetrics, Retention);
+            Ledger = new Ledger(options, loggerFactory.CreateLogger<Ledger>(), failureMetrics, Retention, retentionFiles);
             Gate = new AsyncManualResetEvent();
             JournalCoordinator = new JournalCoordinatorHost(loggerFactory, timeProvider);
         }
