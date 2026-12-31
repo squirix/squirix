@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,6 +16,10 @@ internal sealed class CacheRequestContext : ICacheRequestContext
     private const int RouteReady = 2;
     private const int RouteWriting = 1;
     private object? _admissionGate;
+
+    /// <summary>Only a sole owner pipelines writes. A direct cluster call never has a session write.</summary>
+    private object? _directCallOrWrite;
+
     private byte[]? _distributedBody;
     private int _routeState;
     private string? _routedCacheName;
@@ -36,7 +41,7 @@ internal sealed class CacheRequestContext : ICacheRequestContext
 
     public (int Lane, Task Predecessor)? SessionOrder => Write?.SessionOrder;
 
-    public string? RequiredLocalGroup { get; internal set; }
+    public string? RequiredLocalGroup => IsResp ? DirectCall?.Hint.GroupId : null;
 
     internal string? ClientId { get; set; }
 
@@ -46,7 +51,12 @@ internal sealed class CacheRequestContext : ICacheRequestContext
 
     internal ServerDeadlineBudget? Deadline { get; set; }
 
-    internal ClusterDirectCall? DirectCall { get; set; }
+    [DisallowNull]
+    internal ClusterDirectCall? DirectCall
+    {
+        get => _directCallOrWrite as ClusterDirectCall;
+        set => SetDirectCallOrWrite(value);
+    }
 
     internal required string Path { get; set; }
 
@@ -54,7 +64,12 @@ internal sealed class CacheRequestContext : ICacheRequestContext
 
     internal IServiceProvider? RequestServices { get; init; }
 
-    internal SessionWrite? Write { get; set; }
+    [DisallowNull]
+    internal SessionWrite? Write
+    {
+        get => _directCallOrWrite as SessionWrite;
+        set => SetDirectCallOrWrite(value);
+    }
 
     internal string? TraceParent { get; set; }
 
@@ -108,4 +123,12 @@ internal sealed class CacheRequestContext : ICacheRequestContext
     /// <summary>Transfers ownership once, even if a reroute invokes the local handler again.</summary>
     /// <returns>The dedicated body or null when the handler must copy the payload.</returns>
     internal byte[]? TakeDistributedBody() => Interlocked.Exchange(ref _distributedBody, null);
+
+    private void SetDirectCallOrWrite(object value)
+    {
+        if (_directCallOrWrite != null)
+            throw new InvalidOperationException("The request already has a direct call or a session write.");
+
+        _directCallOrWrite = value;
+    }
 }
