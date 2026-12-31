@@ -7,12 +7,13 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Storage.Snapshot.Binary;
 
 [Immutable]
-internal sealed class SnapshotWriter : ISnapshotWriter
+internal sealed class SnapshotWriter : ISnapshotWriter, IIncrementalSnapshotWriter
 {
     private readonly string _dataDir;
     private readonly IStorageFileOperations _fileOperations;
@@ -28,13 +29,23 @@ internal sealed class SnapshotWriter : ISnapshotWriter
         _fileOperations = fileOperations;
     }
 
+    internal Action<string, bool>? ObserveSync { get; init; }
+
     public int AllocateIndex(int publishedIndex)
     {
         var highest = publishedIndex;
         foreach (var path in Directory.GetFiles(_dataDir, $"{FilePrefixes.Snapshot}*{FileExtensions.Snapshot}"))
             highest = Math.Max(highest, SnapshotFileName.ParseIndex(Path.GetFileName(path)));
 
-        return highest + 1;
+        // A crash may leave durable partitions without their generation directory.
+        foreach (var part in Directory.EnumerateFiles(_dataDir, $"{FilePrefixes.Snapshot}*{FileExtensions.Snapshot}.part*"))
+        {
+            var name = Path.GetFileName(part);
+            if (SnapshotFileName.TryParsePartition(name, out var index, out _))
+                highest = Math.Max(highest, index);
+        }
+
+        return checked(highest + 1);
     }
 
     public async ValueTask<string> WriteAsync<T>(
@@ -62,6 +73,17 @@ internal sealed class SnapshotWriter : ISnapshotWriter
 
             _ = FileEx.TryDeleteFile(tmp);
         }
+    }
+
+    public (string Path, int Count) WriteGeneration(int index, SnapshotRef? basis, int segment, ulong through, DateTime? cutoff, CancellationToken token)
+    {
+        using var merge = new SnapshotMerge(_dataDir, token) { ObserveSync = ObserveSync };
+        var generation = merge.Build(index, basis, segment, through, cutoff);
+        var count = 0;
+        foreach (var part in generation.Parts)
+            count = checked(count + part.Count);
+
+        return (generation.Path, count);
     }
 
     private static async Task WriteSnapshotTempFileAsync<T>(

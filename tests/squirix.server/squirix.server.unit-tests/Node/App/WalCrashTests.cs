@@ -41,6 +41,24 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
         SessionBeforeSync = 11,
         SessionBeforeApply = 12,
         CapacityBeforeApply = 13,
+        PartitionSyncBefore = 14,
+        PartitionSyncAfter = 15,
+        PartitionRenameBeforeSync = 16,
+        PartitionRenameAfterSync = 17,
+        DirectorySyncBefore = 18,
+        DirectorySyncAfter = 19,
+        DirectoryRenameBeforeSync = 20,
+        DirectoryRenameAfterSync = 21,
+        TornGenerationDirectory = 22,
+        TornGenerationSlot = 23,
+        PrimarySyncBefore = 24,
+        PrimarySyncAfter = 25,
+        MirrorSyncBefore = 26,
+        MirrorSyncAfter = 27,
+        PartDeleteBefore = 28,
+        PartDeleteAfter = 29,
+        SegmentDeleteBefore = 30,
+        SegmentDeleteAfter = 31,
     }
 
     /// <summary>Each image must recover twice, including a new durable write between the two starts.</summary>
@@ -55,7 +73,9 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
             var phase = Environment.GetEnvironmentVariable(ChildPhase)!;
             if (string.Equals(phase, "write", StringComparison.Ordinal))
             {
-                if (stage == Stage.CapacityBeforeApply)
+                if (stage >= Stage.PartitionSyncBefore)
+                    await GenerationCrash.InterruptGenerationAsync(directory, stage, false, token);
+                else if (stage == Stage.CapacityBeforeApply)
                     await InterruptCapacityAsync(directory, token);
                 else if (IsCheckpoint(stage))
                     await InterruptCheckpointAsync(directory, stage, token);
@@ -168,6 +188,9 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
 
     private static async Task<string> RestartAsync(string data, Stage stage, bool second, CancellationToken token)
     {
+        if (stage >= Stage.PartitionSyncBefore)
+            return await GenerationCrash.RestartGenerationAsync(data, stage, second, token);
+
         var kit = new JournalReplayKit(data);
         if (stage == Stage.CapacityBeforeApply)
             return await RecoverCapacityAsync(data, kit, second, token);

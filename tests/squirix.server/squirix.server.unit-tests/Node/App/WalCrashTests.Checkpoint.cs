@@ -102,7 +102,7 @@ public sealed partial class WalCrashTests
         public bool TryDelete(string path)
         {
             var covered = string.Equals(path, _covered, StringComparison.Ordinal);
-            if (covered && _stage == Stage.BeforeReclaim)
+            if (covered && _stage is Stage.BeforeReclaim or Stage.PartDeleteBefore or Stage.SegmentDeleteBefore)
                 Park(_stage);
 
             File.Delete(path);

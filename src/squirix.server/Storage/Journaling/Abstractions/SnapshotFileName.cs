@@ -32,4 +32,19 @@ internal static class SnapshotFileName
         var numberPart = span.Slice(FilePrefixes.Snapshot.Length, span.Length - FilePrefixes.Snapshot.Length - extension.Length);
         return int.TryParse(numberPart, CultureInfo.InvariantCulture, out var n) ? n : 0;
     }
+
+    internal static bool TryParsePartition(string name, out int index, out int number)
+    {
+        index = 0;
+        number = 0;
+        var marker = name.LastIndexOf(".part", StringComparison.Ordinal);
+        if (marker < 0 || !int.TryParse(name.AsSpan(marker + 5), NumberStyles.None, CultureInfo.InvariantCulture, out number))
+            return false;
+
+        index = ParseIndex(name[..marker]);
+        return index > 0 && string.Equals(
+            name,
+            $"{FilePrefixes.Snapshot}{InvariantDigitStrings.FormatD6(index)}{FileExtensions.Snapshot}.part{InvariantDigitStrings.Format(number)}",
+            StringComparison.Ordinal);
+    }
 }

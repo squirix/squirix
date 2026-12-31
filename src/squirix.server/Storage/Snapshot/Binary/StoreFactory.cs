@@ -13,6 +13,12 @@ namespace Squirix.Server.Storage.Snapshot.Binary;
 
 internal static class StoreFactory
 {
+    internal static void ImportBaseline(string path, Action<SnapshotRow> accept, CancellationToken token)
+    {
+        var reader = new SnapshotReader(SnapshotReader.DefaultWindowSize);
+        _ = reader.Load<StoredValue>(path, null, token, accept);
+    }
+
     internal static ISnapshotReader CreateReader() => new SnapshotReader(SnapshotReader.DefaultWindowSize);
 
     internal static ISnapshotReader CreateReader(int windowSize) => new SnapshotReader(windowSize);
@@ -41,6 +47,49 @@ internal static class StoreFactory
             return new ValueTask<LoadResult<T>>(Load<T>(path, expiredAsOf, cancellationToken));
         }
 
+        internal LoadResult<T> Load<T>(string path, DateTime? expiredAsOf, CancellationToken cancellationToken, Action<SnapshotRow>? accept = null)
+        {
+            var records = new LoadedRecords<T>(expiredAsOf, accept);
+            if (accept == null && SnapshotGeneration.Read(path) is { } generation)
+            {
+                for (var i = 0; i < SnapshotGeneration.Width; i++)
+                {
+                    if (generation.Parts[i].Count == 0)
+                        continue;
+
+                    foreach (var row in SnapshotMerge.ReadPartition(generation, i, cancellationToken))
+                        records.AddEntry(row.Body);
+                }
+
+                return new LoadResult<T>(records.Entries, records.IdempotencyRecords, records.Lengths);
+            }
+
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.SequentialScan);
+            var fileLength = RandomAccess.GetLength(handle);
+            if (fileLength < SnapshotCodec.FileHeaderSize + SnapshotCodec.FileFooterSize)
+                throw new InvalidDataException("Binary snapshot file is truncated.");
+
+            var footerOffset = fileLength - SnapshotCodec.FileFooterSize;
+            using var window = new SnapshotFileWindow(handle, _windowSize, 0);
+            if (!window.TryRead(SnapshotCodec.FileHeaderSize, out var header))
+                throw new EndOfStreamException("Binary snapshot file header is truncated.");
+
+            SnapshotCodec.ValidateFileHeader(header);
+            window.Advance(SnapshotCodec.FileHeaderSize);
+            var crc = Crc32C.Append(Crc32C.InitialValue, SnapshotCodec.Version);
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (window.Position >= footerOffset)
+                    break;
+
+                crc = ReadRecord(window, footerOffset, crc, records);
+            }
+
+            ValidateFooter(window, footerOffset, crc);
+            return new LoadResult<T>(records.Entries, records.IdempotencyRecords, records.Lengths);
+        }
+
         private static uint ReadRecord<T>(SnapshotFileWindow window, long footerOffset, uint crc, LoadedRecords<T> records)
         {
             if (!window.TryRead(ReadRecordLength(window, footerOffset), out var recordBytes))
@@ -57,7 +106,7 @@ internal static class StoreFactory
                     break;
 
                 case RecordKind.Idempotency:
-                    records.IdempotencyRecords.Add(IdempotencyCodec.Read(body));
+                    records.AddReceipt(body);
                     break;
 
                 default:
@@ -92,45 +141,18 @@ internal static class StoreFactory
             SnapshotCodec.ValidateFileFooter(footer, Crc32C.Finalize(crc));
         }
 
-        private LoadResult<T> Load<T>(string path, DateTime? expiredAsOf, CancellationToken cancellationToken)
-        {
-            var records = new LoadedRecords<T>(expiredAsOf);
-            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.SequentialScan);
-            var fileLength = RandomAccess.GetLength(handle);
-            if (fileLength < SnapshotCodec.FileHeaderSize + SnapshotCodec.FileFooterSize)
-                throw new InvalidDataException("Binary snapshot file is truncated.");
-
-            var footerOffset = fileLength - SnapshotCodec.FileFooterSize;
-            using var window = new SnapshotFileWindow(handle, _windowSize, 0);
-            if (!window.TryRead(SnapshotCodec.FileHeaderSize, out var header))
-                throw new EndOfStreamException("Binary snapshot file header is truncated.");
-
-            SnapshotCodec.ValidateFileHeader(header);
-            window.Advance(SnapshotCodec.FileHeaderSize);
-            var crc = Crc32C.Append(Crc32C.InitialValue, SnapshotCodec.Version);
-            while (true)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (window.Position >= footerOffset)
-                    break;
-
-                crc = ReadRecord(window, footerOffset, crc, records);
-            }
-
-            ValidateFooter(window, footerOffset, crc);
-            return new LoadResult<T>(records.Entries, records.IdempotencyRecords, records.Lengths);
-        }
-
         /// <summary>The records a load has read so far.</summary>
         /// <typeparam name="T">The entry value type.</typeparam>
         [Mutable]
         private sealed class LoadedRecords<T>
         {
+            private readonly Action<SnapshotRow>? _accept;
             private readonly DateTime? _expiredAsOf;
 
-            internal LoadedRecords(DateTime? expiredAsOf)
+            internal LoadedRecords(DateTime? expiredAsOf, Action<SnapshotRow>? accept)
             {
                 _expiredAsOf = expiredAsOf;
+                _accept = accept;
             }
 
             internal List<(CacheKey Key, NodeCacheEntry<T> Entry)> Entries { get; } = [];
@@ -138,6 +160,14 @@ internal static class StoreFactory
             internal List<PersistedIdempotencyRecord> IdempotencyRecords { get; } = [with(16)];
 
             internal List<int?> Lengths { get; } = [];
+
+            internal void AddReceipt(ReadOnlySpan<byte> body)
+            {
+                if (_accept != null)
+                    throw new InvalidDataException("Local snapshot contains unmapped receipts.");
+
+                IdempotencyRecords.Add(IdempotencyCodec.Read(body));
+            }
 
             /// <summary>Adds an entry record, skipping it when it expired by the load cutoff.</summary>
             /// <param name="body">The entry record body.</param>
@@ -149,6 +179,14 @@ internal static class StoreFactory
 
                 if (entry == null)
                     return;
+
+                if (_accept != null)
+                {
+                    var copy = GC.AllocateUninitializedArray<byte>(body.Length);
+                    body.CopyTo(copy);
+                    _accept(new SnapshotRow(copy));
+                    return;
+                }
 
                 Entries.Add((key, entry));
                 Lengths.Add(encodedLength);

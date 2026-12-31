@@ -1,5 +1,6 @@
 using System;
 using Squirix.Server.Attributes;
+using Squirix.Server.Core;
 using Squirix.Server.Storage.Manifest;
 
 namespace Squirix.Server.Storage.Snapshot;
@@ -20,6 +21,8 @@ internal sealed class CoordinatorDependencies
         NodeId = nodeId;
         Telemetry = telemetry;
     }
+
+    internal CacheExpiryAuthority? IncrementalExpiry { get; init; }
 
     internal ISnapshotEntryCapture EntryCapture { get; }
 

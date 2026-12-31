@@ -157,7 +157,10 @@ internal static class PersistenceServiceRegistration
                 sp.Require<ISnapshotWriter>(),
                 sp.Require<Ledger>(),
                 sp.Require<TopologyOptions>().NodeId,
-                sp.Require<ISnapshotTelemetry>()),
+                sp.Require<ISnapshotTelemetry>())
+            {
+                IncrementalExpiry = sp.Require<CacheExpiryAuthority>(),
+            },
             ResolveClock(sp)));
     }
 
@@ -231,6 +234,7 @@ internal static class PersistenceServiceRegistration
             try
             {
                 var manifest = await Ledger.ReadCurrentOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+                SnapshotMerge.CleanupScratch(_options.DataDir);
                 JournalCoordinator.Open(_options, manifest, Ledger, Gate, lanes, cancellationToken);
             }
             catch

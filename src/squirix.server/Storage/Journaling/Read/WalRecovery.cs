@@ -81,6 +81,42 @@ internal sealed class WalRecovery
         return new WalRecovery(segments, first, cut, next, current, used);
     }
 
+    internal static IEnumerable<JournalRecord> ReadPrefix(string directory, SnapshotRef? basis, int lastSegment, ulong through, CancellationToken token)
+    {
+        var cut = basis?.LastAppliedSequence ?? 0;
+        var floor = basis?.ReplayFromJournalSegment ?? 1;
+        if (through < cut || floor < 1 || floor > lastSegment)
+            throw new InvalidDataException("Invalid incremental snapshot range.");
+
+        if (cut == through)
+            yield break;
+
+        var next = floor == 1 ? 1UL : ReadFloor(new JournalSegment { Path = JournalPaths.BuildSegmentPath(directory, floor), Index = floor }, cut);
+        for (var index = floor; index <= lastSegment; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            using var stream = new WalInput(JournalPaths.BuildSegmentPath(directory, index));
+            if (!WalBlockScanner.ReadSegmentHeader(stream))
+                throw new InvalidDataException("Missing WAL segment header.");
+
+            while (stream.Position < stream.Length)
+            {
+                token.ThrowIfCancellationRequested();
+                var group = ReadRequired(stream, next);
+                var end = group[^1].Sequence;
+                foreach (var record in SelectGroup(group, cut, through))
+                    yield return record;
+
+                if (end == through)
+                    yield break;
+
+                next = checked(end + 1);
+            }
+        }
+
+        throw new InvalidDataException("Missing applied WAL prefix.");
+    }
+
     internal IEnumerable<JournalRecord> Replay(CancellationToken token)
     {
         var next = _first;
@@ -106,6 +142,14 @@ internal sealed class WalRecovery
 
         if (next != NextSequence)
             throw new InvalidDataException("WAL replay did not reach the verified prefix.");
+    }
+
+    private static JournalRecord[] SelectGroup(JournalRecord[] group, ulong cut, ulong through)
+    {
+        JournalRecord[] selected = group[0].Sequence > cut ? group : [];
+        return (group[0].Sequence <= cut && group[^1].Sequence > cut) || group[^1].Sequence > through
+            ? throw new InvalidDataException("Incremental snapshot splits a WAL group.")
+            : selected;
     }
 
     private static bool IsEmpty(State manifest, ulong cut) => manifest is { CurrentJournal: 1, NextSequence: 1 } && cut == 0;

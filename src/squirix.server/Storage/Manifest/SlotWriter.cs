@@ -24,6 +24,7 @@ namespace Squirix.Server.Storage.Manifest;
 [Mutable]
 internal sealed class SlotWriter : IDisposable
 {
+    private readonly Action<bool>? _observeSync;
     private readonly string _path;
     private readonly byte[] _record = new byte[SlotFormat.RecordSize];
     private State? _currentManifest;
@@ -33,11 +34,12 @@ internal sealed class SlotWriter : IDisposable
     private bool _outcomeUnknown;
     private ulong _sequence;
 
-    internal SlotWriter(string path)
+    internal SlotWriter(string path, Action<bool>? observeSync = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         _path = path;
+        _observeSync = observeSync;
     }
 
     /// <summary>Gets a value indicating whether a write began that did not complete, so a slot may hold its manifest although the call threw.</summary>
@@ -131,7 +133,9 @@ internal sealed class SlotWriter : IDisposable
         // Set before the first byte is written and cleared only after the flush: a throw in between may have landed.
         Volatile.Write(ref _outcomeUnknown, true);
         RandomAccess.Write(handle, _record, offset);
+        _observeSync?.Invoke(false);
         RandomAccess.FlushToDisk(handle);
+        _observeSync?.Invoke(true);
         Volatile.Write(ref _outcomeUnknown, false);
         _currentSlot = target;
         _currentManifest = manifest;

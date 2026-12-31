@@ -201,6 +201,10 @@ internal sealed class RecoveryService<T> : INodeService
             LogReplayBoundary(context, replayState.FromSegment);
             await ReplayJournalSegmentsAsync(replayState.LastAppliedSequence, cancellationToken).ConfigureAwait(false);
 
+            // A rejected image must never become a merge base or authorize a later roll to trim the only full history.
+            if (!replayState.SnapshotLoaded && context.SnapshotReference != null)
+                await _manifestStore.DiscardRejectedSnapshotAsync(Wal.Current, Wal.NextSequence, cancellationToken).ConfigureAwait(false);
+
             RecoveryLog.RecoveryComplete(_log, replayState.FromSegment, replayState.LastAppliedSequence);
 
             // Covered segments a crash left behind stop counting against the journal quota. Only a snapshot that loaded may let them go:
@@ -273,6 +277,9 @@ internal sealed class RecoveryService<T> : INodeService
             LoadResult<T>? snapshot = null;
             try
             {
+                if (SnapshotGeneration.Read(snapshotPath) is { } generation && generation.Through != snapshotReference.LastAppliedSequence)
+                    throw new InvalidDataException("Snapshot cut does not match the ledger.");
+
                 // Under committed records nothing expired is skipped: only a committed record removes an entry.
                 DateTime? expiredAsOf = _expiry == CacheExpiryAuthority.LocalClock ? _timeProvider.GetUtcNow().UtcDateTime : null;
                 snapshot = await _snapshotReader.LoadStrictAsync<T>(snapshotPath, expiredAsOf, cancellationToken).ConfigureAwait(false);

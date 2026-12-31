@@ -10,6 +10,7 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Snapshot.Binary;
@@ -132,7 +133,13 @@ internal sealed class JournalReplayKit
     /// <param name="expiry">Who decides expiry in the recovery and the recovered cache.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The recovered cache.</returns>
-    internal async Task<ICacheOwner<string>> RecoverAsync(TimeProvider clock, CacheExpiryAuthority expiry, CancellationToken cancellationToken)
+    internal async Task<ICacheOwner<string>> RecoverAsync(TimeProvider clock, CacheExpiryAuthority expiry, CancellationToken cancellationToken) =>
+        (await RecoverWithPlanAsync(clock, expiry, cancellationToken)).Cache;
+
+    internal async Task<(ICacheOwner<string> Cache, WalRecovery Plan)> RecoverWithPlanAsync(
+        TimeProvider clock,
+        CacheExpiryAuthority expiry,
+        CancellationToken cancellationToken)
     {
         using var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         var cache = TestCache.Create<string>(clock, committedRecords: expiry == CacheExpiryAuthority.CommittedRecords);
@@ -140,11 +147,12 @@ internal sealed class JournalReplayKit
         {
             Expiry = expiry,
         };
+        var plan = await WalTestJournal.PrepareAsync(Persistence, manifestStore, cancellationToken);
         await new RecoveryService<string>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<string>>.Instance, dependencies)
         {
-            Wal = await WalTestJournal.PrepareAsync(Persistence, manifestStore, cancellationToken),
+            Wal = plan,
         }.StartAsync(cancellationToken);
-        return cache;
+        return (cache, plan);
     }
 
     /// <summary>Recovers the journal into a fresh cache of any value type.</summary>
@@ -168,10 +176,16 @@ internal sealed class JournalReplayKit
         return RecoverIntoAsync(cache, clock, cancellationToken);
     }
 
-    internal async Task<ICacheOwner<T>> RecoverIntoAsync<T>(ICacheOwner<T> cache, TimeProvider clock, CancellationToken cancellationToken)
+    internal Task<ICacheOwner<T>> RecoverIntoAsync<T>(ICacheOwner<T> cache, TimeProvider clock, CancellationToken cancellationToken) =>
+        RecoverIntoAsync(cache, clock, CacheExpiryAuthority.LocalClock, cancellationToken);
+
+    internal async Task<ICacheOwner<T>> RecoverIntoAsync<T>(ICacheOwner<T> cache, TimeProvider clock, CacheExpiryAuthority expiry, CancellationToken cancellationToken)
     {
         using var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var dependencies = new RecoveryDependencies<T>(Persistence, manifestStore, cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), clock);
+        var dependencies = new RecoveryDependencies<T>(Persistence, manifestStore, cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), clock)
+        {
+            Expiry = expiry,
+        };
         await new RecoveryService<T>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<T>>.Instance, dependencies)
         {
             Wal = await WalTestJournal.PrepareAsync(Persistence, manifestStore, cancellationToken),

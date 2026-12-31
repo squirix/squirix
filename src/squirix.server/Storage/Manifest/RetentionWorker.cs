@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Snapshot.Binary;
 using Squirix.Server.Threading;
 using Squirix.Server.Utils;
 
@@ -14,7 +15,9 @@ internal sealed class RetentionWorker : IWorkPoolItem
     private readonly JournalCapacityResyncSignal _capacityResync;
     private readonly RetentionContext _retentionContext;
     private readonly IRetentionCleanupReadinessStatus? _retentionReadiness;
+    private readonly Lock _pinGate = new();
     private volatile State? _pendingRetention;
+    private int _pins;
     private int _retentionWorkerScheduled;
     private int _stopped;
 
@@ -36,7 +39,9 @@ internal sealed class RetentionWorker : IWorkPoolItem
             while (true)
             {
                 // Checked right before each pass, so a stop that lands while a pass runs prevents the next one.
-                var pending = Interlocked.Exchange(ref _pendingRetention, null);
+                State? pending;
+                lock (_pinGate)
+                    pending = _pins == 0 ? Interlocked.Exchange(ref _pendingRetention, null) : null;
                 if (pending == null || IsStopped)
                     break;
 
@@ -51,6 +56,13 @@ internal sealed class RetentionWorker : IWorkPoolItem
             _ = Interlocked.Exchange(ref _retentionWorkerScheduled, 0);
             _ = TryRestartIfPendingWorkRemains();
         }
+    }
+
+    internal IDisposable PinGeneration()
+    {
+        lock (_pinGate)
+            _ = Interlocked.Increment(ref _pins);
+        return new GenerationPin(this);
     }
 
     /// <summary>Schedules a cleanup pass; a pass not yet started is replaced.</summary>
@@ -80,7 +92,7 @@ internal sealed class RetentionWorker : IWorkPoolItem
     private bool TryRestartIfPendingWorkRemains()
     {
         // Another thread may publish work while the drain loop exits with the schedule flag still held.
-        if (_pendingRetention == null || IsStopped)
+        if (_pendingRetention == null || IsStopped || Volatile.Read(ref _pins) != 0)
             return false;
 
         if (Interlocked.CompareExchange(ref _retentionWorkerScheduled, 1, 0) != 0)
@@ -190,7 +202,7 @@ internal sealed class RetentionWorker : IWorkPoolItem
             try
             {
                 var dataDir = FilePathValidator.ResolveValidatedDirectoryPath(context.DataDir);
-                var failed = false;
+                var failed = CleanupPartitions(context, dataDir, currentSnapshot);
                 foreach (var path in Directory.GetFiles(dataDir, $"{FilePrefixes.Snapshot}*{FileExtensions.Snapshot}"))
                 {
                     var index = SnapshotFileName.ParseIndex(Path.GetFileName(path));
@@ -202,7 +214,7 @@ internal sealed class RetentionWorker : IWorkPoolItem
 
                 return failed;
             }
-            catch (ArgumentException ex)
+            catch (Exception ex) when (ex is ArgumentException or InvalidDataException)
             {
                 ReportRetentionCleanupException(context, ManifestRetentionArtifactKind.Snapshot, ex);
                 return true;
@@ -219,6 +231,24 @@ internal sealed class RetentionWorker : IWorkPoolItem
             }
         }
 
+        private static bool CleanupPartitions(RetentionContext context, string directory, SnapshotRef current)
+        {
+            var failed = false;
+            SnapshotGeneration? generation = null;
+            foreach (var path in Directory.EnumerateFiles(directory, $"{FilePrefixes.Snapshot}*{FileExtensions.Snapshot}.part*"))
+            {
+                var name = Path.GetFileName(path);
+                if (!SnapshotFileName.TryParsePartition(name, out var index, out var number) || number >= SnapshotGeneration.Width || index >= current.Index)
+                    continue;
+
+                generation ??= SnapshotGeneration.Read(SnapshotFileName.BuildPath(directory, current.Index));
+                if (generation?.Parts[number].Index != index)
+                    failed |= TryDeleteRetentionArtifact(context, path, ManifestRetentionArtifactKind.Snapshot);
+            }
+
+            return failed;
+        }
+
         private static bool TryDeleteRetentionArtifact(RetentionContext context, string path, string artifactKind)
         {
             if (context.FileOperations.TryDelete(path))
@@ -226,6 +256,23 @@ internal sealed class RetentionWorker : IWorkPoolItem
 
             ReportRetentionDeleteFailure(context, artifactKind, path);
             return true;
+        }
+    }
+
+    private sealed class GenerationPin : IDisposable
+    {
+        private RetentionWorker? _owner;
+
+        internal GenerationPin(RetentionWorker owner)
+        {
+            _owner = owner;
+        }
+
+        public void Dispose()
+        {
+            var owner = Interlocked.Exchange(ref _owner, null);
+            if (owner != null && Interlocked.Decrement(ref owner._pins) == 0)
+                _ = owner.TryRestartIfPendingWorkRemains();
         }
     }
 }

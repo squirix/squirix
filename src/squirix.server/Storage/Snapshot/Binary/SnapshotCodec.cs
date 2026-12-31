@@ -169,6 +169,17 @@ internal static class SnapshotCodec
         destination[Magic.Length] = Version;
     }
 
+    internal static int WriteUtf8Prefixed(string text, Span<byte> destination)
+    {
+        var byteCount = Encoding.UTF8.GetByteCount(text);
+        if (byteCount > ushort.MaxValue)
+            throw new InvalidDataException("Snapshot string exceeds maximum encoded length.");
+
+        BinaryPrimitives.WriteUInt16LittleEndian(destination, ushort.CreateTruncating(byteCount));
+        _ = Encoding.UTF8.GetBytes(text, destination[2..]);
+        return 2 + byteCount;
+    }
+
     private static RecordKind ParseRecordKind(byte wireValue) => wireValue switch
     {
         1 => RecordKind.Entry,
@@ -197,16 +208,5 @@ internal static class SnapshotCodec
 
         text = Encoding.UTF8.GetString(source.Slice(2, length));
         return true;
-    }
-
-    private static int WriteUtf8Prefixed(string text, Span<byte> destination)
-    {
-        var byteCount = Encoding.UTF8.GetByteCount(text);
-        if (byteCount > ushort.MaxValue)
-            throw new InvalidDataException("Snapshot string exceeds maximum encoded length.");
-
-        BinaryPrimitives.WriteUInt16LittleEndian(destination, ushort.CreateTruncating(byteCount));
-        _ = Encoding.UTF8.GetBytes(text, destination[2..]);
-        return 2 + byteCount;
     }
 }
