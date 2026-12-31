@@ -53,6 +53,11 @@ internal sealed class SystemTextJsonSerializer : ISquirixSerializer
         typeInfo != null ? JsonSerializer.SerializeToElement(value!, typeInfo) : ClientSerializerMetadata.SerializeToElement(value, typeof(T));
 
     /// <inheritdoc />
-    public byte[] SerializeToUtf8Bytes<T>(T? value, JsonTypeInfo<T>? typeInfo = null) =>
-        typeInfo != null ? JsonSerializer.SerializeToUtf8Bytes(value!, typeInfo) : ClientSerializerMetadata.SerializeToUtf8Bytes(value, typeof(T));
+    public byte[] SerializeToUtf8Bytes<T>(T? value, JsonTypeInfo<T>? typeInfo = null)
+    {
+        if (typeInfo == null && typeof(T).IsValueType && Nullable.GetUnderlyingType(typeof(T)) == null)
+            typeInfo = ClientSerializerMetadata.Resolve<T>();
+
+        return typeInfo != null ? JsonSerializer.SerializeToUtf8Bytes(value!, typeInfo) : ClientSerializerMetadata.SerializeToUtf8Bytes(value, typeof(T));
+    }
 }

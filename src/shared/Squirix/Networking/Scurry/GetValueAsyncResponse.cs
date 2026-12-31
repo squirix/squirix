@@ -8,11 +8,13 @@ internal sealed class GetValueAsyncResponse : WireMessage
     private const int FoundFlag = 1;
     private const int ValueFlag = 2;
 
+    internal static GetValueAsyncResponse Missing { get; } = new();
+
     internal static WireParser<GetValueAsyncResponse> Parser { get; } = new(Read);
 
-    internal bool Found { get; set; }
+    internal bool Found { get; init; }
 
-    internal CacheValue? Value { get; set; }
+    internal CacheValue? Value { get; init; }
 
     internal static GetValueAsyncResponse FromOwnedRawPayload(byte flags, byte[] payload) => new()
     {
@@ -42,18 +44,17 @@ internal sealed class GetValueAsyncResponse : WireMessage
 
     private static GetValueAsyncResponse Read(ref WireReader reader)
     {
-        var message = new GetValueAsyncResponse();
         if (reader.Remaining == 0)
-            return message;
+            return Missing;
 
         var flags = reader.Flags(31);
-        message.Found = (flags & FoundFlag) != 0;
         var kind = Unsafe.BitCast<byte, CacheValue.KindOneofCase>(byte.CreateTruncating(flags >> 2));
+        CacheValue? value = null;
         if ((flags & ValueFlag) != 0)
-            message.Value = CacheValue.ReadPayload(ref reader, kind, true);
+            value = CacheValue.ReadPayload(ref reader, kind, true);
         else if (kind != CacheValue.KindOneofCase.None)
             throw new InvalidDataException("Cache value kind requires a value.");
 
-        return message;
+        return new GetValueAsyncResponse { Found = (flags & FoundFlag) != 0, Value = value };
     }
 }

@@ -512,7 +512,7 @@ internal sealed class RoutedCacheOperations<T>
         private static GetValueAsyncResponse ToRespValue(NodeCacheValueResult<T> result)
         {
             if (!result.Found)
-                return new GetValueAsyncResponse();
+                return GetValueAsyncResponse.Missing;
 
             // A hit without a value represents a type mismatch to the RESP adapter.
             if (result.Value is not StoredValue { Kind: StoredValueKind.Binary } value)
@@ -524,6 +524,10 @@ internal sealed class RoutedCacheOperations<T>
                 ? throw new ServerCallException(FrameStatus.OutOfRange, "The cached binary value exceeds the response size limit.")
                 : new GetValueAsyncResponse { Found = true, Value = new CacheValue { BinaryValue = bytes } };
         }
+
+        private static GetValueAsyncResponse ToValueResponse(NodeCacheValueResult<T> result) => result.Found
+            ? new GetValueAsyncResponse { Found = true, Value = ServerWireMapping.CacheValueToWire(result.Value) }
+            : GetValueAsyncResponse.Missing;
 
         private ValueTask<ReadOnlyMemory<byte>?> AccessDistributedLocalAsync(
             string operationId,
@@ -612,14 +616,7 @@ internal sealed class RoutedCacheOperations<T>
         {
             SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
             var result = await ApiForRequest(request.CacheName).GetValueAsync(request.Key, cancellationToken, context).ConfigureAwait(false);
-            if (resp)
-                return ToRespValue(result);
-
-            var response = new GetValueAsyncResponse { Found = result.Found };
-            if (result.Found)
-                response.Value = ServerWireMapping.CacheValueToWire(result.Value);
-
-            return response;
+            return resp ? ToRespValue(result) : ToValueResponse(result);
         }
 
         /// <summary>Returns the time left before <paramref name="expiresUtc" /> on the server clock, never negative.</summary>
