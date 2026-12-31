@@ -20,10 +20,10 @@ public sealed class SquirixServerJournalOptions
 
     /// <summary>
     /// Gets or sets the maximum time a durable mutation waits for others before the journal issues one shared flush (group commit).
-    /// Defaults to 2 milliseconds. Zero makes the group eligible to flush immediately.
+    /// Defaults to zero, so the group is eligible to flush immediately.
     /// </summary>
     /// <remarks>Accepts 0 to 100 whole milliseconds. With zero wait, writers already waiting can still share a flush.</remarks>
-    public TimeSpan GroupCommitMaxWait { get; set; } = TimeSpan.FromMilliseconds(2);
+    public TimeSpan GroupCommitMaxWait { get; set; } = TimeSpan.Zero;
 
     internal PersistenceOptions ToPersistenceOptions() => new()
     {

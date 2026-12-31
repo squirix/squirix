@@ -70,8 +70,9 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
     /// <param name="effectiveMs">Expected window, or null for an in-memory node.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Arguments(true, null, 2)]
+    [Arguments(true, null, 0)]
     [Arguments(true, 0, 0)]
+    [Arguments(true, 2, 2)]
     [Arguments(true, 7, 7)]
     [Arguments(false, 7, null)]
     public async Task HostHonorsJournalWindow(bool persistent, int? configuredMs, int? effectiveMs, CancellationToken cancellationToken)
