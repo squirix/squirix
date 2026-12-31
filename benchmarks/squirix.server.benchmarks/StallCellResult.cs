@@ -36,7 +36,7 @@ internal sealed class StallCellResult
     /// <summary>Gets or sets the p99 wait of a failed request, in milliseconds.</summary>
     internal double FailureWaitP99Ms { get; set; }
 
-    /// <summary>Gets or sets the number of gate holds longer than one second.</summary>
+    /// <summary>Gets or sets the number of preparations longer than one second.</summary>
     internal int HoldsOverSecond { get; set; }
 
     /// <summary>Gets or sets the number of timed-out requests that committed afterwards.</summary>
@@ -45,7 +45,7 @@ internal sealed class StallCellResult
     /// <summary>Gets or sets the peak managed heap growth over the baseline, in megabytes.</summary>
     internal double ManagedGrowthMb { get; set; }
 
-    /// <summary>Gets or sets the longest gate hold in milliseconds.</summary>
+    /// <summary>Gets or sets the longest preparation in milliseconds.</summary>
     internal double MaxHoldMs { get; set; }
 
     /// <summary>Gets or sets the error descriptions other than cancellations.</summary>
@@ -63,7 +63,7 @@ internal sealed class StallCellResult
     /// <summary>Gets or sets the peak number of requests the client gave up on that the server still ran.</summary>
     internal int PeakOrphans { get; set; }
 
-    /// <summary>Gets or sets the peak number of requests waiting for the gate.</summary>
+    /// <summary>Gets or sets the peak number of requests waiting for WAL admission.</summary>
     internal int PeakWaiting { get; set; }
 
     /// <summary>Gets or sets the milliseconds from the stall end until throughput was back to normal.</summary>

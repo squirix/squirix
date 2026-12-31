@@ -21,13 +21,4 @@ internal enum JournalOperationKind
 
     /// <summary>Snapshot cut coordination.</summary>
     SnapshotCut = 7,
-
-    /// <summary>Work executed under the snapshot barrier.</summary>
-    UnderSnapshotBarrier = 8,
-
-    /// <summary>Idempotency outcome record (durable replay state for mutating RPCs).</summary>
-    IdempotencyOutcome = 9,
-
-    /// <summary>Write-ahead idempotency intent whose mutation may have committed but whose outcome is unknown.</summary>
-    IdempotencyStarted = 10,
 }

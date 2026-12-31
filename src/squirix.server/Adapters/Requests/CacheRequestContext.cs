@@ -1,6 +1,7 @@
 using System;
 using System.Security.Claims;
 using System.Threading;
+using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Observability;
@@ -33,6 +34,8 @@ internal sealed class CacheRequestContext : ICacheRequestContext
 
     public bool ReportUnknownMutationOutcome { get; internal set; }
 
+    public (int Lane, Task Predecessor)? SessionOrder => Write?.SessionOrder;
+
     public string? RequiredLocalGroup { get; internal set; }
 
     internal string? ClientId { get; set; }
@@ -51,6 +54,8 @@ internal sealed class CacheRequestContext : ICacheRequestContext
 
     internal IServiceProvider? RequestServices { get; init; }
 
+    internal SessionWrite? Write { get; set; }
+
     internal string? TraceParent { get; set; }
 
     internal string? TraceState { get; set; }
@@ -61,6 +66,14 @@ internal sealed class CacheRequestContext : ICacheRequestContext
         Volatile.Read(ref _routeState) == RouteReady && ReferenceEquals(_routedKey, key) && string.Equals(_routedCacheName, cacheName, StringComparison.Ordinal)
             ? _routedGroupId
             : null;
+
+    public void EnteredMutationQueue(CacheKey key) => Write?.HandOff(key);
+
+    public void JournalReady(CacheKey key, int lane)
+    {
+        if (Write is { } write && write.PlainSet == key)
+            write.Submitted.JournalReady(key, lane);
+    }
 
     public bool IsAdmitted(object gate) => ReferenceEquals(Volatile.Read(ref _admissionGate), gate);
 

@@ -49,7 +49,9 @@ public sealed class JournalDiskQuotaTests : NodeIntegrationTestBase
         var journal = node.GetRequiredService<IJournalCoordinator>();
         _ = await Assert.That(journal.MaxBytes).IsEqualTo(JournalSegmentLimits.MinimumSegmentMb(EntryLimits.MaxReplicatedValueBytes) * 1024L * 1024L);
 
-        var rejection = await FillUntilJournalQuotaAsync(journal, cancellationToken);
+        // The high-water snapshot decodes these frames before the quota is exhausted.
+        var payload = JournalEntryPayloadKit.EncodePut(new byte[FillBytes]);
+        var rejection = await FillUntilJournalQuotaAsync(journal, payload, cancellationToken);
         _ = await Assert.That(rejection is JournalCapacityExceededException).IsTrue();
 
         using (var live = await HttpClient.GetAsync(new Uri(uri, "/health/ready"), cancellationToken))
@@ -60,21 +62,20 @@ public sealed class JournalDiskQuotaTests : NodeIntegrationTestBase
         // Node remains usable for another capacity-miss after the first rejection (pipeline not failed).
         var cacheKey = new CacheKey(ServerCacheNames.DefaultNamespace, "quota:again");
         var second = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
-            journal.AppendPutDurablyUnderGateAsync(cacheKey, new byte[FillBytes], cancellationToken),
+            journal.AppendPutAsync(cacheKey, payload, cancellationToken),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
         _ = await Assert.That(second).IsNotNull();
     }
 
-    private static async Task<Exception> FillUntilJournalQuotaAsync(IJournalCoordinator journal, CancellationToken cancellationToken)
+    private static async Task<Exception> FillUntilJournalQuotaAsync(IJournalCoordinator journal, byte[] payload, CancellationToken cancellationToken)
     {
-        var bytes = new byte[FillBytes];
         for (var i = 0; i < 32; i++)
         {
             try
             {
-                await journal.AppendPutDurablyUnderGateAsync(new CacheKey(ServerCacheNames.DefaultNamespace, $"quota:k{i}"), bytes, cancellationToken).ConfigureAwait(false);
+                await journal.AppendPutAsync(new CacheKey(ServerCacheNames.DefaultNamespace, $"quota:k{i}"), payload, cancellationToken).ConfigureAwait(false);
             }
             catch (JournalCapacityExceededException ex)
             {

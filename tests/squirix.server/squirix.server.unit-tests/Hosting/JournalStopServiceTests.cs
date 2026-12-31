@@ -31,7 +31,7 @@ public sealed class JournalStopServiceTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(10), new EventRecordingLogger(), cancellationToken);
         var failure = new IOException("final fsync failed");
         journal.Writer.Flush.Arm();
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
+        await journal.EnqueueAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
         await using var journalHost = new JournalCoordinatorHost(NullLoggerFactory.Instance, TimeProvider.System);
         journalHost.Attach(journal.Journal);
         var components = new NodeServices();

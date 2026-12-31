@@ -113,6 +113,13 @@ internal sealed partial class NodeCache<T>
 
     internal SlotEntry<T>? GetEntry(SlotKey key, CancellationToken cancellationToken) => TryRead(key, true, cancellationToken, out var read) ? read.ToSlotEntry() : null;
 
+    internal long ReadCharge(SlotKey key)
+    {
+        // Read the charge without fetching a spilled value for a blind set.
+        using var encoded = PrepareMutation(key, stackalloc byte[256], out var group, out var prepared);
+        return group.ReadCharge(key, in prepared);
+    }
+
     internal SlotEntry<T>? GetEntryRaw(SlotKey key, CancellationToken cancellationToken) => TryRead(key, false, cancellationToken, out var read) ? read.ToSlotEntry() : null;
 
     internal CacheEntryRead<T>? GetEntryRead(SlotKey key, CancellationToken cancellationToken) => TryRead(key, true, cancellationToken, out var read) ? read : null;
@@ -171,6 +178,9 @@ internal sealed partial class NodeCache<T>
     }
 
     internal ValueTask<bool> RemoveRecoveryAsync(SlotKey key, CancellationToken cancellationToken) => ValueTask.FromResult(Remove(key, cancellationToken));
+
+    internal ValueTask<(long? Member, long Version, bool Expiring, int Free)> InspectCapacityAsync(SlotKey key) =>
+        PolicyGroup(key.Namespace).InspectCapacityAsync(key);
 
     internal SlotKey? SelectCapacityVictim(SlotKey key) => HasCapacity ? PolicyGroup(key.Namespace).SelectCapacityVictim(key) : null;
 
@@ -258,10 +268,16 @@ internal sealed partial class NodeCache<T>
 
     private KeyedSlotIndex<T>.EncodedKey PrepareMutation(SlotKey key, Span<byte> scratch, out Group<T> group, out PreparedAcorinKey prepared)
     {
-        var policyGroup = HasCapacity ? PolicyGroup(key.Namespace) : null;
+        var encoded = PrepareRoute(key, scratch, out var index, out prepared);
+        group = _groups[index];
+        return encoded;
+    }
+
+    private KeyedSlotIndex<T>.EncodedKey PrepareRoute(SlotKey key, Span<byte> scratch, out int index, out PreparedAcorinKey prepared)
+    {
         if (_backing == null)
         {
-            group = policyGroup ?? _groups[key.GetHashCode() & (_groups.Length - 1)];
+            index = HasCapacity ? PolicyGroupIndex(key.Namespace) : key.GetHashCode() & (_groups.Length - 1);
             prepared = default;
             return default;
         }
@@ -269,7 +285,7 @@ internal sealed partial class NodeCache<T>
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
         var encoded = new KeyedSlotIndex<T>.EncodedKey(in lookup, scratch);
         var hash = MemoryStore.OwnedRecords.Hash(_backing, encoded.Bytes);
-        group = policyGroup ?? _groups[MemoryStore.OwnedRecords.GroupFor(_backing, hash)];
+        index = HasCapacity ? PolicyGroupIndex(key.Namespace) : MemoryStore.OwnedRecords.GroupFor(_backing, hash);
         prepared = new PreparedAcorinKey(encoded.Bytes, hash, null);
         return encoded;
     }

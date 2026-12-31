@@ -7,7 +7,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Serialization.Wire;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
@@ -49,7 +49,7 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
 
             // The public window is capped at 100 ms, so a starved burst can spread its writes past it; bursts repeat until one batch holds two writes.
             var written = 0;
-            for (var round = 0; round < MaxBursts && (GetJournal(app).GroupCommit?.LargestBatch ?? 0) < 2; round++)
+            for (var round = 0; round < MaxBursts && GetJournal(app).LargestBatch < 2; round++)
             {
                 await WriteBurstAsync(client, round, cancellationToken);
                 written += Concurrency;
@@ -60,7 +60,7 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
             _ = await Assert.That(flushes).IsLessThan(written);
 
             // Ungrouped checkpoints coalesce as well, so only the group commit batch size proves that writes were held and flushed together.
-            _ = await Assert.That(GetJournal(app).GroupCommit?.LargestBatch ?? 0).IsGreaterThanOrEqualTo(2);
+            _ = await Assert.That(GetJournal(app).LargestBatch).IsGreaterThanOrEqualTo(2);
         }
     }
 
@@ -70,8 +70,9 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
     /// <param name="effectiveMs">Expected window, or null for an in-memory node.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Arguments(true, null, 2)]
+    [Arguments(true, null, 0)]
     [Arguments(true, 0, 0)]
+    [Arguments(true, 2, 2)]
     [Arguments(true, 7, 7)]
     [Arguments(false, 7, null)]
     public async Task HostHonorsJournalWindow(bool persistent, int? configuredMs, int? effectiveMs, CancellationToken cancellationToken)
@@ -179,9 +180,9 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
         Entry = new NodeCacheEntry<object?> { Value = value, Version = 1 }.MapToWire(),
     };
 
-    private static JournalCoordinator GetJournal(ServerApplication app) => ThrowHelper.Required(
-        app.Services.GetRequiredService<JournalCoordinatorHost>().Coordinator as JournalCoordinator,
-        "The hosted journal is not a JournalCoordinator.");
+    private static WalCoordinator GetJournal(ServerApplication app) => ThrowHelper.Required(
+        app.Services.GetRequiredService<JournalCoordinatorHost>().Coordinator as WalCoordinator,
+        "The hosted journal is not a WalCoordinator.");
 
     private static Task MutateAsync(CacheWireClient client, string key, int index, CancellationToken cancellationToken)
     {

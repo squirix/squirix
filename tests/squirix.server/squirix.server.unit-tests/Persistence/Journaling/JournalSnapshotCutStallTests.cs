@@ -1,5 +1,4 @@
 using System;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
@@ -12,7 +11,7 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Persistence.Journaling;
 
-/// <summary>A snapshot cut whose checkpoint fsync is stalled must not keep other mutations out of the barrier.</summary>
+/// <summary>A snapshot cut covers admitted mutations and leaves later work outside the captured prefix.</summary>
 [Immutable]
 public sealed class JournalSnapshotCutStallTests : IsolatedStorageTestBase
 {
@@ -25,8 +24,8 @@ public sealed class JournalSnapshotCutStallTests : IsolatedStorageTestBase
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
         journal.Writer.Flush.Arm();
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("b"), JournalEntryPayloadKit.EncodePut("b"), cancellationToken);
+        await journal.EnqueueAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
+        await journal.EnqueueAsync(CacheKey.Default("b"), JournalEntryPayloadKit.EncodePut("b"), cancellationToken);
         var cut = journal.Journal.ExecuteSnapshotCutAsync(
             0,
             static (_, sequence, _) => ValueTask.FromResult(sequence),
@@ -34,63 +33,38 @@ public sealed class JournalSnapshotCutStallTests : IsolatedStorageTestBase
             cancellationToken).AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
 
-        var appended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var sequence = new StrongBox<ulong>();
-        var mutation = journal.Journal.ExecuteUnderSnapshotBarrierAsync(
-            (journal.Journal, Appended: appended, Sequence: sequence),
-            static async (s, ownership, ct) =>
-            {
-                await s.Journal.AppendPutAsync(ownership, CacheKey.Default("c"), JournalEntryPayloadKit.EncodePut("c"), ct);
-                s.Sequence.Value = s.Journal.NextSequence - 1UL;
-                _ = s.Appended.TrySetResult();
-            },
-            cancellationToken).AsTask();
-        await AwaitDuringStallAsync(appended, "mutation did not append during the stalled flush", cancellationToken);
-        var appendedDuringStall = !cut.IsCompleted;
+        var mutation = journal.Journal.AppendPutAsync(CacheKey.Default("c"), JournalEntryPayloadKit.EncodePut("c"), cancellationToken).AsTask();
+        _ = await Assert.That(mutation.IsCompleted).IsFalse();
         journal.Writer.Flush.Release();
-        var watermark = await cut;
-        await mutation;
-
-        _ = await Assert.That(appendedDuringStall).IsTrue();
-        _ = await Assert.That(sequence.Value).IsGreaterThan(watermark);
+        var watermark = await cut.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        await mutation.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(watermark).IsEqualTo(2UL);
+        _ = await Assert.That(journal.Journal.NextSequence).IsEqualTo(4UL);
     }
 
-    /// <summary>While the snapshot cut's checkpoint flush is stalled, another mutation enters the barrier.</summary>
+    /// <summary>A producer waiting for a cut can cancel before admission.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task SnapshotCutDoesNotHoldGateAcrossFlush(CancellationToken cancellationToken)
+    public async Task SnapshotCutAllowsAdmissionCancellation(CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
         journal.Writer.Flush.Arm();
 
         // An unflushed frame makes the cut's checkpoint issue a real fsync, which is what the stall blocks.
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
+        await journal.EnqueueAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
         var cut = journal.Journal.ExecuteSnapshotCutAsync(
             0,
             static (_, sequence, _) => ValueTask.FromResult(sequence),
             static (_, _, sequence, _) => ValueTask.FromResult(sequence),
             cancellationToken).AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var mutation = journal.Journal.ExecuteUnderSnapshotBarrierAsync(entered, static (signal, _, _) => ValueTask.FromResult(signal.TrySetResult()), cancellationToken).AsTask();
-        await AwaitDuringStallAsync(entered, "mutation did not enter during the stalled flush", cancellationToken);
-        var enteredDuringStall = !cut.IsCompleted;
+        _ = await Assert.That(cut.IsCompleted).IsFalse();
+        using var cancel = new CancellationTokenSource();
+        var mutation = journal.Journal.ReadyQueue.TakeAsync(0, 64, cancel.Token).AsTask();
+        _ = await Assert.That(mutation.IsCompleted).IsFalse();
+        await cancel.CancelAsync();
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(mutation, StallTimeout, TimeProvider.System, cancellationToken);
         journal.Writer.Flush.Release();
-        _ = await cut;
-        _ = await mutation;
-
-        _ = await Assert.That(enteredDuringStall).IsTrue();
-    }
-
-    private static async Task AwaitDuringStallAsync(TaskCompletionSource signal, string failure, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await signal.Task.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        }
-        catch (TimeoutException ex)
-        {
-            throw new InvalidOperationException(failure, ex);
-        }
+        _ = await Assert.That(await cut.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken)).IsEqualTo(1UL);
     }
 }

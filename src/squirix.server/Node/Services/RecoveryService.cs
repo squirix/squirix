@@ -56,6 +56,8 @@ internal sealed class RecoveryService<T> : INodeService
         _applicationLifetime = applicationLifetime;
     }
 
+    internal required WalRecovery Wal { get; init; }
+
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _ = await _manifestStore.ReadCurrentOrDefaultAsync(cancellationToken).ConfigureAwait(false);
@@ -111,14 +113,15 @@ internal sealed class RecoveryService<T> : INodeService
 
     private static int NormalizeSegmentIndex(int segmentIndex) => segmentIndex > 0 ? segmentIndex : 1;
 
-    private async Task ApplyJournalRecordAsync(JournalRecord record, byte[]? ownedFrame, CancellationToken cancellationToken)
+    private async Task ApplyJournalRecordAsync(JournalRecord record, CancellationToken cancellationToken)
     {
         switch (record.Operation)
         {
             case JournalOperationKind.Put:
                 var key = record.Key;
                 var putEntryBytes = record.PutEntryBytes;
-                if (!JournalEntryPayload.TryDecode<T>(putEntryBytes.Span, out var entry, out var bytesRead, ownedFrame))
+                if (!JournalEntryPayload.TryDecode<T>(putEntryBytes.Span, out var entry, out var bytesRead) ||
+                    entry == null || entry.Expiration != null || bytesRead != putEntryBytes.Length)
                     throw CreateJournalDecodeFailure();
 
                 if (record.EvictedKey is { } evictedKey)
@@ -128,35 +131,23 @@ internal sealed class RecoveryService<T> : INodeService
                         break;
                 }
 
-                if (_expiry == CacheExpiryAuthority.LocalClock && JournalEntryExpirationMaterializer.IsExpiredForRecovery(
-                        entry!.ExpiresUtc,
-                        entry.Expiration,
-                        record.UnixMs,
-                        _timeProvider.GetUtcNow().UtcDateTime))
+                if (_expiry == CacheExpiryAuthority.LocalClock && entry.ExpiresUtc <= _timeProvider.GetUtcNow().UtcDateTime)
                 {
                     // The expired put supersedes the earlier value of the key, as the snapshot capture drops it.
                     _ = await _localCache.RemoveRecoveryAsync(key, cancellationToken).ConfigureAwait(false);
                     break;
                 }
 
-                // The frame length describes the entry only as it was written: a rewritten legacy relative expiration changes it, and bytes past the entry are not part of it.
-                var recovered = JournalEntryExpirationMaterializer.ForRecoveryInsert(entry!, record.UnixMs);
-                int? frameLength = ReferenceEquals(recovered, entry) && bytesRead == putEntryBytes.Length ? bytesRead : null;
-                await _localCache.InsertRecoveryAsync(key, recovered, cancellationToken, frameLength).ConfigureAwait(false);
+                await _localCache.InsertRecoveryAsync(key, entry, cancellationToken, bytesRead).ConfigureAwait(false);
                 break;
 
             case JournalOperationKind.Remove:
                 _ = await _localCache.RemoveRecoveryAsync(record.Key, cancellationToken).ConfigureAwait(false);
                 break;
 
-            case JournalOperationKind.IdempotencyOutcome:
-            case JournalOperationKind.IdempotencyStarted:
-                break;
-
             case JournalOperationKind.AwaitDurabilityCommit:
             case JournalOperationKind.WaitForStartup:
             case JournalOperationKind.SnapshotCut:
-            case JournalOperationKind.UnderSnapshotBarrier:
             default:
                 throw new ArgumentOutOfRangeException(nameof(record), "Unsupported journal op.");
         }
@@ -208,7 +199,11 @@ internal sealed class RecoveryService<T> : INodeService
             var context = await LoadReplayContextAsync(cancellationToken).ConfigureAwait(false);
             var replayState = await RestoreSnapshotIfPresentAsync(context, cancellationToken).ConfigureAwait(false);
             LogReplayBoundary(context, replayState.FromSegment);
-            await ReplayJournalSegmentsAsync(replayState.FromSegment, replayState.LastAppliedSequence, cancellationToken).ConfigureAwait(false);
+            await ReplayJournalSegmentsAsync(replayState.LastAppliedSequence, cancellationToken).ConfigureAwait(false);
+
+            // A rejected image must never become a merge base or authorize a later roll to trim the only full history.
+            if (!replayState.SnapshotLoaded && context.SnapshotReference != null)
+                await _manifestStore.DiscardRejectedSnapshotAsync(Wal.Current, Wal.NextSequence, cancellationToken).ConfigureAwait(false);
 
             RecoveryLog.RecoveryComplete(_log, replayState.FromSegment, replayState.LastAppliedSequence);
 
@@ -244,18 +239,20 @@ internal sealed class RecoveryService<T> : INodeService
         }
     }
 
-    private async Task ReplayJournalSegmentsAsync(int fromSegment, ulong lastAppliedSeq, CancellationToken cancellationToken)
+    private async Task ReplayJournalSegmentsAsync(ulong lastAppliedSeq, CancellationToken cancellationToken)
     {
-        using var records = JournalReadPath.ReadAll(_opt.DataDir, fromSegment, cancellationToken);
-        while (records.MoveNext())
+        var plan = Wal;
+        if (lastAppliedSeq != plan.Cut)
         {
-            var record = records.Current;
-            if (record.Sequence <= lastAppliedSeq)
-                continue;
-
-            var ownedFrame = typeof(T) == typeof(StoredValue) && record.Operation == JournalOperationKind.Put ? records.DetachEntryBuffer() : null;
-            await ApplyJournalRecordAsync(record, ownedFrame, cancellationToken).ConfigureAwait(false);
+            // A rejected snapshot can only fall back to a complete history from sequence one.
+            var full = new State { CurrentJournal = plan.Current, NextSequence = plan.NextSequence };
+            plan = WalRecovery.Prepare(_opt.DataDir, full, [], cancellationToken);
+            if (plan.NextSequence != Wal.NextSequence || plan.Used != Wal.Used)
+                throw CreateJournalReplayBoundaryFailure();
         }
+
+        foreach (var record in plan.Replay(cancellationToken))
+            await ApplyJournalRecordAsync(record, cancellationToken).ConfigureAwait(false);
     }
 
     private void RequireFullJournalReplayRange(int manifestCurrentJournal)
@@ -280,6 +277,9 @@ internal sealed class RecoveryService<T> : INodeService
             LoadResult<T>? snapshot = null;
             try
             {
+                if (SnapshotGeneration.Read(snapshotPath) is { } generation && generation.Through != snapshotReference.LastAppliedSequence)
+                    throw new InvalidDataException("Snapshot cut does not match the ledger.");
+
                 // Under committed records nothing expired is skipped: only a committed record removes an entry.
                 DateTime? expiredAsOf = _expiry == CacheExpiryAuthority.LocalClock ? _timeProvider.GetUtcNow().UtcDateTime : null;
                 snapshot = await _snapshotReader.LoadStrictAsync<T>(snapshotPath, expiredAsOf, cancellationToken).ConfigureAwait(false);

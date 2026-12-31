@@ -16,15 +16,15 @@ public class JournalFrameEncodeBenchmarks
     private JournalRecord _put = new();
     private JournalRecord _remove = new();
 
-    /// <summary>Prepares and encodes a put carrying an operation id and a fingerprint.</summary>
+    /// <summary>Prepares and encodes a put for WAL v7.</summary>
     /// <returns>The sum of the encoded frame lengths.</returns>
     [Benchmark(OperationsPerInvoke = OperationsPerInvoke)]
-    public int EncodePutWithOperationId() => EncodeRepeatedly(_put);
+    public int EncodePut() => EncodeRepeatedly(_put);
 
-    /// <summary>Prepares and encodes a remove carrying an operation id and a fingerprint.</summary>
+    /// <summary>Prepares and encodes a remove for WAL v7.</summary>
     /// <returns>The sum of the encoded frame lengths.</returns>
     [Benchmark(OperationsPerInvoke = OperationsPerInvoke)]
-    public int EncodeRemoveWithOperationId() => EncodeRepeatedly(_remove);
+    public int EncodeRemove() => EncodeRepeatedly(_remove);
 
     /// <summary>Builds the records and the reused destination buffer.</summary>
     [GlobalSetup]
@@ -38,8 +38,6 @@ public class JournalFrameEncodeBenchmarks
             UnixMs = 1,
             Operation = JournalOperationKind.Put,
             Key = key,
-            MutationOperationId = "0123456789abcdef0123456789abcdef",
-            MutationFingerprint = "try-add-entry-async|default|k|abc123",
             PutEntryBytes = new byte[PutEntrySize],
         };
         _remove = new JournalRecord
@@ -48,8 +46,6 @@ public class JournalFrameEncodeBenchmarks
             UnixMs = 1,
             Operation = JournalOperationKind.Remove,
             Key = key,
-            MutationOperationId = "0123456789abcdef0123456789abcdef",
-            MutationFingerprint = "try-add-entry-async|default|k|abc123",
         };
     }
 

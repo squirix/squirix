@@ -46,10 +46,7 @@ public class JournalAppendBenchmarks
     {
         var host = ThrowHelper.Required(_host, "Benchmark host was not initialized.");
         for (var i = 0; i < OperationsPerInvoke; i++)
-        {
-            await host.Coordinator.AppendPutUnderGateAsync(_key, _putPayload, CancellationToken.None).ConfigureAwait(false);
-            await host.Coordinator.AwaitDurabilityCommitAsync(CancellationToken.None).ConfigureAwait(false);
-        }
+            _ = await JournalBenchmarkHost.AppendPutAsync(host.Executor, _key, _putPayload, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Disposes the journal coordinator created during setup.</summary>
@@ -68,7 +65,7 @@ public class JournalAppendBenchmarks
     {
         var options = new PersistenceOptions
         {
-            JournalGroupCommitMaxWait = GroupCommitMaxWait == TimeSpan.Zero ? null : GroupCommitMaxWait,
+            JournalGroupCommitMaxWait = GroupCommitMaxWait,
             JournalGroupCommitMaxBatch = 32,
             JournalMaxSegmentMb = 64,
         };

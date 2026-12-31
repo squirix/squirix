@@ -29,6 +29,8 @@ internal sealed class BinaryCallObserver
         _exit = exit;
     }
 
+    internal Action<string>? Prepared { get; init; }
+
     internal ValueTask EnterAsync(CacheRequestContext context) => _enter(context);
 
     internal void Exit() => _exit?.Invoke();

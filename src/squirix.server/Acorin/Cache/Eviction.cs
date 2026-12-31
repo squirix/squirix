@@ -33,8 +33,11 @@ internal sealed class Eviction<T>
 
     internal bool HasCapacity => _eviction.Capacity != null;
 
+    internal int FreeSlots(SlotKey key) =>
+        _eviction.Capacity.GetValueOrDefault() - (_scopes!.TryGetValue(ScopeOf(key), out var scope) ? scope.Count : 0);
+
     internal CacheSlot<T> Add(
-        (SlotKey Key, int Hash) target,
+        (SlotKey Key, int Hash, string? PolicyGroup) target,
         in CacheEntryRead<T> entry,
         long? bytes,
         EvictionNode<T>? victim,
@@ -43,12 +46,12 @@ internal sealed class Eviction<T>
         scoped in PreparedAcorinKey prepared)
     {
         removed = default;
-        var scopeKey = ScopeOf(target.Key);
+        var scopeKey = ScopeOf(target.Key, target.PolicyGroup);
         if (_groupForKey != null && entry.ReplicaOrigin is { IsKnown: true } origin && (!Guid.TryParseExact(scopeKey.Group, "N", out var group) || group != origin.Group))
             scopeKey.Group = origin.Group.ToString("N");
         var scope = GetOrAdd(scopeKey);
 
-        var added = Insert(scopeKey, scope, target, in entry, bytes, recovering, in prepared);
+        var added = Insert(scopeKey, scope, (target.Key, target.Hash), in entry, bytes, recovering, in prepared);
         if (victim == null)
             return added;
 
@@ -130,6 +133,8 @@ internal sealed class Eviction<T>
         return victim == null ? null : (victim.Occupant.Key, victim.Stamp);
     }
 
+    internal string ResolveGroup(SlotKey key) => _groupForKey?.Invoke(key.Namespace, key.Key) ?? string.Empty;
+
     internal bool TryPlanInsert(SlotKey key, bool capacityDecided, SlotKey? plannedVictim, out EvictionNode<T>? victim)
     {
         victim = null;
@@ -187,6 +192,6 @@ internal sealed class Eviction<T>
         return node.Occupant;
     }
 
-    private (string Namespace, string Group) ScopeOf(SlotKey key) =>
-        (_eviction.EvictOnMemoryPressure ? string.Empty : key.Namespace, _groupForKey?.Invoke(key.Namespace, key.Key) ?? string.Empty);
+    private (string Namespace, string Group) ScopeOf(SlotKey key, string? policyGroup = null) =>
+        (_eviction.EvictOnMemoryPressure ? string.Empty : key.Namespace, policyGroup ?? ResolveGroup(key));
 }

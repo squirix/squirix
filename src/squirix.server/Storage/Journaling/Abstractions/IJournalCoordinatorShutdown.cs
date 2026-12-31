@@ -15,11 +15,9 @@ internal interface IJournalCoordinatorShutdown
     /// </summary>
     /// <returns>A task that completes when the journal is stopped.</returns>
     /// <remarks>
-    /// An attempt that leaves the journal thread alive fails with a <see cref="TimeoutException" /> and is not terminal: new work stays refused,
-    /// callers waiting on a durable write are released with a commit-unknown failure, and the accepted frames stay queued, so a live journal
-    /// thread still writes them and a later call resumes the stop from where it stopped (the marker is never enqueued twice). The stop is terminal
-    /// once the journal thread exited and the resources were released; later calls then report the same outcome as the call that finished it,
-    /// which is a success only when no accepted frame was lost (the reported loss is an upper bound: an append admitted but refused before the ring is counted too).
+    /// A timeout keeps admission closed and releases pending callers with an unknown commit outcome.
+    /// The writer can still drain accepted records. A subsequent stop waits for the same writer and pending applies.
+    /// A latched storage failure remains observable on subsequent calls.
     /// </remarks>
     /// <exception cref="TimeoutException">A stop stage did not finish in time; the journal thread and its resources stay open (not terminal).</exception>
     /// <exception cref="System.IO.IOException">

@@ -9,7 +9,6 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App;
-using Squirix.Server.Storage.Journaling.Abstractions;
 
 namespace Squirix.Server.Benchmarks;
 
@@ -43,13 +42,13 @@ internal sealed class StallRun
         Array.Fill(_payload, Convert.ToByte('m'));
     }
 
-    /// <summary>Gets the requests appended to the ring that wait for durability.</summary>
+    /// <summary>Gets the requests published to the WAL that wait for durability.</summary>
     internal int Appended => Volatile.Read(ref _appended);
 
-    /// <summary>Gets the requests holding the mutation gate.</summary>
+    /// <summary>Gets the requests preparing a reserved effect.</summary>
     internal int Held => Volatile.Read(ref _held);
 
-    /// <summary>Gets how long each mutation held the gate, in milliseconds.</summary>
+    /// <summary>Gets how long each mutation spent preparing its effect, in milliseconds.</summary>
     internal ConcurrentQueue<double> Holds { get; } = new();
 
     /// <summary>Gets when each mutation committed on the server, in milliseconds since the start.</summary>
@@ -67,7 +66,7 @@ internal sealed class StallRun
     /// <summary>Gets the requests the server still runs.</summary>
     internal int ServerInflight => Volatile.Read(ref _serverInflight);
 
-    /// <summary>Gets the requests waiting for the mutation gate.</summary>
+    /// <summary>Gets the requests waiting for WAL admission.</summary>
     internal int Waiting => Volatile.Read(ref _waiting);
 
     /// <summary>Gets the milliseconds since the run started.</summary>
@@ -119,7 +118,7 @@ internal sealed class StallRun
         if (op.Succeeded)
             return StallOutcome.Ok;
 
-        var canceledOutcome = op.EnteredGate ? StallOutcome.CanceledInAppend : StallOutcome.CanceledAtGate;
+        var canceledOutcome = op.Admitted ? StallOutcome.CanceledInAppend : StallOutcome.CanceledBeforeAdmission;
         return op.Failure is OperationCanceledException ? canceledOutcome : StallOutcome.Error;
     }
 
@@ -136,25 +135,24 @@ internal sealed class StallRun
         }
     }
 
-    private void AppendReturned(StallOp op, bool groupCommit)
+    private void AppendReturned(StallOp op)
     {
         op.Appended = true;
         _ = Interlocked.Increment(ref _appended);
-        if (groupCommit)
-            EndHold(op);
+        EndHold(op);
     }
 
     private void EndHold(StallOp op)
     {
         lock (op)
         {
-            if (!op.EnteredGate || op.HoldEnded)
+            if (!op.Admitted || op.HoldEnded)
                 return;
 
             op.HoldEnded = true;
         }
 
-        Holds.Enqueue(NowMs() - op.GateEnterMs);
+        Holds.Enqueue(NowMs() - op.AdmissionMs);
         _ = Interlocked.Decrement(ref _held);
     }
 
@@ -167,21 +165,18 @@ internal sealed class StallRun
                 key,
                 static (s, _) =>
                 {
-                    s.Run.GateEntered(s.Op);
+                    s.Run.Admit(s.Op);
                     return ValueTask.FromResult(DurableMutationCondition<int>.Apply());
                 },
-                new DurableMutationPipeline<(StallRun Run, StallOp Op, IJournalCoordinator Journal, CacheKey Key, byte[] Payload, bool GroupCommit), int>(
-                    (this, op, _host.Journal, key, _payload, _cell.GroupCommit),
-                    static async (s, ownership, ct) =>
+                new DurableMutationPipeline<(StallRun Run, StallOp Op, CacheKey Key, byte[] Payload), int>(
+                    (this, op, key, _payload),
+                    static (s, reservation) =>
                     {
-                        await s.Journal.AppendPutAsync(ownership, s.Key, s.Payload, ct).ConfigureAwait(false);
-                        s.Run.AppendReturned(s.Op, s.GroupCommit);
+                        reservation.PublishPut(s.Key, s.Payload);
+                        s.Run.AppendReturned(s.Op);
                     },
-                    static (s, _) =>
-                    {
-                        s.Run.MemoryApplied(s.Op, s.GroupCommit);
-                        return new ValueTask<int>(1);
-                    }),
+                    static (_, _) => new ValueTask<int>(1),
+                    entryBound: _payload.Length),
                 cts.Token).ConfigureAwait(false);
             op.Succeeded = true;
         }
@@ -199,7 +194,7 @@ internal sealed class StallRun
 
     private void Finish(StallOp op)
     {
-        if (!op.EnteredGate)
+        if (!op.Admitted)
             _ = Interlocked.Decrement(ref _waiting);
 
         EndHold(op);
@@ -222,18 +217,12 @@ internal sealed class StallRun
         _ = Interlocked.Decrement(ref _serverInflight);
     }
 
-    private void GateEntered(StallOp op)
+    private void Admit(StallOp op)
     {
-        op.EnteredGate = true;
-        op.GateEnterMs = NowMs();
+        op.Admitted = true;
+        op.AdmissionMs = NowMs();
         _ = Interlocked.Decrement(ref _waiting);
         _ = Interlocked.Increment(ref _held);
-    }
-
-    private void MemoryApplied(StallOp op, bool groupCommit)
-    {
-        if (!groupCommit)
-            EndHold(op);
     }
 
     private int Settle(StallOp op, bool completed)

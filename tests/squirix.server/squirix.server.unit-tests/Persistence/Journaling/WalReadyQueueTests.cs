@@ -1,0 +1,302 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Attributes;
+using Squirix.Server.Core;
+using Squirix.Server.Storage;
+using Squirix.Server.Storage.Journaling;
+using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Codec;
+using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Ready;
+using Squirix.Server.TestKit;
+using Squirix.Server.UnitTests.Support;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Persistence.Journaling;
+
+/// <summary>Ownership, drain and progress at WAL handoff boundaries.</summary>
+[Immutable]
+public sealed class WalReadyQueueTests
+{
+    /// <summary>Cancellation ends at take. A full cut still accepts stop and waits for actual completion.</summary>
+    [Test]
+    public async Task CutAndStop()
+    {
+        var queue = Create();
+        using var cancel = new CancellationTokenSource();
+        var first = Take(queue, 0, cancel.Token);
+        var second = Take(queue, 1, cancel.Token);
+        await cancel.CancelAsync();
+        _ = NodeExceptionAssert.For<OperationCanceledException>().Throws((queue, cancel.Token), static pair => Take(pair.queue, 0, pair.Token));
+        queue.BeginCut();
+        first.Publish([Remove()]);
+        second.Abort();
+        _ = await Assert.That(queue.TryTake(1, 64, 1, default, out _)).IsFalse();
+        _ = await Assert.That(queue.TryReopen()).IsFalse();
+        queue.Close();
+        var selected = Select(queue);
+        _ = await Assert.That(queue.Drained).IsFalse();
+        selected.Complete(1, true);
+        _ = await Assert.That(await first.Completion).IsEqualTo(1UL);
+        _ = await Assert.That(queue.Drained).IsTrue();
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+        _ = await Assert.That(queue.DiskBytes).IsEqualTo(68L);
+        _ = await Assert.That(queue.TryReopen()).IsFalse();
+        _ = await Assert.That(queue.Stopped).IsTrue();
+    }
+
+    /// <summary>Round robin rotates between ready lanes even if the first remains nonempty.</summary>
+    [Test]
+    public async Task FairSelection()
+    {
+        var queue = new WalReadyQueue(2, 2, 4096, 4096, 4096, TimeProvider.System);
+        var first = Take(queue, 0, CancellationToken.None);
+        first.Publish([Remove()]);
+        var second = Take(queue, 0, CancellationToken.None);
+        second.Publish([Remove()]);
+        var other = Take(queue, 1, CancellationToken.None);
+        other.Publish([Remove()]);
+        Select(queue).Complete(1, true);
+        Select(queue).Complete(2, false);
+        Select(queue).Complete(3, false);
+        _ = await Assert.That(await first.Completion).IsEqualTo(1UL);
+        _ = await Assert.That(await other.Completion).IsEqualTo(2UL);
+        _ = await Assert.That(await second.Completion).IsEqualTo(3UL);
+        _ = await Assert.That(queue.Drained).IsTrue();
+    }
+
+    /// <summary>Independent work passes a stalled encoder and remains stable until writer completion.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task IndependentLane(CancellationToken token)
+    {
+        var queue = Create();
+        using var resume = new ManualResetEventSlim();
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slow = Take(queue, 0, token);
+        var writer = new PausedEntry(resume, token);
+        await using var delayed = ThreadRace.Start(
+            (slow, writer, resume),
+            static s => s.slow.Publish([new JournalRecord { Operation = JournalOperationKind.Put, PutPayload = new JournalPutPayload(s.writer) }]),
+            static s => s.resume.Set(),
+            token);
+        _ = await Task.WhenAny(writer.Started.Task, delayed.Completion).WaitAsync(token);
+        _ = await Assert.That(queue.TryTake(0, 64, 1, token, out _)).IsFalse();
+        var fast = Take(queue, 1, token);
+        using var pin = new Pin();
+        await using var handoff = ThreadRace.Start(
+            (fast, pin, published, resume, token),
+            static s =>
+            {
+                s.fast.Publish([Remove()], tailOwner: s.pin);
+                s.published.SetResult();
+                s.resume.Wait(s.token);
+            },
+            static s => s.resume.Set(),
+            token);
+        _ = await Task.WhenAny(published.Task, handoff.Completion).WaitAsync(token);
+        var next = Select(queue);
+        _ = await Assert.That(ReferenceEquals(next, fast)).IsTrue();
+        _ = await Assert.That(pin.Returns).IsEqualTo(0);
+        var buffer = PayloadBuffer.Rent(27);
+        try
+        {
+            buffer.AsSpan().Fill(255);
+            await using var file = new MemoryStream();
+            file.Write(WalBlockHeader.Segment);
+            next.Block.WriteTo(file, 1);
+            var groups = new List<JournalRecord[]>();
+            _ = WalBlockScanner.Scan(file, 1, false, groups.Add);
+            _ = await Assert.That(groups[0][0].Key).IsEqualTo(Remove().Key);
+            _ = await Assert.That(fast.Completion.IsCompleted).IsFalse();
+            next.Complete(1, true);
+            _ = await Assert.That(pin.Returns).IsEqualTo(1);
+        }
+        finally
+        {
+            PayloadBuffer.Release(buffer);
+        }
+
+        resume.Set();
+        await handoff.Completion.WaitAsync(token);
+        await delayed.Completion.WaitAsync(token);
+        Select(queue).Complete(2, false);
+        _ = await Assert.That(await slow.Completion).IsEqualTo(2UL);
+        _ = await Assert.That(queue.Drained).IsTrue();
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+    }
+
+    /// <summary>A large immutable tail stays charged and pinned until the writer finishes.</summary>
+    [Test]
+    public async Task LargeSegmentedBlock()
+    {
+        const int bound = PreparedWalBlock.MaxGroupBytes + 512;
+        var queue = new WalReadyQueue(1, 1, WalReservation.MemoryBound(bound, 1), bound + 41, bound + 41, TimeProvider.System);
+        var data = new byte[PreparedWalBlock.MaxGroupBytes + 1];
+        data[^1] = 42;
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(data), 1);
+        var record = new JournalRecord
+        {
+            Operation = JournalOperationKind.Put,
+            Key = CacheKey.Default("large"),
+            PutPayload = new JournalPutPayload(PreparedJournalEntryBase.From(entry)),
+        };
+        using var pin = new Pin();
+        _ = await Assert.That(queue.TryTake(0, bound, 1, default, out var taken)).IsTrue();
+        taken!.Publish([record], tailOwner: pin);
+        var selected = Select(queue);
+        _ = await Assert.That(queue.MemoryBytes).IsGreaterThan(data.Length);
+        _ = await Assert.That(queue.MemoryBytes).IsLessThan(bound);
+        _ = await Assert.That(pin.Returns).IsEqualTo(0);
+        await using var file = new MemoryStream();
+        selected.Block.WriteTo(file, 1);
+        _ = await Assert.That(file.GetBuffer()[Convert.ToInt32(file.Length) - 9]).IsEqualTo(byte.CreateChecked(42));
+        selected.Complete(1, true);
+        _ = await Assert.That(pin.Returns).IsEqualTo(1);
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+    }
+
+    /// <summary>Credits include scratch space, rounded buffers, roll headers and durable bytes.</summary>
+    [Test]
+    public async Task Limits()
+    {
+        var bound = WalReservation.MemoryBound(64, 1);
+        var queue = new WalReadyQueue(2, 1, bound + 32, 173, 105, TimeProvider.System);
+        var first = Take(queue, 0, CancellationToken.None);
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(bound);
+        _ = await Assert.That(queue.TryTake(1, 64, 1, default, out _)).IsFalse();
+        first.Publish([Remove()]);
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(32L);
+        _ = await Assert.That(queue.DiskBytes).IsEqualTo(68L);
+        var second = Take(queue, 1, CancellationToken.None);
+        _ = await Assert.That(queue.DiskBytes).IsEqualTo(173L);
+        second.Abort();
+        Select(queue).Complete(1, false);
+        _ = await Assert.That(queue.DiskBytes).IsEqualTo(63L);
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(queue, static q => q.TryTake(1, 65, 1, default, out _));
+        var quota = new WalReadyQueue(2, 1, 4096, 105, 105, TimeProvider.System);
+        var taken = Take(quota, 0, CancellationToken.None);
+        _ = await Assert.That(quota.TryTake(1, 64, 1, default, out _)).IsFalse();
+        _ = await Assert.That(quota.MemoryBytes).IsEqualTo(bound);
+        taken.Abort();
+        _ = await Assert.That(quota.MemoryBytes).IsEqualTo(0L);
+        _ = await Assert.That(quota.DiskBytes).IsEqualTo(0L);
+    }
+
+    /// <summary>Rejected and failed work cannot leak leases or complete twice.</summary>
+    [Test]
+    public async Task ReleaseOnFailure()
+    {
+        var queue = Create();
+        var taken = Take(queue, 0, CancellationToken.None);
+        using var pin = new Pin();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((taken, pin), static s => s.taken.Publish([Remove(), Remove()], tailOwner: s.pin));
+        _ = await Assert.That(pin.Returns).IsEqualTo(1);
+        var next = Take(queue, 0, CancellationToken.None);
+        next.Publish([Remove()], tailOwner: pin);
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(taken, static item => item.Abort());
+        var selected = Select(queue);
+        var block = selected.Block;
+        var delayed = Take(queue, 1, CancellationToken.None);
+        selected.Fail(new IOException("Disk failure."));
+        delayed.Publish([Remove()], 98);
+        _ = await Assert.That(queue.TrySelect(0, out _)).IsFalse();
+        await CheckFailureAsync(delayed);
+        await CheckFailureAsync(next);
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(selected, static item => item.Complete(9, false));
+        _ = NodeExceptionAssert.For<ObjectDisposedException>().Throws(block, static value => value.WriteTo(Stream.Null, 1));
+        _ = await Assert.That(pin.Returns).IsEqualTo(2);
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+        _ = await Assert.That(queue.DiskBytes).IsEqualTo(0L);
+        _ = await Assert.That(queue.Stopped).IsTrue();
+        _ = await Assert.That(queue.Drained).IsTrue();
+    }
+
+    /// <summary>Reuse a bounded ring and skip a lane until its prerequisite is durable.</summary>
+    [Test]
+    public async Task WrapAndDependencies()
+    {
+        var queue = new WalReadyQueue(2, 2, 4096, 100000, 4096, TimeProvider.System);
+        for (ulong i = 0; i < 100; i++)
+        {
+            var a = Take(queue, 0, CancellationToken.None);
+            a.Publish([Remove()], i + 1);
+            var b = Take(queue, 0, CancellationToken.None);
+            b.Publish([Remove()]);
+            var c = Take(queue, 1, CancellationToken.None);
+            c.Publish([Remove()]);
+            _ = await Assert.That(queue.TryTake(0, 64, 1, default, out _)).IsFalse();
+            _ = await Assert.That(queue.TrySelect(i, out var first)).IsTrue();
+            _ = await Assert.That(ReferenceEquals(first, c)).IsTrue();
+            first!.Complete(i + 1, false);
+            _ = await Assert.That(queue.TrySelect(i, out _)).IsFalse();
+            var second = Select(queue);
+            _ = await Assert.That(ReferenceEquals(second, a)).IsTrue();
+            second.Complete(i + 2, false);
+            var third = Select(queue);
+            _ = await Assert.That(ReferenceEquals(third, b)).IsTrue();
+            third.Complete(i + 3, false);
+            _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(a, static item => item.Abort());
+        }
+
+        queue.BeginCut();
+        _ = await Assert.That(queue.TryReopen()).IsTrue();
+        Take(queue, 0, CancellationToken.None).Abort();
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+        _ = await Assert.That(queue.Drained).IsTrue();
+    }
+
+    private static async Task CheckFailureAsync(WalReservation item)
+    {
+        var completion = item.Completion.AsTask();
+        _ = await Assert.That(completion.IsFaulted).IsTrue();
+        _ = await Assert.That(completion.Exception?.InnerException).IsTypeOf<IOException>();
+    }
+
+    private static WalReadyQueue Create() => new(2, 1, 4096, 4096, 4096, TimeProvider.System);
+
+    private static JournalRecord Remove() => new() { Operation = JournalOperationKind.Remove, Key = new CacheKey("n", "k") };
+
+    private static WalReservation Select(WalReadyQueue queue) =>
+        queue.TrySelect(ulong.MaxValue, out var item) ? item : throw new InvalidOperationException("Expected a ready block.");
+
+    private static WalReservation Take(WalReadyQueue queue, int lane, CancellationToken token) =>
+        queue.TryTake(lane, 64, 1, token, out var item) ? item : throw new InvalidOperationException("Expected a reservation.");
+
+    private sealed class PausedEntry : IJournalEntryWriter
+    {
+        private readonly ManualResetEventSlim _resume;
+        private readonly CancellationToken _token;
+
+        internal PausedEntry(ManualResetEventSlim resume, CancellationToken token)
+        {
+            _resume = resume;
+            _token = token;
+        }
+
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int GetEncodedLength() => 1;
+
+        public int WriteTo(Span<byte> destination)
+        {
+            Started.SetResult();
+            _resume.Wait(_token);
+            destination[0] = 1;
+            return 1;
+        }
+    }
+
+    private sealed class Pin : IDisposable
+    {
+        internal int Returns { get; private set; }
+
+        public void Dispose() => Returns++;
+    }
+}

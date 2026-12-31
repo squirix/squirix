@@ -47,7 +47,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
 {
     private static readonly IFollowerLogFaultHooks DefaultFaults = new NoOpFaultHooks();
 
-    private readonly FollowerLogAckRegistry _acks = new();
+    private readonly FollowerLogAckRegistry _acks;
     private readonly GroupComposition _composition;
     private readonly WriteContact _contact = new();
     private readonly GroupLogDurability _durability = new();
@@ -87,7 +87,8 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         GroupComposition composition,
         IServerLogger<FollowerLog> log,
         FollowerLogOptions options,
-        Guid? rangeCluster = null)
+        Guid? rangeCluster = null,
+        FollowerLogWriters? writers = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
         ArgumentNullException.ThrowIfNull(composition);
@@ -112,6 +113,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
             options.IdempotencyMinRetention,
             options.ResolveIdempotencyMaxOutcomeBytes(),
             rangeCluster != null);
+        _acks = new FollowerLogAckRegistry(writers);
     }
 
     internal FollowerLog(string persistenceRoot, string groupId, GroupComposition composition, IServerLogger<FollowerLog> log, TimeProvider timeProvider)
@@ -449,7 +451,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         using (lockGuard)
         {
             // Closing the registry makes a later durable operation fail fast instead of parking on a closed handle.
-            _ = _acks.FaultAll(new ObjectDisposedException(nameof(FollowerLog)));
+            _acks.Dispose();
             _journal.Dispose();
             _durability.Dispose();
             _journal.Metadata.Dispose();

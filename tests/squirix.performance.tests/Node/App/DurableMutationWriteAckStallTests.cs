@@ -32,7 +32,10 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
     {
         const int count = 32;
         await using var journal = await CreateWarmJournalAsync(cancellationToken);
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance)
+        {
+            Wal = new WalMutationRoute(journal.Journal.ReadyQueue, static key => StringComparer.Ordinal.GetHashCode(key.Key) & 31),
+        };
         var memory = new AppliedKeys();
         var requests = new Task<int>[count];
         var keys = new string[count];
@@ -45,15 +48,13 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
             {
                 var key = $"queued-{i}";
                 keys[i] = CacheKey.Default(key).ToString();
-                requests[i] = memory.PutAsync(executor, journal.Journal, key, cancellationToken);
+                requests[i] = memory.PutAsync(executor, key, cancellationToken);
                 if (i == 0)
                     await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             }
 
-            await journal.Journal.WaitUntilAsync(j => j.NextSequence == expectedSequence, StallTimeout, TimeProvider.System, cancellationToken);
-            using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            bound.CancelAfter(StallTimeout);
-            using var gate = await journal.Journal.MutationGate.LockAsync(bound.Token);
+            await journal.Journal.WaitUntilAsync(static j => j.ReadyQueue.Outstanding == count, StallTimeout, TimeProvider.System, cancellationToken);
+            _ = await Assert.That(journal.Journal.NextSequence).IsEqualTo(expectedSequence - count);
             _ = await Assert.That(memory.Snapshot).IsEmpty();
         }
         finally
@@ -66,8 +67,9 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
         _ = await Assert.That(writeCount).IsGreaterThan(0);
         _ = await Assert.That(writeCount).IsLessThan(count / 2);
         _ = await Assert.That(memory.Snapshot).IsEqualTo(StallableJournal.Describe(keys));
-        await journal.ShutdownAsync();
-        _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(StallableJournal.Describe([.. keys, KeyW]));
+        _ = await Assert.That(journal.Journal.NextSequence).IsEqualTo(expectedSequence);
+        await journal.Journal.StopAsync(ShutdownBudget);
+        _ = await Assert.That(await journal.RecoverAsync(cancellationToken)).IsEqualTo(StallableJournal.Describe([.. keys, KeyW]));
     }
 
     /// <summary>Creates a group commit journal with a short shutdown budget whose segment header and a first frame are already written.</summary>
@@ -75,11 +77,11 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
     /// <returns>The started journal.</returns>
     private async Task<StallableJournal> CreateWarmJournalAsync(CancellationToken cancellationToken)
     {
-        var journal = await StallableJournal.CreateAsync(Dir, true, ShutdownBudget, NullLogger.Instance, cancellationToken);
+        var journal = new StallableJournal(Dir, cancellationToken);
         try
         {
             // The first write also writes the segment header: warm up so an armed write stall catches the frame under test.
-            await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
+            await journal.Journal.AppendPutAsync(CacheKey.Default("w"), JournalEntryPayloadKit.EncodePut("w"), cancellationToken);
             return journal;
         }
         catch

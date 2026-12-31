@@ -6,8 +6,9 @@ using Squirix.Server.Core;
 using Squirix.Server.Logging;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Manifest;
+using Squirix.Server.Storage.Snapshot;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
@@ -43,7 +44,7 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
         var path = await ActiveSegmentPathAsync(node.DataDir, cancellationToken);
         var damaged = await File.ReadAllBytesAsync(path, cancellationToken);
         damaged[0] = 0x42;
-        damaged[JournalFraming.FileHeaderSize + JournalFraming.FrameHeaderSize] ^= 0xFF;
+        damaged[WalBlockHeader.Segment.Length + WalBlockHeader.Size] ^= 0xFF;
         await File.WriteAllBytesAsync(path, damaged, cancellationToken);
 
         var failure = await NodeAsyncAssert.ThrowsAnyAsync<InvalidDataException, ITestNodeHost>(
@@ -100,7 +101,7 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
         await cluster.StopNodeAsync("node-a");
         var path = await ActiveSegmentPathAsync(node.DataDir, cancellationToken);
         var intact = await File.ReadAllBytesAsync(path, cancellationToken);
-        byte[] torn = [.. intact, .. intact.AsSpan(JournalFraming.FileHeaderSize, 3)];
+        byte[] torn = [.. intact, .. intact.AsSpan(WalBlockHeader.Segment.Length, 3)];
         await File.WriteAllBytesAsync(path, torn, cancellationToken);
 
         using var recorder = new RecordingLoggerProvider();
@@ -113,6 +114,42 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
         await restarted.ShutdownAsync();
         await JournalSegmentLeaseWait.WaitForReleasedAsync(restarted.DataDir, cancellationToken);
         _ = await Assert.That(new FileInfo(path).Length).IsEqualTo(intact.Length);
+    }
+
+    /// <summary>Restore one snapshot and its uncovered WAL suffix twice, with another append between restarts.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task SnapshotAndWalSurviveTwoRestarts(CancellationToken token)
+    {
+        const string scope = "wal-snapshot-restart";
+        var options = new IntegrationStartOptions
+        {
+            UsePersistence = true,
+            ExtraScope = scope,
+            ServicesConfigure = static services => _ = services.RemoveAll<TriggerOptions>().AddSingleton(
+                new TriggerOptions { MinGapBetweenSnapshots = TimeSpan.FromHours(1), SnapshotEveryNOps = 1 }),
+        };
+        await using var cluster = await StartClusterAsync("node-a", options, token);
+        var node = cluster["node-a"];
+        var ledger = node.GetRequiredService<Ledger>();
+        await PutAsync(node, 1, token);
+        await SnapshotPublicationWait.WaitAsync(ledger, node.GetRequiredService<Coordinator>(), 0, TimeSpan.FromSeconds(30), token);
+        var snapshot = (await ledger.ReadCurrentOrDefaultAsync(token)).LastSnapshot;
+        _ = await Assert.That(snapshot?.LastAppliedSequence).IsEqualTo(1UL);
+        await PutAsync(node, 2, token);
+        for (var restart = 0; restart < 2; restart++)
+        {
+            await cluster.StopNodeAsync("node-a");
+            node = await cluster.StartNodeAsync("node-a", Options(scope, false, null), token);
+            await AssertEntriesReadableAsync(node, token);
+            var state = await node.GetRequiredService<Ledger>().ReadCurrentOrDefaultAsync(token);
+            _ = await Assert.That(state.LastSnapshot?.Index).IsEqualTo(snapshot!.Index);
+            if (restart == 0)
+                await PutAsync(node, 3, token);
+        }
+
+        var third = await node.GetCache<StoredValue>(CacheName).GetValueAsync(new CacheKey(CacheName, "repair-key-3"), token);
+        _ = await Assert.That((third.Found, StoredValueProbe.Text(third.Value))).IsEqualTo((true, "value-3"));
     }
 
     private static async Task<string> ActiveSegmentPathAsync(string dataDir, CancellationToken cancellationToken)
@@ -135,8 +172,7 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
 
     private static bool HasValidHeader(byte[] segment)
     {
-        Span<byte> header = stackalloc byte[JournalFraming.FileHeaderSize];
-        JournalFraming.WriteFileHeader(header);
+        var header = WalBlockHeader.Segment;
         return segment.AsSpan(0, header.Length).SequenceEqual(header);
     }
 
@@ -148,13 +184,15 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
         ServicesConfigure = recorder == null ? null : recorder.Register,
     };
 
+    private static async Task PutAsync(ITestNodeHost node, int index, CancellationToken token)
+    {
+        var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"value-{index}"), Version = index };
+        await node.GetCache<StoredValue>(CacheName).SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, $"repair-key-{index}"), entry, token);
+    }
+
     private static async Task WriteEntriesAsync(ITestNodeHost node, CancellationToken cancellationToken)
     {
-        var cache = node.GetCache<StoredValue>(CacheName);
         for (var i = 1; i <= 2; i++)
-        {
-            var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"value-{i}"), Version = i };
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, $"repair-key-{i}"), entry, cancellationToken);
-        }
+            await PutAsync(node, i, cancellationToken);
     }
 }

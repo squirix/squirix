@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using BenchmarkDotNet.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage;
@@ -31,7 +32,7 @@ public class JournalRecoveryScanBenchmarks
     /// <summary>Scans the whole journal for the next sequence.</summary>
     /// <returns>The next journal sequence.</returns>
     [Benchmark]
-    public ulong DetermineNextSequence() => JournalRecoveryScan.DetermineNextSequence(_manifest, _options);
+    public ulong DetermineNextSequence() => JournalCoordinatorFactory.PrepareHosted(_options, _manifest, [], CancellationToken.None).NextSequence;
 
     /// <summary>Writes the journal segment with the codec and framing the production writer uses.</summary>
     [GlobalSetup]
@@ -50,18 +51,12 @@ public class JournalRecoveryScanBenchmarks
             Key = new CacheKey("bench", "scan-key"),
             PutEntryBytes = new byte[PutEntrySize],
         };
-        var encode = BinaryJournalCodec.PrepareEncode(record);
-        var frameLength = JournalFraming.FrameTotalLength(encode.BodyLength);
-        var bytes = new byte[JournalFraming.FileHeaderSize + (frameLength * FrameCount)];
-        JournalFraming.WriteFileHeader(bytes.AsSpan(0, JournalFraming.FileHeaderSize));
+        var block = PreparedWalBlock.Prepare([record]);
+        var bytes = new byte[WalBlockHeader.Segment.Length + (block.TotalLength * FrameCount)];
+        WalBlockHeader.Segment.CopyTo(bytes);
         for (var i = 0; i < FrameCount; i++)
-        {
-            record.Sequence = ulong.CreateChecked(i) + 1UL;
-            var frame = bytes.AsSpan(JournalFraming.FileHeaderSize + (i * frameLength), frameLength);
-            _ = BinaryJournalCodec.Encode(record, frame.Slice(JournalFraming.FrameHeaderSize, encode.BodyLength), in encode);
-            JournalFraming.SealFrame(frame);
-        }
+            block.CopyTo(bytes.AsSpan(WalBlockHeader.Segment.Length + (i * block.TotalLength), block.TotalLength), ulong.CreateChecked(i) + 1UL);
 
-        File.WriteAllBytes(JournalReadPath.BuildSegmentPath(_dataDir, SegmentIndex), bytes);
+        File.WriteAllBytes(JournalPaths.BuildSegmentPath(_dataDir, SegmentIndex), bytes);
     }
 }

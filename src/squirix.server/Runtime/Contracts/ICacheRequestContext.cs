@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Core;
 
@@ -19,6 +20,16 @@ internal interface ICacheRequestContext : IRoutedKeyContext
     bool ReportUnknownMutationOutcome { get; }
 
     string? RequiredLocalGroup => null;
+
+    (int Lane, Task Predecessor)? SessionOrder => null;
+
+    void JournalReady(CacheKey key, int lane)
+    {
+    }
+
+    void EnteredMutationQueue(CacheKey key)
+    {
+    }
 
     bool IsAdmitted(object gate);
 }

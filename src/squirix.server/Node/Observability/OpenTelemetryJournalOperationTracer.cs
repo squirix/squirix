@@ -2,10 +2,10 @@ using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
 
 namespace Squirix.Server.Node.Observability;
 
@@ -17,12 +17,9 @@ internal sealed class OpenTelemetryJournalOperationTracer : IJournalOperationTra
     {
         [JournalOperationKind.Put] = "journal.put",
         [JournalOperationKind.Remove] = "journal.remove",
-        [JournalOperationKind.IdempotencyOutcome] = "journal.idempotency_outcome",
-        [JournalOperationKind.IdempotencyStarted] = "journal.idempotency_started",
         [JournalOperationKind.AwaitDurabilityCommit] = "journal.await_durability",
         [JournalOperationKind.WaitForStartup] = "journal.wait_startup",
         [JournalOperationKind.SnapshotCut] = "journal.snapshot_cut",
-        [JournalOperationKind.UnderSnapshotBarrier] = "journal.snapshot_barrier",
     }.ToFrozenDictionary();
 
     /// <inheritdoc />
@@ -36,6 +33,12 @@ internal sealed class OpenTelemetryJournalOperationTracer : IJournalOperationTra
             return null;
 
         ApplyContextTags(activity, in context);
+        if (context?.ReplicaSync != null)
+        {
+            _ = activity.SetTag("journal.replica_apply", ActivityTagValues.True);
+            _ = ObserveReplicaSyncAsync(context);
+        }
+
         return new OpenTelemetryJournalOperationTraceScope(activity);
     }
 
@@ -50,18 +53,33 @@ internal sealed class OpenTelemetryJournalOperationTracer : IJournalOperationTra
         if (!string.IsNullOrEmpty(context.Namespace))
             _ = activity.SetTag("journal.namespace", context.Namespace);
         if (context.PayloadBytes is { } payloadBytes)
-        {
             _ = activity.SetTag("journal.bytes_payload", ActivityTagValues.Int32(payloadBytes));
-            _ = activity.SetTag("journal.frame.total_bytes", ActivityTagValues.Int32(JournalFrameEnvelope.TotalLength(payloadBytes)));
-        }
+        if (context.BlockBytes is { } blockBytes)
+            _ = activity.SetTag("journal.block.total_bytes", ActivityTagValues.Int32(blockBytes));
 
-        _ = activity.SetTag("journal.strict_fsync", ActivityTagValues.True);
+        _ = activity.SetTag("journal.strict_fsync", ActivityTagValues.Bool(context.ReplicaSync == null));
         if (context.GroupCommitEnabled is { } groupCommitEnabled)
             _ = activity.SetTag("journal.group_commit", ActivityTagValues.Bool(groupCommitEnabled));
     }
 
     private static string GetSpanName(JournalOperationKind kind) =>
         SpanNames.TryGetValue(kind, out var name) ? name : throw new ArgumentOutOfRangeException(nameof(kind), "Unsupported journal operation kind.");
+
+    private static async Task ObserveReplicaSyncAsync(JournalOperationTraceContext context)
+    {
+        // The WAL owns completion and failure handling. Observe it without delaying Raft apply.
+        var sync = context.ReplicaSync!;
+        using var activity = ActivitySourceHolder.StartInternal("journal.replica_sync");
+        if (activity == null)
+            return;
+
+        if (!string.IsNullOrEmpty(context.Namespace))
+            _ = activity.SetTag("journal.namespace", context.Namespace);
+        _ = activity.SetTag("journal.strict_fsync", ActivityTagValues.True);
+        await sync.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (!sync.IsCompletedSuccessfully)
+            _ = activity.SetStatus(ActivityStatusCode.Error);
+    }
 
     [Immutable]
     private sealed class OpenTelemetryJournalOperationTraceScope : IJournalOperationTraceScope
@@ -74,5 +92,7 @@ internal sealed class OpenTelemetryJournalOperationTracer : IJournalOperationTra
         }
 
         public void Dispose() => _activity.Dispose();
+
+        public void SetError() => _ = _activity.SetStatus(ActivityStatusCode.Error);
     }
 }

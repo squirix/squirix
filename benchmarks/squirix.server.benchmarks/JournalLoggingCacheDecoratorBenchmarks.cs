@@ -9,14 +9,13 @@ using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage;
-using Squirix.Server.TestKit.Logging;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
 
 /// <summary>
 /// Allocation cost of conditional durable mutations, touches and expiration removals through <see cref="JournalLoggingCacheDecorator{T}" />
-/// with group commit off.
+/// with individual flushes.
 /// </summary>
 [MemoryDiagnoser]
 [SimpleJob(warmupCount: 2, iterationCount: 5)]
@@ -90,14 +89,15 @@ public class JournalLoggingCacheDecoratorBenchmarks
     {
         var options = new PersistenceOptions
         {
+            JournalGroupCommitMaxBatch = 1,
+            JournalGroupCommitMaxWait = TimeSpan.Zero,
             JournalMaxSegmentMb = 64,
         };
         _host = await JournalBenchmarkHost.CreateAsync("journal-decorator-bench", options, CancellationToken.None).ConfigureAwait(false);
         var cache = new FakeCache();
         _decorator = new JournalLoggingCacheDecorator<string>(
             cache,
-            _host.Coordinator,
-            new DurableMutationExecutor(_host.Coordinator, NullLogger<DurableMutationExecutor>.Instance),
+            _host.Executor,
             TimeProvider.System,
             cache);
         _entry = new NodeCacheEntry<string> { Value = "v" };

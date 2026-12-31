@@ -7,6 +7,7 @@ using Squirix.Server.ClusterRuntime;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage;
@@ -16,6 +17,7 @@ using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Snapshot;
 using Squirix.Server.Storage.Snapshot.Binary;
 using Squirix.Server.Threading;
+using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Hosting;
 
@@ -48,7 +50,7 @@ internal static class PersistenceServiceRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         var runtime = services.Require<PersistenceRuntime>();
-        await runtime.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await runtime.OpenAsync(services.Find<AcorinCacheAdapter<StoredValue>>()?.MutationGroupCount ?? 1, cancellationToken).ConfigureAwait(false);
         _ = services.Require<JournalCoordinatorHost>();
     }
 
@@ -78,7 +80,10 @@ internal static class PersistenceServiceRegistration
             {
                 Expiry = sp.Require<CacheExpiryAuthority>(),
             },
-            sp.Find<INodeLifetime>()));
+            sp.Find<INodeLifetime>())
+        {
+            Wal = ThrowHelper.Required(sp.Require<JournalCoordinatorHost>().Recovery, "WAL recovery must be prepared before starting replay."),
+        });
 
         _ = services.Own(static sp =>
         {
@@ -152,7 +157,10 @@ internal static class PersistenceServiceRegistration
                 sp.Require<ISnapshotWriter>(),
                 sp.Require<Ledger>(),
                 sp.Require<TopologyOptions>().NodeId,
-                sp.Require<ISnapshotTelemetry>()),
+                sp.Require<ISnapshotTelemetry>())
+            {
+                IncrementalExpiry = sp.Require<CacheExpiryAuthority>(),
+            },
             ResolveClock(sp)));
     }
 
@@ -214,10 +222,11 @@ internal static class PersistenceServiceRegistration
         }
 
         /// <summary>Reads the manifest and opens the journal; on failure releases what was opened and rethrows.</summary>
+        /// <param name="lanes">Physical mutation groups.</param>
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <returns>A task that completes when the journal is open.</returns>
         /// <exception cref="InvalidOperationException">The runtime is already opened.</exception>
-        internal async Task OpenAsync(CancellationToken cancellationToken)
+        internal async Task OpenAsync(int lanes, CancellationToken cancellationToken)
         {
             if (Interlocked.Exchange(ref _opened, 1) != 0)
                 throw new InvalidOperationException("Squirix storage is already opened.");
@@ -225,7 +234,8 @@ internal static class PersistenceServiceRegistration
             try
             {
                 var manifest = await Ledger.ReadCurrentOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-                JournalCoordinator.Open(_options, manifest, Ledger, Gate);
+                SnapshotMerge.CleanupScratch(_options.DataDir);
+                JournalCoordinator.Open(_options, manifest, Ledger, Gate, lanes, cancellationToken);
             }
             catch
             {

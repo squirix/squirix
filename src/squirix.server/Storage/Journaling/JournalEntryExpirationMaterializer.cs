@@ -46,41 +46,6 @@ internal static class JournalEntryExpirationMaterializer
         ? expiresUtc
         : throw new InvalidOperationException("A relative expiration must be resolved to an absolute deadline on the server clock before it is journaled.");
 
-    internal static NodeCacheEntry<T> ForRecoveryInsert<T>(NodeCacheEntry<T> entry, long writtenUnixMs)
-    {
-        if (entry.Expiration is not { } relative || writtenUnixMs <= 0)
-            return entry;
-
-        var time = DateTimeOffset.FromUnixTimeMilliseconds(writtenUnixMs).UtcDateTime;
-        var relativeDeadline = time.SaturatedAdd(relative);
-        var effective = entry.ExpiresUtc is { } absolute && absolute < relativeDeadline ? absolute : relativeDeadline;
-        return new NodeCacheEntry<T>(entry.Value, entry.Version, effective, tags: entry.Tags) { ReplicaOrigin = entry.ReplicaOrigin, InheritedVersion = entry.InheritedVersion };
-    }
-
-    /// <summary>Decides whether a journaled entry is expired at <paramref name="utcNow" />, the server clock of the node replaying it.</summary>
-    /// <param name="expiresUtc">The absolute deadline, or <see langword="null" /> for none.</param>
-    /// <param name="expiration">The relative expiration, or <see langword="null" /> for none.</param>
-    /// <param name="writtenUnixMs">The frame write time a relative expiration is measured from, or zero when unknown.</param>
-    /// <param name="utcNow">The server clock time of the replay.</param>
-    /// <returns><see langword="true" /> when the entry is expired.</returns>
-    internal static bool IsExpiredForRecovery(DateTime? expiresUtc, TimeSpan? expiration, long writtenUnixMs, DateTime utcNow)
-    {
-        if (expiresUtc is { } utc && utc <= utcNow)
-            return true;
-
-        if (expiration is not { } relative)
-            return false;
-
-        if (relative <= TimeSpan.Zero)
-            return true;
-
-        if (writtenUnixMs <= 0)
-            return false;
-
-        var writtenAt = DateTimeOffset.FromUnixTimeMilliseconds(writtenUnixMs).UtcDateTime;
-        return writtenAt.SaturatedAdd(relative) <= utcNow;
-    }
-
     /// <summary>Reserves zero ticks for the absence of an expiration in the replica log.</summary>
     /// <param name="expiresUtc">The optional absolute expiration.</param>
     /// <returns>The deadline or the first representable tick for a zero timestamp.</returns>

@@ -4,9 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.Node.App;
 using Squirix.Server.TestKit;
-using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -18,10 +16,7 @@ namespace Squirix.Server.UnitTests.Node.App;
 /// A frame that would exceed the on-disk journal capacity is never written, so its caller must see the definite capacity failure and
 /// memory must not apply it: a following durability flush succeeds and would otherwise report the dropped frame as durable.
 /// </summary>
-/// <remarks>
-/// Append admission refuses such a frame before it enters the ring, in plain and group commit mode alike: a plain append returns
-/// once its frame is on the ring and has no write ack that could carry a later rejection by the journal thread.
-/// </remarks>
+/// <remarks>Both single and grouped flushes reserve disk capacity before publication.</remarks>
 [Immutable]
 public sealed class DurableMutationCapacityTests : IsolatedStorageTestBase
 {
@@ -42,16 +37,16 @@ public sealed class DurableMutationCapacityTests : IsolatedStorageTestBase
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, CapacityMb, cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
 
         _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
-            memory.PutAsync(executor, journal.Journal, "big", OversizedValue(), cancellationToken),
+            memory.PutAsync(executor, "big", OversizedValue(), cancellationToken),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
         var droppedMemory = memory.Snapshot;
         var pendingApply = journal.Journal.InFlightApplyGate.HasPending;
-        _ = await memory.PutAsync(executor, journal.Journal, "a", cancellationToken);
+        _ = await memory.PutAsync(executor, "a", cancellationToken);
         await journal.ShutdownAsync();
         var replayed = journal.Recover(string.Empty, 0, cancellationToken);
 
@@ -74,15 +69,15 @@ public sealed class DurableMutationCapacityTests : IsolatedStorageTestBase
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, CapacityMb, cancellationToken);
         var memory = new AppliedKeys();
-        var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
+        var executor = WalTestJournal.Executor(journal.Journal);
 
         _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
-            memory.PutAsync(executor, journal.Journal, "a", OversizedValue(), cancellationToken),
+            memory.PutAsync(executor, "a", OversizedValue(), cancellationToken),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
         var droppedMemory = memory.Snapshot;
-        var applied = await memory.PutAsync(executor, journal.Journal, "a", cancellationToken);
+        var applied = await memory.PutAsync(executor, "a", cancellationToken);
         var pendingApply = journal.Journal.InFlightApplyGate.HasPending;
         await journal.ShutdownAsync();
 

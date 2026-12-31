@@ -71,13 +71,14 @@ public sealed class GroupCommitOptionsTests : IsolatedStorageTestBase
 
     /// <summary>Checks the effective journal defaults and validates an in-memory host with untouched settings.</summary>
     [Test]
-    public async Task DefaultJournalWindowIsTwoMilliseconds()
+    public async Task DefaultJournalWindowIsZero()
     {
         var options = new SquirixServerOptions();
 
-        _ = await Assert.That(options.Journal.GroupCommitMaxWait).IsEqualTo(TimeSpan.FromMilliseconds(2));
+        _ = await Assert.That(options.Journal.GroupCommitMaxWait).IsEqualTo(TimeSpan.Zero);
         _ = await Assert.That(options.Journal.GroupCommitMaxBatch).IsEqualTo(32);
-        _ = await Assert.That(options.Journal.ToPersistenceOptions().JournalGroupCommitMaxWait).IsEqualTo(TimeSpan.FromMilliseconds(2));
+        _ = await Assert.That(options.Journal.ToPersistenceOptions().JournalGroupCommitMaxWait).IsEqualTo(TimeSpan.Zero);
+        _ = await Assert.That(options.Journal.ToPersistenceOptions().JournalGroupCommitMaxBatch).IsEqualTo(32);
         _ = await Assert.That(options.TryValidate(out _)).IsTrue();
     }
 
@@ -141,7 +142,7 @@ public sealed class GroupCommitOptionsTests : IsolatedStorageTestBase
     {
         var options = await LoadAsync("{}", cancellationToken);
 
-        _ = await Assert.That(options.Journal.GroupCommitMaxWait).IsEqualTo(TimeSpan.FromMilliseconds(2));
+        _ = await Assert.That(options.Journal.GroupCommitMaxWait).IsEqualTo(TimeSpan.Zero);
         _ = await Assert.That(options.Journal.GroupCommitMaxBatch).IsEqualTo(32);
     }
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -17,7 +18,6 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Snapshot.Binary;
 using Squirix.Server.TestKit;
@@ -56,8 +56,8 @@ internal sealed class FusedWriteHarness
         Journal = journal;
         Clock = JournalReplayKit.CreateWriteClock(TimeSpan.Zero);
         Physical = TestCache.CreateStoredValue(Clock);
-        Executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
-        Cache = new JournalLoggingCacheDecorator<StoredValue>(innerOverride ?? new RequestCacheAdapter<StoredValue>(Physical), journal.Journal, Executor, Clock, Physical.RawReader)
+        Executor = WalTestJournal.Executor(journal.Journal);
+        Cache = new JournalLoggingCacheDecorator<StoredValue>(innerOverride ?? new RequestCacheAdapter<StoredValue>(Physical), Executor, Clock, Physical.RawReader)
         {
             ReplacementAdmission = replacementAdmission?.Invoke(Physical),
         };
@@ -151,11 +151,11 @@ internal sealed class FusedWriteHarness
     internal List<Frame> ReadFrames(CancellationToken cancellationToken)
     {
         var frames = new List<Frame>();
-        using var records = JournalReadPath.ReadAll(Dir, 1, cancellationToken);
+        using var records = WalTestJournal.Replay(Dir, cancellationToken).GetEnumerator();
         while (records.MoveNext())
         {
             var record = records.Current;
-            frames.Add(new Frame(record.Sequence, record.Operation, record.MutationOperationId, record.IdempotencyOperationId, record.IdempotencyResponseBytes.ToArray()));
+            frames.Add(new Frame(record.Sequence, record.Operation));
         }
 
         return frames;
@@ -171,7 +171,10 @@ internal sealed class FusedWriteHarness
         var memory = TestCache.CreateStoredValue(Clock);
         var dependencies = new RecoveryDependencies<StoredValue>(persistence, ledger, memory, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), Clock);
         var options = new RecoveryOptions { BlockOnStart = true };
-        await new RecoveryService<StoredValue>(options, NullLogger<RecoveryService<StoredValue>>.Instance, dependencies).StartAsync(cancellationToken);
+        await new RecoveryService<StoredValue>(options, NullLogger<RecoveryService<StoredValue>>.Instance, dependencies)
+        {
+            Wal = await WalTestJournal.PrepareAsync(persistence, ledger, cancellationToken),
+        }.StartAsync(cancellationToken);
         return memory;
     }
 
@@ -212,9 +215,7 @@ internal sealed class FusedWriteHarness
     /// <summary>A journal frame as the segments hold it.</summary>
     /// <param name="Sequence">Journal sequence.</param>
     /// <param name="Operation">Operation kind.</param>
-    /// <param name="MutationOperationId">Operation id a mutation frame is stamped with.</param>
-    /// <param name="OutcomeOperationId">Operation id an outcome frame belongs to.</param>
-    /// <param name="OutcomeBytes">Response bytes of an outcome frame.</param>
     [Immutable]
-    internal readonly record struct Frame(ulong Sequence, JournalOperationKind Operation, string? MutationOperationId, string? OutcomeOperationId, byte[] OutcomeBytes);
+    [StructLayout(LayoutKind.Auto)]
+    internal readonly record struct Frame(ulong Sequence, JournalOperationKind Operation);
 }

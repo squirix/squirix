@@ -4,10 +4,9 @@ using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
-using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Benchmarks;
 using Squirix.Server.Utils;
@@ -37,20 +36,23 @@ public class ManifestSegmentRollBenchmarks
 
     /// <summary>Forces segment rolls via oversized append frames (production roll + manifest path).</summary>
     /// <exception cref="InvalidOperationException">Thrown when the benchmark host was not initialized.</exception>
-    /// <exception cref="InvalidOperationException">Thrown when the journal coordinator is not pipelined.</exception>
     [Benchmark]
     public async Task RollSegmentViaOverflowAppendAsync()
     {
         var host = ThrowHelper.Required(_host, "Benchmark host was not initialized.");
-        if (host.Coordinator is not JournalCoordinator coordinator)
-            throw new InvalidOperationException("Benchmark requires a pipelined journal coordinator.");
+        var coordinator = host.Coordinator;
         var overflowPayload = ThrowHelper.Required(_overflowPayload, "Benchmark overflow payload was not initialized.");
         var overflowFrameLen = FrameLength(overflowPayload, _overflowKey);
+        long start = 0;
         for (var i = 0; i < _rollsPerInvoke; i++)
         {
-            await FillActiveSegmentNearCapacityAsync(coordinator, overflowFrameLen, CancellationToken.None).ConfigureAwait(false);
-            await coordinator.AppendPutUnderGateAsync(_overflowKey, overflowPayload, CancellationToken.None).ConfigureAwait(false);
-            await coordinator.AwaitDurabilityCommitAsync(CancellationToken.None).ConfigureAwait(false);
+            await FillActiveSegmentNearCapacityAsync(host, start, overflowFrameLen, CancellationToken.None).ConfigureAwait(false);
+            start = coordinator.AppendedBytes;
+            var segment = coordinator.CurrentSegmentIndex;
+            _ = await JournalBenchmarkHost.AppendPutAsync(host.Executor, _overflowKey, overflowPayload, CancellationToken.None).ConfigureAwait(false);
+
+            if (coordinator.CurrentSegmentIndex != segment + 1)
+                throw new InvalidOperationException("Overflow append did not roll exactly one WAL segment.");
         }
     }
 
@@ -58,17 +60,15 @@ public class ManifestSegmentRollBenchmarks
     [IterationSetup]
     public void Setup() => CreateHostAsync().GetAwaiter().GetResult();
 
-    private static async Task FillActiveSegmentNearCapacityAsync(JournalCoordinator pipelined, int overflowFrameLen, CancellationToken cancellationToken)
+    private static async Task FillActiveSegmentNearCapacityAsync(JournalBenchmarkHost host, long start, int overflowFrameLen, CancellationToken cancellationToken)
     {
         var fillPayload = new byte[FillPayloadBytes];
         Array.Fill(fillPayload, Convert.ToByte('x'));
         var fillKey = new CacheKey("bench", "fill");
         const long maxBytes = 1024L * 1024L;
 
-        while (pipelined.EventLoop.ActiveSegmentWrittenBytes + overflowFrameLen <= maxBytes)
-            await pipelined.AppendPutUnderGateAsync(fillKey, fillPayload, cancellationToken).ConfigureAwait(false);
-
-        await pipelined.AwaitDurabilityCommitAsync(cancellationToken).ConfigureAwait(false);
+        while (host.Coordinator.AppendedBytes - start + WalBlockHeader.Segment.Length + overflowFrameLen <= maxBytes)
+            _ = await JournalBenchmarkHost.AppendPutAsync(host.Executor, fillKey, fillPayload, cancellationToken).ConfigureAwait(false);
     }
 
     private static int FrameLength(ReadOnlyMemory<byte> payload, CacheKey key)
@@ -81,7 +81,7 @@ public class ManifestSegmentRollBenchmarks
             Key = key,
             PutEntryBytes = payload,
         };
-        return JournalFraming.FrameTotalLength(BinaryJournalCodec.PrepareEncode(record).BodyLength);
+        return PreparedWalBlock.Prepare([record]).TotalLength;
     }
 
     private async Task CreateHostAsync()

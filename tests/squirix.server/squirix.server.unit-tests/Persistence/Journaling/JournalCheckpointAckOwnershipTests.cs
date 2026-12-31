@@ -1,13 +1,13 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -15,19 +15,14 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Persistence.Journaling;
 
-/// <summary>
-/// A durability checkpoint resolves only the ack carried by its own work item. An ack that is
-/// already registered but whose checkpoint is still waiting to be enqueued must stay pending when a
-/// later caller's checkpoint is processed; otherwise mutations would observe durability before
-/// their frames reach the segment file.
-/// </summary>
+/// <summary>Checks independence of concurrent WAL durability fences.</summary>
 [Immutable]
 public sealed class JournalCheckpointAckOwnershipTests : IsolatedStorageTestBase
 {
-    /// <summary>A foreign checkpoint flush completes only its own ack and leaves earlier registered acks pending.</summary>
+    /// <summary>Cancelling one fence cannot release another while an admitted block is pending.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task ForeignFlushLeavesAckPending(CancellationToken cancellationToken)
+    public async Task CanceledFenceLeavesOtherFencePending(CancellationToken cancellationToken)
     {
         var options = new PersistenceOptions
         {
@@ -36,171 +31,91 @@ public sealed class JournalCheckpointAckOwnershipTests : IsolatedStorageTestBase
         };
 
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         await journal.WaitForStartupAsync(cancellationToken);
-        var coordinator = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
-
-        TaskCompletionSource[] registered =
-        [
-            new(TaskCreationOptions.RunContinuationsAsynchronously),
-            new(TaskCreationOptions.RunContinuationsAsynchronously),
-            new(TaskCreationOptions.RunContinuationsAsynchronously),
-        ];
-        foreach (var ack in registered)
-            coordinator.DurabilityAcks.Add(ack);
-
-        // A later caller registers and enqueues its own checkpoint; processing it must not touch
-        // the ack registered above.
-        for (var i = 0; i < 3; i++)
+        var pending = await journal.ReadyQueue.TakeAsync(0, 64, cancellationToken);
+        using var stop = new CancellationTokenSource();
+        try
         {
-            await journal.AwaitDurabilityCommitAsync(cancellationToken);
-            foreach (var ack in registered)
-                _ = await Assert.That(ack.Task.IsCompleted).IsFalse();
+            var first = AsSingleUseTaskAsync(journal.AwaitDurabilityCommitAsync(stop.Token));
+            var second = AsSingleUseTaskAsync(journal.AwaitDurabilityCommitAsync(cancellationToken));
+            await stop.CancelAsync();
+            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(first, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await Assert.That(second.IsCompleted).IsFalse();
+            pending.Abort();
+            await second.WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            if (pending.IsTaken)
+                pending.Abort();
+        }
+    }
+
+    /// <summary>Failure drains exactly the still-owned completions, including a late publication after the sweep.</summary>
+    /// <param name="completed">Number of slots completed before failure.</param>
+    [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    [Arguments(2)]
+    public async Task DrainOnlyOwnedCompletions(int completed)
+    {
+        var window = new WalApplyWindow(3, 0);
+        var first = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var one = window.Track(first, 1);
+        var two = window.Track(second, 1);
+        _ = await Assert.That(one).IsNotEqualTo(two);
+        if (completed > 0)
+        {
+            window.Untrack(one);
+            first.SetResult(1);
         }
 
-        foreach (var ack in registered)
-            _ = await Assert.That(coordinator.DurabilityAcks.Remove(ack)).IsTrue();
+        if (completed > 1)
+        {
+            window.Untrack(two);
+            second.SetResult(2);
+        }
+
+        var failure = new IOException("sync failure");
+        _ = await Assert.That(window.ReleaseWaiters(failure)).IsEqualTo(2 - completed);
+        _ = await Assert.That(window.ReleaseWaiters(new TimeoutException())).IsEqualTo(0);
+        await AssertOutcomeAsync(first.Task, 1, completed > 0, failure);
+        await AssertOutcomeAsync(second.Task, 2, completed > 1, failure);
+        var late = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slot = window.Track(late, 1);
+        _ = await Assert.That(late.Task.Exception?.InnerException).IsSameReferenceAs(failure);
+        window.Untrack(slot);
     }
 
-    /// <summary>An ack handed to the journal thread for its fsync can no longer be removed by its caller, and is released only by the thread.</summary>
+    /// <summary>Reusing a released slot never transfers the old completion to the new owner.</summary>
     [Test]
-    public async Task MarkInFlightRefusesCallerRemove()
+    public async Task ReusedSlotHasIndependentOutcome()
     {
-        var registry = new DurabilityAckRegistry();
-        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        registry.Add(ack);
-
-        var marked = registry.TryMarkInFlight(ack);
-        var removedByCaller = registry.Remove(ack);
-        var markedTwice = registry.TryMarkInFlight(ack);
-        var trackedWhileInFlight = registry.TakeAll(new ObjectDisposedException(nameof(JournalCoordinator)), out _);
-        registry.Complete(ack);
-
-        _ = await Assert.That(marked).IsTrue();
-        _ = await Assert.That(removedByCaller).IsFalse();
-        _ = await Assert.That(markedTwice).IsFalse();
-        _ = await Assert.That(await Assert.That(trackedWhileInFlight).HasSingleItem()).IsSameReferenceAs(ack);
+        var window = new WalApplyWindow(1, 0);
+        var first = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slot = window.Track(first, 0);
+        window.Untrack(slot);
+        _ = await Assert.That(window.Track(second, 0)).IsEqualTo(slot);
+        first.SetResult(1);
+        _ = await Assert.That(second.Task.IsCompleted).IsFalse();
+        var failure = new TimeoutException();
+        _ = await Assert.That(window.ReleaseWaiters(failure)).IsEqualTo(1);
+        _ = await Assert.That(second.Task.Exception?.InnerException).IsSameReferenceAs(failure);
+        _ = await Assert.That(await first.Task).IsEqualTo(1UL);
+        window.Untrack(slot);
     }
 
-    /// <summary>A mixed drain keeps pending acks before in-flight acks and excludes detached and completed checkpoints.</summary>
-    [Test]
-    public async Task MixedDrainKeepsPendingBeforeInFlight()
+    private static async Task AssertOutcomeAsync(Task<ulong> task, ulong sequence, bool completed, Exception failure)
     {
-        var registry = new DurabilityAckRegistry();
-        var firstPending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var removed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var firstInFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var lastInFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var lastPending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        registry.Add(firstPending);
-        registry.Add(removed);
-        registry.Add(firstInFlight);
-        registry.Add(completed);
-        registry.Add(lastInFlight);
-        registry.Add(lastPending);
-        _ = await Assert.That(registry.Remove(removed)).IsTrue();
-        _ = await Assert.That(registry.TryMarkInFlight(lastInFlight)).IsTrue();
-        _ = await Assert.That(registry.TryMarkInFlight(completed)).IsTrue();
-        registry.Complete(completed);
-        _ = await Assert.That(registry.TryMarkInFlight(firstInFlight)).IsTrue();
-
-        var failure = new InvalidOperationException("Injected journal failure.");
-        var drained = registry.TakeAll(failure, out var inFlightCount);
-
-        _ = await Assert.That(drained.Count).IsEqualTo(4);
-        _ = await Assert.That(inFlightCount).IsEqualTo(2);
-        _ = await Assert.That(drained.GetRange(0, 2).Contains(firstPending)).IsTrue();
-        _ = await Assert.That(drained.GetRange(0, 2).Contains(lastPending)).IsTrue();
-        _ = await Assert.That(drained[2]).IsSameReferenceAs(lastInFlight);
-        _ = await Assert.That(drained[3]).IsSameReferenceAs(firstInFlight);
-        _ = await Assert.That(registry.Remove(firstPending)).IsFalse();
-        _ = await Assert.That(registry.TryMarkInFlight(lastPending)).IsFalse();
-        registry.Complete(firstInFlight);
-        registry.Complete(lastInFlight);
-        _ = await Assert.That(registry.TakeAll(new ObjectDisposedException(nameof(JournalCoordinator)), out var remainingInFlight)).IsEmpty();
-        _ = await Assert.That(remainingInFlight).IsEqualTo(0);
-        var thrown = NodeExceptionAssert.For<InvalidOperationException>().Throws(
-            registry,
-            static r => r.Add(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
-        _ = await Assert.That(thrown).IsSameReferenceAs(failure);
+        _ = await Assert.That(task.IsCompletedSuccessfully).IsEqualTo(completed);
+        if (completed)
+            _ = await Assert.That(await task).IsEqualTo(sequence);
+        else
+            _ = await Assert.That(task.Exception?.InnerException).IsSameReferenceAs(failure);
     }
 
-    /// <summary>Detaching a middle pending ack prevents its handoff without affecting later or earlier checkpoints.</summary>
-    [Test]
-    public async Task RemovedPendingCannotBecomeInFlight()
-    {
-        var registry = new DurabilityAckRegistry();
-        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var removed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var last = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        registry.Add(first);
-        registry.Add(removed);
-        registry.Add(last);
-
-        _ = await Assert.That(registry.Remove(removed)).IsTrue();
-        _ = await Assert.That(registry.Remove(removed)).IsFalse();
-        _ = await Assert.That(registry.TryMarkInFlight(removed)).IsFalse();
-        _ = await Assert.That(registry.TryMarkInFlight(last)).IsTrue();
-        _ = await Assert.That(registry.Remove(last)).IsFalse();
-        registry.Complete(last);
-        _ = await Assert.That(registry.TryMarkInFlight(last)).IsFalse();
-        _ = await Assert.That(registry.TryMarkInFlight(first)).IsTrue();
-        registry.Complete(first);
-
-        _ = await Assert.That(registry.TakeAll(new ObjectDisposedException(nameof(JournalCoordinator)), out var inFlightCount)).IsEmpty();
-        _ = await Assert.That(inFlightCount).IsEqualTo(0);
-    }
-
-    /// <summary>Ensures a failure drain closes the registry: pending acks drain once, late registrations fail with the recorded reason.</summary>
-    [Test]
-    public async Task TakeAllClosesRegistryForAdds()
-    {
-        var registry = new DurabilityAckRegistry();
-        var reason = new ObjectDisposedException(nameof(JournalCoordinator));
-
-        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        registry.Add(pending);
-
-        var drained = registry.TakeAll(reason, out _);
-        var singleAck = await Assert.That(drained).HasSingleItem();
-        _ = await Assert.That(singleAck).IsSameReferenceAs(pending);
-
-        var thrown = NodeExceptionAssert.For<ObjectDisposedException>().Throws(
-            registry,
-            static r => r.Add(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
-        _ = await Assert.That(thrown).IsSameReferenceAs(reason);
-    }
-
-    /// <summary>A drain takes in-flight acks together with pending ones, so shutdown and the failure latch reach a stuck fsync.</summary>
-    [Test]
-    public async Task TakeAllIncludesInFlightAcks()
-    {
-        var registry = new DurabilityAckRegistry();
-        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var inFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        registry.Add(pending);
-        registry.Add(inFlight);
-        _ = registry.TryMarkInFlight(inFlight);
-
-        var drained = registry.TakeAll(new ObjectDisposedException(nameof(JournalCoordinator)), out var inFlightCount);
-        var markedAfterDrain = registry.TryMarkInFlight(pending);
-        registry.Complete(inFlight);
-        var drainedAgain = registry.TakeAll(new ObjectDisposedException(nameof(JournalCoordinator)), out var inFlightAgain);
-
-        _ = await Assert.That(drained.Count).IsEqualTo(2);
-        _ = await Assert.That(drained[0]).IsSameReferenceAs(pending);
-        _ = await Assert.That(drained[1]).IsSameReferenceAs(inFlight);
-        _ = await Assert.That(inFlightCount).IsEqualTo(1);
-        _ = await Assert.That(markedAfterDrain).IsFalse();
-        _ = await Assert.That(drainedAgain).IsEmpty();
-        _ = await Assert.That(inFlightAgain).IsEqualTo(0);
-    }
+    private static Task AsSingleUseTaskAsync(ValueTask valueTask) => valueTask.AsTask();
 }

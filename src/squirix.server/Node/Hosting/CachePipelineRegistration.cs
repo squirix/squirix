@@ -13,6 +13,8 @@ using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Ready;
+using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Hosting;
 
@@ -138,20 +140,26 @@ internal static class CachePipelineRegistration
     {
         if (persistenceEnabled)
         {
-            _ = services.Own(static sp => new DurableMutationExecutor(
-                sp.Require<IJournalCoordinator>(),
-                sp.Require<IServerLoggerFactory>().CreateLogger<DurableMutationExecutor>(),
-                UsesJournaledCapacity(sp)));
+            _ = services.Own(static sp =>
+            {
+                var journal = sp.Require<IJournalCoordinator>();
+                return new DurableMutationExecutor(journal, sp.Require<IServerLoggerFactory>().CreateLogger<DurableMutationExecutor>(), UsesJournaledCapacity(sp))
+                {
+                    Wal = new WalMutationRoute(
+                        journal.ReadyQueue ?? ThrowHelper.Throw<WalReadyQueue>(new InvalidOperationException("Durable mutations require an active WAL queue.")),
+                        sp.Require<AcorinCacheAdapter<StoredValue>>().MutationGroupIndex),
+                };
+            });
             _ = services.Own(sp => new JournalLoggingCacheDecorator<StoredValue>(
                 sp.Require<RequestCacheAdapter<StoredValue>>(),
-                sp.Require<IJournalCoordinator>(),
                 sp.Require<DurableMutationExecutor>(),
                 sp.Require<TimeProvider>(),
                 sp.Require<ICacheRawReader<StoredValue>>(),
                 orderedReadCacheName,
                 UsesJournaledCapacity(sp) ? sp.Require<ICacheOwner<StoredValue>>() : null)
             {
-                ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),
+                CombineLocalWrites = !sp.Require<FeatureState>().NetworkReplicationEnabled,
+                ReplacementAdmission = sp.Require<FeatureState>().NetworkReplicationEnabled ? null : sp.Find<ReplacementAdmission<StoredValue>>(),
             });
             _ = services.Own(static sp => new JournalPayloadPrepareCacheDecorator<StoredValue>(sp.Require<JournalLoggingCacheDecorator<StoredValue>>()));
             _ = services.Own(static sp => new OwnerCache(sp.Require<JournalPayloadPrepareCacheDecorator<StoredValue>>()));

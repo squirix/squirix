@@ -5,14 +5,10 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
-using Squirix.Server.TestKit.Diagnostics;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -30,12 +26,12 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
 {
     /// <summary>
-    /// Appends issued after disposal fail explicitly instead of hanging or vanishing: the disposed mutation gate refuses them with the
+    /// Appends issued after disposal fail explicitly instead of hanging or vanishing: the stopped WAL refuses them with the
     /// <see cref="ObjectDisposedException" /> as the cause, and the durability wait throws it directly.
     /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task AppendAfterDisposeThrowsObjectDisposed(CancellationToken cancellationToken)
+    public async Task AppendAfterDisposeReportsDisposalCause(CancellationToken cancellationToken)
     {
         var options = new PersistenceOptions
         {
@@ -44,34 +40,27 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
         };
 
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var state = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            state,
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         await journal.WaitForStartupAsync(cancellationToken);
 
         // ReSharper disable once DisposeOnUsingVariable
         await journal.DisposeAsync();
 
         var payload = JournalEntryPayloadKit.EncodePut("v");
-        var refused = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
-            journal.AppendPutUnderGateAsync(CacheKey.Default("late"), payload, cancellationToken),
+        var rejected = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            journal.AppendPutAsync(CacheKey.Default("late"), payload, cancellationToken),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
-        _ = await Assert.That(refused.InnerException).IsTypeOf<ObjectDisposedException>();
-        _ = NodeExceptionAssert.For<JournalShutdownRefusedException>().Throws(journal, cancellationToken, static (j, token) => _ = j.AwaitDurabilityCommitAsync(token).AsTask());
+        _ = await Assert.That(rejected.InnerException).IsTypeOf<ObjectDisposedException>();
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
+            journal.AwaitDurabilityCommitAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
 
-    /// <summary>Canceling a flush before its checkpoint enters the ring must not leak the ack into the registry.</summary>
+    /// <summary>Cancelling a fence before admission must not hold an apply slot.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task CanceledFlushLeavesRegistryEmpty(CancellationToken cancellationToken)
+    public async Task CanceledFenceLeavesNoApplySlot(CancellationToken cancellationToken)
     {
         var options = new PersistenceOptions
         {
@@ -80,17 +69,8 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
         };
 
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var state = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            state,
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         await journal.WaitForStartupAsync(cancellationToken);
-        var coordinator = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
 
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
@@ -100,61 +80,31 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
             TimeProvider.System,
             cancellationToken);
 
-        _ = await Assert.That(coordinator.DurabilityAcks.TakeAll(new ObjectDisposedException(nameof(JournalCoordinator)), out _)).IsEmpty();
+        _ = await Assert.That(journal.InFlightApplyGate.Pending).IsEqualTo(0);
     }
 
-    /// <summary>A zero-budget join attempt reports the live thread without waiting.</summary>
+    /// <summary>Zero budget reports a live producer. A second stop joins after that producer exits.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task JoinTimeoutReturnsFalse(CancellationToken cancellationToken)
+    public async Task StopPendingProducer(CancellationToken cancellationToken)
     {
-        var options = new PersistenceOptions
+        var options = new PersistenceOptions { DataDir = Dir };
+        using var ledger = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        await using var journal = await WalTestJournal.OpenAsync(options, ledger, TimeProvider.System, cancellationToken);
+        var item = await journal.ReadyQueue.TakeAsync(0, 64, cancellationToken);
+        try
         {
-            DataDir = Dir,
-            JournalMaxSegmentMb = 4,
-        };
-
-        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var state = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            state,
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
-        await journal.WaitForStartupAsync(cancellationToken);
-        var coordinator = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
-
-        _ = await Assert.That(await coordinator.DurabilityPipeline.TryJoinJournalThreadAsync(TimeSpan.Zero)).IsFalse();
-    }
-
-    /// <summary>A marker wait with no time left reports failure instead of hanging the stop.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task MarkerTimeoutReportsFailure(CancellationToken cancellationToken)
-    {
-        var options = new PersistenceOptions
+            _ = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(
+                journal.StopAsync(TimeSpan.Zero), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await Assert.That(journal.ReadyQueue.Drained).IsFalse();
+        }
+        finally
         {
-            DataDir = Dir,
-            JournalMaxSegmentMb = 4,
-        };
+            item.Abort();
+        }
 
-        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var state = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            state,
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
-        await journal.WaitForStartupAsync(cancellationToken);
-        var coordinator = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
-
-        _ = await Assert.That(await coordinator.DurabilityPipeline.EnqueueShutdownMarkerAsync(TimeSpan.Zero)).IsFalse();
+        await journal.StopAsync();
+        _ = await Assert.That(journal.ReadyQueue.Drained).IsTrue();
     }
 
     /// <summary>Appends racing disposal on the group-commit path settle explicitly without loss.</summary>
@@ -174,10 +124,7 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
             var key = $"q{writer}-{i}";
             try
             {
-                // Phase 1 (counted): publish the frame. The gate orders it ahead of the shutdown
-                // marker, so disposal flushes it: durable. ODE means shutdown won the race, raw
-                // from the producer gate or as the cause of the disposed mutation gate's refusal.
-                await journal.AppendPutUnderGateAsync(CacheKey.Default(key), payload, CancellationToken.None);
+                await journal.AppendPutAsync(CacheKey.Default(key), payload, CancellationToken.None);
             }
             catch (ObjectDisposedException)
             {
@@ -190,17 +137,6 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
 
             lock (gate)
                 _ = successes.Add(key);
-
-            // Phase 2 (best effort): cover durability. ODE here is routine during shutdown and
-            // must not un-count the append above (e.g. every batch waiter failed at once).
-            try
-            {
-                await journal.AwaitDurabilityCommitAsync(CancellationToken.None);
-            }
-            catch (ObjectDisposedException ex)
-            {
-                TestLog.Suppressed("Durability wait raced disposal; the append above stays counted.", ex);
-            }
         }
     }
 
@@ -210,20 +146,12 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
         {
             DataDir = dataDir,
             JournalMaxSegmentMb = 4,
-            JournalGroupCommitMaxWait = groupCommitMaxWait == TimeSpan.Zero ? null : groupCommitMaxWait,
+            JournalGroupCommitMaxWait = groupCommitMaxWait,
             JournalGroupCommitMaxBatch = 8,
         };
 
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var state = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            state,
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         await journal.WaitForStartupAsync(cancellationToken);
 
         const int writers = 8;
@@ -233,12 +161,7 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
         var gate = new Lock();
         var traffic = StartAppendTrafficAsync(journal, payload, writers, opsPerWriter, successes, gate);
 
-        // Start disposal as soon as the first append is admitted: writers still have the rest of
-        // their operations ahead, so the shutdown marker deterministically lands mid-traffic
-        // instead of relying on a fixed delay.
-        // Negative control, kept as documentation: with the gate check neutered, the strict
-        // variant fails via disk-miss in ~50ms and the group-commit variant trips the 30s hang
-        // guard, so this test does exercise the overlap it asserts.
+        // Stop after the first durable append while producers are still racing admission.
         await journal.WaitUntilAsync(static j => j.AppendedOps > 0, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken).ConfigureAwait(false);
 
         _ = await Assert.That(journal.AppendedOps > 0).IsTrue();
@@ -250,7 +173,7 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
         await traffic.WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         var found = new HashSet<string>(StringComparer.Ordinal);
-        using var records = JournalReadPath.ReadAll(dataDir, 1, cancellationToken);
+        using var records = WalTestJournal.Replay(dataDir, cancellationToken).GetEnumerator();
         while (records.MoveNext())
         {
             if (records.Current.Operation == JournalOperationKind.Put)

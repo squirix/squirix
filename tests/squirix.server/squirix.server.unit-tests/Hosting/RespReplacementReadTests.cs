@@ -127,6 +127,7 @@ public sealed class RespReplacementReadTests : IsolatedStorageTestBase
             {
                 _ = services.AddSingleton(clock);
                 _ = services.AddSingleton<IJournalCoordinator>(gated.Journal);
+                _ = services.AddSingleton(WalTestJournal.Executor(gated.Journal));
                 _ = services.AddSingleton(
                     new BinaryCallObserver(context =>
                     {

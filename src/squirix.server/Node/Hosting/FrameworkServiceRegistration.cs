@@ -1,4 +1,5 @@
 using System;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.ClusterRuntime;
@@ -9,9 +10,11 @@ using Squirix.Server.Core;
 using Squirix.Server.Logging;
 using Squirix.Server.Networking;
 using Squirix.Server.Networking.Resp;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Journaling.Abstractions;
 
 namespace Squirix.Server.Node.Hosting;
 
@@ -30,6 +33,9 @@ internal static class FrameworkServiceRegistration
             sp.Find<IAtomicSlotRemove>())
         {
             Demand = sp.Find<IRangeDemandMeter>(),
+            Writes = !sp.Require<FeatureState>().NetworkReplicationEnabled && sp.Find<IJournalCoordinator>() != null && sp.Find<AcorinCacheAdapter<StoredValue>>() is { } cache
+                ? new MutationScheduler<SessionWrite, bool>(cache.MutationGroupCount, 256, Frames.MaxExtendedBodyBytes, cache.MutationGroupIndex, SessionWrite.Take, sp.Require<TimeProvider>())
+                : null,
         });
 
         _ = services.Own(static sp => new CacheCommands(

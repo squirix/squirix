@@ -9,10 +9,10 @@ using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
 using TUnit.Assertions;
@@ -31,19 +31,12 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     /// <summary>When the manifest cannot be published, the roll fails before the overflow frame is appended.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task BlockedManifestStillAppendsFrames(CancellationToken cancellationToken)
+    public async Task BlockedManifestRefusesOverflow(CancellationToken cancellationToken)
     {
         var options = CreateOptions(Dir);
         using var ledger = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await ledger.ReadCurrentOrDefaultAsync(cancellationToken),
-            ledger,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
-        var pipelined = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
+        await using var journal = await WalTestJournal.OpenAsync(options, ledger, TimeProvider.System, cancellationToken);
+        var pipelined = (await Assert.That(journal).IsTypeOf<WalCoordinator>())!;
 
         var overflowPayload = new byte[LargePayloadSize];
         Array.Fill(overflowPayload, Convert.ToByte('y'));
@@ -56,7 +49,10 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
 
         // A disposed ledger refuses every queued roll, so the journal-triggered roll fails.
         ledger.Dispose();
-        await journal.AppendPutUnderGateAsync(overflowKey, overflowPayload, cancellationToken);
+        var failed = journal.AppendPutAsync(overflowKey, overflowPayload, cancellationToken).AsTask();
+        await failed.WaitUntilAsync(static t => t.IsCompleted, TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(failed.IsFaulted).IsTrue();
+        _ = failed.Exception;
 
         await pipelined.WaitUntilAsync(static j => j.GetJournalThreadFailure() != null, TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
         _ = await Assert.That(journal.GetJournalThreadFailure()).IsNotNull();
@@ -73,24 +69,17 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         var options = CreateOptions(Dir);
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         var manifest = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 1, BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "current", "v"));
+        WalTestJournal.WriteSegment(JournalPaths.BuildSegmentPath(Dir, 1), BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "current", "v"));
         var preexisting = BinaryJournalTestSegmentWriter.BuildPutRecord(100_000UL, "preexisting", "v");
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 2, preexisting);
+        WalTestJournal.WriteSegment(JournalPaths.BuildSegmentPath(Dir, 2), preexisting);
         var segmentOneBefore = await File.ReadAllBytesAsync(SegmentPath(Dir, 1), cancellationToken);
         var segmentTwoBefore = await File.ReadAllBytesAsync(SegmentPath(Dir, 2), cancellationToken);
 
         var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
             (options, manifest, manifestStore),
-            static state => _ = JournalCoordinatorFactory.Create(
-                state.options,
-                state.manifest,
-                state.manifestStore,
-                new AsyncManualResetEvent(true),
-                NullLoggerFactory.Instance,
-                TimeProvider.System,
-                out _));
+            static state => _ = JournalCoordinatorFactory.PrepareHosted(state.options, state.manifest, [], CancellationToken.None));
 
-        _ = await Assert.That(failure.Message).Contains("holds frames above", StringComparison.Ordinal);
+        _ = await Assert.That(failure.Message).Contains("Unpublished WAL segment contains data", StringComparison.Ordinal);
         _ = await Assert.That(Convert.ToHexString(await File.ReadAllBytesAsync(SegmentPath(Dir, 1), cancellationToken))).IsEqualTo(Convert.ToHexString(segmentOneBefore));
         _ = await Assert.That(Convert.ToHexString(await File.ReadAllBytesAsync(SegmentPath(Dir, 2), cancellationToken))).IsEqualTo(Convert.ToHexString(segmentTwoBefore));
     }
@@ -102,17 +91,10 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     {
         var options = CreateOptions(Dir);
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var tmpPath = JournalReadPath.BuildRollTempPath(Dir, 5);
+        var tmpPath = JournalPaths.BuildRollTempPath(Dir, 5);
         await File.WriteAllBytesAsync(tmpPath, ReadOnlyMemory<byte>.Of(0x01, 0x02), cancellationToken);
 
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(File.Exists(tmpPath)).IsFalse();
     }
@@ -124,15 +106,8 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     {
         var options = CreateOptions(Dir);
         using var ledger = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await ledger.ReadCurrentOrDefaultAsync(cancellationToken),
-            ledger,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
-        var pipelined = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
+        await using var journal = await WalTestJournal.OpenAsync(options, ledger, TimeProvider.System, cancellationToken);
+        var pipelined = (await Assert.That(journal).IsTypeOf<WalCoordinator>())!;
 
         var overflowPayload = new byte[LargePayloadSize];
         Array.Fill(overflowPayload, Convert.ToByte('y'));
@@ -140,7 +115,7 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         var overflowFrameLen = FrameLength(overflowPayload, overflowKey);
         await FillSegmentOneForOverflowAsync(pipelined, overflowFrameLen, cancellationToken);
 
-        await journal.AppendPutUnderGateAsync(overflowKey, overflowPayload, cancellationToken);
+        await journal.AppendPutAsync(overflowKey, overflowPayload, cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
 
         await ledger.WaitUntilValueAsync(ConditionAsync, cancellationToken);
@@ -163,16 +138,9 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     {
         var options = CreateOptions(Dir);
         using var ledger = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using (var journal = JournalCoordinatorFactory.Create(
-                         options,
-                         await ledger.ReadCurrentOrDefaultAsync(cancellationToken),
-                         ledger,
-                         new AsyncManualResetEvent(true),
-                         NullLoggerFactory.Instance,
-                         TimeProvider.System,
-                         out _))
+        await using (var journal = await WalTestJournal.OpenAsync(options, ledger, TimeProvider.System, cancellationToken))
         {
-            var pipelined = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
+            var pipelined = (await Assert.That(journal).IsTypeOf<WalCoordinator>())!;
             var overflowPayload = new byte[LargePayloadSize];
             Array.Fill(overflowPayload, Convert.ToByte('y'));
             var overflowFrameLen = FrameLength(overflowPayload, CacheKey.Default("overflow-key"));
@@ -183,21 +151,14 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         var segmentTwoPath = SegmentPath(Dir, 2);
         WriteHeaderOnlySegment(segmentTwoPath);
 
-        await using var restarted = JournalCoordinatorFactory.Create(
-            options,
-            await ledger.ReadCurrentOrDefaultAsync(cancellationToken),
-            ledger,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
-        var restartedPipelined = (await Assert.That(restarted).IsTypeOf<JournalCoordinator>())!;
+        await using var restarted = await WalTestJournal.OpenAsync(options, ledger, TimeProvider.System, cancellationToken);
+        var restartedPipelined = (await Assert.That(restarted).IsTypeOf<WalCoordinator>())!;
         _ = await Assert.That(restartedPipelined.CurrentSegmentIndex).IsEqualTo(1);
 
         var payload = new byte[LargePayloadSize];
         Array.Fill(payload, Convert.ToByte('y'));
         var key = CacheKey.Default("overflow-key");
-        await restarted.AppendPutUnderGateAsync(key, payload, cancellationToken);
+        await restarted.AppendPutAsync(key, payload, cancellationToken);
         await restarted.AwaitDurabilityCommitAsync(cancellationToken);
 
         await ledger.WaitUntilValueAsync(RolledToTwoAsync, cancellationToken);
@@ -209,7 +170,7 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         // No double counting: in-memory totals match the on-disk layout.
         var (segmentCount, totalBytes) = JournalReader.GetOnDiskSegmentStats(Dir);
         _ = await Assert.That(segmentCount).IsEqualTo(2);
-        _ = await Assert.That(restartedPipelined.EventLoop.JournalSegmentCount).IsEqualTo(2);
+        _ = await Assert.That(JournalReader.GetOnDiskSegmentStats(Dir).SegmentCount).IsEqualTo(2);
         _ = await Assert.That(restartedPipelined.UsedBytes).IsEqualTo(totalBytes);
         _ = await Assert.That(Directory.GetFiles(Dir, "*.tmp")).IsEmpty();
         return;
@@ -227,15 +188,8 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     {
         var options = CreateOptions(Dir);
         using var ledger = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await ledger.ReadCurrentOrDefaultAsync(cancellationToken),
-            ledger,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
-        var pipelined = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
+        await using var journal = await WalTestJournal.OpenAsync(options, ledger, TimeProvider.System, cancellationToken);
+        var pipelined = (await Assert.That(journal).IsTypeOf<WalCoordinator>())!;
 
         var overflowPayload = new byte[LargePayloadSize];
         Array.Fill(overflowPayload, Convert.ToByte('y'));
@@ -245,7 +199,10 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
 
         // A disposed ledger refuses every queued roll, so the journal-triggered roll fails.
         ledger.Dispose();
-        await journal.AppendPutUnderGateAsync(overflowKey, overflowPayload, cancellationToken);
+        var failed = journal.AppendPutAsync(overflowKey, overflowPayload, cancellationToken).AsTask();
+        await failed.WaitUntilAsync(static t => t.IsCompleted, TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(failed.IsFaulted).IsTrue();
+        _ = failed.Exception;
 
         await pipelined.WaitUntilAsync(static j => j.GetJournalThreadFailure() != null, TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
         _ = await Assert.That(journal.GetJournalThreadFailure()).IsNotNull();
@@ -255,27 +212,20 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         var segmentTwoPath = SegmentPath(Dir, 2);
         _ = await Assert.That(File.Exists(segmentTwoPath)).IsTrue();
         var header = await File.ReadAllBytesAsync(segmentTwoPath, cancellationToken);
-        _ = await Assert.That(header.Length >= JournalFraming.FileHeaderSize).IsTrue();
+        _ = await Assert.That(header.Length >= WalBlockHeader.Segment.Length).IsTrue();
         _ = await Assert.That(header.AsSpan(0, 4).SequenceEqual("SJRN"u8)).IsTrue();
-        _ = await Assert.That(header[4]).IsEqualTo(JournalFraming.Version);
+        _ = await Assert.That(header[4]).IsEqualTo(WalBlockHeader.Segment[4]);
     }
 
-    /// <summary>A roll target with a corrupt header is replaced instead of failing the roll.</summary>
+    /// <summary>An unrecognized target must not be overwritten.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task RollReplacesCorruptTargetHeader(CancellationToken cancellationToken)
+    public async Task RollRefusesCorruptTargetHeader(CancellationToken cancellationToken)
     {
         var options = CreateOptions(Dir);
         using var ledger = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await ledger.ReadCurrentOrDefaultAsync(cancellationToken),
-            ledger,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
-        var pipelined = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
+        await using var journal = await WalTestJournal.OpenAsync(options, ledger, TimeProvider.System, cancellationToken);
+        var pipelined = (await Assert.That(journal).IsTypeOf<WalCoordinator>())!;
 
         var overflowPayload = new byte[LargePayloadSize];
         Array.Fill(overflowPayload, Convert.ToByte('y'));
@@ -283,42 +233,32 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         var overflowFrameLen = FrameLength(overflowPayload, overflowKey);
         await FillSegmentOneForOverflowAsync(pipelined, overflowFrameLen, cancellationToken);
 
-        // Header-sized garbage: length checks pass, header validation throws inside
-        // the provisioner, which must fall back to replacing the target.
-        await File.WriteAllBytesAsync(SegmentPath(Dir, 2), new byte[JournalFraming.FileHeaderSize], cancellationToken);
+        var path = SegmentPath(Dir, 2);
+        var invalid = new byte[WalBlockHeader.Segment.Length];
+        await File.WriteAllBytesAsync(path, invalid, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            journal.AppendPutAsync(overflowKey, overflowPayload, cancellationToken),
+            TimeSpan.FromSeconds(15),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await Assert.That((await ledger.ReadCurrentOrDefaultAsync(cancellationToken)).CurrentJournal).IsEqualTo(1);
+        _ = await Assert.That(journal.GetJournalThreadFailure()).IsTypeOf<InvalidDataException>();
 
-        await journal.AppendPutUnderGateAsync(overflowKey, overflowPayload, cancellationToken);
-        await journal.AwaitDurabilityCommitAsync(cancellationToken);
-
-        await ledger.WaitUntilValueAsync(ConditionAsync, cancellationToken);
-
-        _ = await Assert.That((await ledger.ReadCurrentOrDefaultAsync(cancellationToken)).CurrentJournal).IsEqualTo(2);
-        _ = await Assert.That(ContainsPutKey(Dir, 2, "overflow-key")).IsTrue();
-        _ = await Assert.That(journal.GetJournalThreadFailure()).IsNull();
-        return;
-
-        static async ValueTask<bool> ConditionAsync(Ledger s, CancellationToken ct)
-        {
-            return (await s.ReadCurrentOrDefaultAsync(ct).ConfigureAwait(false)).CurrentJournal == 2;
-        }
+        // The failed append can complete before the writer releases its handle on the target.
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            pipelined.StopAsync(), TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(Convert.ToHexString(await File.ReadAllBytesAsync(path, cancellationToken))).IsEqualTo(Convert.ToHexString(invalid));
     }
 
-    /// <summary>A roll replaces a torn pre-created target; only the replacement delta enters the totals.</summary>
+    /// <summary>A roll completes a torn pre-created target and accounts for the complete segment.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RollReplacesTornPrecreatedTarget(CancellationToken cancellationToken)
     {
         var options = CreateOptions(Dir);
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
-        var pipelined = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
+        await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
+        var pipelined = (await Assert.That(journal).IsTypeOf<WalCoordinator>())!;
 
         var overflowPayload = new byte[LargePayloadSize];
         Array.Fill(overflowPayload, Convert.ToByte('y'));
@@ -327,10 +267,9 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         await FillSegmentOneForOverflowAsync(pipelined, overflowFrameLen, cancellationToken);
 
         // Foreign torn leftover at the roll target (2 bytes, created after startup stats).
-        const int tornLength = 2;
         await File.WriteAllBytesAsync(SegmentPath(Dir, 2), ReadOnlyMemory<byte>.Of(0x53, 0x4A), cancellationToken);
 
-        await journal.AppendPutUnderGateAsync(overflowKey, overflowPayload, cancellationToken);
+        await journal.AppendPutAsync(overflowKey, overflowPayload, cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
 
         await manifestStore.WaitUntilValueAsync(RolledToTwoAsync, cancellationToken);
@@ -342,13 +281,11 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         File.Copy(SegmentPath(Dir, 2), segmentTwoCopyPath, true);
         var segmentTwo = await File.ReadAllBytesAsync(segmentTwoCopyPath, cancellationToken);
         _ = await Assert.That(segmentTwo.AsSpan(0, 4).SequenceEqual("SJRN"u8)).IsTrue();
-        _ = await Assert.That(segmentTwo[4]).IsEqualTo(JournalFraming.Version);
+        _ = await Assert.That(segmentTwo[4]).IsEqualTo(WalBlockHeader.Segment[4]);
         _ = await Assert.That(Directory.GetFiles(Dir, "*.tmp")).IsEmpty();
 
-        // The foreign torn bytes were never counted (single-writer model counts only writer-caused
-        // growth), so the total lags on-disk by exactly those bytes.
         var (_, totalBytes) = JournalReader.GetOnDiskSegmentStats(Dir);
-        _ = await Assert.That(pipelined.UsedBytes).IsEqualTo(totalBytes - tornLength);
+        _ = await Assert.That(pipelined.UsedBytes).IsEqualTo(totalBytes);
         return;
 
         static async ValueTask<bool> RolledToTwoAsync(Ledger s, CancellationToken ct)
@@ -365,17 +302,10 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         var dataDir = PathKit.Combine(Dir, "auto-created");
         var options = CreateOptions(dataDir);
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            new State { CurrentJournal = 1, NextSequence = 1, LastSnapshot = null },
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
-        var pipelined = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
+        await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
+        var pipelined = (await Assert.That(journal).IsTypeOf<WalCoordinator>())!;
 
-        await journal.AppendPutUnderGateAsync(CacheKey.Default("k"), new byte[] { 1, 2, 3 }, cancellationToken);
+        await journal.AppendPutAsync(CacheKey.Default("k"), new byte[] { 1, 2, 3 }, cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
 
         _ = await Assert.That(Directory.Exists(dataDir)).IsTrue();
@@ -390,52 +320,37 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         var options = CreateOptions(Dir);
         using var ledger = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         var record = BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "k", "v");
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 1, record);
+        WalTestJournal.WriteSegment(JournalPaths.BuildSegmentPath(Dir, 1), record);
         await ledger.WriteAsync(new State { CurrentJournal = 1, NextSequence = 2, LastSnapshot = null }, cancellationToken);
 
         // Torn roll target: 3 bytes, shorter than a valid header.
         await File.WriteAllBytesAsync(SegmentPath(Dir, 2), ReadOnlyMemory<byte>.Of(0x53, 0x4A, 0x52), cancellationToken);
 
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await ledger.ReadCurrentOrDefaultAsync(cancellationToken),
-            ledger,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
-        var pipelined = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
+        await using var journal = await WalTestJournal.OpenAsync(options, ledger, TimeProvider.System, cancellationToken);
+        var pipelined = (await Assert.That(journal).IsTypeOf<WalCoordinator>())!;
         _ = await Assert.That(journal.NextSequence).IsEqualTo(2UL);
         _ = await Assert.That(pipelined.CurrentSegmentIndex).IsEqualTo(1);
 
         var repaired = await File.ReadAllBytesAsync(SegmentPath(Dir, 2), cancellationToken);
-        _ = await Assert.That(repaired.Length).IsEqualTo(JournalFraming.FileHeaderSize);
+        _ = await Assert.That(repaired.Length).IsEqualTo(WalBlockHeader.Segment.Length);
         _ = await Assert.That(repaired.AsSpan(0, 4).SequenceEqual("SJRN"u8)).IsTrue();
-        _ = await Assert.That(repaired[4]).IsEqualTo(JournalFraming.Version);
+        _ = await Assert.That(repaired[4]).IsEqualTo(WalBlockHeader.Segment[4]);
     }
 
-    /// <summary>An existing zero-length segment does not fail startup.</summary>
+    /// <summary>An empty segment cannot replace previously published records.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task ZeroLengthSegmentStartsUp(CancellationToken cancellationToken)
+    public async Task EmptySegmentCannotRollBack(CancellationToken cancellationToken)
     {
         var options = CreateOptions(Dir);
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         await File.WriteAllBytesAsync(SegmentPath(Dir, 1), [], cancellationToken);
-        await manifestStore.WriteAsync(new State { CurrentJournal = 1, NextSequence = 7, LastSnapshot = null }, cancellationToken);
-
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
+        await manifestStore.WriteAsync(new State { CurrentJournal = 1, NextSequence = 7 }, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            WalTestJournal.PrepareAsync(options, manifestStore, cancellationToken),
+            TimeSpan.FromSeconds(15),
             TimeProvider.System,
-            out _);
-        var pipelined = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
-
-        _ = await Assert.That(journal.NextSequence).IsEqualTo(7UL);
-        _ = await Assert.That(pipelined.CurrentSegmentIndex).IsEqualTo(1);
+            cancellationToken);
     }
 
     private static bool ContainsPutKey(string dataDir, int segmentIndex, string key)
@@ -444,14 +359,28 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         if (!File.Exists(path))
             return false;
 
-        var isolatedDataDir = PathKit.Combine(dataDir, $"segment-reader-{NodeInvariantIndexStrings.Format(segmentIndex)}");
-        _ = Directory.CreateDirectory(isolatedDataDir);
-        File.Copy(path, JournalReadPath.BuildSegmentPath(isolatedDataDir, segmentIndex), true);
-
-        using var enumerator = JournalReadPath.ReadAll(isolatedDataDir, segmentIndex, CancellationToken.None);
-        while (enumerator.MoveNext())
+        var next = 1UL;
+        for (var index = 1; index <= segmentIndex; index++)
         {
-            var record = enumerator.Current;
+            using var stream = new WalInput(SegmentPath(dataDir, index));
+            if (!WalBlockScanner.ReadSegmentHeader(stream))
+                return false;
+
+            while (WalBlockScanner.ReadNext(stream, next) is { } records)
+            {
+                next += Convert.ToUInt64(records.Length);
+                if (index == segmentIndex && ContainsKey(records, key))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContainsKey(JournalRecord[] records, string key)
+    {
+        foreach (var record in records)
+        {
             if (record.Operation is JournalOperationKind.Put && string.Equals(record.Key.Key, key, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
@@ -465,7 +394,7 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         JournalMaxSegmentMb = 1,
     };
 
-    private static async Task FillSegmentOneForOverflowAsync(JournalCoordinator journal, int overflowFrameLen, CancellationToken cancellationToken)
+    private static async Task FillSegmentOneForOverflowAsync(WalCoordinator journal, int overflowFrameLen, CancellationToken cancellationToken)
     {
         var fillPayload = new byte[FillPayloadSize];
         Array.Fill(fillPayload, Convert.ToByte('x'));
@@ -475,18 +404,18 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
 
         for (var i = 0; i < 16_384 && journal.CurrentSegmentIndex == 1; i++)
         {
-            if (journal.EventLoop.ActiveSegmentWrittenBytes + overflowFrameLen > maxBytes)
+            if (journal.UsedBytes + overflowFrameLen > maxBytes)
                 break;
 
-            if (journal.EventLoop.ActiveSegmentWrittenBytes + fillFrameLen > maxBytes)
+            if (journal.UsedBytes + fillFrameLen > maxBytes)
                 break;
 
-            await journal.AppendPutUnderGateAsync(fillKey, fillPayload, cancellationToken);
+            await journal.AppendPutAsync(fillKey, fillPayload, cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
         }
 
         _ = await Assert.That(journal.CurrentSegmentIndex).IsEqualTo(1);
-        _ = await Assert.That(journal.EventLoop.ActiveSegmentWrittenBytes + overflowFrameLen > maxBytes).IsTrue();
+        _ = await Assert.That(journal.UsedBytes + overflowFrameLen > maxBytes).IsTrue();
     }
 
     private static int FrameLength(ReadOnlyMemory<byte> payload, CacheKey key)
@@ -499,15 +428,15 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
             Key = key,
             PutEntryBytes = payload,
         };
-        return JournalFraming.FrameTotalLength(BinaryJournalCodec.PrepareEncode(record).BodyLength);
+        return PreparedWalBlock.Prepare([record]).TotalLength;
     }
 
     private static string SegmentPath(string dir, int i) => PathKit.Combine(dir, $"{FilePrefixes.Journal}{NodeInvariantIndexStrings.FormatD6(i)}{FileExtensions.Journal}");
 
     private static void WriteHeaderOnlySegment(string path)
     {
-        Span<byte> header = stackalloc byte[JournalFraming.FileHeaderSize];
-        JournalFraming.WriteFileHeader(header);
+        Span<byte> header = stackalloc byte[WalBlockHeader.Segment.Length];
+        WalBlockHeader.Segment.CopyTo(header);
         using var handle = File.OpenHandle(path, FileMode.Create, FileAccess.Write);
         RandomAccess.Write(handle, header, 0);
     }

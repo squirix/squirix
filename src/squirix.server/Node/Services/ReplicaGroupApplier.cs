@@ -217,7 +217,8 @@ internal sealed class ReplicaGroupApplier
         if (applied <= status.LastAppliedIndex)
             return;
 
-        await durability.AwaitDurabilityCommitAsync(cancellationToken).ConfigureAwait(false);
+        IJournalDurabilityCoordinator fence = durability is IWalReadySource { ReadyQueue: { } queue } ? queue : durability;
+        await fence.AwaitDurabilityCommitAsync(cancellationToken).ConfigureAwait(false);
         var result = await log.AdvanceAppliedAsync(applied, cancellationToken).ConfigureAwait(false);
         if (!result.Success)
             throw new InvalidOperationException($"Local group applied advance was refused: {result.RefusalCode}.");

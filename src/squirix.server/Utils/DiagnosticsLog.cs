@@ -36,12 +36,6 @@ internal static class DiagnosticsLog
             Events.JournalFailureSurfacedOnStopEvent.Write(logger, ServerLogLevel.Error, exception, ValueTuple.Create(latchedBeforeShutdown));
     }
 
-    internal static void JournalHighResolutionTimerUnavailable(IServerLogger logger)
-    {
-        if (logger.IsEnabled(ServerLogLevel.Information))
-            Events.HighResolutionTimerUnavailableEvent.Write(logger, ServerLogLevel.Information, null, ValueTuple.Create());
-    }
-
     internal static void JournalInFlightApplyWaitTimedOut(IServerLogger logger)
     {
         if (logger.IsEnabled(ServerLogLevel.Error))
@@ -54,34 +48,10 @@ internal static class DiagnosticsLog
             Events.JournalMetricFileProbeFailedEvent.Write(logger, ServerLogLevel.Debug, exception, ValueTuple.Create(file));
     }
 
-    internal static void JournalProducerQuiescenceTimedOut(IServerLogger logger)
-    {
-        if (logger.IsEnabled(ServerLogLevel.Debug))
-            Events.JournalProducerQuiescenceTimedOutEvent.Write(logger, ServerLogLevel.Debug, null, ValueTuple.Create());
-    }
-
-    internal static void JournalShutdownInducedFailureIgnored(IServerLogger logger, Exception exception)
-    {
-        if (logger.IsEnabled(ServerLogLevel.Debug))
-            Events.ShutdownInducedFailureIgnoredEvent.Write(logger, ServerLogLevel.Debug, exception, ValueTuple.Create());
-    }
-
-    internal static void JournalShutdownMarkerTimedOut(IServerLogger logger)
-    {
-        if (logger.IsEnabled(ServerLogLevel.Debug))
-            Events.JournalShutdownMarkerTimedOutEvent.Write(logger, ServerLogLevel.Debug, null, ValueTuple.Create());
-    }
-
     internal static void JournalStopFailedOnDispose(IServerLogger logger, Exception exception)
     {
         if (logger.IsEnabled(ServerLogLevel.Error))
             Events.JournalStopFailedOnDisposeEvent.Write(logger, ServerLogLevel.Error, exception, ValueTuple.Create());
-    }
-
-    internal static void JournalThreadExitOnCancel(IServerLogger logger)
-    {
-        if (logger.IsEnabled(ServerLogLevel.Debug))
-            Events.JournalThreadExitOnCancelEvent.Write(logger, ServerLogLevel.Debug, null, ValueTuple.Create());
     }
 
     internal static void JournalThreadJoinTimedOut(IServerLogger logger, int faultedInFlightWaiters, int queuedAcceptedAppends)
@@ -128,11 +98,6 @@ internal static class DiagnosticsLog
 
     private static class Events
     {
-        internal static readonly LogEvent HighResolutionTimerUnavailableEvent = new(
-            3028,
-            nameof(JournalHighResolutionTimerUnavailable),
-            "Journal group commit batch deadline uses the system clock tick: the high-resolution timer is unavailable on this Windows version, so a short MaxWait may be rounded up to about 15.6 ms");
-
         internal static readonly LogEvent HostDisposeFailedAfterStartFailureEvent = new(
             3018,
             nameof(HostDisposeFailedAfterStartFailure),
@@ -165,22 +130,10 @@ internal static class DiagnosticsLog
 
         internal static readonly LogEvent JournalMetricFileProbeFailedEvent = new(3027, nameof(JournalMetricFileProbeFailed), "Journal segment metric probe failed for {File}");
 
-        internal static readonly LogEvent JournalProducerQuiescenceTimedOutEvent = new(
-            3011,
-            nameof(JournalProducerQuiescenceTimedOut),
-            "Journal producers did not quiesce within the shutdown budget");
-
-        internal static readonly LogEvent JournalShutdownMarkerTimedOutEvent = new(
-            3012,
-            nameof(JournalShutdownMarkerTimedOut),
-            "Shutdown marker did not enter the journal ring within the shutdown budget");
-
         internal static readonly LogEvent JournalStopFailedOnDisposeEvent = new(
             3019,
             nameof(JournalStopFailedOnDispose),
             "Journal stop failed during dispose; acknowledged frames may not be durable, or the journal thread may remain open");
-
-        internal static readonly LogEvent JournalThreadExitOnCancelEvent = new(3024, nameof(JournalThreadExitOnCancel), "Journal I/O thread exited on background cancellation");
 
         internal static readonly LogEvent JournalThreadJoinTimedOutEvent = new(
             3013,
@@ -206,14 +159,9 @@ internal static class DiagnosticsLog
 
         internal static readonly LogEvent ServerWorkerFailedEvent = new(3090, nameof(ServerWorkerFailed), "Background service {Service} failed; stopping the node");
 
-        internal static readonly LogEvent ShutdownInducedFailureIgnoredEvent = new(
-            3021,
-            nameof(JournalShutdownInducedFailureIgnored),
-            "Journal pipeline was failed by the shutdown itself (a refused maintenance step); not a data failure");
-
         internal static readonly LogEvent ThreadLeakedOnShutdownTimeoutEvent = new(
             3014,
             nameof(JournalThreadLeakedOnShutdownTimeout),
-            "Journal I/O thread still alive after the stop deadline; writer, ring, and gates stay open until a later stop; {FaultedInFlightWaiters} in-flight durability waiters faulted; {QueuedAcceptedAppends} accepted appends still queued");
+            "Journal I/O thread still alive after the stop deadline; writer, queues, and gates stay open until a later stop; {FaultedInFlightWaiters} in-flight durability waiters faulted; {QueuedAcceptedAppends} accepted appends still queued");
     }
 }

@@ -9,6 +9,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
@@ -48,7 +49,7 @@ public sealed class JournalStopOrderTests : NodeIntegrationTestBase
         await node.StopAsync(cancellationToken);
 
         _ = await Assert.That(probe.AppendedWhileStopping).IsEqualTo(2);
-        var rejected = journal.AppendPutUnderGateAsync(CacheKey.Default("after-stop"), StopProbe.Payload, cancellationToken);
+        var rejected = journal.AppendPutAsync(CacheKey.Default("after-stop"), StopProbe.Payload, cancellationToken);
         _ = await NodeAsyncAssert.ThrowsOneOfAsync<InvalidOperationException, ObjectDisposedException>(
             rejected.AsTask(),
             TimeSpan.FromSeconds(5),
@@ -61,11 +62,11 @@ public sealed class JournalStopOrderTests : NodeIntegrationTestBase
     private static List<string> ReadPutKeys(string dataDir, CancellationToken cancellationToken)
     {
         var keys = new List<string>();
-        using var records = JournalReadPath.ReadAll(dataDir, 1, cancellationToken);
-        while (records.MoveNext())
+        var plan = WalRecovery.Prepare(dataDir, new State(), [], cancellationToken);
+        foreach (var record in plan.Replay(cancellationToken))
         {
-            if (records.Current.Operation == JournalOperationKind.Put)
-                keys.Add(records.Current.Key.ToString());
+            if (record.Operation == JournalOperationKind.Put)
+                keys.Add(record.Key.ToString());
         }
 
         return keys;
@@ -111,7 +112,7 @@ public sealed class JournalStopOrderTests : NodeIntegrationTestBase
 
             public async Task StopAsync(CancellationToken cancellationToken)
             {
-                await _journal.AppendPutUnderGateAsync(_key, Payload, CancellationToken.None);
+                await _journal.AppendPutAsync(_key, Payload, CancellationToken.None);
                 _ = Interlocked.Increment(ref _probe._appended);
             }
         }

@@ -209,9 +209,6 @@ M:Squirix.Server.SquirixServerOptions::TryValidate(System.Collections.Generic.IR
 M:Squirix.Server.SquirixServerOptions::UsePersistence(System.String)
 M:Squirix.Server.SquirixServerOptions::Validate()
 M:Squirix.Server.SquirixServerPeerOptions::.ctor()
-M:Squirix.Server.Storage.Journaling.Abstractions.JournalPostEnqueueFaultException::.ctor()
-M:Squirix.Server.Storage.Journaling.Abstractions.JournalPostEnqueueFaultException::.ctor(System.String)
-M:Squirix.Server.Storage.Journaling.Abstractions.JournalPostEnqueueFaultException::.ctor(System.String,System.Exception)
 M:Squirix.Server.Clustering.TransferLeadershipRequest::.ctor()
 M:Squirix.Transport.Wire.RpcOperationIdentity::New()
 P:Squirix.Server.Clustering.SetPlacementPolicyRequest::AllowsLeaderTransfers:System.Boolean.get
@@ -916,6 +913,5 @@ T:Squirix.Server.SquirixServerBackpressureOptions
 T:Squirix.Server.SquirixServerJournalOptions
 T:Squirix.Server.SquirixServerOptions
 T:Squirix.Server.SquirixServerPeerOptions
-T:Squirix.Server.Storage.Journaling.Abstractions.JournalPostEnqueueFaultException
 T:Squirix.Server.Clustering.TransferLeadershipRequest
 T:Squirix.Transport.Wire.RpcOperationIdentity

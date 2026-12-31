@@ -7,14 +7,13 @@ using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage;
-using Squirix.Server.TestKit.Logging;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
 
 /// <summary>
-/// Latency of a small set on one key while another key is touched or updated with a 1 MiB value in a loop, with group commit on. The decided
-/// entry of a touch is encoded under the mutation gate, so the gap to the run without the concurrent mutation is the gate hold it adds.
+/// Latency of a small set on one key while another key is touched or updated with a 1 MiB value in a loop, with group commit on. The concurrent
+/// mutation shares the WAL writer with the small sets.
 /// </summary>
 [MemoryDiagnoser]
 [SimpleJob(warmupCount: 1, iterationCount: 5)]
@@ -56,7 +55,7 @@ public class JournalDecidedEntryContentionBenchmarks
         return Task.WhenAll(writes);
     }
 
-    /// <summary>Runs small sets with nothing else contending for the mutation gate.</summary>
+    /// <summary>Runs small sets with no concurrent mutations.</summary>
     /// <returns>A task that completes when all sets finish.</returns>
     [Benchmark(Baseline = true, OperationsPerInvoke = OperationsPerInvoke)]
     public Task SetAloneAsync() => SetWhileAsync(null);
@@ -96,8 +95,7 @@ public class JournalDecidedEntryContentionBenchmarks
         var cache = new StubCache(_largeValue);
         _decorator = new JournalLoggingCacheDecorator<string>(
             cache,
-            _host.Coordinator,
-            new DurableMutationExecutor(_host.Coordinator, NullLogger<DurableMutationExecutor>.Instance),
+            _host.Executor,
             TimeProvider.System,
             cache);
         _smallEntry = new NodeCacheEntry<string> { Value = "v" };

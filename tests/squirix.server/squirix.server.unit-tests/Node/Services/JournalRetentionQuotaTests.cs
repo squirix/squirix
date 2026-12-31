@@ -7,8 +7,8 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.Storage.Journaling;
-using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Snapshot.Binary;
 using Squirix.Server.TestKit;
@@ -43,7 +43,7 @@ public sealed class JournalRetentionQuotaTests : IsolatedStorageTestBase
         var kit = new JournalReplayKit(Dir, journalMaxTotalBytesMb: QuotaMb);
         await using (var session = await kit.OpenAsync(JournalReplayKit.CreateWriteClock(TimeSpan.Zero), cancellationToken))
         {
-            var coordinator = (await Assert.That(session.Journal).IsTypeOf<JournalCoordinator>())!;
+            var coordinator = (await Assert.That(session.Journal).IsTypeOf<WalCoordinator>())!;
             _ = await FillUntilRefusedAsync(session, cancellationToken);
             var usedAtQuota = session.Journal.UsedBytes;
             await PublishSnapshotAsync(session, kit, coordinator.CurrentSegmentIndex, coordinator.NextSequence, cancellationToken);
@@ -73,7 +73,7 @@ public sealed class JournalRetentionQuotaTests : IsolatedStorageTestBase
     {
         var kit = new JournalReplayKit(Dir, journalMaxTotalBytesMb: QuotaMb);
         await using var session = await kit.OpenAsync(JournalReplayKit.CreateWriteClock(TimeSpan.Zero), cancellationToken);
-        var coordinator = (await Assert.That(session.Journal).IsTypeOf<JournalCoordinator>())!;
+        var coordinator = (await Assert.That(session.Journal).IsTypeOf<WalCoordinator>())!;
         _ = await FillUntilRefusedAsync(session, cancellationToken);
         var usedAtQuota = session.Journal.UsedBytes;
         var replayFrom = coordinator.CurrentSegmentIndex;
@@ -83,7 +83,7 @@ public sealed class JournalRetentionQuotaTests : IsolatedStorageTestBase
         await coordinator.WaitUntilAsync(j => j.UsedBytes < usedAtQuota - (FillValueLength * 2L), Bound, TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(session.Journal.UsedBytes).IsGreaterThanOrEqualTo(OnDiskBytes());
-        _ = await Assert.That(JournalReadPath.EnumerateSegments(Dir, 1).Length).IsEqualTo(1);
+        _ = await Assert.That(JournalReader.EnumerateSegments(Dir, 1).Length).IsEqualTo(1);
         await session.Cache.SetEntryAsync(
             UnitMutationOpIds.Default,
             new CacheKey(JournalReplayKit.CacheName, "after-retention"),
@@ -157,7 +157,7 @@ public sealed class JournalRetentionQuotaTests : IsolatedStorageTestBase
     private long OnDiskBytes()
     {
         long bytes = 0;
-        foreach (var segment in JournalReadPath.EnumerateSegments(Dir, 1))
+        foreach (var segment in JournalReader.EnumerateSegments(Dir, 1))
             bytes += new FileInfo(segment.Path).Length;
 
         return bytes;

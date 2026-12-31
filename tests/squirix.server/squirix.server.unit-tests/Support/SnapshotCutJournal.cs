@@ -1,8 +1,8 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Core;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Threading;
 
 namespace Squirix.Server.UnitTests.Support;
@@ -33,6 +33,8 @@ internal sealed class SnapshotCutJournal : IJournalCoordinator
     public long AppendedBytes { get; set; } = 1024;
 
     /// <inheritdoc />
+    public WalReadyQueue? ReadyQueue => null;
+
     public long AppendedOps { get; set; } = 1;
 
     /// <inheritdoc />
@@ -68,19 +70,6 @@ internal sealed class SnapshotCutJournal : IJournalCoordinator
     /// <summary>Gets or sets the failure <see cref="GetJournalThreadFailure" /> reports, or <see langword="null" /> while the pipeline is not latched.</summary>
     internal Exception? LatchedFailure { get; set; }
 
-    public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, JournalPutPayload entryBytes, CancellationToken cancellationToken) => default;
-
-    /// <inheritdoc />
-    public ValueTask AppendPutWithEvictionAsync(
-        JournalAppendContext ownership,
-        CacheKey key,
-        JournalPutPayload entryBytes,
-        string evictedKey,
-        CancellationToken cancellationToken) => throw new NotSupportedException();
-
-    /// <inheritdoc />
-    public ValueTask AppendRemoveAsync(JournalAppendContext ownership, CacheKey key, CancellationToken cancellationToken) => default;
-
     /// <inheritdoc />
     public ValueTask AwaitDurabilityCommitAsync(CancellationToken cancellationToken) => default;
 
@@ -97,23 +86,6 @@ internal sealed class SnapshotCutJournal : IJournalCoordinator
         var barrier = await captureUnderBarrier(state, 1, cancellationToken).ConfigureAwait(false);
         return await buildOutsideBarrier(state, 1, barrier, cancellationToken).ConfigureAwait(false);
     }
-
-    /// <inheritdoc />
-    public ValueTask<TResult> ExecuteUnderSnapshotBarrierAsync<TResult>(
-        Func<AsyncLockOwnership, CancellationToken, ValueTask<TResult>> action,
-        CancellationToken cancellationToken) => default;
-
-    /// <inheritdoc />
-    public ValueTask<TResult> ExecuteUnderSnapshotBarrierAsync<TState, TResult>(
-        TState state,
-        Func<TState, AsyncLockOwnership, CancellationToken, ValueTask<TResult>> action,
-        CancellationToken cancellationToken) => default;
-
-    /// <inheritdoc />
-    public ValueTask ExecuteUnderSnapshotBarrierAsync<TState>(
-        TState state,
-        Func<TState, AsyncLockOwnership, CancellationToken, ValueTask> action,
-        CancellationToken cancellationToken) => default;
 
     /// <inheritdoc />
     public void FailJournalPipeline(Exception reason) => FailedWith = reason;

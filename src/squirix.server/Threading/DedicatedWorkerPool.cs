@@ -52,6 +52,16 @@ internal sealed class DedicatedWorkerPool<T> : IDisposable
         _onStopTimeout = onStopTimeout;
     }
 
+    /// <summary>Gets the number of dedicated threads currently assigned to the pool, including idle workers.</summary>
+    internal int WorkerCount
+    {
+        get
+        {
+            lock (_gate)
+                return _threads.Count;
+        }
+    }
+
     /// <summary>Stops the pool within its budget and reports a timeout through the stop-timeout callback.</summary>
     public void Dispose()
     {

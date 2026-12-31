@@ -145,6 +145,7 @@ internal static class FileEx
     /// <param name="tempPath">Path to the fully written temp file.</param>
     /// <param name="finalPath">Destination path that must not exist.</param>
     /// <param name="timeProvider">Clock used to wait between attempts.</param>
+    /// <param name="observeSync">Optional observer around the directory sync after rename.</param>
     /// <returns>The attempts made and, when a sharing failure was observed, the holders of <paramref name="tempPath" />; failures throw.</returns>
     /// <remarks>
     /// An existing destination fails with an <see cref="IOException" /> and is left unchanged; it is never replaced.
@@ -157,7 +158,7 @@ internal static class FileEx
     /// Every other failure surfaces on the first attempt.
     /// The temp file is never deleted by this method, so the caller keeps ownership of it on failure.
     /// </remarks>
-    internal static PublishResult PublishFile(string tempPath, string finalPath, TimeProvider timeProvider)
+    internal static PublishResult PublishFile(string tempPath, string finalPath, TimeProvider timeProvider, Action<string, bool>? observeSync = null)
     {
         var validatedTemp = FilePathValidator.ResolveValidatedFilePath(tempPath);
         var validatedFinal = FilePathValidator.ResolveValidatedFilePath(finalPath);
@@ -190,7 +191,9 @@ internal static class FileEx
         }
 
         // Temp and final always share a directory; flushing the destination's parent directory is enough to make the rename's directory entry durable.
+        observeSync?.Invoke(validatedFinal, false);
         FlushDirectoryEntry(validatedFinal);
+        observeSync?.Invoke(validatedFinal, true);
         return new PublishResult(attempt, holders);
     }
 

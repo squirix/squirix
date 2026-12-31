@@ -5,8 +5,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
-using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.Storage.Snapshot.Binary;
 using Squirix.Server.TestKit.IO;
@@ -119,25 +118,21 @@ public sealed class ReplicatedIdempotencyTests
         _ = await Assert.That(status.CommitIndex).IsGreaterThan(0UL);
     }
 
-    private static async Task<IJournalCoordinator> CreateJournalAsync(RecoveryScenarioBuilder scenario, PersistenceOptions persistence, CancellationToken cancellationToken) =>
-        JournalCoordinatorFactory.Create(
-            persistence,
-            await scenario.Ledger.ReadCurrentOrDefaultAsync(cancellationToken),
-            scenario.Ledger,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+    private static Task<WalCoordinator> CreateJournalAsync(RecoveryScenarioBuilder scenario, PersistenceOptions persistence, CancellationToken cancellationToken) =>
+        WalTestJournal.OpenAsync(persistence, scenario.Ledger, TimeProvider.System, cancellationToken);
 
     private static PersistenceOptions CreatePersistence(string dataDir) => new() { DataDir = dataDir, JournalMaxSegmentMb = 16 };
 
-    private static Task RunRecoveryAsync(RecoveryScenarioBuilder scenario, PersistenceOptions persistence, CancellationToken cancellationToken)
+    private static async Task RunRecoveryAsync(RecoveryScenarioBuilder scenario, PersistenceOptions persistence, CancellationToken cancellationToken)
     {
         var recovery = new RecoveryService<object?>(
             new RecoveryOptions { BlockOnStart = true },
             NullLogger<RecoveryService<object?>>.Instance,
-            new RecoveryDependencies<object?>(persistence, scenario.Ledger, scenario.Cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), TimeProvider.System));
-        return recovery.StartAsync(cancellationToken);
+            new RecoveryDependencies<object?>(persistence, scenario.Ledger, scenario.Cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), TimeProvider.System))
+        {
+            Wal = await WalTestJournal.PrepareAsync(persistence, scenario.Ledger, cancellationToken),
+        };
+        await recovery.StartAsync(cancellationToken);
     }
 
     private static async Task<FollowerLogStatus> StatusAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken)

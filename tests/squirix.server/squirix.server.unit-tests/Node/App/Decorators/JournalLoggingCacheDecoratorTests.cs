@@ -9,12 +9,10 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -234,19 +232,12 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
             JournalMaxSegmentMb = 1,
         };
         var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var journal = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         var physical = TestCache.Create<string>(TimeProvider.System);
         var calls = new InnerCalls();
         var inner = CreateInner(physical, calls);
-        var executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance);
-        var cache = new JournalLoggingCacheDecorator<string>(inner, journal, executor, TimeProvider.System, physical.RawReader);
+        var executor = WalTestJournal.Executor(journal);
+        var cache = new JournalLoggingCacheDecorator<string>(inner, executor, TimeProvider.System, physical.RawReader);
         return new Harness(dir, manifestStore, journal, inner, calls, cache);
     }
 
@@ -286,7 +277,7 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     {
         NodeCacheEntry<string>? none = null;
         var last = (Operation: JournalOperationKind.WaitForStartup, Entry: none);
-        using var records = JournalReadPath.ReadAll(dir, 1, cancellationToken);
+        using var records = WalTestJournal.Replay(dir, cancellationToken).GetEnumerator();
         while (records.MoveNext())
         {
             // The reader reuses its frame buffer, so the entry is decoded before the next record is read.

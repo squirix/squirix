@@ -11,6 +11,7 @@ using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Snapshot.Binary;
 using Squirix.Server.TestKit;
@@ -48,7 +49,8 @@ internal sealed class JournalReplayKit
             DataDir = dir,
             JournalMaxSegmentMb = journalMaxSegmentMb,
             JournalMaxTotalBytesMb = journalMaxTotalBytesMb,
-            JournalGroupCommitMaxWait = groupCommit ? TimeSpan.FromMilliseconds(1) : null,
+            JournalGroupCommitMaxWait = groupCommit ? TimeSpan.FromMilliseconds(1) : TimeSpan.Zero,
+            JournalGroupCommitMaxBatch = groupCommit ? 32 : 1,
         };
     }
 
@@ -78,7 +80,7 @@ internal sealed class JournalReplayKit
     internal int CountJournalRecords(CancellationToken cancellationToken)
     {
         var count = 0;
-        using var records = JournalReadPath.ReadAll(Dir, 1, cancellationToken);
+        using var records = WalTestJournal.Replay(Dir, cancellationToken).GetEnumerator();
         while (records.MoveNext())
             count++;
 
@@ -92,19 +94,11 @@ internal sealed class JournalReplayKit
     internal async Task<Session> OpenAsync(FakeTimeProvider clock, CancellationToken cancellationToken)
     {
         var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var journal = JournalCoordinatorFactory.Create(
-            Persistence,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            clock,
-            out _);
+        var journal = await WalTestJournal.OpenAsync(Persistence, manifestStore, new WriteClock(clock), cancellationToken);
         var physical = TestCache.Create<string>(clock);
         var cache = new JournalLoggingCacheDecorator<string>(
             new RequestCacheAdapter<string>(physical),
-            journal,
-            new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance),
+            WalTestJournal.Executor(journal),
             clock,
             physical.RawReader);
         return new Session(manifestStore, journal, physical, cache, clock);
@@ -117,7 +111,7 @@ internal sealed class JournalReplayKit
     internal NodeCacheEntry<string> ReadLastJournaledPut(CancellationToken cancellationToken)
     {
         NodeCacheEntry<string>? last = null;
-        using var records = JournalReadPath.ReadAll(Dir, 1, cancellationToken);
+        using var records = WalTestJournal.Replay(Dir, cancellationToken).GetEnumerator();
         while (records.MoveNext())
         {
             if (records.Current.Operation == JournalOperationKind.Put && JournalEntryPayload.TryDecode<string>(records.Current.PutEntryBytes.Span, out var entry, out _))
@@ -139,7 +133,13 @@ internal sealed class JournalReplayKit
     /// <param name="expiry">Who decides expiry in the recovery and the recovered cache.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The recovered cache.</returns>
-    internal async Task<ICacheOwner<string>> RecoverAsync(TimeProvider clock, CacheExpiryAuthority expiry, CancellationToken cancellationToken)
+    internal async Task<ICacheOwner<string>> RecoverAsync(TimeProvider clock, CacheExpiryAuthority expiry, CancellationToken cancellationToken) =>
+        (await RecoverWithPlanAsync(clock, expiry, cancellationToken)).Cache;
+
+    internal async Task<(ICacheOwner<string> Cache, WalRecovery Plan)> RecoverWithPlanAsync(
+        TimeProvider clock,
+        CacheExpiryAuthority expiry,
+        CancellationToken cancellationToken)
     {
         using var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         var cache = TestCache.Create<string>(clock, committedRecords: expiry == CacheExpiryAuthority.CommittedRecords);
@@ -147,8 +147,12 @@ internal sealed class JournalReplayKit
         {
             Expiry = expiry,
         };
-        await new RecoveryService<string>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<string>>.Instance, dependencies).StartAsync(cancellationToken);
-        return cache;
+        var plan = await WalTestJournal.PrepareAsync(Persistence, manifestStore, cancellationToken);
+        await new RecoveryService<string>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<string>>.Instance, dependencies)
+        {
+            Wal = plan,
+        }.StartAsync(cancellationToken);
+        return (cache, plan);
     }
 
     /// <summary>Recovers the journal into a fresh cache of any value type.</summary>
@@ -156,9 +160,8 @@ internal sealed class JournalReplayKit
     /// <param name="clock">The clock of the recovered cache.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The recovered cache.</returns>
-    internal async Task<ICacheOwner<T>> RecoverAsync<T>(TimeProvider clock, CancellationToken cancellationToken)
+    internal Task<ICacheOwner<T>> RecoverAsync<T>(TimeProvider clock, CancellationToken cancellationToken)
     {
-        using var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         ICacheOwner<T> cache;
         if (typeof(T) == typeof(StoredValue))
         {
@@ -170,8 +173,23 @@ internal sealed class JournalReplayKit
             cache = TestCache.Create<T>(clock);
         }
 
-        var dependencies = new RecoveryDependencies<T>(Persistence, manifestStore, cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), clock);
-        await new RecoveryService<T>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<T>>.Instance, dependencies).StartAsync(cancellationToken);
+        return RecoverIntoAsync(cache, clock, cancellationToken);
+    }
+
+    internal Task<ICacheOwner<T>> RecoverIntoAsync<T>(ICacheOwner<T> cache, TimeProvider clock, CancellationToken cancellationToken) =>
+        RecoverIntoAsync(cache, clock, CacheExpiryAuthority.LocalClock, cancellationToken);
+
+    internal async Task<ICacheOwner<T>> RecoverIntoAsync<T>(ICacheOwner<T> cache, TimeProvider clock, CacheExpiryAuthority expiry, CancellationToken cancellationToken)
+    {
+        using var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        var dependencies = new RecoveryDependencies<T>(Persistence, manifestStore, cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), clock)
+        {
+            Expiry = expiry,
+        };
+        await new RecoveryService<T>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<T>>.Instance, dependencies)
+        {
+            Wal = await WalTestJournal.PrepareAsync(Persistence, manifestStore, cancellationToken),
+        }.StartAsync(cancellationToken);
         return cache;
     }
 
@@ -225,7 +243,7 @@ internal sealed class JournalReplayKit
     {
         var clock = CreateWriteClock(startOffset);
         await using var session = await OpenAsync(clock, cancellationToken);
-        var coordinator = (await Assert.That(session.Journal).IsTypeOf<JournalCoordinator>())!;
+        var coordinator = (await Assert.That(session.Journal).IsTypeOf<WalCoordinator>())!;
         var writeStart = clock.GetUtcNow().UtcDateTime;
         await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", expiration: ttl), cancellationToken);
         var snapshotted = await Assert.That(session.Physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
@@ -295,5 +313,18 @@ internal sealed class JournalReplayKit
             await Journal.DisposeAsync();
             ManifestStore.Dispose();
         }
+    }
+
+    /// <summary>Uses the test clock for expiry and monotonic system time for the writer thread.</summary>
+    private sealed class WriteClock : TimeProvider
+    {
+        private readonly TimeProvider _clock;
+
+        internal WriteClock(TimeProvider clock)
+        {
+            _clock = clock;
+        }
+
+        public override DateTimeOffset GetUtcNow() => _clock.GetUtcNow();
     }
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -7,13 +8,12 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
-using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -34,7 +34,7 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
         using var ledger = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         ulong watermark;
         ulong lastAllocated;
-        await using (var journal = CreateJournal(persistence, await ledger.ReadCurrentOrDefaultAsync(cancellationToken), ledger))
+        await using (var journal = await WalTestJournal.OpenAsync(persistence, ledger, TimeProvider.System, cancellationToken))
         {
             await AppendAsync(journal, "a", cancellationToken);
             await AppendAsync(journal, "b", cancellationToken);
@@ -43,7 +43,7 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
             lastAllocated = journal.NextSequence - 1UL;
         }
 
-        var sequences = ReadSequences(persistence.DataDir, 1, cancellationToken);
+        var sequences = ReadSequences(persistence.DataDir, await ledger.ReadCurrentOrDefaultAsync(cancellationToken), cancellationToken);
         _ = await Assert.That(watermark).IsEqualTo(3UL);
         _ = await Assert.That(watermark).IsEqualTo(sequences[^1]);
         _ = await Assert.That(lastAllocated).IsEqualTo(watermark);
@@ -57,14 +57,14 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
         var persistence = NewPersistence();
         using var ledger = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         ulong nextBefore;
-        await using (var journal = CreateJournal(persistence, await ledger.ReadCurrentOrDefaultAsync(cancellationToken), ledger))
+        await using (var journal = await WalTestJournal.OpenAsync(persistence, ledger, TimeProvider.System, cancellationToken))
         {
             nextBefore = journal.NextSequence;
             await AppendAsync(journal, "a", cancellationToken);
         }
 
         _ = await Assert.That(nextBefore).IsEqualTo(1UL);
-        _ = await Assert.That(Join(ReadSequences(persistence.DataDir, 1, cancellationToken))).IsEqualTo("1");
+        _ = await Assert.That(Join(ReadSequences(persistence.DataDir, await ledger.ReadCurrentOrDefaultAsync(cancellationToken), cancellationToken))).IsEqualTo("1");
     }
 
     /// <summary>A restart after a roll whose new segment is still empty continues above the highest frame on disk.</summary>
@@ -74,24 +74,24 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
     {
         var persistence = NewPersistence();
         using var ledger = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(
-            Dir,
-            1,
-            [
-                BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "a", "v"),
-                BinaryJournalTestSegmentWriter.BuildPutRecord(2UL, "b", "v"),
-                BinaryJournalTestSegmentWriter.BuildPutRecord(3UL, "c", "v"),
-            ]);
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 2, []);
+        await using (var first = await WalTestJournal.OpenAsync(persistence, ledger, TimeProvider.System, cancellationToken))
+        {
+            await AppendAsync(first, "a", cancellationToken);
+            await AppendAsync(first, "b", cancellationToken);
+            await AppendAsync(first, "c", cancellationToken);
+        }
+
+        using (var segment = File.OpenHandle(JournalPaths.BuildSegmentPath(Dir, 2), FileMode.CreateNew, FileAccess.Write))
+            RandomAccess.Write(segment, WalBlockHeader.Segment, 0);
         await ledger.WriteAsync(new State { CurrentJournal = 2, NextSequence = 4 }, cancellationToken);
 
-        await using (var journal = CreateJournal(persistence, await ledger.ReadCurrentOrDefaultAsync(cancellationToken), ledger))
+        await using (var journal = await WalTestJournal.OpenAsync(persistence, ledger, TimeProvider.System, cancellationToken))
         {
             _ = await Assert.That(journal.NextSequence).IsEqualTo(4UL);
             await AppendAsync(journal, "d", cancellationToken);
         }
 
-        var sequences = ReadSequences(persistence.DataDir, 1, cancellationToken);
+        var sequences = ReadSequences(persistence.DataDir, await ledger.ReadCurrentOrDefaultAsync(cancellationToken), cancellationToken);
         _ = await Assert.That(sequences[^1]).IsEqualTo(4UL);
     }
 
@@ -102,16 +102,16 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
     {
         var persistence = NewPersistence();
         using var ledger = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using (var first = CreateJournal(persistence, await ledger.ReadCurrentOrDefaultAsync(cancellationToken), ledger))
+        await using (var first = await WalTestJournal.OpenAsync(persistence, ledger, TimeProvider.System, cancellationToken))
         {
             await AppendAsync(first, "a", cancellationToken);
             await AppendAsync(first, "b", cancellationToken);
         }
 
-        await using (var second = CreateJournal(persistence, await ledger.ReadCurrentOrDefaultAsync(cancellationToken), ledger))
+        await using (var second = await WalTestJournal.OpenAsync(persistence, ledger, TimeProvider.System, cancellationToken))
             await AppendAsync(second, "c", cancellationToken);
 
-        _ = await Assert.That(Join(ReadSequences(persistence.DataDir, 1, cancellationToken))).IsEqualTo("1,2,3");
+        _ = await Assert.That(Join(ReadSequences(persistence.DataDir, await ledger.ReadCurrentOrDefaultAsync(cancellationToken), cancellationToken))).IsEqualTo("1,2,3");
     }
 
     /// <summary>
@@ -123,39 +123,29 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
     public async Task RestoreAtWatermarkReplaysNothing(CancellationToken cancellationToken)
     {
         ulong watermark;
-        await using (var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken))
+        var persistence = NewPersistence();
+        using var ledger = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        await using (var journal = await WalTestJournal.OpenAsync(persistence, ledger, TimeProvider.System, cancellationToken))
         {
-            await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
-            await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("b"), JournalEntryPayloadKit.EncodePut("b"), cancellationToken);
-            await journal.Journal.AwaitDurabilityCommitAsync(cancellationToken);
-            watermark = await CutAsync(journal.Journal, cancellationToken);
-            await journal.ShutdownAsync();
-
-            var snapshot = StallableJournal.Describe([CacheKey.Default("a").ToString()]);
-            _ = await Assert.That(journal.Recover(snapshot, watermark, cancellationToken)).IsEqualTo(snapshot);
-            _ = await Assert.That(journal.Recover(snapshot, watermark - 1UL, cancellationToken))
-                            .IsEqualTo(StallableJournal.Describe([CacheKey.Default("a").ToString(), CacheKey.Default("b").ToString()]));
+            await AppendAsync(journal, "a", cancellationToken);
+            await AppendAsync(journal, "b", cancellationToken);
+            watermark = await CutAsync(journal, cancellationToken);
         }
 
         _ = await Assert.That(watermark).IsEqualTo(2UL);
+        var snapshot = StallableJournal.Describe([CacheKey.Default("a").ToString()]);
+        _ = await Assert.That(Restore(watermark, cancellationToken)).IsEqualTo(snapshot);
+        _ = await Assert.That(Restore(watermark - 1UL, cancellationToken))
+            .IsEqualTo(StallableJournal.Describe([CacheKey.Default("a").ToString(), CacheKey.Default("b").ToString()]));
     }
 
-    private static async Task AppendAsync(IJournalCoordinator journal, string key, CancellationToken cancellationToken)
+    private static async Task AppendAsync(WalCoordinator journal, string key, CancellationToken cancellationToken)
     {
-        await journal.AppendPutUnderGateAsync(CacheKey.Default(key), JournalEntryPayloadKit.EncodePut(key), cancellationToken);
+        await journal.AppendPutAsync(CacheKey.Default(key), JournalEntryPayloadKit.EncodePut(key), cancellationToken);
         await journal.AwaitDurabilityCommitAsync(cancellationToken);
     }
 
-    private static IJournalCoordinator CreateJournal(PersistenceOptions persistence, State manifest, Ledger ledger) => JournalCoordinatorFactory.Create(
-        persistence,
-        manifest,
-        ledger,
-        new AsyncManualResetEvent(true),
-        NullLoggerFactory.Instance,
-        TimeProvider.System,
-        out _);
-
-    private static ValueTask<ulong> CutAsync(IJournalCoordinator journal, CancellationToken cancellationToken) => journal.ExecuteSnapshotCutAsync(
+    private static ValueTask<ulong> CutAsync(WalCoordinator journal, CancellationToken cancellationToken) => journal.ExecuteSnapshotCutAsync(
         0,
         static (_, sequence, _) => ValueTask.FromResult(sequence),
         static (_, sequence, _, _) => ValueTask.FromResult(sequence),
@@ -175,14 +165,27 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
         return builder.ToString();
     }
 
-    private static List<ulong> ReadSequences(string dataDir, int fromSegment, CancellationToken cancellationToken)
+    private static List<ulong> ReadSequences(string dataDir, State manifest, CancellationToken cancellationToken)
     {
         var sequences = new List<ulong>();
-        using var records = JournalReadPath.ReadAll(dataDir, fromSegment, cancellationToken);
-        while (records.MoveNext())
-            sequences.Add(records.Current.Sequence);
+        var recovery = WalRecovery.Prepare(dataDir, manifest, [], cancellationToken);
+        foreach (var record in recovery.Replay(cancellationToken))
+            sequences.Add(record.Sequence);
 
         return sequences;
+    }
+
+    private string Restore(ulong watermark, CancellationToken token)
+    {
+        var manifest = new State
+        {
+            LastSnapshot = new SnapshotRef { Index = 1, LastAppliedSequence = watermark, ReplayFromJournalSegment = 1 },
+        };
+        var keys = new HashSet<string>(StringComparer.Ordinal) { CacheKey.Default("a").ToString() };
+        foreach (var record in WalRecovery.Prepare(Dir, manifest, [], token).Replay(token))
+            _ = keys.Add(record.Key.ToString());
+
+        return StallableJournal.Describe(keys);
     }
 
     private PersistenceOptions NewPersistence() => new()

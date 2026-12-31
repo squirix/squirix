@@ -4,14 +4,12 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
+using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -29,7 +27,7 @@ public sealed class JournalBackendContractTests
         await using var context = await CreateCoordinatorAsync();
         var key = new CacheKey("ns", "k1");
         var payload = JournalEntryPayloadKit.EncodePut(1);
-        await context.Coordinator.AppendPutUnderGateAsync(key, payload, CancellationToken.None);
+        await context.Coordinator.AppendPutAsync(key, payload, CancellationToken.None);
         await context.Coordinator.AwaitDurabilityCommitAsync(CancellationToken.None);
 
         var last = await ReadLastRecordAsync(context);
@@ -43,7 +41,7 @@ public sealed class JournalBackendContractTests
     {
         await using var context = await CreateCoordinatorAsync();
         var key = new CacheKey("ns", "remove-key");
-        await context.Coordinator.AppendRemoveUnderGateAsync(key, CancellationToken.None);
+        await context.Coordinator.AppendRemoveAsync(key, CancellationToken.None);
         await context.Coordinator.AwaitDurabilityCommitAsync(CancellationToken.None);
 
         var last = await ReadLastRecordAsync(context);
@@ -57,17 +55,14 @@ public sealed class JournalBackendContractTests
         var dir = new TempDirectory("journal-contract");
         var options = new PersistenceOptions { DataDir = dir, JournalMaxSegmentMb = 64 };
         var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var gate = new AsyncManualResetEvent(true);
-        var manifest = await manifestStore.ReadCurrentOrDefaultAsync(CancellationToken.None);
-        var coordinator = JournalCoordinatorFactory.Create(options, manifest, manifestStore, gate, NullLoggerFactory.Instance, TimeProvider.System, out _);
+        var coordinator = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, CancellationToken.None);
         return new CoordinatorContext(dir, options, manifestStore, coordinator);
     }
 
     private static async Task<JournalRecord> ReadLastRecordAsync(CoordinatorContext context)
     {
-        var manifest = await context.Ledger.ReadCurrentOrDefaultAsync(CancellationToken.None);
         JournalRecord? last = null;
-        using var records = JournalReadPath.ReadAll(context.Options.DataDir, manifest.CurrentJournal, CancellationToken.None);
+        using var records = WalTestJournal.Replay(context.Options.DataDir, CancellationToken.None).GetEnumerator();
         while (records.MoveNext())
             last = records.Current;
 

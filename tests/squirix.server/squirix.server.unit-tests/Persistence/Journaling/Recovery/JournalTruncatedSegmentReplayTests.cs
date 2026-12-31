@@ -5,7 +5,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
@@ -26,7 +25,7 @@ public sealed class JournalTruncatedSegmentReplayTests : IsolatedStorageTestBase
     {
         var record = BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "k", "v");
         var path = PathKit.Combine(Dir, $"{FilePrefixes.Journal}000001{FileExtensions.Journal}");
-        BinaryJournalTestSegmentWriter.WriteSegment(path, record);
+        WalTestJournal.WriteSegment(path, record);
 
         var original = await File.ReadAllBytesAsync(path, cancellationToken);
         var bytes = new byte[original.Length];
@@ -40,7 +39,7 @@ public sealed class JournalTruncatedSegmentReplayTests : IsolatedStorageTestBase
             cancellationToken,
             static (dataDirectory, token) =>
             {
-                using var records = JournalReadPath.ReadAll(dataDirectory, 1, token);
+                using var records = WalTestJournal.Replay(dataDirectory, token).GetEnumerator();
                 while (records.MoveNext())
                     _ = records.Current;
             });
@@ -55,10 +54,10 @@ public sealed class JournalTruncatedSegmentReplayTests : IsolatedStorageTestBase
     {
         var record = BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "k", "v");
         var path = PathKit.Combine(Dir, $"{FilePrefixes.Journal}000001{FileExtensions.Journal}");
-        BinaryJournalTestSegmentWriter.WriteSegment(path, record);
+        WalTestJournal.WriteSegment(path, record);
 
         var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
-        bytes[^1] ^= 0xFF;
+        bytes[^(sizeof(ulong) + 1)] ^= 0xFF;
         await File.WriteAllBytesAsync(path, bytes, cancellationToken);
 
         var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(
@@ -66,28 +65,28 @@ public sealed class JournalTruncatedSegmentReplayTests : IsolatedStorageTestBase
             cancellationToken,
             static (dataDirectory, token) =>
             {
-                using var records = JournalReadPath.ReadAll(dataDirectory, 1, token);
+                using var records = WalTestJournal.Replay(dataDirectory, token).GetEnumerator();
                 while (records.MoveNext())
                     _ = records.Current;
             });
-        _ = await Assert.That(ex.Message).Contains("corruption", StringComparison.OrdinalIgnoreCase);
+        _ = await Assert.That(ex.Message).Contains("Invalid WAL payload checksum", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Verifies the first complete frame is yielded and enumeration stops when a trailing frame is torn (CRC no longer matches).</summary>
+    /// <summary>Verifies the first complete block survives a torn completion trailer.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task TruncatedSecondCrcYieldsFirstOnly(CancellationToken cancellationToken)
+    public async Task TornSecondTrailerYieldsFirstOnly(CancellationToken cancellationToken)
     {
         var first = BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "k1", "a");
         var second = BinaryJournalTestSegmentWriter.BuildPutRecord(2UL, "k2", "b");
         var path = PathKit.Combine(Dir, $"{FilePrefixes.Journal}000001{FileExtensions.Journal}");
-        BinaryJournalTestSegmentWriter.WriteSegment(path, [first, second]);
+        WalTestJournal.WriteSegment(path, first, second);
 
         using (var handle = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
             RandomAccess.SetLength(handle, RandomAccess.GetLength(handle) - 1);
 
         var list = new List<JournalRecord>(2);
-        using var records = JournalReadPath.ReadAll(Dir, 1, cancellationToken);
+        using var records = WalTestJournal.Replay(Dir, cancellationToken).GetEnumerator();
         while (records.MoveNext())
             list.Add(records.Current);
 

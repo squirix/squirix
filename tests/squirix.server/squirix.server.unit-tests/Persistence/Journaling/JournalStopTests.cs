@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -15,7 +14,7 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.Persistence.Journaling;
 
 /// <summary>
-/// Explicit journal stop: it never throws from disposal, is bounded by its budget and stage floors, is retryable while the journal thread
+/// Explicit journal stop: it never throws from disposal, is bounded by its budget, is retryable while the journal thread
 /// lives, tears the journal down exactly once, and reports a failed final flush.
 /// </summary>
 [Immutable]
@@ -25,11 +24,7 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
 
     private const int LeakedEventId = 3014;
 
-    private const int MarkerTimedOutEventId = 3012;
-
-    private const int QuiescenceTimedOutEventId = 3011;
-
-    private const int RingCapacity = 4096;
+    private const int QueueCapacity = 4096;
 
     private const int StopFailedOnDisposeEventId = 3019;
 
@@ -45,7 +40,7 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     public async Task ConcurrentStopAndDisposeTearDownOnce(CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(5), new EventRecordingLogger(), cancellationToken);
-        await journal.Journal.AppendPutDurablyUnderGateAsync(CacheKey.Default("a"), Payload, cancellationToken);
+        await journal.Journal.AppendPutAsync(CacheKey.Default("a"), Payload, cancellationToken);
 
         var stop = journal.Journal.StopAsync().AsTask();
         var dispose = journal.Journal.DisposeAsync().AsTask();
@@ -62,7 +57,7 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
         var log = new EventRecordingLogger();
         await using var journal = await StallableJournal.CreateAsync(Dir, false, StopBudget, log, cancellationToken);
         journal.Writer.Flush.Arm();
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), Payload, cancellationToken);
+        await journal.EnqueueAsync(CacheKey.Default("a"), Payload, cancellationToken);
 
         await journal.Journal.DisposeAsync().AsTask().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
         var logged = log.Find(StopFailedOnDisposeEventId);
@@ -84,7 +79,7 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, false, StopBudget, log, cancellationToken);
         var key = CacheKey.Default("a");
         journal.Writer.Flush.Arm();
-        await journal.Journal.AppendPutUnderGateAsync(key, Payload, cancellationToken);
+        await journal.EnqueueAsync(key, Payload, cancellationToken);
 
         var stop = journal.Journal.StopAsync().AsTask();
         var dispose = journal.Journal.DisposeAsync().AsTask();
@@ -97,41 +92,41 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
         _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(key.ToString());
     }
 
-    /// <summary>A stop that never gets the marker onto a full ring times out without touching the writer, and a retry completes once the ring drains.</summary>
+    /// <summary>A stop with a full queue times out without touching the writer, and a retry completes once the queue drains.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task FullRingStopTimesOutThenRetries(CancellationToken cancellationToken)
+    public async Task FullQueueStopTimesOutThenRetries(CancellationToken cancellationToken)
     {
         var log = new EventRecordingLogger();
         await using var journal = await StallableJournal.CreateAsync(Dir, false, StopBudget, log, cancellationToken);
         journal.Writer.Write.Arm();
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("first"), Payload, cancellationToken);
+        await journal.EnqueueAsync(CacheKey.Default("first"), Payload, cancellationToken);
         await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        for (var i = 0; i < RingCapacity; i++)
-            await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default($"k{i}"), Payload, cancellationToken);
+        for (var i = 0; i < QueueCapacity - 1; i++)
+            await journal.EnqueueAsync(CacheKey.Default($"k{i}"), Payload, cancellationToken);
 
-        // The ring is full and the journal thread is parked in its write: this producer parks on the ring inside the producer gate.
-        var parked = journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("parked"), Payload, cancellationToken).AsTask();
-        await WaitUntilAsync(() => journal.Journal.PendingAppends.PendingCount > RingCapacity + 1, cancellationToken);
+        // The blocked writer holds the last credit, so the next producer waits for admission.
+        var parked = journal.Journal.AppendPutAsync(CacheKey.Default("parked"), Payload, cancellationToken).AsTask();
+        _ = await Assert.That(journal.Journal.ReadyQueue.Outstanding).IsEqualTo(QueueCapacity);
+        _ = await Assert.That(parked.IsCompleted).IsFalse();
 
         _ = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(journal.Journal.StopAsync().AsTask(), StallTimeout, TimeProvider.System, cancellationToken);
-        var writerDisposedOnFullRing = journal.Writer.DisposeCount;
-        var timedOutStages = log.Count(QuiescenceTimedOutEventId) + log.Count(MarkerTimedOutEventId);
+        var writerDisposedOnFullQueue = journal.Writer.DisposeCount;
+        var timedOutStages = log.Count(JoinTimedOutEventId);
         journal.Writer.Write.Release();
 
-        // The parked producer settles once the ring drains: it is admitted, or refused when the shutdown began before it entered the gate.
-        // The retry starts only after the drain, so its budget does not depend on how fast the machine writes the full ring.
-        _ = await Task.WhenAny(parked).WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        await WaitUntilAsync(() => journal.Journal.PendingAppends.PendingCount == 0, cancellationToken);
+        // Stop closed admission before the writer released the first credit.
+        var refusal = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(parked, StallTimeout, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(refusal.InnerException).IsTypeOf<ObjectDisposedException>();
+
+        // The retry starts only after the drain, so its budget does not depend on how fast the machine writes the full queue.
+        await WaitUntilAsync(() => journal.Journal.ReadyQueue.Outstanding == 0, cancellationToken);
         await journal.Journal.StopAsync().AsTask().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
         var acknowledged = new List<string> { CacheKey.Default("first").ToString() };
-        for (var i = 0; i < RingCapacity; i++)
+        for (var i = 0; i < QueueCapacity - 1; i++)
             acknowledged.Add(CacheKey.Default($"k{i}").ToString());
 
-        if (parked.IsCompletedSuccessfully)
-            acknowledged.Add(CacheKey.Default("parked").ToString());
-
-        _ = await Assert.That(writerDisposedOnFullRing).IsEqualTo(0);
+        _ = await Assert.That(writerDisposedOnFullQueue).IsEqualTo(0);
         _ = await Assert.That(timedOutStages).IsEqualTo(1);
         _ = await Assert.That(journal.Writer.DisposeCount).IsEqualTo(1);
         _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(StallableJournal.Describe(acknowledged));
@@ -145,7 +140,7 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
         var log = new SignalingLogger(JoinTimedOutEventId);
         await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(10), log, cancellationToken);
         journal.Writer.Flush.Arm();
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), Payload, cancellationToken);
+        await journal.EnqueueAsync(CacheKey.Default("a"), Payload, cancellationToken);
 
         var stop = journal.Journal.StopAsync().AsTask();
         await log.Signaled.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
@@ -157,26 +152,19 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
         _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(CacheKey.Default("a").ToString());
     }
 
-    /// <summary>A budget that is already spent still drains the journal, including a frame that is not yet durable, and disposes its writer without an alarm.</summary>
+    /// <summary>Stopping drains pending writes and a retry with no remaining budget returns the same outcome.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task SpentBudgetStillDrainsIdleJournal(CancellationToken cancellationToken)
+    public async Task DrainedJournalAcceptsZeroBudgetRetry(CancellationToken cancellationToken)
     {
         var log = new EventRecordingLogger();
 
-        // A generous stage floor: the assertion below is about draining within it, not about the machine being fast.
-        await using var journal = await StallableJournal.CreateAsync(
-            Dir,
-            false,
-            TimeSpan.FromSeconds(5),
-            TimeSpan.FromSeconds(5),
-            TimeSpan.FromSeconds(30),
-            log,
-            cancellationToken);
-        await journal.Journal.AppendPutDurablyUnderGateAsync(CacheKey.Default("a"), Payload, cancellationToken);
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("b"), Payload, cancellationToken);
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromSeconds(5), log, cancellationToken);
+        await journal.Journal.AppendPutAsync(CacheKey.Default("a"), Payload, cancellationToken);
+        await journal.EnqueueAsync(CacheKey.Default("b"), Payload, cancellationToken);
 
-        await journal.Journal.StopAsync(TimeSpan.FromTicks(1));
+        await journal.Journal.StopAsync();
+        await journal.Journal.StopAsync(TimeSpan.Zero);
 
         _ = await Assert.That(journal.Writer.DisposeCount).IsEqualTo(1);
         _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken))
@@ -185,16 +173,29 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
         _ = await Assert.That(log.Count(LeakedEventId)).IsEqualTo(0);
     }
 
-    /// <summary>A shutdown stage waits for the time left before the deadline, and never less than its floor.</summary>
+    /// <summary>Once the writer exits, a pending apply still consumes the stop budget. A retry succeeds after apply.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task StageWaitNeverBelowFloor()
+    public async Task PendingApplyTimesOutAfterWriterExit(CancellationToken cancellationToken)
     {
-        var floor = TimeSpan.FromSeconds(1);
+        var log = new EventRecordingLogger();
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, StopBudget, log, cancellationToken);
+        journal.Journal.InFlightApplyGate.Enter();
+        try
+        {
+            var stop = journal.Journal.StopAsync().AsTask();
+            await journal.Journal.WaitForWriterAsync(StallTimeout, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(stop, StallTimeout, TimeProvider.System, cancellationToken);
+            _ = await Assert.That(log.Count(3015)).IsEqualTo(1);
+            _ = await Assert.That(log.Count(JoinTimedOutEventId)).IsEqualTo(0);
+        }
+        finally
+        {
+            journal.Journal.InFlightApplyGate.Exit();
+        }
 
-        _ = await Assert.That(JournalStopper.ShutdownStageWait(10_000, 1_000, floor)).IsEqualTo(TimeSpan.FromSeconds(9));
-        _ = await Assert.That(JournalStopper.ShutdownStageWait(1_000, 1_000, floor)).IsEqualTo(floor);
-        _ = await Assert.That(JournalStopper.ShutdownStageWait(1_000, 5_000, floor)).IsEqualTo(floor);
-        _ = await Assert.That(JournalStopper.ShutdownStageWait(2_500, 1_000, floor)).IsEqualTo(TimeSpan.FromSeconds(1.5));
+        await journal.Journal.StopAsync();
+        _ = await Assert.That(journal.Writer.DisposeCount).IsEqualTo(1);
     }
 
     /// <summary>A stop over a stalled flush fails with a timeout and keeps the writer open; a retry after the release finishes the teardown.</summary>
@@ -206,7 +207,7 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, false, StopBudget, log, cancellationToken);
         var key = CacheKey.Default("a");
         journal.Writer.Flush.Arm();
-        await journal.Journal.AppendPutUnderGateAsync(key, Payload, cancellationToken);
+        await journal.EnqueueAsync(key, Payload, cancellationToken);
 
         _ = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(journal.Journal.StopAsync().AsTask(), StallTimeout, TimeProvider.System, cancellationToken);
         var writerDisposedWhileStalled = journal.Writer.DisposeCount;
@@ -243,7 +244,7 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, false, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(10), log, cancellationToken);
         var key = CacheKey.Default("a");
         journal.Writer.Write.Arm();
-        await journal.Journal.AppendPutUnderGateAsync(key, Payload, cancellationToken);
+        await journal.EnqueueAsync(key, Payload, cancellationToken);
         await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
 
         var stop = journal.Journal.StopAsync().AsTask();

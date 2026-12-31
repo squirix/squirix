@@ -16,11 +16,27 @@ namespace Squirix.Server.Storage.Replication;
 /// its siblings, so the first writer wins and a late outcome after the drain is a no-op.
 /// </remarks>
 [ThreadSafe]
-internal sealed class FollowerLogAckRegistry
+internal sealed class FollowerLogAckRegistry : IDisposable
 {
+    private readonly bool _ownsWriters;
     private readonly Lock _sync = new();
+    private readonly FollowerLogWriters _writers;
     private Exception? _failure;
     private List<TaskCompletionSource> _inFlight = [];
+
+    /// <summary>Initializes a new instance of the <see cref="FollowerLogAckRegistry" /> class.</summary>
+    /// <param name="writers">Shared node workers, or null for a standalone log.</param>
+    internal FollowerLogAckRegistry(FollowerLogWriters? writers = null)
+    {
+        _ownsWriters = writers == null;
+        _writers = writers ?? new FollowerLogWriters();
+    }
+
+    /// <summary>Gets a value indicating whether shutdown has taken ownership of pending acknowledgments.</summary>
+    internal bool IsClosed => Volatile.Read(ref _failure) != null;
+
+    /// <summary>Closes admission for this log without stopping other groups.</summary>
+    public void Dispose() => _ = FaultAll(new ObjectDisposedException(nameof(FollowerLog)));
 
     /// <summary>Releases an acknowledgment once the pool thread wrote the outcome of its operation; a no-op after the drain.</summary>
     /// <param name="ack">Acknowledgment previously passed to <see cref="Track" />.</param>
@@ -40,13 +56,38 @@ internal sealed class FollowerLogAckRegistry
         Exception recorded;
         lock (_sync)
         {
-            _failure ??= failure;
+            if (_failure == null)
+                Volatile.Write(ref _failure, failure);
+
             recorded = _failure;
             taken = _inFlight;
             _inFlight = [];
         }
 
+        if (_ownsWriters)
+            _writers.Dispose();
+
         return taken.FaultPending(recorded);
+    }
+
+    /// <summary>Admits the work and its acknowledgment together, before shutdown can take the waiters.</summary>
+    /// <param name="ack">The completion owned by this operation.</param>
+    /// <param name="work">Durable work to dispatch on this log.</param>
+    internal void Schedule(TaskCompletionSource ack, FollowerLogDurable.TrackedDurableWorkBase work)
+    {
+        lock (_sync)
+        {
+            TrackCore(ack);
+            try
+            {
+                _writers.Schedule(work);
+            }
+            catch
+            {
+                _ = _inFlight.Remove(ack);
+                throw;
+            }
+        }
     }
 
     /// <summary>Tracks an acknowledgment before its work item is scheduled.</summary>
@@ -56,11 +97,14 @@ internal sealed class FollowerLogAckRegistry
     {
         ArgumentNullException.ThrowIfNull(ack);
         lock (_sync)
-        {
-            if (_failure != null)
-                ExceptionDispatchInfo.Capture(_failure).Throw();
+            TrackCore(ack);
+    }
 
-            _inFlight.Add(ack);
-        }
+    private void TrackCore(TaskCompletionSource ack)
+    {
+        if (_failure != null)
+            ExceptionDispatchInfo.Capture(_failure).Throw();
+
+        _inFlight.Add(ack);
     }
 }

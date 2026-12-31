@@ -3,7 +3,6 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
-using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -16,51 +15,45 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling.Recovery;
 [Immutable]
 public sealed class JournalReadPathTests : IsolatedStorageTestBase
 {
-    /// <summary>Reading the current record of a disposed replay enumerator reports the disposal.</summary>
+    /// <summary>Stopping enumeration early releases the active segment without waiting for another read.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task ReadAllCurrentAfterDisposeThrows(CancellationToken cancellationToken)
+    public async Task EarlyDisposeReleasesActiveFile(CancellationToken cancellationToken)
     {
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 1, BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "k", "v"));
+        var path = BinaryJournalTestSegmentWriter.SegmentPath(Dir, 1);
+        WalTestJournal.WriteSegment(path, BinaryJournalTestSegmentWriter.BuildPutRecord(1, "k", "v"), BinaryJournalTestSegmentWriter.BuildPutRecord(2, "b", "v"));
+        using (var records = WalTestJournal.Replay(Dir, cancellationToken).GetEnumerator())
+        {
+            _ = await Assert.That(records.MoveNext()).IsTrue();
+            _ = await Assert.That(records.Current.Sequence).IsEqualTo(1UL);
+        }
 
-        using var records = JournalReadPath.ReadAll(Dir, 1, cancellationToken);
-        _ = await Assert.That(records.MoveNext()).IsTrue();
-
-        // ReSharper disable once DisposeOnUsingVariable — intentional early dispose: the test asserts Current refuses to run afterwards.
-        records.Dispose();
-
-        _ = NodeExceptionAssert.For<ObjectDisposedException>().Throws(records, static r => _ = r.Current);
+        using var exclusive = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        _ = await Assert.That(exclusive.IsInvalid).IsFalse();
     }
 
-    /// <summary>Reading the current record before the first move reports an unpositioned enumerator.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>Changing a verified WAL file must fail replay and release the read handle immediately.</summary>
+    /// <param name="truncate">Remove the last byte instead of damaging the block checksum.</param>
+    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
-    public void ReadAllCurrentBeforeMoveNextThrows(CancellationToken cancellationToken)
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReplayRejectsChangedPrefix(bool truncate, CancellationToken cancellationToken)
     {
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 1, BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "k", "v"));
+        var path = BinaryJournalTestSegmentWriter.SegmentPath(Dir, 1);
+        WalTestJournal.WriteSegment(path, BinaryJournalTestSegmentWriter.BuildPutRecord(1, "k", "v"));
+        var plan = WalTestJournal.Replay(Dir, cancellationToken);
+        var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
+        if (truncate)
+            Array.Resize(ref bytes, bytes.Length - 1);
+        else
+            bytes[^(sizeof(ulong) + 1)] ^= 0xFF;
+        await File.WriteAllBytesAsync(path, bytes, cancellationToken);
 
-        using var records = JournalReadPath.ReadAll(Dir, 1, cancellationToken);
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(records, static r => _ = r.Current);
-    }
-
-    /// <summary>A disposed replay enumerator releases its segment and refuses to move on instead of opening the next one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReadAllMoveNextAfterDisposeThrows(CancellationToken cancellationToken)
-    {
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 1, BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "k1", "a"));
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 2, BinaryJournalTestSegmentWriter.BuildPutRecord(2UL, "k2", "b"));
-
-        using var records = JournalReadPath.ReadAll(Dir, 1, cancellationToken);
-        _ = await Assert.That(records.MoveNext()).IsTrue();
-
-        // ReSharper disable once DisposeOnUsingVariable — intentional early dispose: the test asserts MoveNext refuses to run afterwards.
-        records.Dispose();
-
-        _ = NodeExceptionAssert.For<ObjectDisposedException>().Throws(records, static r => _ = r.MoveNext());
-        using var first = File.OpenHandle(BinaryJournalTestSegmentWriter.SegmentPath(Dir, 1), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        using var second = File.OpenHandle(BinaryJournalTestSegmentWriter.SegmentPath(Dir, 2), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        _ = await Assert.That(first.IsInvalid || second.IsInvalid).IsFalse();
+        using var records = plan.GetEnumerator();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(records, static iterator => _ = iterator.MoveNext());
+        using var exclusive = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        _ = await Assert.That(exclusive.IsInvalid).IsFalse();
     }
 
     /// <summary>A segment rejected for an invalid header leaves no open handle behind, so the file can be taken exclusively right away.</summary>
@@ -69,7 +62,7 @@ public sealed class JournalReadPathTests : IsolatedStorageTestBase
     public async Task ReadAllReleasesSegmentOnBadHeader(CancellationToken cancellationToken)
     {
         var path = BinaryJournalTestSegmentWriter.SegmentPath(Dir, 1);
-        BinaryJournalTestSegmentWriter.WriteSegment(path, BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "k", "v"));
+        WalTestJournal.WriteSegment(path, BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "k", "v"));
         BinaryJournalTestSegmentWriter.SetHeaderVersion(path, byte.MaxValue);
 
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
@@ -77,7 +70,7 @@ public sealed class JournalReadPathTests : IsolatedStorageTestBase
             cancellationToken,
             static (dataDirectory, token) =>
             {
-                using var records = JournalReadPath.ReadAll(dataDirectory, 1, token);
+                using var records = WalTestJournal.Replay(dataDirectory, token).GetEnumerator();
                 while (records.MoveNext())
                     _ = records.Current;
             });

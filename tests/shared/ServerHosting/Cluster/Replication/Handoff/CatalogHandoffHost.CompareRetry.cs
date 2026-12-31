@@ -7,6 +7,7 @@ using Squirix.ProtocolModel;
 using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Composition;
+using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Storage.Journaling.Abstractions;
@@ -34,6 +35,10 @@ internal static partial class CatalogHandoffHost
                 using var direct = CreateBinaryChannel(source);
                 var observer = new CacheWireClient(direct);
                 var seed = CreateWrite(key);
+
+                // A versioned replacement preserves the original entry deadline.
+                var deadline = DateTime.UtcNow.AddMinutes(10).AddTicks(1);
+                seed.Entry = seed.Entry!.Value with { ExpiresUtc = deadline };
                 var start = history.Begin();
                 _ = await observer.SetEntryAsync(seed, cancellationToken: token);
                 history.End(start, "SET", seed.OperationId, "ack", seed.Entry?.Value?.StringValue);
@@ -61,7 +66,7 @@ internal static partial class CatalogHandoffHost
                 var lost = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(8), TimeProvider.System, token);
                 _ = await Assert.That(lost.StatusCode).IsEqualTo(FrameStatus.Unavailable);
                 history.End(start, "CAS", request.OperationId, "unknown", Applied, expectedVersion);
-                return new LostReply(request, history, committed);
+                return new LostReply(request, history, committed, deadline);
             }
 
             internal static async Task RunAsync(
@@ -80,8 +85,13 @@ internal static partial class CatalogHandoffHost
                 var pair = await CreateRace.FindAsync(cluster.Hosts, groups, null, token);
                 var key = moving.Key;
                 await VerifyActiveAsync(pair, key, owner.Epoch, "before", token);
+                var request = retry.Lost.Request;
+                var stale = CursorWire.DirectHint(pair.Source, request.CacheName, request.Key, owner.Epoch);
+                using (var channel = CreateBinaryChannel(pair.Source.Address))
+                    await CursorWire.VerifyNativeRefusalAsync(channel, stale, BinaryOperation.Update, request, UpdateAsyncResponse.Parser, null, token);
+
                 var successor = await retry.Scenario.ReplaceAsync(cluster.Hosts, cluster.Control, pair.Target, token);
-                await VerifyRetryAsync(successor.Address, retry.Lost, token);
+                await VerifyRetryAsync(successor, retry.Lost, token);
                 metadata = await FindLeaderAsync(cluster.Hosts, CatalogLogCommand.GroupId, null, token);
                 await retry.Scenario.EvidenceAsync(metadata, "compare-replayed", keys, model, token);
                 await retry.Scenario.FinishAsync(metadata, batches.Held, model, keys, token);
@@ -115,19 +125,23 @@ internal static partial class CatalogHandoffHost
                 await cluster.Control.RestartWithoutGenesisAsync(token);
                 var next = await FindLeaderAsync(cluster.Hosts, target, null, token);
                 _ = await Assert.That(next.Term).IsGreaterThan(current.Term);
-                await VerifyRetryAsync(next.Address, lost, token);
+                await VerifyRetryAsync(next, lost, token);
                 await CursorWire.ReadAsync(next, neighbor.Epoch, Values(neighbor.Key, "before"), null, token);
                 await lost.History.RaceAsync(next.Address, lost.Request.Key, lost.Version, token);
                 await lost.History.SaveAsync(cluster.Hosts.Length, lost.Request.Key, (checkpoint, current.Term, next.Term), token);
             }
 
-            private static async Task VerifyRetryAsync(Uri successor, LostReply lost, CancellationToken token)
+            private static async Task VerifyRetryAsync(Authority successor, LostReply lost, CancellationToken token)
             {
                 var request = lost.Request;
                 var history = lost.History;
-                using var channel = CreateBinaryChannel(successor);
+                using var channel = CreateBinaryChannel(successor.Address);
                 var client = new CacheWireClient(channel);
                 var beforeVersion = await history.ReadAsync(client, request.Key, Applied, token);
+                var deadline = lost.Deadline;
+                var owner = successor.App.Services.Require<OwnerCache>().Value;
+                var key = new CacheKey(request.CacheName, request.Key);
+                _ = await Assert.That((await owner.GetEntryAsync(key, token))?.ExpiresUtc).IsEqualTo(deadline);
                 _ = await Assert.That(beforeVersion.Span.SequenceEqual(lost.Version.Span)).IsTrue();
                 _ = await Assert.That(await history.UpdateAsync(client, request, token)).IsTrue();
 
@@ -148,10 +162,11 @@ internal static partial class CatalogHandoffHost
                 _ = await Assert.That(await history.UpdateAsync(client, request, token)).IsFalse();
                 request.OperationId = id;
                 var afterVersion = await history.ReadAsync(client, request.Key, Applied, token);
+                _ = await Assert.That((await owner.GetEntryAsync(key, token))?.ExpiresUtc).IsEqualTo(deadline);
                 _ = await Assert.That(afterVersion.Span.SequenceEqual(beforeVersion.Span)).IsTrue();
             }
 
-            internal sealed record LostReply(UpdateAsyncRequest Request, VersionHistory History, ReadOnlyMemory<byte> Version);
+            internal sealed record LostReply(UpdateAsyncRequest Request, VersionHistory History, ReadOnlyMemory<byte> Version, DateTime Deadline);
         }
     }
 }

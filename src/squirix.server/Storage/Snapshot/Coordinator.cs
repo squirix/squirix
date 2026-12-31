@@ -15,12 +15,9 @@ namespace Squirix.Server.Storage.Snapshot;
 /// Coordinates safe snapshot creation.
 /// Background snapshots respect interval, volume, and memory-pressure throttles.
 /// Concurrency: ensures at most one snapshot runs at a time using an interlocked flag.
-/// Ordering guarantee vs writes: under the journal mutation gate we enqueue a journal checkpoint and record seqAtFlush = journal.NextSequence - 1; the checkpoint ack
-/// is awaited after the gate is released and before the snapshot is written.
-/// NextSequence is the next sequence to allocate, so seqAtFlush is the last allocated frame, already applied to memory at capture.
-/// The snapshot reflects all effects of operations with Seq less or equal to seqAtFlush. Recovery will replay only operations with Seq > seqAtFlush.
-/// Snapshot cut is two-phase: a brief barrier captures a consistent in-memory view under the journal mutation gate, then the checkpoint wait, serialization and
-/// manifest I/O run outside the gate so a slow disk or a large snapshot does not stop-the-world block durable memory applies.
+/// The journal drains admitted mutations before capture. The captured entries, replay segment and next sequence
+/// share one contiguous applied boundary. Serialization and manifest publication run after admission resumes.
+/// Recovery restores the snapshot and replays only entries above that boundary.
 /// </summary>
 internal sealed class Coordinator
 {
@@ -30,6 +27,7 @@ internal sealed class Coordinator
 
     private readonly CaptureScratch _captureScratch = new();
     private readonly ISnapshotEntryCapture _entryCapture;
+    private readonly CacheExpiryAuthority? _incrementalExpiry;
     private readonly Ledger _manifestStore;
     private readonly string _nodeId;
     private readonly ISnapshotWriter _snapWriter;
@@ -41,6 +39,10 @@ internal sealed class Coordinator
     internal Coordinator(TriggerOptions opt, IJournalMetrics journal, CoordinatorDependencies deps, TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(deps);
+        if (deps.IncrementalExpiry != null && deps.SnapWriter is not IIncrementalSnapshotWriter)
+            throw new ArgumentException("The writer cannot build incremental snapshots.", nameof(deps));
+
+        _incrementalExpiry = deps.IncrementalExpiry;
         _entryCapture = deps.EntryCapture;
         _snapWriter = deps.SnapWriter;
         _manifestStore = deps.Ledger;
@@ -70,13 +72,15 @@ internal sealed class Coordinator
         SnapshotRef? published;
         try
         {
+            using var pin = _manifestStore.PinGeneration();
             var baseline = await _manifestStore.ReadCurrentOrDefaultAsync(cancellationToken).ConfigureAwait(false);
             published = await journal.ExecuteSnapshotCutAsync(
                 (Coordinator: this, Activity: activity, Journal: journal, Baseline: baseline),
                 static async (state, _, ct) =>
                 {
                     var captured = await state.Coordinator.CaptureSnapshotBundleAsync(state.Journal, ct).ConfigureAwait(false);
-                    state.Activity?.SetTag("snapshot.items_count", InvariantDigitStrings.Format(captured.Items.Count));
+                    if (state.Coordinator._incrementalExpiry == null)
+                        state.Activity?.SetTag("snapshot.items_count", InvariantDigitStrings.Format(captured.Items.Count));
                     return captured;
                 },
                 static (state, seqAtFlush, captured, ct) => state.Coordinator.PublishSnapshotAsync(state.Journal, seqAtFlush, captured, state.Baseline, state.Activity, ct),
@@ -107,9 +111,10 @@ internal sealed class Coordinator
     {
         _captureScratch.Clear();
         var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
-        await _entryCapture.CaptureEntriesAsync(_captureScratch.Items, utcNow, cancellationToken).ConfigureAwait(false);
+        if (_incrementalExpiry == null)
+            await _entryCapture.CaptureEntriesAsync(_captureScratch.Items, utcNow, cancellationToken).ConfigureAwait(false);
 
-        return new CapturedSnapshotBundle(_captureScratch.Items, journal.CurrentSegmentIndex, journal.NextSequence);
+        return new CapturedSnapshotBundle(_captureScratch.Items, journal.CurrentSegmentIndex, journal.NextSequence, utcNow);
     }
 
     private async ValueTask<SnapshotRef?> PublishSnapshotAsync(
@@ -129,7 +134,7 @@ internal sealed class Coordinator
         var nextIndex = _snapWriter.AllocateIndex(prev.LastSnapshot?.Index ?? 0);
         currentActivity?.SetTag("snapshot.index", InvariantDigitStrings.Format(nextIndex));
 
-        var path = await _snapWriter.WriteAsync(nextIndex, captured.Items, [], cancellationToken).ConfigureAwait(false);
+        var path = await WriteImageAsync(nextIndex, baseline, captured, seqAtFlush, currentActivity, cancellationToken).ConfigureAwait(false);
         currentActivity?.SetTag("snapshot.path", path);
 
         prev = await _manifestStore.ReadCurrentOrDefaultAsync(cancellationToken).ConfigureAwait(false);
@@ -168,8 +173,37 @@ internal sealed class Coordinator
         return updated.LastSnapshot;
     }
 
+    private async ValueTask<string> WriteImageAsync(
+        int nextIndex,
+        State baseline,
+        CapturedSnapshotBundle captured,
+        ulong seqAtFlush,
+        ISnapshotTraceScope? currentActivity,
+        CancellationToken cancellationToken)
+    {
+        string path;
+        if (_incrementalExpiry is { } expiry && _snapWriter is IIncrementalSnapshotWriter writer)
+        {
+            var (location, count) = writer.WriteGeneration(
+                nextIndex,
+                baseline.LastSnapshot,
+                captured.ReplayFromJournalSegmentAtFlush,
+                seqAtFlush,
+                expiry == CacheExpiryAuthority.LocalClock ? captured.CutTime : null,
+                cancellationToken);
+            path = location;
+            currentActivity?.SetTag("snapshot.items_count", InvariantDigitStrings.Format(count));
+        }
+        else
+        {
+            path = await _snapWriter.WriteAsync(nextIndex, captured.Items, [], cancellationToken).ConfigureAwait(false);
+        }
+
+        return path;
+    }
+
     [Immutable]
-    private sealed record CapturedSnapshotBundle(List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)> Items, int ReplayFromJournalSegmentAtFlush, ulong NextSequenceAtFlush);
+    private sealed record CapturedSnapshotBundle(List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)> Items, int ReplayFromJournalSegmentAtFlush, ulong NextSequenceAtFlush, DateTime CutTime);
 
     [Immutable]
     private sealed class CaptureScratch

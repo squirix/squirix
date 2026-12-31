@@ -38,7 +38,7 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
         using var scenario = RecoveryScenarioBuilder.Create("squirix-recovery-snapshot-version-background");
         await WriteUnsupportedSnapshotAsync(scenario, false, cancellationToken);
         var logger = new EventRecordingLogger();
-        var recovery = CreateRecovery(scenario, false, logger);
+        var recovery = await CreateRecoveryAsync(scenario, false, logger, cancellationToken);
 
         await recovery.StartAsync(cancellationToken);
         await recovery.StopAsync(cancellationToken);
@@ -57,13 +57,13 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
         var entry = new NodeCacheEntry<object?> { Value = "from-snapshot", Version = 1 };
         IReadOnlyList<(CacheKey Key, NodeCacheEntry<object?> Entry)> items = [(CacheKey.Default("base"), entry)];
         _ = await StoreFactory.CreateWriter(persistence).WriteAsync(1, items, [], cancellationToken);
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(source.DataDir, 1, BinaryJournalTestSegmentWriter.BuildPutRecord(10UL, "base", "ignored-by-snapshot"));
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(source.DataDir, 1), BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "base", "ignored-by-snapshot"));
         await source.Ledger.WriteAsync(
             new State
             {
                 CurrentJournal = 1,
-                NextSequence = 11,
-                LastSnapshot = new SnapshotRef { Index = 1, CreatedUtc = DateTime.UtcNow, LastAppliedSequence = 10UL, ReplayFromJournalSegment = 1 },
+                NextSequence = 2,
+                LastSnapshot = new SnapshotRef { Index = 1, CreatedUtc = DateTime.UtcNow, LastAppliedSequence = 1UL, ReplayFromJournalSegment = 1 },
             },
             cancellationToken);
         source.Ledger.Dispose();
@@ -87,7 +87,7 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
         using var scenario = RecoveryScenarioBuilder.Create("squirix-recovery-missing-snapshot");
 
         var record = BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "recovered", "yes");
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 1, record);
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1), record);
 
         var manifest = new State
         {
@@ -97,7 +97,7 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
             {
                 Index = 1,
                 CreatedUtc = DateTime.UtcNow,
-                LastAppliedSequence = 99,
+                LastAppliedSequence = 1,
                 ReplayFromJournalSegment = 1,
             },
         };
@@ -105,6 +105,9 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
 
         await RunRecoveryAsync(scenario, cancellationToken);
 
+        var restored = await scenario.Ledger.ReadCurrentOrDefaultAsync(cancellationToken);
+        _ = await Assert.That(restored.LastSnapshot).IsNull();
+        _ = await Assert.That(restored.NextSequence).IsEqualTo(2UL);
         var recovered = scenario.Cache.GetValue(CacheKey.Default("recovered"), cancellationToken);
         _ = await Assert.That(recovered.Found).IsTrue();
         _ = await Assert.That(recovered.Value).IsEqualTo("yes");
@@ -122,15 +125,15 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
         IReadOnlyList<(CacheKey Key, NodeCacheEntry<object?> Entry)> readOnlyList = [(CacheKey.Default("base"), e)];
         _ = await writer.WriteAsync(1, readOnlyList, [], cancellationToken);
 
-        const ulong snapshotSequence = 10UL;
+        const ulong snapshotSequence = 1UL;
         var baseRecord = BinaryJournalTestSegmentWriter.BuildPutRecord(snapshotSequence, "base", "ignored-by-snapshot");
-        var tailRecord = BinaryJournalTestSegmentWriter.BuildPutRecord(11UL, "tail", "from-journal");
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 1, [baseRecord, tailRecord]);
+        var tailRecord = BinaryJournalTestSegmentWriter.BuildPutRecord(2UL, "tail", "from-journal");
+        WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1), baseRecord, tailRecord);
 
         var manifest = new State
         {
             CurrentJournal = 1,
-            NextSequence = 12,
+            NextSequence = 3,
             LastSnapshot = new SnapshotRef
             {
                 Index = 1,
@@ -153,32 +156,43 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A torn newest manifest slot leaves the fallback slot, which names the snapshot and journal segments recovery needs.</summary>
+    /// <param name="orphan">Leave a complete but unreferenced second snapshot on disk.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task TornSlotRecoversFromFallbackSnapshot(CancellationToken cancellationToken)
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task TornSlotRecoversFromFallbackSnapshot(bool orphan, CancellationToken cancellationToken)
     {
         using var scenario = RecoveryScenarioBuilder.Create("squirix-recovery-torn-slot");
         var persistence = new PersistenceOptions { DataDir = scenario.DataDir, JournalMaxSegmentMb = 16 };
         var entry = new NodeCacheEntry<object?> { Value = "from-snapshot", Version = 1 };
-        IReadOnlyList<(CacheKey Key, NodeCacheEntry<object?> Entry)> items = [(CacheKey.Default("base"), entry)];
+        IReadOnlyList<(CacheKey Key, NodeCacheEntry<object?> Entry)> items = [(CacheKey.Default("base"), entry), (CacheKey.Default("removed"), entry)];
         _ = await StoreFactory.CreateWriter(persistence).WriteAsync(1, items, [], cancellationToken);
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(
-            scenario.DataDir,
-            1,
-            [BinaryJournalTestSegmentWriter.BuildPutRecord(10UL, "base", "ignored-by-snapshot"), BinaryJournalTestSegmentWriter.BuildPutRecord(11UL, "tail", "from-journal")]);
+        if (orphan)
+        {
+            var stale = new NodeCacheEntry<object?> { Value = "unpublished", Version = 2 };
+            IReadOnlyList<(CacheKey Key, NodeCacheEntry<object?> Entry)> newerItems = [(CacheKey.Default("base"), stale), (CacheKey.Default("orphan"), stale)];
+            _ = await StoreFactory.CreateWriter(persistence).WriteAsync(2, newerItems, [], cancellationToken);
+        }
+
+        WalTestJournal.WriteSegment(
+            BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1),
+            BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "base", "ignored-by-snapshot"),
+            BinaryJournalTestSegmentWriter.BuildPutRecord(2UL, "tail", "from-journal"),
+            BinaryJournalTestSegmentWriter.BuildRemoveRecord(3UL, "removed"));
 
         var manifest = new State
         {
             CurrentJournal = 1,
-            NextSequence = 12,
-            LastSnapshot = new SnapshotRef { Index = 1, CreatedUtc = DateTime.UtcNow, LastAppliedSequence = 10UL, ReplayFromJournalSegment = 1 },
+            NextSequence = 4,
+            LastSnapshot = new SnapshotRef { Index = 1, CreatedUtc = DateTime.UtcNow, LastAppliedSequence = 1UL, ReplayFromJournalSegment = 1 },
         };
         var image = GC.AllocateArray<byte>(SlotFormat.FileSize);
         var newer = new State
         {
             CurrentJournal = 2,
-            NextSequence = 12,
-            LastSnapshot = new SnapshotRef { Index = 2, CreatedUtc = DateTime.UtcNow, LastAppliedSequence = 11UL, ReplayFromJournalSegment = 2 },
+            NextSequence = 4,
+            LastSnapshot = new SnapshotRef { Index = 2, CreatedUtc = DateTime.UtcNow, LastAppliedSequence = 3UL, ReplayFromJournalSegment = 2 },
         };
         SlotFormat.Encode(image.AsSpan(SlotFormat.SlotSize), manifest, 1UL);
         SlotFormat.Encode(image, newer, 2UL);
@@ -191,6 +205,9 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
         _ = await Assert.That(baseEntry.Value).IsEqualTo("from-snapshot");
         var tailEntry = scenario.Cache.GetValue(CacheKey.Default("tail"), cancellationToken);
         _ = await Assert.That(tailEntry.Value).IsEqualTo("from-journal");
+        _ = await Assert.That(scenario.Cache.GetValue(CacheKey.Default("removed"), cancellationToken).Found).IsFalse();
+        _ = await Assert.That(scenario.Cache.GetValue(CacheKey.Default("orphan"), cancellationToken).Found).IsFalse();
+        _ = await Assert.That(scenario.Cache.EntryCount).IsEqualTo(2);
     }
 
     /// <summary>A snapshot of another format version stops recovery, whether or not the journal alone could replay the state, and nothing is restored from it.</summary>
@@ -217,21 +234,27 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
     /// <inheritdoc />
     protected override void DisposeManaged() => _testMeter.Dispose();
 
-    private static RecoveryService<object?> CreateRecovery(RecoveryScenarioBuilder scenario, bool blockOnStart, IServerLogger<RecoveryService<object?>> logger)
+    private static async Task<RecoveryService<object?>> CreateRecoveryAsync(RecoveryScenarioBuilder scenario, bool blockOnStart, IServerLogger<RecoveryService<object?>> logger, CancellationToken cancellationToken)
     {
         var gate = new AsyncManualResetEvent(true);
         var persistence = new PersistenceOptions { DataDir = scenario.DataDir, JournalMaxSegmentMb = 16 };
         var reader = StoreFactory.CreateReader();
         var dependencies = new RecoveryDependencies<object?>(persistence, scenario.Ledger, scenario.Cache, gate, reader, TimeProvider.System);
         var options = new RecoveryOptions { BlockOnStart = blockOnStart };
-        return new RecoveryService<object?>(options, logger, dependencies);
+        return new RecoveryService<object?>(options, logger, dependencies)
+        {
+            Wal = await WalTestJournal.PrepareAsync(persistence, scenario.Ledger, cancellationToken),
+        };
     }
 
     /// <summary>Runs recovery for the given scenario.</summary>
     /// <param name="scenario">The recovery scenario.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
-    private static Task RunRecoveryAsync(RecoveryScenarioBuilder scenario, CancellationToken cancellationToken) =>
-        CreateRecovery(scenario, true, NullLogger<RecoveryService<object?>>.Instance).StartAsync(cancellationToken);
+    private static async Task RunRecoveryAsync(RecoveryScenarioBuilder scenario, CancellationToken cancellationToken)
+    {
+        var recovery = await CreateRecoveryAsync(scenario, true, NullLogger<RecoveryService<object?>>.Instance, cancellationToken);
+        await recovery.StartAsync(cancellationToken);
+    }
 
     private static async Task WriteUnsupportedSnapshotAsync(RecoveryScenarioBuilder scenario, bool hasJournal, CancellationToken cancellationToken)
     {
@@ -242,13 +265,13 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
         snapshotBytes[SnapshotVersionOffset] = SnapshotCodec.Version - 1;
         await File.WriteAllBytesAsync(snapshotPath, snapshotBytes, cancellationToken);
         if (hasJournal)
-            BinaryJournalTestSegmentWriter.WriteJournalSegment(scenario.DataDir, 1, BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "base", "from-journal"));
+            WalTestJournal.WriteSegment(BinaryJournalTestSegmentWriter.SegmentPath(scenario.DataDir, 1), BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "base", "from-journal"));
 
         await scenario.Ledger.WriteAsync(
             new State
             {
                 CurrentJournal = 1,
-                NextSequence = 2,
+                NextSequence = hasJournal ? 2UL : 1UL,
                 LastSnapshot = new SnapshotRef { Index = 1, CreatedUtc = DateTime.UtcNow, LastAppliedSequence = 0UL, ReplayFromJournalSegment = 1 },
             },
             cancellationToken);

@@ -5,13 +5,10 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -20,7 +17,7 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.Persistence.Journaling;
 
 /// <summary>
-/// Disposing the coordinator must drain every append already enqueued to the journal ring before
+/// Disposing the coordinator must drain every append already enqueued to the WAL queue before
 /// the journal thread stops, so an abrupt shutdown never silently drops acknowledged mutations.
 /// </summary>
 [Immutable]
@@ -38,36 +35,27 @@ public sealed class JournalDisposeDrainTests : IsolatedStorageTestBase
         };
 
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
         await journal.WaitForStartupAsync(cancellationToken);
-        var coordinator = (await Assert.That(journal).IsTypeOf<JournalCoordinator>())!;
-
-        // Fire-and-forget: no durability waits, disposal must still persist every frame.
+        var pending = new List<Task>();
         for (var i = 0; i < 8; i++)
         {
             var key = CacheKey.Default($"drain{i}");
-            await journal.AppendPutUnderGateAsync(key, JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
+            var item = await journal.ReadyQueue.TakeAsync(0, 256, cancellationToken);
+            item.Publish([new JournalRecord { Operation = JournalOperationKind.Put, Key = key, PutPayload = JournalEntryPayloadKit.EncodePut("v") }]);
+            pending.Add(item.ApplyAsync(0, static (value, _) => ValueTask.FromResult(value)).AsTask());
         }
 
-        // Dispose explicitly before reading: shutdown must drain the ring. The trailing await-using
-        // disposal is a no-op (dispose is idempotent).
-        // ReSharper disable once DisposeOnUsingVariable
         await journal.DisposeAsync();
-        _ = await Assert.That(coordinator.JournalThread.IsAlive).IsFalse();
+        await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(journal.ReadyQueue.Drained).IsTrue();
 
         var expectedKeys = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < 8; i++)
             _ = expectedKeys.Add($"drain{i}");
 
         var foundKeys = new HashSet<string>(StringComparer.Ordinal);
-        using var records = JournalReadPath.ReadAll(Dir, 1, cancellationToken);
+        using var records = WalTestJournal.Replay(Dir, cancellationToken).GetEnumerator();
         while (records.MoveNext())
         {
             _ = await Assert.That(records.Current.Operation).IsEqualTo(JournalOperationKind.Put);

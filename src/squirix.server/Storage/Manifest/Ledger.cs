@@ -64,6 +64,8 @@ internal sealed class Ledger : IDisposable
         _gate.Dispose();
     }
 
+    internal IDisposable PinGeneration() => _retentionWorker.PinGeneration();
+
     internal void EnqueueRoll(int currentJournal, ulong nextSequence, Action onSuccess, Action<Exception> onRollFailed) => _publisher.EnqueueRoll(
         currentJournal,
         nextSequence,
@@ -106,6 +108,15 @@ internal sealed class Ledger : IDisposable
         using var holder = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
         await _publisher.PublishAsync(manifest, cancellationToken).ConfigureAwait(false);
         _retentionWorker.ScheduleRetentionCleanup(manifest);
+    }
+
+    internal async Task DiscardRejectedSnapshotAsync(int currentJournal, ulong nextSequence, CancellationToken cancellationToken)
+    {
+        using var holder = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
+
+        // Startup verified a full replay. Both slots must now require that history, with no retention pass.
+        var full = new State { CurrentJournal = currentJournal, NextSequence = nextSequence };
+        await _publisher.PublishAsync(full, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Publishes a snapshot reference over the manifest the publisher holds when the write runs.</summary>

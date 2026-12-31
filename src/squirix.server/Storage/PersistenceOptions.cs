@@ -22,16 +22,16 @@ internal sealed record PersistenceOptions
     internal int EffectiveJournalMaxSegmentMb => JournalMaxSegmentMb ?? Math.Max(JournalSegmentLimits.DefaultMaxSegmentMb, MinimumSegmentMb);
 
     /// <summary>Gets a value indicating whether a journal group commit is enabled.</summary>
-    internal bool IsJournalGroupCommitEnabled => JournalGroupCommitMaxWait != null;
+    internal bool IsJournalGroupCommitEnabled => JournalGroupCommitMaxBatch > 1;
 
     /// <summary>Gets the number of waiting mutations that makes a batch eligible to flush before the deadline.</summary>
     internal int JournalGroupCommitMaxBatch { get; init; } = PersistenceOptionsDefaults.JournalGroupCommitMaxBatch;
 
     /// <summary>
     /// Gets the maximum time to wait for additional journal appends before issuing a shared durability flush.
-    /// Zero requests an immediate grouped flush. An absent window selects individual checkpoints in internal callers.
+    /// Zero drains ready records without waiting. Set the batch size to one for individual flushes.
     /// </summary>
-    internal TimeSpan? JournalGroupCommitMaxWait { get; init; }
+    internal TimeSpan JournalGroupCommitMaxWait { get; init; }
 
     /// <summary>Gets the maximum number of journal segments; a write that would exceed it is refused until retention frees segments.</summary>
     internal int JournalMaxSegmentCount { get; init; } = JournalSegmentLimits.DefaultMaxSegmentCount;
@@ -128,7 +128,7 @@ internal sealed record PersistenceOptions
         if (JournalGroupCommitMaxBatch is < 1 or > MaxGroupCommitBatch)
             throw new InvalidOperationException($"Journal GroupCommitMaxBatch must be between 1 and {MaxGroupCommitBatch}.");
 
-        var wait = JournalGroupCommitMaxWait.GetValueOrDefault();
+        var wait = JournalGroupCommitMaxWait;
         if (wait == TimeSpan.Zero)
             return;
 

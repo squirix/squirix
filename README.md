@@ -170,7 +170,7 @@ The server anchors that duration when it decides the write. The `IDistributedCac
 `AbsoluteExpiration` as a fixed UTC cap, including when combined with sliding expiration.
 
 Upgrade clients and servers together and start with empty cache storage. This release requires
-Scurry SQB4, peer protocol SQP3, journal version 6, snapshot version 4 and distributed cache envelope
+Scurry SQB4, peer protocol SQP3, journal version 7, snapshot version 4 and distributed cache envelope
 version 2. Earlier formats are unsupported. RESP commands retain their existing units.
 
 ## Examples

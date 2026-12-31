@@ -85,7 +85,8 @@ internal static class DataDirectoryPermissions
         parentIsRoot ? IsOwnTopLevelFile(name) : GroupStoragePaths.IsGroupFileName(name) && GroupStoragePaths.IsGroupDirectoryName(parent.Name);
 
     private static bool IsOwnTopLevelFile(string name) => TopLevelFileNames.Contains(name) || IsStagedOrFinal(name, FilePrefixes.Journal, FileExtensions.Journal) ||
-                                                          IsStagedOrFinal(name, FilePrefixes.Snapshot, FileExtensions.Snapshot);
+                                                          IsStagedOrFinal(name, FilePrefixes.Snapshot, FileExtensions.Snapshot) ||
+                                                          SnapshotFileName.TryParsePartition(name, out _, out _);
 
     private static bool IsStagedOrFinal(string name, string prefix, string extension) => name.StartsWith(prefix, StringComparison.Ordinal) &&
                                                                                          (name.EndsWith(extension, StringComparison.Ordinal) || name.EndsWith(

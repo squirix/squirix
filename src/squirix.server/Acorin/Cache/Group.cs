@@ -232,6 +232,17 @@ internal sealed partial class Group<T>
         }
     }
 
+    internal long ReadCharge(SlotKey key, scoped in PreparedAcorinKey prepared)
+    {
+        lock (_lock)
+        {
+            if (!_store.TryGetLocked(key, key.GetHashCode(), out var node, in prepared) || IsExpired(node.ExpiresUtc))
+                return 0;
+
+            return node.Bytes;
+        }
+    }
+
     internal SlotKey? SelectCapacityVictim(SlotKey key)
     {
         lock (_lock)
@@ -301,59 +312,107 @@ internal sealed partial class Group<T>
     {
         retrySafe = false;
         cancellationToken.ThrowIfCancellationRequested();
-        var (writeKind, victim) = write;
         var normalized = WritePreparation.Prepare(entry, _timeProvider);
         var bytes = _footprint?.EstimateInsert(key, normalized, encodedLength);
 
-        var insertOnly = writeKind is WriteKind.TryAdd or WriteKind.JournaledTryAdd;
+        lock (_lock)
+            return UpsertLocked(key, in normalized, bytes, write, in prepared, out retrySafe);
+    }
+
+    internal void ApplyResident(ReadOnlySpan<DecidedMutation<T>> effects)
+    {
+        Span<long?> sizes = stackalloc long?[effects.Length];
+        for (var i = 0; i < effects.Length; i++)
+        {
+            ref readonly var effect = ref effects[i];
+            if (effect.Entry is { } entry)
+                sizes[i] = _footprint?.EstimateInsert(effect.Key, entry, effect.EncodedLength);
+        }
+
         lock (_lock)
         {
-            using var accounting = _footprint?.Track();
-            _store.AdvanceGrowthLocked();
-            var hash = key.GetHashCode();
-            _ = _store.TryGetLocked(key, hash, out var node, in prepared);
-            if (WritePreparation.ConditionFailed(this, writeKind, in node))
-                return false;
-
-            if (writeKind != WriteKind.Recovery)
-                _footprint?.CheckAdmission(bytes.GetValueOrDefault(), in node, insertOnly);
-
-            if (insertOnly && node.Exists)
+            for (var i = 0; i < effects.Length; i++)
             {
-                _store.RemoveLocked(in node, in prepared);
-                UntrackLocked(in node);
-                node = default;
+                ref readonly var effect = ref effects[i];
+                if (effect.Entry is { } entry)
+                    _ = UpsertLocked(effect.Key, in entry, sizes[i], (WriteKind.JournaledSet, null), default, out _);
+                else
+                    _ = RemoveLocked(effect.Key, default);
             }
-            else
-            {
-                retrySafe = writeKind is WriteKind.Set or WriteKind.TryAdd or WriteKind.TryReplace;
-            }
-
-            if (!node.Exists)
-            {
-                WritePreparation.Insert(this, (key, hash), normalized, bytes, writeKind, victim, in prepared);
-
-                return true;
-            }
-
-            var previous = node.ExpiresUtc;
-            var recovering = writeKind == WriteKind.Recovery;
-            node.PrepareWrite(normalized.Version, normalized.ExpiresUtc, normalized.Tags, normalized.ReplicaOrigin, normalized.InheritedVersion);
-            var keyed = _store.Keyed;
-            var retiredRevision = 0L;
-            var stored = keyed == null ? normalized.Value : keyed.PrepareValue(in node, key, normalized.Value, recovering, out retiredRevision, in prepared);
-            node.Write(key, stored, normalized.Version, normalized.ExpiresUtc, normalized.Tags, normalized.ReplicaOrigin, normalized.InheritedVersion);
-            keyed?.CompleteWrite(in node, key, stored, retiredRevision);
-            _eviction.ReassignLocked(in node, normalized.ReplicaOrigin);
-            _footprint?.Resize(in node, bytes.GetValueOrDefault());
-            ExpiredKeys.MovedLocked(in node, previous);
-
-            // Installing a transferred value does not count as a client access.
-            if (normalized.InheritedVersion == null)
-                node.RecordAccess();
-
-            return writeKind == WriteKind.TryReplace;
         }
+    }
+
+    internal void ApplySingle(in DecidedMutation<T> effect, scoped in PreparedAcorinKey prepared)
+    {
+        if (effect.Entry is not { } entry)
+        {
+            _ = Remove(effect.Key, CancellationToken.None, in prepared);
+            return;
+        }
+
+        var bytes = _footprint?.EstimateInsert(effect.Key, entry, effect.EncodedLength);
+        var policyGroup = _eviction.Enabled ? _eviction.ResolveGroup(effect.Key) : null;
+        lock (_lock)
+            _ = UpsertLocked(effect.Key, in entry, bytes, (WriteKind.JournaledSet, effect.Victim), in prepared, out _, policyGroup);
+    }
+
+    private bool UpsertLocked(
+        SlotKey key,
+        in EntryWrite<T> normalized,
+        long? bytes,
+        (WriteKind Kind, SlotKey? Victim) write,
+        scoped in PreparedAcorinKey prepared,
+        out bool retrySafe,
+        string? policyGroup = null)
+    {
+        retrySafe = false;
+        var (writeKind, victim) = write;
+        var insertOnly = writeKind is WriteKind.TryAdd or WriteKind.JournaledTryAdd;
+        using var accounting = _footprint?.Track();
+        _store.AdvanceGrowthLocked();
+        var hash = key.GetHashCode();
+        _ = _store.TryGetLocked(key, hash, out var node, in prepared);
+        if (WritePreparation.ConditionFailed(this, writeKind, in node))
+            return false;
+
+        if (writeKind != WriteKind.Recovery)
+            _footprint?.CheckAdmission(bytes.GetValueOrDefault(), in node, insertOnly);
+
+        if (insertOnly && node.Exists)
+        {
+            _store.RemoveLocked(in node, in prepared);
+            UntrackLocked(in node);
+            node = default;
+        }
+        else
+        {
+            retrySafe = writeKind is WriteKind.Set or WriteKind.TryAdd or WriteKind.TryReplace;
+        }
+
+        if (!node.Exists)
+        {
+            WritePreparation.Insert(this, (key, hash, policyGroup), normalized, bytes, writeKind, victim, in prepared);
+
+            return true;
+        }
+
+        var previous = node.ExpiresUtc;
+        var recovering = writeKind == WriteKind.Recovery;
+        node.PrepareWrite(normalized.Version, normalized.ExpiresUtc, normalized.Tags, normalized.ReplicaOrigin, normalized.InheritedVersion);
+        var keyed = _store.Keyed;
+        var retiredRevision = 0L;
+        var stored = keyed == null ? normalized.Value : keyed.PrepareValue(in node, key, normalized.Value, recovering, out retiredRevision, in prepared);
+        node.Write(key, stored, normalized.Version, normalized.ExpiresUtc, normalized.Tags, normalized.ReplicaOrigin, normalized.InheritedVersion);
+        keyed?.CompleteWrite(in node, key, stored, retiredRevision);
+        _eviction.ReassignLocked(in node, normalized.ReplicaOrigin);
+        _footprint?.Resize(in node, bytes.GetValueOrDefault());
+        ExpiredKeys.MovedLocked(in node, previous);
+
+        // Installing a transferred value does not count as a client access.
+        if (normalized.InheritedVersion == null)
+            node.RecordAccess();
+
+        return writeKind == WriteKind.TryReplace;
     }
 
     /// <summary>Tells whether this node treats an entry as gone because its deadline passed on the node clock.</summary>
@@ -787,7 +846,7 @@ internal sealed partial class Group<T>
 
         internal static void Insert(
             Group<T> owner,
-            (SlotKey Key, int Hash) target,
+            (SlotKey Key, int Hash, string? PolicyGroup) target,
             EntryWrite<T> entry,
             long? bytes,
             WriteKind kind,

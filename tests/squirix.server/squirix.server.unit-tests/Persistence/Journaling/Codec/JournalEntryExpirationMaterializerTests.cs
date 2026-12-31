@@ -52,27 +52,6 @@ public sealed class JournalEntryExpirationMaterializerTests
         _ = await Assert.That(JournalEntryExpirationMaterializer.ForDurableWrite(absoluteOnly, write)).IsSameReferenceAs(absoluteOnly);
     }
 
-    /// <summary>Verifies replay skips relative TTL entries using the journal record timestamp and the replaying server clock.</summary>
-    [Test]
-    public async Task IsExpiredUsesRelativeRecoveryTimestamp()
-    {
-        var writtenUnixMs = new DateTimeOffset(Boundary).ToUnixTimeMilliseconds();
-        var replayAt = Boundary.AddSeconds(1);
-
-        _ = await Assert.That(JournalEntryExpirationMaterializer.IsExpiredForRecovery(null, TimeSpan.FromMilliseconds(100), writtenUnixMs, replayAt)).IsTrue();
-        _ = await Assert.That(JournalEntryExpirationMaterializer.IsExpiredForRecovery(null, TimeSpan.FromMinutes(5), writtenUnixMs, replayAt)).IsFalse();
-    }
-
-    /// <summary>Replay judges an absolute deadline on the replaying server clock, not on the wall clock of the host.</summary>
-    [Test]
-    public async Task IsExpiredUsesReplayClock()
-    {
-        var deadline = new DateTime(2000, 1, 1, 0, 10, 0, DateTimeKind.Utc);
-
-        _ = await Assert.That(JournalEntryExpirationMaterializer.IsExpiredForRecovery(deadline, null, 0, deadline.AddMinutes(-9))).IsFalse();
-        _ = await Assert.That(JournalEntryExpirationMaterializer.IsExpiredForRecovery(deadline, null, 0, deadline)).IsTrue();
-    }
-
     /// <summary>A journal frame takes an absolute deadline as is.</summary>
     [Test]
     public async Task JournalWriteKeepsAbsoluteDeadline()
@@ -113,60 +92,6 @@ public sealed class JournalEntryExpirationMaterializerTests
         _ = await Assert.That(stored.ExpiresUtc).IsEqualTo(DateTime.MaxValue);
         _ = await Assert.That(JournalEntryExpirationMaterializer.NormalizeDeadline(null)).IsNull();
         _ = await Assert.That(JournalEntryExpirationMaterializer.NormalizeDeadline(DateTime.MinValue)).IsEqualTo(new DateTime(1, DateTimeKind.Utc));
-    }
-
-    /// <summary>Recovery insert saturates a relative deadline exceeding the DateTime range instead of throwing.</summary>
-    [Test]
-    public async Task RecoveryInsertSaturatesHugeDeadline()
-    {
-        var entry = new NodeCacheEntry<string> { Value = "v", Expiration = TimeSpan.MaxValue };
-
-        var restored = JournalEntryExpirationMaterializer.ForRecoveryInsert(entry, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-
-        _ = await Assert.That(restored.Expiration).IsNull();
-        _ = await Assert.That(restored.ExpiresUtc).IsEqualTo(DateTime.MaxValue);
-    }
-
-    /// <summary>Verifies recovery insert converts legacy relative TTL payloads to absolute expiry.</summary>
-    [Test]
-    public async Task RecoveryInsertSetsExpiryFromTimestamp()
-    {
-        var writtenUnixMs = DateTimeOffset.Parse("2020-01-01T00:00:00Z", CultureInfo.InvariantCulture).ToUnixTimeMilliseconds();
-        var entry = new NodeCacheEntry<string> { Value = "v", Expiration = TimeSpan.FromSeconds(30) };
-
-        var restored = JournalEntryExpirationMaterializer.ForRecoveryInsert(entry, writtenUnixMs);
-
-        _ = await Assert.That(restored.Expiration).IsNull();
-        var memory = DateTime.Parse("2020-01-01T00:00:30Z", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
-        _ = await Assert.That(restored.ExpiresUtc).IsEqualTo(memory);
-    }
-
-    /// <summary>Recovery insert uses the earliest of the absolute and relative deadlines.</summary>
-    [Test]
-    public async Task RecoveryInsertUsesEarliestDeadline()
-    {
-        var writtenUnixMs = DateTimeOffset.Parse("2020-01-01T00:00:00Z", CultureInfo.InvariantCulture).ToUnixTimeMilliseconds();
-        var write = DateTime.Parse("2020-01-01T00:00:00Z", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
-
-        var relativeWins = new NodeCacheEntry<string> { Value = "v", Expiration = TimeSpan.FromSeconds(30), ExpiresUtc = write.AddMinutes(5) };
-        var restoredRelative = JournalEntryExpirationMaterializer.ForRecoveryInsert(relativeWins, writtenUnixMs);
-
-        _ = await Assert.That(restoredRelative.Expiration).IsNull();
-        _ = await Assert.That(restoredRelative.ExpiresUtc).IsEqualTo(write.AddSeconds(30));
-
-        var absoluteWins = new NodeCacheEntry<string> { Value = "v", Expiration = TimeSpan.FromMinutes(5), ExpiresUtc = write.AddSeconds(10) };
-        var restoredAbsolute = JournalEntryExpirationMaterializer.ForRecoveryInsert(absoluteWins, writtenUnixMs);
-
-        _ = await Assert.That(restoredAbsolute.ExpiresUtc).IsEqualTo(write.AddSeconds(10));
-    }
-
-    /// <summary>Recovery expiry check treats a saturated relative deadline as not expired instead of throwing.</summary>
-    [Test]
-    public async Task RecoveryNotExpiredForSaturatedDeadline()
-    {
-        var writtenUnixMs = new DateTimeOffset(Boundary).ToUnixTimeMilliseconds();
-
-        _ = await Assert.That(JournalEntryExpirationMaterializer.IsExpiredForRecovery(null, TimeSpan.MaxValue, writtenUnixMs, Boundary)).IsFalse();
     }
 
     /// <summary>An entry with only a relative expiration measures the same encoded length as its frame once the deadline is resolved.</summary>

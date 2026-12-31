@@ -4,13 +4,12 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage;
-using Squirix.Server.Storage.Journaling;
-using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -37,18 +36,11 @@ public sealed class JournalBootstrapHeaderAccountingTests : ServerUnitTestBase
             JournalMaxTotalBytesMb = 1,
         };
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        await using var journal = JournalCoordinatorFactory.Create(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            NullLoggerFactory.Instance,
-            TimeProvider.System,
-            out _);
+        await using var journal = await WalTestJournal.OpenAsync(options, manifestStore, TimeProvider.System, cancellationToken);
 
-        await journal.AppendPutDurablyUnderGateAsync(new CacheKey(ServerCacheNames.DefaultNamespace, "k"), SamplePayload, cancellationToken);
+        await journal.AppendPutAsync(new CacheKey(ServerCacheNames.DefaultNamespace, "k"), SamplePayload, cancellationToken);
 
-        _ = await Assert.That(journal.UsedBytes >= JournalFraming.FileHeaderSize).IsTrue();
-        _ = await Assert.That(journal.UsedBytes > JournalFraming.FileHeaderSize).IsTrue();
+        _ = await Assert.That(journal.UsedBytes).IsGreaterThan(Convert.ToInt64(WalBlockHeader.Segment.Length));
+        _ = await Assert.That(journal.UsedBytes).IsEqualTo(JournalReader.GetOnDiskSegmentStats(options.DataDir).TotalBytes);
     }
 }

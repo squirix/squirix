@@ -149,7 +149,7 @@ internal static class JournalFlushTailMeasurement
 
         MeasurementOutput.Table("End-to-end durable append latency (ms)", "| noise | group commit | payload | writers | ops/s | p50 | p99 | p99.9 | max |", endToEnd);
         MeasurementOutput.Table("Journal flush (FlushToDisk) duration (ms)", "| noise | group commit | payload | writers | flushes | p50 | p99 | p99.9 | max |", flushes);
-        MeasurementOutput.Table("Journal segment write (write-through) duration (ms)", "| noise | group commit | payload | writers | writes | p50 | p99 | p99.9 | max |", writes);
+        MeasurementOutput.Table("Journal segment write duration (ms)", "| noise | group commit | payload | writers | writes | p50 | p99 | p99.9 | max |", writes);
         MeasurementOutput.Table(
             "Single I/O calls (write or flush) above a threshold, end-to-end appends above a threshold, and the longest I/O call the stall probe saw in progress (ms)",
             "| noise | group commit | payload | writers | I/O calls | io > 100 ms | io > 250 ms | io > 500 ms | io > 1 s | io > 2 s | e2e > 100 ms | e2e > 250 ms | e2e > 500 ms | e2e > 1 s | e2e > 2 s | probe max |",

@@ -17,7 +17,7 @@ public sealed class OpenTelemetryJournalOperationTracerTests
 {
     /// <summary>Ensures payload byte tags are applied when context carries payload size.</summary>
     [Test]
-    public async Task BeginAppliesPayloadAndFrameTotalTags()
+    public async Task BeginAppliesPayloadAndBlockTotalTags()
     {
         using var listener = ActivityListenerTestKit.CreateSquirixSamplingListener();
 
@@ -25,6 +25,7 @@ public sealed class OpenTelemetryJournalOperationTracerTests
         var context = new JournalOperationTraceContext
         {
             PayloadBytes = 128,
+            BlockBytes = 211,
         };
 
         using var scope = journalTracer.Begin(JournalOperationKind.Put, in context);
@@ -33,8 +34,8 @@ public sealed class OpenTelemetryJournalOperationTracerTests
         var activity = await AssertActivityAsync("journal.put");
         var payloadTag = await Assert.That(activity.GetTagItem("journal.bytes_payload")).IsTypeOf<string>();
         _ = await Assert.That(payloadTag).IsEqualTo("128");
-        var frameTag = await Assert.That(activity.GetTagItem("journal.frame.total_bytes")).IsTypeOf<string>();
-        _ = await Assert.That(frameTag).IsEqualTo("136");
+        var blockTag = await Assert.That(activity.GetTagItem("journal.block.total_bytes")).IsTypeOf<string>();
+        _ = await Assert.That(blockTag).IsEqualTo("211");
     }
 
     /// <summary>Ensures every journal operation kind maps to a span name, including write-ahead intents.</summary>
@@ -47,12 +48,9 @@ public sealed class OpenTelemetryJournalOperationTracerTests
 
         await AssertSpanNameAsync(journalTracer, JournalOperationKind.Put, "journal.put");
         await AssertSpanNameAsync(journalTracer, JournalOperationKind.Remove, "journal.remove");
-        await AssertSpanNameAsync(journalTracer, JournalOperationKind.IdempotencyOutcome, "journal.idempotency_outcome");
-        await AssertSpanNameAsync(journalTracer, JournalOperationKind.IdempotencyStarted, "journal.idempotency_started");
         await AssertSpanNameAsync(journalTracer, JournalOperationKind.AwaitDurabilityCommit, "journal.await_durability");
         await AssertSpanNameAsync(journalTracer, JournalOperationKind.WaitForStartup, "journal.wait_startup");
         await AssertSpanNameAsync(journalTracer, JournalOperationKind.SnapshotCut, "journal.snapshot_cut");
-        await AssertSpanNameAsync(journalTracer, JournalOperationKind.UnderSnapshotBarrier, "journal.snapshot_barrier");
     }
 
     /// <summary>Ensures unset durability settings do not emit durability span tags.</summary>

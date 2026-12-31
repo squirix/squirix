@@ -6,7 +6,6 @@ using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
-using Squirix.Testing;
 using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Hosting;
@@ -39,7 +38,7 @@ public sealed class RespExpirationTests : IsolatedStorageTestBase
     [Timeout(30_000)]
     public async Task InvalidExpiryLeavesValueAndDeadline(CancellationToken cancellationToken)
     {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var clock = new RespTestHost.ExpiryClock();
         await using var host = await StartAsync(clock, false, cancellationToken);
         await using var stream = await host.ConnectAsync(cancellationToken);
         var commands = RespTestHost.Command("SET", "x", "old", "EX", "12") + RespTestHost.Command("SET", "x", "new", "PX", "-1") + RespTestHost.Command("SETEX", "x", "01", "new") +
@@ -60,7 +59,7 @@ public sealed class RespExpirationTests : IsolatedStorageTestBase
     [Timeout(30_000)]
     public async Task ReportsAndChangesLiveExpirations(bool persistent, CancellationToken cancellationToken)
     {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var clock = new RespTestHost.ExpiryClock();
         await using var host = await StartAsync(clock, persistent, cancellationToken);
         await using var stream = await host.ConnectAsync(cancellationToken);
         var first = RespTestHost.Command("TTL", "x") + RespTestHost.Command("SET", "x", "v") + RespTestHost.Command("PTTL", "x") + RespTestHost.Command("PEXPIRE", "x", "1500") +
@@ -80,7 +79,7 @@ public sealed class RespExpirationTests : IsolatedStorageTestBase
     [Timeout(30_000)]
     public async Task RestoresAcknowledgedDeadlines(CancellationToken cancellationToken)
     {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var clock = new RespTestHost.ExpiryClock();
         await using (var initial = await StartAsync(clock, true, cancellationToken))
         await using (var first = await initial.ConnectAsync(cancellationToken))
         {

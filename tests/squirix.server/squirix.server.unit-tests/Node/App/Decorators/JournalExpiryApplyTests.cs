@@ -11,11 +11,10 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Journaling.Read;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
-using Squirix.Server.Threading;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Server.Utils;
 using Squirix.Testing;
@@ -263,7 +262,7 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
     private NodeCacheEntry<string> ReadJournaledPut(CancellationToken cancellationToken)
     {
         NodeCacheEntry<string>? last = null;
-        using var records = JournalReadPath.ReadAll(Dir, 1, cancellationToken);
+        using var records = WalTestJournal.Replay(Dir, cancellationToken).GetEnumerator();
         while (records.MoveNext())
         {
             if (records.Current.Operation == JournalOperationKind.Put && JournalEntryPayload.TryDecode<string>(records.Current.PutEntryBytes.Span, out var entry, out _))
@@ -279,7 +278,7 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         private readonly TimeProvider _clock;
         private readonly Ledger _manifestStore;
 
-        private Harness(Ledger manifestStore, IJournalCoordinator journal, TimeProvider clock)
+        private Harness(Ledger manifestStore, WalCoordinator journal, TimeProvider clock)
         {
             _manifestStore = manifestStore;
             Journal = journal;
@@ -292,7 +291,7 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
 
         internal RequestCacheAdapter<string> Real { get; }
 
-        private IJournalCoordinator Journal { get; }
+        private WalCoordinator Journal { get; }
 
         public async ValueTask DisposeAsync()
         {
@@ -308,15 +307,13 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
                 JournalMaxSegmentMb = 1,
             };
             var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-            var manifest = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
-            var journal = JournalCoordinatorFactory.Create(options, manifest, manifestStore, new AsyncManualResetEvent(true), NullLoggerFactory.Instance, clock, out _);
+            var journal = await WalTestJournal.OpenAsync(options, manifestStore, clock, cancellationToken);
             return new Harness(manifestStore, journal, clock);
         }
 
         internal JournalLoggingCacheDecorator<string> CreateDecorator(IRequestCache<string> inner) => new(
             inner,
-            Journal,
-            new DurableMutationExecutor(Journal, NullLogger<DurableMutationExecutor>.Instance),
+            WalTestJournal.Executor(Journal),
             _clock,
             Physical.RawReader);
     }

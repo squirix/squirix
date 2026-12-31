@@ -9,6 +9,7 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Testing;
@@ -55,7 +56,7 @@ public sealed class JournalHostLoggingTests : NodeIntegrationTestBase
             journal.StallProbe.IoFinished();
         }
 
-        _ = await Assert.That(recorder.Find(JournalWaitCanceledWhileStalledEventId)?.Category).IsEqualTo(typeof(JournalCoordinator).FullName);
+        _ = await Assert.That(recorder.Find(JournalWaitCanceledWhileStalledEventId)?.Category).IsEqualTo(typeof(WalCoordinator).FullName);
     }
 
     /// <summary>A manifest retention cleanup failure logged by the host ledger reaches the host logger under the ledger category.</summary>

@@ -26,9 +26,12 @@ internal static class JournalReader
         }
     }
 
-    internal static JournalSegment[] EnumerateSegments(string dataDir, int fromSegment)
+    internal static JournalSegment[] EnumerateSegments(string dataDir, int fromSegment, bool strict = false)
     {
-        if (!Directory.Exists(dataDir) || !TryGetJournalFiles(dataDir, out var files) || files.Length == 0)
+        string[] files;
+        if (strict)
+            files = Directory.GetFiles(dataDir, $"{FilePrefixes.Journal}*{FileExtensions.Journal}", SearchOption.TopDirectoryOnly);
+        else if (!Directory.Exists(dataDir) || !TryGetJournalFiles(dataDir, out files) || files.Length == 0)
             return [];
 
         var segments = CollectSegments(files, fromSegment);

@@ -154,6 +154,7 @@ public sealed class ConnectionPrefaceTests
             _ = await Assert.That(pendingBeforeDeadline).IsTrue();
             _ = await Assert.That(connection.Aborted).IsTrue();
             _ = await Assert.That(dispatched).IsFalse();
+            _ = await Assert.That(handler.OccupiedSlots).IsEqualTo(0);
         }
         finally
         {

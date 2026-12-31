@@ -37,7 +37,7 @@ public class ReplicaLeaderReapplyBenchmarks
     [Params(64, 512)]
     public int Backlog { get; set; }
 
-    /// <summary>Gets or sets the journal group-commit maximum wait in milliseconds; 0 turns group commit off.</summary>
+    /// <summary>Gets or sets the journal group-commit maximum wait in milliseconds. Zero drains ready writes immediately.</summary>
     [Params(0, 1, 5)]
     public int GroupCommitMaxWaitMs { get; set; }
 
@@ -77,7 +77,7 @@ public class ReplicaLeaderReapplyBenchmarks
     {
         var options = new PersistenceOptions
         {
-            JournalGroupCommitMaxWait = GroupCommitMaxWaitMs == 0 ? null : TimeSpan.FromMilliseconds(GroupCommitMaxWaitMs),
+            JournalGroupCommitMaxWait = TimeSpan.FromMilliseconds(GroupCommitMaxWaitMs),
             JournalGroupCommitMaxBatch = 32,
             JournalMaxSegmentMb = 64,
         };
@@ -85,8 +85,7 @@ public class ReplicaLeaderReapplyBenchmarks
         var cache = new InMemoryCache();
         _cache = new JournalLoggingCacheDecorator<StoredValue>(
             cache,
-            _host.Coordinator,
-            new DurableMutationExecutor(_host.Coordinator, NullLogger<DurableMutationExecutor>.Instance),
+            _host.Executor,
             TimeProvider.System,
             cache);
         var entry = ReplicaCacheApplier.EncodeEntry(new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v"), Version = 1 });

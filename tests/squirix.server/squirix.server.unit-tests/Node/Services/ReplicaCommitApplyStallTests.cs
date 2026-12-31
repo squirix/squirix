@@ -6,10 +6,9 @@ using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Collections;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
-using Squirix.Server.Storage.Journaling;
+using Squirix.Server.Storage.Journaling.Ready;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
-using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
 using TUnit.Assertions;
@@ -73,12 +72,10 @@ public sealed class ReplicaCommitApplyStallTests : IsolatedStorageTestBase
     {
         private readonly TaskCompletionSource _applyBudgetExpired = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly DurableMutationExecutor _executor;
-        private readonly JournalCoordinator _journal;
 
-        internal JournalApplyPipeline(JournalCoordinator journal)
+        internal JournalApplyPipeline(WalCoordinator journal)
         {
-            _journal = journal;
-            _executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance);
+            _executor = WalTestJournal.Executor(journal);
         }
 
         /// <summary>Gets a value indicating whether the budget token handed to the apply was canceled.</summary>
@@ -103,7 +100,7 @@ public sealed class ReplicaCommitApplyStallTests : IsolatedStorageTestBase
                         _ = signal.TrySetResult();
                 },
                 _applyBudgetExpired);
-            _ = await Memory.PutAsync(_executor, _journal, AppliedKey, cancellationToken);
+            _ = await Memory.PutAsync(_executor, AppliedKey, cancellationToken);
         }
 
         public void RecordLaggingReplica(int replicaIndex, ulong logIndex)
