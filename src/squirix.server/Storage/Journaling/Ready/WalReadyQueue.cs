@@ -230,17 +230,21 @@ internal sealed class WalReadyQueue : IJournalDurabilityCoordinator
         if (Volatile.Read(ref _state) >= _capacity || !lane.TryEnter())
             return false;
 
+        WalReservation candidate;
+        var admitted = false;
         try
         {
             if (!TryFund(memory, disk))
                 return false;
 
-            WalReservation candidate;
-            bool reserved;
             try
             {
                 candidate = new WalReservation(this, lane, payloadBound, recordBound, memory, disk);
-                reserved = ApplyWindow?.TryReserve(recordBound) ?? true;
+                if (ApplyWindow?.TryReserve(recordBound) == false)
+                {
+                    Refund(memory, disk);
+                    return false;
+                }
             }
             catch
             {
@@ -248,32 +252,27 @@ internal sealed class WalReadyQueue : IJournalDurabilityCoordinator
                 throw;
             }
 
-            if (!reserved)
-            {
-                Refund(memory, disk);
-                return false;
-            }
-
-            if (!Admit(token))
+            admitted = Admit(token);
+            if (!admitted)
             {
                 ApplyWindow?.Abandon(recordBound);
                 Refund(memory, disk);
                 token.ThrowIfCancellationRequested();
                 return false;
             }
-
-            reservation = candidate;
-            return true;
         }
         finally
         {
-            if (reservation == null)
+            if (!admitted)
             {
                 lane.Exit();
                 if (token.IsCancellationRequested)
                     ApplyWindow?.Signal();
             }
         }
+
+        reservation = candidate;
+        return true;
     }
 
     internal void Finish(long memory, int disk)
