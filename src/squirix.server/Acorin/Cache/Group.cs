@@ -473,14 +473,14 @@ internal sealed partial class Group<T>
             _owner = owner;
         }
 
-        internal static IReadOnlyList<SlotKey> ListAcrossGroups(Group<T>[] groups, DateTime nowUtc, int max, Func<SlotKey, bool> include)
+        internal static IReadOnlyList<SlotKey> ListAcrossGroups<TState>(Group<T>[] groups, DateTime nowUtc, int max, TState state, Func<TState, SlotKey, bool> include)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
             ArgumentNullException.ThrowIfNull(include);
             if (groups[0]._expiry != DeadlineAuthority.CommittedRecords)
                 return [];
 
-            return ListDue(groups, nowUtc.Ticks, max, include);
+            return ListDue(groups, nowUtc.Ticks, max, state, include);
         }
 
         /// <summary>Reclaims an oversized deadline heap a bounded number of records at a time under the write lock.</summary>
@@ -538,7 +538,7 @@ internal sealed partial class Group<T>
                 return [];
 
             lock (_owner._lock)
-                return ListDue([_owner], nowUtc.Ticks, max, include);
+                return ListDue([_owner], nowUtc.Ticks, max, include, static (predicate, key) => predicate(key));
         }
 
         /// <summary>Records the deadline just set on a stored entry only when it appeared or moved earlier: a later deadline needs no new item.</summary>
@@ -592,34 +592,41 @@ internal sealed partial class Group<T>
             return removed;
         }
 
-        private static void EnqueueHead(DeadlineIndex index, PriorityQueue<DeadlineIndex, long> heads, long nowTicks)
-        {
-            lock (index._owner._lock)
-            {
-                if (index.TryPeek(out var priority) && priority <= nowTicks)
-                    heads.Enqueue(index, priority);
-            }
-        }
-
         /// <summary>Lists the due keys the caller includes and pushes every due item that is still current back, as <see cref="ListExpired" /> tells.</summary>
+        /// <typeparam name="TState">The caller's filter state.</typeparam>
         /// <param name="groups">The cache groups to inspect.</param>
         /// <param name="nowTicks">The current time, in UTC ticks.</param>
         /// <param name="max">The most keys to list.</param>
+        /// <param name="state">The state passed to the filter.</param>
         /// <param name="include">Tells whether the caller can expire a key.</param>
         /// <returns>The keys listed.</returns>
-        private static List<SlotKey> ListDue(ReadOnlySpan<Group<T>> groups, long nowTicks, int max, Func<SlotKey, bool> include)
+        private static IReadOnlyList<SlotKey> ListDue<TState>(ReadOnlySpan<Group<T>> groups, long nowTicks, int max, TState state, Func<TState, SlotKey, bool> include)
         {
+            PriorityQueue<DeadlineIndex, long>? heads = null;
+            foreach (var group in groups)
+            {
+                var index = group.ExpiredKeys;
+                long priority;
+                lock (index._owner._lock)
+                {
+                    if (!index.TryPeek(out priority) || priority > nowTicks)
+                        continue;
+                }
+
+                (heads ??= new PriorityQueue<DeadlineIndex, long>(groups.Length)).Enqueue(index, priority);
+            }
+
+            if (heads == null)
+                return Array.Empty<SlotKey>();
+
             var budget = Math.Min(max, int.MaxValue / 4) * 4;
             var listed = new List<SlotKey>();
             List<(DeadlineIndex Index, Deadline Item, long Priority)>? due = null;
-            var heads = new PriorityQueue<DeadlineIndex, long>(groups.Length);
-            foreach (var group in groups)
-                EnqueueHead(group.ExpiredKeys, heads, nowTicks);
 
             try
             {
                 for (var popped = 0; popped < budget && listed.Count < max && heads.TryDequeue(out var index, out _); popped++)
-                    index.CollectOne(heads, nowTicks, include, listed, ref due);
+                    index.CollectOne(heads, nowTicks, state, include, listed, ref due);
             }
             finally
             {
@@ -640,10 +647,11 @@ internal sealed partial class Group<T>
             }
         }
 
-        private void CollectOne(
+        private void CollectOne<TState>(
             PriorityQueue<DeadlineIndex, long> heads,
             long nowTicks,
-            Func<SlotKey, bool> include,
+            TState state,
+            Func<TState, SlotKey, bool> include,
             List<SlotKey> listed,
             ref List<(DeadlineIndex Index, Deadline Item, long Priority)>? due)
         {
@@ -653,7 +661,7 @@ internal sealed partial class Group<T>
                 {
                     var key = node.Key;
                     (due ??= []).Add((this, item, priority));
-                    if (include(key))
+                    if (include(state, key))
                         listed.Add(key);
                     else
                         due[^1] = (this, item, nowTicks);

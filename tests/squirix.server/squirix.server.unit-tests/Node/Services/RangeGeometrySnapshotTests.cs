@@ -181,7 +181,7 @@ public sealed class RangeGeometrySnapshotTests
         await RefuseAsync(returned, [fresh with { End = 99 }, Right]);
     }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static RangeServingPrefix Recover(RangeGroupImage image) => RangeServingPrefix.Recover(Cluster, Owner.ToString("N"), 1, image.Applied, image.Pack());
 

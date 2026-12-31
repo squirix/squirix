@@ -307,7 +307,9 @@ public sealed class OwnerRouterAttemptBudgetTests
 
     private static Action<TimeSpan> Spend(FakeTimeProvider clock, TimeSpan fixedTime) => _ => clock.Advance(fixedTime);
 
-    private static string Times(params TimeSpan[] times) => Describe(times);
+    private static string Times(TimeSpan first) => $"{first};";
+
+    private static string Times(TimeSpan first, TimeSpan second) => $"{first};{second};";
 
     /// <summary>Routers of several nodes on one fake clock; a forward runs the router of its target under the deadline it carries, as gRPC propagates it.</summary>
     [Mutable]

@@ -116,7 +116,7 @@ public sealed class NativeRangeClientTests
         var batch = RemoteBatch.RunAsync(
             items,
             static item => item.Item1,
-            client.GetBatchTopologyAsync,
+            static (cluster, stopping) => cluster.GetBatchTopologyAsync(stopping),
             client,
             (cluster, item, stopping) => cluster.ExecuteAsync(item.Item1, SendAsync, item, stopping, readOnly).AsTask(),
             token);

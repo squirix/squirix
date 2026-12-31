@@ -64,16 +64,18 @@ internal static class ReplicaOwnerTestKit
     /// <param name="registry">The open registry of the owner.</param>
     /// <param name="currentTerm">Current term of the log after the tail; above one, the tail is of an older term.</param>
     /// <param name="decisionCache">The memory the leader read when it decided the adds: a key it holds makes its add decide false.</param>
+    /// <param name="firstKey">The first uncommitted conditional add.</param>
+    /// <param name="secondKey">An optional second add in the same tail.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <param name="keys">Keys of the uncommitted conditional adds, in log order.</param>
     /// <returns>An asynchronous operation.</returns>
     /// <exception cref="InvalidOperationException">The owned group log is not open or refused the tail.</exception>
     internal static async Task AppendTailAsync(
         ReplicaGroupRegistry registry,
         ulong currentTerm,
         IRequestCache<StoredValue> decisionCache,
-        CancellationToken cancellationToken,
-        params string[] keys)
+        string firstKey,
+        string? secondKey,
+        CancellationToken cancellationToken)
     {
         if (!registry.TryGetLog("n1", out var log))
             throw new InvalidOperationException("The owned group log is not open.");
@@ -81,8 +83,9 @@ internal static class ReplicaOwnerTestKit
         var status = await log.GetStatusAsync(cancellationToken);
         var factory = new ReplicaMutationFactory(decisionCache, "n1", 1, TimeProvider.System, NullLogger.Instance);
         var index = status.LastLogIndex;
-        foreach (var key in keys)
+        for (var i = 0; i < (secondKey == null ? 1 : 2); i++)
         {
+            var key = i == 0 ? firstKey : secondKey!;
             var mutation = await factory.PrepareTryAddAsync(TailOperationId(key), "cache", key, Entry(key), index + 1, cancellationToken);
             FollowerLogEntry[] entry = [new(mutation.LogIndex, mutation.Term, mutation.CanonicalPayload)];
             var appended = await log.AppendAsync(new FollowerLogAppendRequest("n1", 1, index, 1, status.CommitIndex, entry), cancellationToken);
@@ -338,12 +341,13 @@ internal static class ReplicaOwnerTestKit
     /// </summary>
     /// <param name="dir">Node data directory holding the seeded, committed group.</param>
     /// <param name="currentTerm">Current term of the log after the tail; above one, the tail is of an older term.</param>
+    /// <param name="firstKey">The first uncommitted conditional add.</param>
+    /// <param name="secondKey">An optional second add in the same tail.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <param name="keys">Keys of the uncommitted conditional adds, in log order.</param>
     /// <returns>An asynchronous operation.</returns>
     /// <exception cref="InvalidOperationException">The owned group log is not open or refused the tail.</exception>
-    internal static Task SeedTailAsync(string dir, ulong currentTerm, CancellationToken cancellationToken, params string[] keys) =>
-        SeedTailAsync(dir, currentTerm, new StubCache(), cancellationToken, keys);
+    internal static Task SeedTailAsync(string dir, ulong currentTerm, string firstKey, string? secondKey, CancellationToken cancellationToken) =>
+        SeedTailAsync(dir, currentTerm, new StubCache(), firstKey, secondKey, cancellationToken);
 
     /// <summary>
     /// Appends conditional adds of the given keys to the owned group log without committing them, each decided against
@@ -352,14 +356,15 @@ internal static class ReplicaOwnerTestKit
     /// <param name="dir">Node data directory holding the seeded, committed group.</param>
     /// <param name="currentTerm">Current term of the log after the tail; above one, the tail is of an older term.</param>
     /// <param name="decisionCache">The memory the leader read when it decided the adds: a key it holds makes its add decide false.</param>
+    /// <param name="firstKey">The first uncommitted conditional add.</param>
+    /// <param name="secondKey">An optional second add in the same tail.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <param name="keys">Keys of the uncommitted conditional adds, in log order.</param>
     /// <returns>An asynchronous operation.</returns>
     /// <exception cref="InvalidOperationException">The owned group log is not open or refused the tail.</exception>
-    internal static async Task SeedTailAsync(string dir, ulong currentTerm, IRequestCache<StoredValue> decisionCache, CancellationToken cancellationToken, params string[] keys)
+    internal static async Task SeedTailAsync(string dir, ulong currentTerm, IRequestCache<StoredValue> decisionCache, string firstKey, string? secondKey, CancellationToken cancellationToken)
     {
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await AppendTailAsync(registry, currentTerm, decisionCache, cancellationToken, keys);
+        await AppendTailAsync(registry, currentTerm, decisionCache, firstKey, secondKey, cancellationToken);
     }
 
     internal static async Task<FollowerLogStatus> StatusAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken) => registry.TryGetLog("n1", out var log)

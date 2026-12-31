@@ -13,7 +13,7 @@ internal static class RemoteBatch
     internal static async Task<IReadOnlyList<CacheBatchItemResult<TResult>>> RunAsync<TItem, TState, TResult>(
         IReadOnlyList<TItem> items,
         Func<TItem, string> keyOf,
-        Func<CancellationToken, ValueTask<NativeClusterTopology?>> topology,
+        Func<TState, CancellationToken, ValueTask<NativeClusterTopology?>> topology,
         TState state,
         Func<TState, TItem, CancellationToken, Task<TResult>> call,
         CancellationToken token)
@@ -32,7 +32,7 @@ internal static class RemoteBatch
             pending[i] = (key, item);
         }
 
-        var view = await topology(token).ConfigureAwait(false);
+        var view = await topology(state, token).ConfigureAwait(false);
         var groups = Group(pending, view);
         var results = new CacheBatchItemResult<TResult>[count];
         var calls = new Task[groups.Count];

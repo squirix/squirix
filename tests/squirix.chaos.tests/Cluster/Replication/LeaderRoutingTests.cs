@@ -93,7 +93,7 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
         string[] survivors = [Nodes[1], Nodes[2]];
         var leader = await LeaderAsync(cluster, survivors, cancellationToken);
         var follower = Array.Find(survivors, id => !string.Equals(id, leader, StringComparison.Ordinal))!;
-        await cluster.WaitUntilAsync(nodes => Follows(nodes[follower], leader, out _), Bound, TimeProvider.System, cancellationToken);
+        await (cluster, follower, leader).WaitUntilAsync(static s => Follows(s.cluster[s.follower], s.leader, out _), Bound, TimeProvider.System, cancellationToken);
 
         var outcomes = new List<string>();
         ServerCallException? refusal;
@@ -280,7 +280,7 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
         var leader = await LeaderAsync(cluster, Nodes, cancellationToken);
         _ = await Assert.That(leader).IsNotEqualTo(SilentEntry);
         var third = Array.Find(Nodes, id => !string.Equals(id, leader, StringComparison.Ordinal) && !string.Equals(id, SilentEntry, StringComparison.Ordinal))!;
-        await cluster.WaitUntilAsync(nodes => Follows(nodes[SilentEntry], leader, out _), Bound, TimeProvider.System, cancellationToken);
+        await (cluster, leader).WaitUntilAsync(static s => Follows(s.cluster[SilentEntry], s.leader, out _), Bound, TimeProvider.System, cancellationToken);
         var key = KeyOwnedByOwner(cluster[SilentEntry]);
         using var channel = CreateBinaryChannel(cluster[SilentEntry].Uri);
         var client = new CacheWireClient(channel);
@@ -293,7 +293,7 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
         await fabric.BlackHoleAsync(leader);
         await cluster.StopNodeAsync(leader);
         var state = cluster[SilentEntry].GetRequiredService<ReplicaGroupRegistry>().StateFor(OwnerId);
-        await cluster.WaitUntilAsync(_ => !state.ObserveStatus().HasMajorityContact, Bound, state.Clock, cancellationToken);
+        await state.WaitUntilAsync(static s => !s.ObserveStatus().HasMajorityContact, Bound, state.Clock, cancellationToken);
 
         _ = await Assert.That(Table(cluster[SilentEntry]).TryGetLeader(OwnerId, out _)).IsFalse().Because($"{SilentEntry} must not name the silent leader {leader}");
 
@@ -351,11 +351,11 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
         }
 
         // Wait for the native pool to retire an idle session before sending the next write.
-        await cluster.WaitUntilAsync(_ => entryPool.OpenConnections < openBefore, IdleSessionRetirementBound, TimeProvider.System, cancellationToken);
+        await (entryPool, openBefore).WaitUntilAsync(static s => s.entryPool.OpenConnections < s.openBefore, IdleSessionRetirementBound, TimeProvider.System, cancellationToken);
 
         var leader = await LeaderAsync(cluster, survivors, cancellationToken);
         var follower = Array.Find(survivors, id => !string.Equals(id, leader, StringComparison.Ordinal))!;
-        await cluster.WaitUntilAsync(nodes => Follows(nodes[follower], leader, out _), Bound, TimeProvider.System, cancellationToken);
+        await (cluster, follower, leader).WaitUntilAsync(static s => Follows(s.cluster[s.follower], s.leader, out _), Bound, TimeProvider.System, cancellationToken);
 
         // With the dead connection gone, a write dials anew: it fails at the default dial bound and takes the new leader, and at worst one
         // more attempt follows the leader the entry node learns. The bound is the per-attempt timeout (three seconds) of such a failed attempt

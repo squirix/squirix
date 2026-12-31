@@ -278,14 +278,14 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
     private static NodeCacheEntry<StoredValue>? Read(ReplicaStateHarness harness, string key, CancellationToken cancellationToken) =>
         harness.Cache.GetEntry(new CacheKey(CacheName, key), cancellationToken);
 
-    /// <summary>Refuses the writes at the given positions, counted over all removals and stores, as the journal quota does: the call throws and changes nothing.</summary>
+    /// <summary>Refuses the write at the given position, counted over all removals and stores, as the journal quota does: the call throws and changes nothing.</summary>
     [ThreadSafe]
     private sealed class RefusalScript
     {
-        private readonly int[] _refuseAt;
+        private readonly int _refuseAt;
         private int _calls;
 
-        internal RefusalScript(params int[] refuseAt)
+        internal RefusalScript(int refuseAt)
         {
             _refuseAt = refuseAt;
         }
@@ -308,6 +308,6 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
 
         private static JournalCapacityExceededException Refusal() => new("journal total bytes exceed configured limit.");
 
-        private bool Next() => Array.IndexOf(_refuseAt, Interlocked.Increment(ref _calls) - 1) >= 0;
+        private bool Next() => Interlocked.Increment(ref _calls) - 1 == _refuseAt;
     }
 }

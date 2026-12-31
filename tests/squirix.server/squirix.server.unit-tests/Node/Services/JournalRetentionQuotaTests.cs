@@ -47,7 +47,7 @@ public sealed class JournalRetentionQuotaTests : IsolatedStorageTestBase
             _ = await FillUntilRefusedAsync(session, cancellationToken);
             var usedAtQuota = session.Journal.UsedBytes;
             await PublishSnapshotAsync(session, kit, coordinator.CurrentSegmentIndex, coordinator.NextSequence, cancellationToken);
-            await coordinator.WaitUntilAsync(j => j.UsedBytes < usedAtQuota - (FillValueLength * 2L), Bound, TimeProvider.System, cancellationToken);
+            await (coordinator, usedAtQuota).WaitUntilAsync(static s => s.coordinator.UsedBytes < s.usedAtQuota - (FillValueLength * 2L), Bound, TimeProvider.System, cancellationToken);
             await session.Cache.SetEntryAsync(
                 UnitMutationOpIds.Default,
                 new CacheKey(JournalReplayKit.CacheName, "tail"),
@@ -80,7 +80,7 @@ public sealed class JournalRetentionQuotaTests : IsolatedStorageTestBase
         _ = await Assert.That(replayFrom).IsGreaterThan(1);
 
         await PublishSnapshotAsync(session, kit, replayFrom, coordinator.NextSequence, cancellationToken);
-        await coordinator.WaitUntilAsync(j => j.UsedBytes < usedAtQuota - (FillValueLength * 2L), Bound, TimeProvider.System, cancellationToken);
+        await (coordinator, usedAtQuota).WaitUntilAsync(static s => s.coordinator.UsedBytes < s.usedAtQuota - (FillValueLength * 2L), Bound, TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(session.Journal.UsedBytes).IsGreaterThanOrEqualTo(OnDiskBytes());
         _ = await Assert.That(JournalReader.EnumerateSegments(Dir, 1).Length).IsEqualTo(1);

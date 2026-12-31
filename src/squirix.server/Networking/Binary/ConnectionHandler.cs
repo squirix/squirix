@@ -305,6 +305,7 @@ internal sealed class ConnectionHandler
     private async Task ExecuteQueuedAsync(QueuedCall[] batch, int count)
     {
         var ready = default(ResponseBatch);
+        Task? firstPending = null;
         List<Task>? incomplete = null;
         try
         {
@@ -314,16 +315,28 @@ internal sealed class ConnectionHandler
                 var submitted = Submit(in call);
                 var pending = CompleteCallAsync(call, submitted);
                 if (!pending.IsCompletedSuccessfully)
-                    (incomplete ??= []).Add(PublishOnCompletionAsync(call.Slot, pending));
+                {
+                    var job = PublishOnCompletionAsync(call.Slot, pending);
+                    if (firstPending == null)
+                        firstPending = job;
+                    else
+                        (incomplete ??= [firstPending]).Add(job);
+                }
                 else if (await pending.ConfigureAwait(false) is { } response)
+                {
                     Stage(in response, ref ready);
+                }
                 else
+                {
                     Queues.ReturnSlot(call.Slot);
+                }
             }
 
             Publish(ref ready);
             if (incomplete != null)
                 await Task.WhenAll(incomplete).ConfigureAwait(false);
+            else if (firstPending != null)
+                await firstPending.ConfigureAwait(false);
         }
         finally
         {
@@ -920,7 +933,7 @@ internal sealed class ConnectionHandler
             Frames.WriteExtendedSize(header.Span[Frames.ReplyBytes..], size);
             segments.Advance(headerBytes);
             frame.Response.Payload!.WriteTo(segments);
-            foreach (var chunk in segments.Chunks())
+            foreach (var chunk in segments)
             {
                 var flush = await writer.WriteAsync(chunk, cancellationToken).ConfigureAwait(false);
                 if (flush.IsCanceled || flush.IsCompleted)

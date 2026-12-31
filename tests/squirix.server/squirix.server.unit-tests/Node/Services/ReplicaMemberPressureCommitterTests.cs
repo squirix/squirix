@@ -85,7 +85,7 @@ public sealed class ReplicaMemberPressureCommitterTests : ServerUnitTestBase
         gateway.SetMemoryPressure("n2", false);
         clock.Advance(registry.Election.ElectionTimeout / 2);
         var refused = committer.HasMemberPressure();
-        await gateway.WaitUntilAsync(g => g.Requests > sent, cancellationToken);
+        await (gateway, sent).WaitUntilAsync(static s => s.gateway.Requests > s.sent, cancellationToken);
         await committer.WaitUntilAsync(static c => !c.MemberPressure!.IsAnyFresh(), cancellationToken);
 
         _ = await Assert.That(refused).IsTrue();

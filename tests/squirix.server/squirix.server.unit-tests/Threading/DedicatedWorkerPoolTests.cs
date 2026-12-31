@@ -100,7 +100,7 @@ public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
         for (var value = 2; value <= backlog; value++)
             pending.Add(worker.EnqueueAsync(value));
 
-        var disposing = Task.Factory.StartNew(worker.Dispose, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var disposing = Task.Factory.StartNew(static state => (state as DedicatedWorkerPool<int>)!.Dispose(), worker, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         handler.Release();
         await disposing.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
 
@@ -385,7 +385,7 @@ public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
 
             // Dispose waits for queued work to drain; release the blocked handler from a
             // LongRunning task so the worker processes the backlog while disposal is in progress.
-            var disposeTask = Task.Factory.StartNew(worker.Dispose, cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var disposeTask = Task.Factory.StartNew(static state => (state as DedicatedWorkerPool<int>)!.Dispose(), worker, cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             lock (releaseSignal)
             {
                 releaseSignal.Value = true;

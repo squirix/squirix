@@ -120,7 +120,7 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
         _ = await Assert.That(refusal.InnerException).IsTypeOf<ObjectDisposedException>();
 
         // The retry starts only after the drain, so its budget does not depend on how fast the machine writes the full queue.
-        await WaitUntilAsync(() => journal.Journal.ReadyQueue.Outstanding == 0, cancellationToken);
+        await WaitForEmptyQueueAsync(journal, cancellationToken);
         await journal.Journal.StopAsync().AsTask().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
         var acknowledged = new List<string> { CacheKey.Default("first").ToString() };
         for (var i = 0; i < QueueCapacity - 1; i++)
@@ -257,11 +257,11 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
         _ = await Assert.That(log.SignaledMessage).Contains("1 accepted appends still queued", StringComparison.Ordinal);
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken cancellationToken)
+    private static async Task WaitForEmptyQueueAsync(StallableJournal journal, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(StallTimeout);
-        while (!condition())
+        while (journal.Journal.ReadyQueue.Outstanding != 0)
             await Task.Delay(TimeSpan.FromMilliseconds(1), TimeProvider.System, timeout.Token);
     }
 

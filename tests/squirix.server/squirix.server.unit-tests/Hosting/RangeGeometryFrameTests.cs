@@ -202,7 +202,7 @@ public sealed class RangeGeometryFrameTests
         Separable = separable,
     };
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static RangeGeometryFrame RoundTrip(RangeGeometryFrame frame) => RangeGeometryFrame.Parser.ParseFrom(frame.ToByteArray());
 }

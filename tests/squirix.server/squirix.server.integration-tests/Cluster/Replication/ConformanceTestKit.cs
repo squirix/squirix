@@ -141,7 +141,7 @@ internal static class ConformanceTestKit
     /// <param name="currentTerm">The current term of the leader.</param>
     /// <param name="indexes">The contiguous log indexes of the entries.</param>
     /// <returns>The tail.</returns>
-    internal static ReplicaRecoveredTail CreateRecoveredTail(ulong term, ulong currentTerm, params ulong[] indexes)
+    internal static ReplicaRecoveredTail CreateRecoveredTail(ulong term, ulong currentTerm, params ReadOnlySpan<ulong> indexes)
     {
         var entries = new FollowerLogEntry[indexes.Length];
         for (var i = 0; i < entries.Length; i++)

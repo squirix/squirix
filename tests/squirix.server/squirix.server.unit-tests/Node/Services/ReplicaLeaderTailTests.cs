@@ -31,7 +31,7 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-owner-tail-longer");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 1, cancellationToken, "k1");
+        await SeedTailAsync(dir, 1, "k1", null, cancellationToken);
         var gateway = new ScriptedGateway();
         gateway.Set("n2", FollowerMode.BehindLonger);
         gateway.Set("n3", FollowerMode.Down);
@@ -55,7 +55,7 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-owner-tail-order");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 1, cancellationToken, "k1", "k2");
+        await SeedTailAsync(dir, 1, "k1", "k2", cancellationToken);
         var cache = new StubCache();
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), cache, NullLogger<ReplicaGroupCommitter>.Instance);
@@ -74,7 +74,7 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-owner-tail-majority");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 1, cancellationToken, "k1");
+        await SeedTailAsync(dir, 1, "k1", null, cancellationToken);
         var cache = new StubCache();
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), cache, NullLogger<ReplicaGroupCommitter>.Instance);
@@ -94,7 +94,7 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-owner-tail-redrive");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 1, cancellationToken, "k1");
+        await SeedTailAsync(dir, 1, "k1", null, cancellationToken);
         var gateway = new ScriptedGateway();
         gateway.Set("n2", FollowerMode.Behind, 1);
         gateway.Set("n3", FollowerMode.Behind, 1);
@@ -119,7 +119,7 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-owner-tail-full-store");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 1, cancellationToken, "k1");
+        await SeedTailAsync(dir, 1, "k1", null, cancellationToken);
         var cache = new StubCache();
         await using var registry = await OpenRegistryAsync(
             dir,
@@ -144,7 +144,7 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-owner-tail-replay");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 1, cancellationToken, "k1");
+        await SeedTailAsync(dir, 1, "k1", null, cancellationToken);
         var cache = new StubCache();
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), cache, NullLogger<ReplicaGroupCommitter>.Instance);
@@ -168,7 +168,7 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-owner-tail-retry-before");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 1, cancellationToken, "k1");
+        await SeedTailAsync(dir, 1, "k1", null, cancellationToken);
         var gateway = new ScriptedGateway();
         gateway.Set("n2", FollowerMode.Down);
         gateway.Set("n3", FollowerMode.Down);
@@ -194,7 +194,7 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-owner-tail-retry-after");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 1, cancellationToken, "k1");
+        await SeedTailAsync(dir, 1, "k1", null, cancellationToken);
         var cache = new StubCache();
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), cache, NullLogger<ReplicaGroupCommitter>.Instance);
@@ -217,7 +217,7 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-owner-tail-reuse-before");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 1, cancellationToken, "k1");
+        await SeedTailAsync(dir, 1, "k1", null, cancellationToken);
         var gateway = new ScriptedGateway();
         gateway.Set("n2", FollowerMode.Down);
         gateway.Set("n3", FollowerMode.Down);
@@ -242,7 +242,7 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-owner-tail-down");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 1, cancellationToken, "k1");
+        await SeedTailAsync(dir, 1, "k1", null, cancellationToken);
         var gateway = new ScriptedGateway();
         gateway.Set("n2", FollowerMode.Down);
         gateway.Set("n3", FollowerMode.Down);
@@ -281,7 +281,7 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-owner-tail-moving");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 1, cancellationToken, "k1", "k2");
+        await SeedTailAsync(dir, 1, "k1", "k2", cancellationToken);
         using var hooks = new StallableFollowerLogFaultHooks();
         await using var registry = await OpenRegistryAsync(
             dir,

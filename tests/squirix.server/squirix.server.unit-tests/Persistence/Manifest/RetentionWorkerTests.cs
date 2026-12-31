@@ -127,7 +127,7 @@ public sealed class RetentionWorkerTests : ServerUnitTestBase
         await probe.WaitUntilEndingAsync();
         worker.ScheduleRetentionCleanup(new State { CurrentJournal = 2 });
 
-        var stopping = Task.Factory.StartNew(worker.Stop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var stopping = Task.Factory.StartNew(static state => (state as RetentionWorker)!.Stop(), worker, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
             await worker.WaitUntilAsync(static w => w.IsStopped, cancellationToken);

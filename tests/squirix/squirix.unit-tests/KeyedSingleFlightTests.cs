@@ -536,7 +536,7 @@ public sealed class KeyedSingleFlightTests
 
         internal async Task WaitGateObservingAsync(CancellationToken sharedToken)
         {
-            await using var registration = sharedToken.Register(() => SharedTokenCanceledSignal.TrySetResult());
+            await using var registration = sharedToken.Register(static state => (state as TaskCompletionSource)!.TrySetResult(), SharedTokenCanceledSignal);
             await Gate.Task;
             sharedToken.ThrowIfCancellationRequested();
         }

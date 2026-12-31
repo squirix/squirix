@@ -177,7 +177,18 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
         var target = await DeclareAsync(server.Cluster, manifest, operation, token);
         _ = await Assert.That((await server.Cluster.GetGroupAsync(target, token)).Group?.GroupId).IsEqualTo(target);
         _ = await Assert.That(target).IsNotEqualTo(parent.Owner);
-        await catalogs.WaitUntilAsync(states => Array.TrueForAll(states, c => c.Current?.Groups?.FindPlacement(target)?.Proof != null), token);
+        await (catalogs, target).WaitUntilAsync(
+            static s =>
+            {
+                foreach (var catalog in s.catalogs)
+                {
+                    if (catalog.Current?.Groups?.FindPlacement(s.target)?.Proof == null)
+                        return false;
+                }
+
+                return true;
+            },
+            token);
         _ = await LeaderAsync(hosts, manifest, target.ToString("N"), token);
         var (request, reference) = await StartExpansionAsync(server.Cluster, target, operation, token);
         await WaitForExpansionAsync(hosts, catalogs, operation, token);

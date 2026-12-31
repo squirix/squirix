@@ -89,7 +89,7 @@ public sealed class ReplicaCommitterStaticTermTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-static-term-refused");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 2, cancellationToken, "k1");
+        await SeedTailAsync(dir, 2, "k1", null, cancellationToken);
         var gateway = new ScriptedGateway();
         var cache = new StubCache();
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
@@ -122,7 +122,7 @@ public sealed class ReplicaCommitterStaticTermTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-static-term-probe");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 2, cancellationToken, "k1");
+        await SeedTailAsync(dir, 2, "k1", null, cancellationToken);
         var gateway = new ScriptedGateway();
         var log = new EventRecordingLogger();
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);

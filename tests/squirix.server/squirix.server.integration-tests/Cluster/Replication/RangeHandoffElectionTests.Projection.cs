@@ -23,7 +23,7 @@ public sealed partial class RangeHandoffElectionTests
         private readonly List<GeometrySpan> _initial = [];
         private readonly FrozenDictionary<Guid, ulong> _initialTerms;
 
-        internal ElectionProjection(CatalogCheckpoint state, params Group[] groups)
+        internal ElectionProjection(CatalogCheckpoint state, params ReadOnlySpan<Group> groups)
         {
             var terms = new Dictionary<Guid, ulong>();
             foreach (var group in groups)

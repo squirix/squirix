@@ -247,7 +247,7 @@ public sealed class RangeGeometryRecordTests
     private static RangeChange Change(ulong cut) =>
         new(Id(4), Id(5), 1, 1, [Parent], [new RangeRoute(Id(6), 0, cut, Owner, 43), new RangeRoute(Id(7), cut, Parent.End, Owner, 44)]);
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static RangeChange Merge(ulong cut) => new(Id(4), Id(5), 1, 1, Change(cut).Successors, [Parent with { Id = Id(8), Epoch = 45 }]);
 }

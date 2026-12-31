@@ -19,7 +19,7 @@ public abstract class JournalStartupRepairTestBase : IsolatedStorageTestBase
 
     private protected static byte[] BadHeader() => [0x42, 0x41, 0x44, 0x21, WalBlockHeader.Segment[^1]];
 
-    private protected static byte[] Concat(params byte[][] parts)
+    private protected static byte[] Concat(params ReadOnlySpan<byte[]> parts)
     {
         var total = 0;
         foreach (var part in parts)

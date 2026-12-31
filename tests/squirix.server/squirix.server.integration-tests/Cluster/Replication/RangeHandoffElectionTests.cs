@@ -71,7 +71,7 @@ public sealed partial class RangeHandoffElectionTests
             return new CatalogCheckpoint(Cluster, 10, membership) { Groups = groups, Ranges = new RangeCatalogState(10, [Left, Right], metadata) };
         }
 
-        internal static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+        internal static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
         internal static RangeChange Move(int id, RangeRoute parent, Guid target) => new(
             Id(id),

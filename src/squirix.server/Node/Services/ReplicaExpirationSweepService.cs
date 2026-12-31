@@ -84,6 +84,9 @@ internal sealed class ReplicaExpirationSweepService : NodeWorkerBase
         var ownerOfKey = new Dictionary<CacheKey, string>();
         var keys = _expiredKeys.ListExpired(now, MaxPerPass, key => TryReserveKey(committers, ownerOfKey, key));
 
+        if (keys.Count == 0)
+            return (0, false);
+
         foreach (var (owner, ofOwner) in GroupByOwner(keys, ownerOfKey))
         {
             var committer = committers[owner]!;
@@ -204,8 +207,9 @@ internal sealed class ReplicaExpirationSweepService : NodeWorkerBase
     private static Dictionary<string, List<CacheKey>> GroupByOwner(IReadOnlyList<CacheKey> keys, Dictionary<CacheKey, string> ownerOfKey)
     {
         var byOwner = new Dictionary<string, List<CacheKey>>(StringComparer.Ordinal);
-        foreach (var key in keys)
+        for (var i = 0; i < keys.Count; i++)
         {
+            var key = keys[i];
             if (!ownerOfKey.TryGetValue(key, out var owner))
                 continue;
 

@@ -58,7 +58,7 @@ internal static class ReplicaApplySetup
                ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record does not decode."));
     }
 
-    internal static Task SeedAsync(ReplicaGroupRegistry registry, string groupId, ulong commitIndex, CancellationToken cancellationToken, params string[] keys)
+    internal static Task SeedAsync(ReplicaGroupRegistry registry, string groupId, ulong commitIndex, CancellationToken cancellationToken, params ReadOnlySpan<string> keys)
     {
         var records = new ReplicaLogRecord[keys.Length];
         for (var i = 0; i < keys.Length; i++)

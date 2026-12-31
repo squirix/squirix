@@ -83,7 +83,13 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
     }
 
     public Task<IReadOnlyList<CacheBatchItemResult<CacheValueResult<T>>>> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
-        RemoteBatch.RunAsync(keys, static key => key, _rpc.BatchTopologyAsync, this, static (cache, key, token) => cache.GetValueAsync(key, token), cancellationToken);
+        RemoteBatch.RunAsync(
+            keys,
+            static key => key,
+            static (cache, token) => cache._rpc.BatchTopologyAsync(token),
+            this,
+            static (cache, key, token) => cache.GetValueAsync(key, token),
+            cancellationToken);
 
     public Task<CacheValueResult<T>> GetOrAddAsync(
         string key,
@@ -153,7 +159,7 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
         CancellationToken cancellationToken = default) => RemoteBatch.RunAsync(
         entries,
         static item => item.Key,
-        _rpc.BatchTopologyAsync,
+        static (state, token) => state.Cache._rpc.BatchTopologyAsync(token),
         (Cache: this, Options: options),
         static async (state, item, token) =>
         {

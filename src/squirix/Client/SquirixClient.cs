@@ -96,7 +96,7 @@ public sealed class SquirixClient : ISquirixClient
         ThrowIfDisposed();
 
         var cache = _remoteSession.GetCache<T>(cacheName);
-        return ValueTask.FromResult<ICache<T>>(new InternalCache<T>(ThrowIfDisposed, cache));
+        return ValueTask.FromResult<ICache<T>>(new InternalCache<T>(this, cache));
     }
 
     internal static async ValueTask<ISquirixClient> ConnectAsync(SquirixClientOptions options, SslClientAuthenticationOptions? tlsOptions, CancellationToken cancellationToken)
@@ -132,13 +132,13 @@ public sealed class SquirixClient : ISquirixClient
     private sealed class InternalCache<T> : IIdentifiedCache<T>
     {
         private readonly IIdentifiedCache<T> _inner;
-        private readonly Action _throwIfDisposed;
+        private readonly SquirixClient _owner;
 
-        internal InternalCache(Action throwIfDisposed, IIdentifiedCache<T> inner)
+        internal InternalCache(SquirixClient owner, IIdentifiedCache<T> inner)
         {
-            ArgumentNullException.ThrowIfNull(throwIfDisposed);
+            ArgumentNullException.ThrowIfNull(owner);
             ArgumentNullException.ThrowIfNull(inner);
-            _throwIfDisposed = throwIfDisposed;
+            _owner = owner;
             _inner = inner;
         }
 
@@ -146,33 +146,33 @@ public sealed class SquirixClient : ISquirixClient
 
         public Task AddAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.AddAsync(key, value, options, cancellationToken);
         }
 
         /// <inheritdoc />
         public Task<ImmutableArray<CacheClearGroupResult>> ClearAsync(CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.ClearAsync(cancellationToken);
         }
 
         public Task<CacheEntryResult<T>> GetEntryAsync(string key, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.GetEntryAsync(key, cancellationToken);
         }
 
         public Task<CacheExpirationResult> GetExpirationAsync(string key, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.GetExpirationAsync(key, cancellationToken);
         }
 
         /// <inheritdoc />
         public Task<IReadOnlyList<CacheBatchItemResult<CacheValueResult<T>>>> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.GetManyAsync(keys, cancellationToken);
         }
 
@@ -182,45 +182,45 @@ public sealed class SquirixClient : ISquirixClient
             CacheEntryOptions? options = null,
             CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.GetOrAddAsync(key, valueFactory, options, cancellationToken);
         }
 
         public Task<CacheValueResult<T>> GetValueAsync(string key, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.GetValueAsync(key, cancellationToken);
         }
 
         public Task<bool> RemoveAsync(string key, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.RemoveAsync(key, cancellationToken);
         }
 
         public Task<bool> RemoveExpirationAsync(string key, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.RemoveExpirationAsync(key, cancellationToken);
         }
 
         /// <inheritdoc />
         public Task<int> RemoveManyAtomicAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.RemoveManyAtomicAsync(keys, cancellationToken);
         }
 
         /// <inheritdoc />
         public Task<CacheScanPage> ScanAsync(int pageSize, string? cursor = null, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.ScanAsync(pageSize, cursor, cancellationToken);
         }
 
         public Task SetAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.SetAsync(key, value, options, cancellationToken);
         }
 
@@ -230,44 +230,44 @@ public sealed class SquirixClient : ISquirixClient
             CacheEntryOptions? options = null,
             CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.SetManyAsync(entries, options, cancellationToken);
         }
 
         public Task SetWithIdentityAsync(string key, T? value, CacheEntryOptions? options, string operationId, Action<SetAttempt> observe, CancellationToken cancellationToken)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.SetWithIdentityAsync(key, value, options, operationId, observe, cancellationToken);
         }
 
         public Task<bool> TouchAsync(string key, TimeSpan expiration, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.TouchAsync(key, expiration, cancellationToken);
         }
 
         public Task<bool> TouchAsync(string key, DateTimeOffset absoluteExpiration, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.TouchAsync(key, absoluteExpiration, cancellationToken);
         }
 
         public Task<bool> TryAddAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.TryAddAsync(key, value, options, cancellationToken);
         }
 
         /// <inheritdoc />
         public Task<bool> TryUpdateAsync(string key, T? value, string versionToken, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.TryUpdateAsync(key, value, versionToken, cancellationToken);
         }
 
         public Task<bool> UpdateAsync(string key, T? value, CancellationToken cancellationToken = default)
         {
-            _throwIfDisposed();
+            _owner.ThrowIfDisposed();
             return _inner.UpdateAsync(key, value, cancellationToken);
         }
     }

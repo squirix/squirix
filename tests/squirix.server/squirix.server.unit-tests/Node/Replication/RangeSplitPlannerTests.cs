@@ -137,7 +137,7 @@ public sealed class RangeSplitPlannerTests
         _ = await Assert.That(Plan(released, in fresh, samples, out _)).IsEqualTo(Result.Planned);
     }
 
-    private static CatalogCheckpoint Create(params RangeRoute[] routes)
+    private static CatalogCheckpoint Create(params ReadOnlySpan<RangeRoute> routes)
     {
         var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Input.Cluster, [Node("a", 30), Node("b", 31), Node("c", 32)]);
         var membership = new CatalogMembership(Input.Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
@@ -162,5 +162,5 @@ public sealed class RangeSplitPlannerTests
         }
     }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }

@@ -146,7 +146,7 @@ public sealed class RangeResponseTraceTests
             : throw new InvalidOperationException("Failed to establish initial authority.");
     }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static RangeResponseVoter[] Members(int count)
     {

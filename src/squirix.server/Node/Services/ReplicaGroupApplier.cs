@@ -516,8 +516,9 @@ internal sealed class ReplicaGroupApplier
             if (batch.Count == 0)
                 throw new InvalidOperationException($"The group log retains no entry {AppliedIndex + 1} to apply through its commit index {commitIndex}.");
 
-            foreach (var entry in batch)
+            for (var i = 0; i < batch.Count; i++)
             {
+                var entry = batch[i];
                 if (entry.LogIndex > commitIndex)
                     break;
 

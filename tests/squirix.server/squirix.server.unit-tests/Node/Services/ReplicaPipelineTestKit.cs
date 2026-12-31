@@ -100,13 +100,14 @@ internal static class ReplicaPipelineTestKit
         return new PreparedReplicaMutation(identity, term, logIndex, new ReplicaMutationPayload(ReplicaLogCodec.Encode(in record), new byte[] { 3 }, 4));
     }
 
-    internal static async Task<FollowerLogs> OpenFollowersAsync(string dir, CancellationToken cancellationToken, params string[] nodes)
+    internal static async Task<FollowerLogs> OpenFollowersAsync(string dir, CancellationToken cancellationToken, string firstNode = "n2")
     {
         var followers = new FollowerLogs();
         try
         {
-            foreach (var node in nodes.Length > 0 ? nodes : ["n2", "n3"])
+            for (var i = 0; i < 2; i++)
             {
+                var node = i == 0 ? firstNode : "n3";
                 var log = new FollowerLog(Path.Join(dir, node), GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
                 followers[node] = log;
                 await log.OpenSeededAsync(cancellationToken);

@@ -54,7 +54,7 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
     {
         _session.ThrowIfDisposed();
         RemoteDistributedCache.ValidateKey(key);
-        return _synchronous != null ? _synchronous.Get(key, _session.LifetimeToken) : Block(InvokeSyncAsync(() => GetAsync(key, CancellationToken.None)));
+        return _synchronous != null ? _synchronous.Get(key, _session.LifetimeToken) : Block(InvokeSyncAsync((Cache: this, key), static s => s.Cache.GetAsync(s.key, CancellationToken.None)));
     }
 
     /// <inheritdoc />
@@ -78,7 +78,7 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
         if (_synchronous != null)
             _synchronous.Refresh(key, _session.LifetimeToken);
         else
-            Block(InvokeSyncAsync(() => RefreshAsync(key, CancellationToken.None)));
+            Block(InvokeSyncAsync((Cache: this, key), static s => s.Cache.RefreshAsync(s.key, CancellationToken.None)));
     }
 
     /// <inheritdoc />
@@ -102,7 +102,7 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
         if (_synchronous != null)
             _synchronous.Remove(key, _session.LifetimeToken);
         else
-            Block(InvokeSyncAsync(() => RemoveAsync(key, CancellationToken.None)));
+            Block(InvokeSyncAsync((Cache: this, key), static s => s.Cache.RemoveAsync(s.key, CancellationToken.None)));
     }
 
     /// <inheritdoc />
@@ -132,7 +132,7 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
         }
         else
         {
-            Block(InvokeSyncAsync(() => SetAsync(key, value, options, CancellationToken.None)));
+            Block(InvokeSyncAsync((Cache: this, key, value, options), static s => s.Cache.SetAsync(s.key, s.value, s.options, CancellationToken.None)));
         }
     }
 
@@ -203,20 +203,20 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
         return endpoints;
     }
 
-    private static async Task<T> InvokeSyncAsync<T>(Func<Task<T>> operation)
+    private static async Task<T> InvokeSyncAsync<TState, T>(TState state, Func<TState, Task<T>> operation)
     {
         if (SynchronizationContext.Current != null || TaskScheduler.Current != TaskScheduler.Default)
             await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
-        return await operation().ConfigureAwait(false);
+        return await operation(state).ConfigureAwait(false);
     }
 
-    private static async Task InvokeSyncAsync(Func<Task> operation)
+    private static async Task InvokeSyncAsync<TState>(TState state, Func<TState, Task> operation)
     {
         if (SynchronizationContext.Current != null || TaskScheduler.Current != TaskScheduler.Default)
             await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
-        await operation().ConfigureAwait(false);
+        await operation(state).ConfigureAwait(false);
     }
 
     private static (long? AbsoluteUtcTicks, long? TtlTicks, long? SlidingTicks) Normalize(DistributedCacheEntryOptions options)

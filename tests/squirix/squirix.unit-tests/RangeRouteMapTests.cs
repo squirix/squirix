@@ -210,7 +210,7 @@ public sealed class RangeRouteMapTests
 
     private static RangeRouteMap Create(RangeRoute[] routes) => RangeRouteMap.TryCreate(Cluster, 1, routes, out var map) ? map : throw new InvalidOperationException();
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     /// <summary>Generates reproducible, full-width cuts using SplitMix64.</summary>
     /// <param name="state">Current generator state.</param>

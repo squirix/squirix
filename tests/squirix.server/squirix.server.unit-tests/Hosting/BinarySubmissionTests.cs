@@ -58,7 +58,7 @@ public sealed class BinarySubmissionTests
         }
 
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var registration = connection.ConnectionClosed.Register(() => closed.TrySetResult());
+        await using var registration = connection.ConnectionClosed.Register(static state => (state as TaskCompletionSource)!.TrySetResult(), closed);
         await closed.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
         var pending = !processing.IsCompleted && dispatcher.Consumed == 0;
         dispatcher.Finish(cancel, connection.ConnectionClosed);

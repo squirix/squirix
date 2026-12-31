@@ -31,7 +31,7 @@ public sealed class EarlierTermCommitTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-earlier-term-commit");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 2, cancellationToken, "k1");
+        await SeedTailAsync(dir, 2, "k1", null, cancellationToken);
         var gateway = new ScriptedGateway();
         gateway.Set("n2", FollowerMode.Stalled, 2);
         gateway.Set("n3", FollowerMode.Down);
@@ -64,7 +64,7 @@ public sealed class EarlierTermCommitTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-earlier-term-progress");
         await SeedAsync(dir, cancellationToken);
-        await SeedTailAsync(dir, 2, cancellationToken, "k1");
+        await SeedTailAsync(dir, 2, "k1", null, cancellationToken);
         var gateway = new ScriptedGateway();
         gateway.Set("n2", FollowerMode.Stalled, 2);
         gateway.Set("n3", FollowerMode.Down);

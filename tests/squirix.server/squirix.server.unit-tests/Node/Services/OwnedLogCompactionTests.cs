@@ -242,7 +242,7 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         await using var committer = CreateCommitter(registry, new ScriptedGateway());
         await WriteAsync(committer, 1, cancellationToken);
-        await AppendTailAsync(registry, 1, new StubCache(), cancellationToken, "t1");
+        await AppendTailAsync(registry, 1, new StubCache(), "t1", null, cancellationToken);
         var status = await OwnedLog(registry).GetStatusAsync(cancellationToken);
         _ = await Assert.That((status.LastLogIndex, status.CommitIndex)).IsEqualTo((2UL, 1UL));
         _ = await Assert.That(registry.EligibilityFor("n1").AllCanCountInWriteQuorum()).IsTrue();

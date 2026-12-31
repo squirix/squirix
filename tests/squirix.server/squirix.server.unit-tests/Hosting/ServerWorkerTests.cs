@@ -120,7 +120,7 @@ public sealed class ServerWorkerTests
         await using var app = ServerApplication.Build(components);
         await app.StartAsync(cancellationToken);
         var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var registration = app.Services.Require<INodeLifetime>().ApplicationStopping.Register(stopped.SetResult);
+        await using var registration = app.Services.Require<INodeLifetime>().ApplicationStopping.Register(static state => (state as TaskCompletionSource)!.SetResult(), stopped);
 
         release.SetResult();
         await stopped.Task.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
@@ -175,7 +175,7 @@ public sealed class ServerWorkerTests
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            await using var registration = stoppingToken.Register(Stopping.SetResult);
+            await using var registration = stoppingToken.Register(static state => (state as TaskCompletionSource)!.SetResult(), Stopping);
             Entered.SetResult();
             await Release.Task.ConfigureAwait(false);
             ObjectDisposedException.ThrowIf(_store.Disposed, _store);

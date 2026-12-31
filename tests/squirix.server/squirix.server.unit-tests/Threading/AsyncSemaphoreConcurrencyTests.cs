@@ -200,8 +200,8 @@ public sealed class AsyncSemaphoreConcurrencyTests : ServerUnitTestBase
         guard.CancelAfter(Guard);
         using var phases = new Barrier(3);
         var run = new QueueRaceRun(phases, guard.Token);
-        var waiter = Task.Factory.StartNew(run.WaitActor, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        var releaser = Task.Factory.StartNew(run.ReleaseActor, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var waiter = Task.Factory.StartNew(static state => (state as QueueRaceRun)!.WaitActor(), run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var releaser = Task.Factory.StartNew(static state => (state as QueueRaceRun)!.ReleaseActor(), run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
             for (var i = 0; i < Iterations; i++)

@@ -178,7 +178,7 @@ public sealed class CatalogCheckpointSuccessorTests
         return decided.Revision == 12 ? decided : throw new InvalidDataException("Expected a committed range decision.");
     }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static GenesisManifest Manifest() => RangeHostingManifest.Create(Cluster, [Node("alpha"), Node("bravo"), Node("charlie")]);
 

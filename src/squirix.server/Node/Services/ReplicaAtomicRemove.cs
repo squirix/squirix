@@ -132,17 +132,25 @@ internal static class ReplicaAtomicRemove
         if (keys.Count is 0 or > AtomicSlotContract.MaximumKeys)
             throw new ServerCallException(FrameStatus.InvalidArgument, "Invalid atomic remove key count.");
 
-        var unique = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var key in keys)
+        var canonical = new string[keys.Count];
+        for (var i = 0; i < canonical.Length; i++)
         {
+            var key = keys[i];
             if (!CacheKeyValidator.TryValidate(key, out _))
                 throw new ServerCallException(FrameStatus.InvalidArgument, "Invalid atomic remove key.");
-            _ = unique.Add(key);
+            canonical[i] = key;
         }
 
-        var canonical = new string[unique.Count];
-        unique.CopyTo(canonical);
-        return canonical;
+        // Keep the original wire order intact for the routing anchor.
+        Array.Sort(canonical, StringComparer.Ordinal);
+        var unique = 1;
+        for (var i = 1; i < canonical.Length; i++)
+        {
+            if (!string.Equals(canonical[i], canonical[unique - 1], StringComparison.Ordinal))
+                canonical[unique++] = canonical[i];
+        }
+
+        return unique == canonical.Length ? canonical : canonical[..unique];
     }
 
     private static InvalidDataException InvalidRecord() => new("Invalid atomic remove replica record.");

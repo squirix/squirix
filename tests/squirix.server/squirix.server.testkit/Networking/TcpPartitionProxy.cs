@@ -159,14 +159,14 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
     /// <param name="cancellationToken">Bounds the wait.</param>
     /// <returns>A task that completes once <see cref="ActiveConnections" /> equals the count.</returns>
     public Task WaitForActiveConnectionsAsync(int activeConnections, CancellationToken cancellationToken) =>
-        _changed.WaitUntilAsync(() => ActiveConnections == activeConnections, cancellationToken);
+        _changed.WaitUntilAsync((Proxy: this, activeConnections), static s => s.Proxy.ActiveConnections == s.activeConnections, cancellationToken);
 
     /// <summary>Waits until at least <paramref name="acceptedConnections" /> connections were bridged to <see cref="Upstream" />.</summary>
     /// <param name="acceptedConnections">The bridged connection count to reach.</param>
     /// <param name="cancellationToken">Bounds the wait.</param>
     /// <returns>A task that completes once the count is reached.</returns>
     public Task WaitForConnectionAsync(long acceptedConnections, CancellationToken cancellationToken) =>
-        _changed.WaitUntilAsync(() => AcceptedConnections >= acceptedConnections, cancellationToken);
+        _changed.WaitUntilAsync((Proxy: this, acceptedConnections), static s => s.Proxy.AcceptedConnections >= s.acceptedConnections, cancellationToken);
 
     /// <summary>Waits until at least <paramref name="bytes" /> bytes were forwarded in <paramref name="direction" />.</summary>
     /// <param name="direction">The direction to observe.</param>
@@ -174,7 +174,7 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
     /// <param name="cancellationToken">Bounds the wait.</param>
     /// <returns>A task that completes once the count is reached.</returns>
     public Task WaitForForwardedAsync(ProxyDirection direction, long bytes, CancellationToken cancellationToken) =>
-        _changed.WaitUntilAsync(() => BytesForwarded(direction) >= bytes, cancellationToken);
+        _changed.WaitUntilAsync((Proxy: this, direction, bytes), static s => s.Proxy.BytesForwarded(s.direction) >= s.bytes, cancellationToken);
 
     /// <summary>Waits until a pump of <paramref name="direction" /> is parked on its held gate with bytes pending.</summary>
     /// <param name="direction">The held direction.</param>
@@ -183,7 +183,7 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
     public Task WaitUntilHeldAsync(ProxyDirection direction, CancellationToken cancellationToken)
     {
         var gate = GateFor(direction);
-        return _changed.WaitUntilAsync(() => gate.ParkedPumps > 0, cancellationToken);
+        return _changed.WaitUntilAsync(gate, static g => g.ParkedPumps > 0, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -234,14 +234,15 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
     /// <returns>A task completed when the initial connections are live.</returns>
     internal Task WaitForInitialConnectionsAsync(int expected, CancellationToken cancellationToken) =>
         _changed.WaitUntilAsync(
-            () =>
+            (Proxy: this, expected),
+            static s =>
             {
-                var active = ActiveConnections;
-                return Volatile.Read(ref _lastConnectFailure) is { } failure
+                var active = s.Proxy.ActiveConnections;
+                return Volatile.Read(ref s.Proxy._lastConnectFailure) is { } failure
                     ? throw new InvalidOperationException(
-                        $"Proxy {ListenEndPoint} could not connect to {Upstream}: {failure.SocketErrorCode} ({failure.NativeErrorCode}); active={active}/{expected}, accepted={AcceptedConnections}.",
+                        $"Proxy {s.Proxy.ListenEndPoint} could not connect to {s.Proxy.Upstream}: {failure.SocketErrorCode} ({failure.NativeErrorCode}); active={active}/{s.expected}, accepted={s.Proxy.AcceptedConnections}.",
                         failure)
-                    : active == expected;
+                    : active == s.expected;
             },
             cancellationToken);
 
@@ -475,15 +476,17 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
         }
 
         /// <summary>Waits until <paramref name="condition" /> holds, re-checking it after every pulse.</summary>
+        /// <typeparam name="TState">The state observed by the predicate.</typeparam>
+        /// <param name="state">The values to check on each pulse.</param>
         /// <param name="condition">The condition to wait for.</param>
         /// <param name="cancellationToken">Bounds the wait.</param>
         /// <returns>A task that completes once the condition holds.</returns>
-        internal async Task WaitUntilAsync(Func<bool> condition, CancellationToken cancellationToken)
+        internal async Task WaitUntilAsync<TState>(TState state, Func<TState, bool> condition, CancellationToken cancellationToken)
         {
             while (true)
             {
                 var next = Next;
-                if (condition())
+                if (condition(state))
                     return;
 
                 await next.WaitAsync(cancellationToken).ConfigureAwait(false);

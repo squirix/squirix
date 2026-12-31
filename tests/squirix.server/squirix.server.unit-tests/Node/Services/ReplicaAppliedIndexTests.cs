@@ -223,7 +223,7 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
         // however memory looks when it is applied.
         var leaderMemory = new StubCache();
         await leaderMemory.SetEntryAsync(NewOperationId(), new CacheKey("cache", "k3"), Entry("k3"), cancellationToken);
-        await SeedTailAsync(dir, 1, leaderMemory, cancellationToken, "k3");
+        await SeedTailAsync(dir, 1, leaderMemory, "k3", null, cancellationToken);
         var cache = new StubCache();
         await using var restarted = await OpenRegistryAsync(dir, cancellationToken);
         await using var owner = CreateCommitter(restarted, new ScriptedGateway(), cache, NullLogger<ReplicaGroupCommitter>.Instance);

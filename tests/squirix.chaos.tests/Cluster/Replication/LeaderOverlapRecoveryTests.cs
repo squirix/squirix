@@ -177,14 +177,15 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
         ReplicaGroupCommitter committer,
         List<ReplicaFollowerSender> senders,
         CancellationToken token) => ledger.UntilAsync(
-        () =>
+        (committer, senders),
+        static s =>
         {
-            if (!committer.Registry.EligibilityFor(Group).AllCanCountInWriteQuorum())
+            if (!s.committer.Registry.EligibilityFor(Group).AllCanCountInWriteQuorum())
                 return false;
 
             var ready = true;
-            for (var index = 0; index < senders.Count; index++)
-                ready &= senders[index].TryEnqueueHeartbeat(committer.Coordinator!.CommitIndex);
+            for (var index = 0; index < s.senders.Count; index++)
+                ready &= s.senders[index].TryEnqueueHeartbeat(s.committer.Coordinator!.CommitIndex);
             return ready;
         },
         "both follower senders can send live appends",
