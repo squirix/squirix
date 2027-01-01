@@ -46,17 +46,35 @@ static async Task VerifyAsync(string trx)
         using var entry = reader.ReadSubtree();
         Require(entry.ReadToFollowing("StdOut"), scenario);
         var lines = (await entry.ReadElementContentAsStringAsync().ConfigureAwait(false)).ReplaceLineEndings("\n").Split('\n');
-        var witnesses = Array.FindAll(lines, static line => line.StartsWith("atomic-history ", StringComparison.Ordinal));
-        Require(witnesses.Length == 1, scenario);
-        var record = JsonElement.Parse(witnesses[0][15..]);
+        string? witness = null;
+        foreach (var line in lines)
+        {
+            if (!line.StartsWith("atomic-history ", StringComparison.Ordinal))
+                continue;
+
+            Require(witness == null, scenario);
+            witness = line;
+        }
+
+        Require(witness != null, scenario);
+        var record = JsonElement.Parse(witness[15..]);
         var confirmation = $"atomic-retry id={record.Text("OperationId")} term={record.Number("previous")}->{record.Number("elected")} removed=2 replacements=2";
         Require(Array.IndexOf(lines, confirmation) >= 0, "Unconfirmed retry");
         var queued = scenario.StartsWith("QueuedBatch", StringComparison.Ordinal);
         if (queued)
         {
-            var cuts = Array.FindAll(lines, static line => Squirix.Tools.Fence.Pattern.IsMatch(line));
-            Require(cuts.Length == 1, scenario);
-            var match = Squirix.Tools.Fence.Pattern.Match(cuts[0]);
+            System.Text.RegularExpressions.Match? match = null;
+            foreach (var line in lines)
+            {
+                var cut = Squirix.Tools.Fence.Pattern.Match(line);
+                if (!cut.Success)
+                    continue;
+
+                Require(match == null, scenario);
+                match = cut;
+            }
+
+            Require(match != null, scenario);
             Require(long.Parse(match.Groups["next"].Value, CultureInfo.InvariantCulture) > long.Parse(match.Groups["old"].Value, CultureInfo.InvariantCulture), scenario);
         }
 
@@ -92,11 +110,17 @@ static void Check(JsonElement record, bool recovery, bool queued)
                 !string.IsNullOrEmpty(keys[1].GetString()) && !JsonElement.DeepEquals(keys[0], keys[1]) &&
                 record.Number("recovery") == 15 && positions.Add(15),
             "Missing recovery");
-        var after = Array.FindAll(events, static item => item.Number("Start") > 15);
-        Require(
-            after.Length == 2 && after[0].Number("Kind") != after[1].Number("Kind") &&
-                Array.TrueForAll(after, static item => item.Number("Kind") is 5 or 6 && item.Number("Result") == 0),
-            "Incomplete recovered pair");
+        var recovered = new HashSet<long>();
+        foreach (var item in events)
+        {
+            if (item.Number("Start") <= 15)
+                continue;
+
+            var kind = item.Number("Kind");
+            Require(kind is 5 or 6 && item.Number("Result") == 0 && recovered.Add(kind), "Incomplete recovered pair");
+        }
+
+        Require(recovered.Count == 2, "Incomplete recovered pair");
         Require(kinds.AsSpan().SequenceEqual([0L, 0, 2, 5, 5, 5, 6, 6, 6]), "Recovery operations");
     }
     else

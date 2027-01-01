@@ -66,7 +66,14 @@ internal static class SampleArchive
                 if (ChaosSchedule.IsExit(kind) || Same(kind, "pause"))
                 {
                     row["leader_before"] = new JsonObject { ["node"] = 1 };
-                    row["nodes"] = Numbers([1, .. Array.FindAll(nodes, static n => n != 1)]);
+                    var ordered = new JsonArray(1);
+                    foreach (var node in nodes)
+                    {
+                        if (node != 1)
+                            ordered.Add((JsonNode)node);
+                    }
+
+                    row["nodes"] = ordered;
                 }
 
                 if (Same(phase, "fault-window"))
