@@ -431,6 +431,9 @@ internal static partial class CatalogHandoffHost
             await CreateRace.VerifyAsync(pair, (phase, epoch, epoch), (null, null), heldKey.Generate("add-" + Guid.NewGuid().ToString("N")), heldKey.History, token);
             await VerifyActiveAsync(pair, movingKey, epoch, "target-ack", token);
             await CursorWire.ReadAsync(pair.Source, keys[2].Route.Epoch, Values(keys[2], "control-ack"), keys[2].History, token);
+
+            // Catalog recovery can precede local log opening. Keep the client probes above independent of log readiness.
+            await WaitForRestoredLogsAsync(metadata, metadata.App.Services.Require<CatalogHostState>().Current!.Revision, token);
             await EvidenceAsync(metadata, phase, keys, model, token);
             return metadata;
         }
