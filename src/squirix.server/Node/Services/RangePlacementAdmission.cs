@@ -43,6 +43,9 @@ internal static class RangePlacementAdmission
 
         /// <summary>Durable flushes exceed their budget.</summary>
         Flush = 11,
+
+        /// <summary>All hosts reported complete, empty windows for a manual election.</summary>
+        Idle = 12,
     }
 
     internal static Veto Check(CatalogCheckpoint state, RangePlacementIntent intent, RangeObservation[] windows, TimeProvider clock) =>
@@ -242,7 +245,24 @@ internal static class RangePlacementAdmission
                 return veto;
         }
 
-        return sampled || continuation || candidate.Kind is RangePlacementKind.Merge or RangePlacementKind.Colocate ? Veto.None : Veto.Missing;
+        return sampled || continuation || candidate.Kind is RangePlacementKind.Merge or RangePlacementKind.Colocate
+            ? Veto.None
+            : CheckIdleElection(candidate, windows, clock);
+    }
+
+    private static Veto CheckIdleElection(RangePlacementIntent candidate, RangeObservation[] windows, TimeProvider clock)
+    {
+        if (candidate is not { Kind: RangePlacementKind.Leader, Manual: not null })
+            return Veto.Missing;
+
+        var now = clock.GetTimestamp();
+        foreach (var window in windows)
+        {
+            if (window.Demand.Rows.Length != 0 || window.Demand.Confidence(null, clock, now) != RangeConfidence.Idle)
+                return Veto.Missing;
+        }
+
+        return Veto.Idle;
     }
 
     private static Int128 Rate(long bytes, long ticks) => (((Int128)bytes * TimeSpan.TicksPerSecond) + ticks - 1) / ticks;
