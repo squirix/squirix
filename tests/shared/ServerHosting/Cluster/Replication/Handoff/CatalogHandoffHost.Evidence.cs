@@ -23,6 +23,8 @@ internal static partial class CatalogHandoffHost
         ulong Previous,
         [property: JsonPropertyName("elected")]
         ulong Elected,
+        [property: JsonPropertyName("restart")]
+        int Restart,
         [property: JsonPropertyName("events")]
         AtomicRemoveHistory.Observation[] Events,
         [property: JsonPropertyName("order")]
