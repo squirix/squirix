@@ -7,7 +7,6 @@ using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
-using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Storage.Manifest;
 
 namespace Squirix.Server.Benchmarks;

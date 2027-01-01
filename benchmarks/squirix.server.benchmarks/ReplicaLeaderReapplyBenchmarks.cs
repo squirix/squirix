@@ -8,7 +8,6 @@ using BenchmarkDotNet.Attributes;
 using Squirix.Server.Attributes;
 using Squirix.Server.ClusterRuntime.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
