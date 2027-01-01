@@ -104,10 +104,12 @@ runs:
           # The runs are read from descriptor 3 so a test host cannot consume the remaining lines through its standard input.
           while IFS=$'\t' read -r -u 3 name project filter; do
             if [ -z "$name" ]; then continue; fi
-            case "$name" in
-              server-unit|server-integration|dynamic-chaos) group=server ;;
+            case "$RUNNER_OS/$name" in
+              */server-unit|*/server-integration|*/dynamic-chaos) group=server ;;
+              # Keep client fault injection off the Windows disk during large persistent writes.
+              Windows/client-chaos) group=process ;;
               # Keep process clusters off the runner during in-process RF5 bootstrap.
-              dynamic-process) group=process ;;
+              */dynamic-process) group=process ;;
               *) group=client ;;
             esac
             if [[ "$lane" != all && "$group" != "$lane" ]]; then continue; fi
@@ -117,6 +119,8 @@ runs:
             limit=${2:-0}
             case "$RUNNER_OS/$name" in
               macOS/server-integration) limit=$cpus ;;
+              # Each handoff runs its own elections, fault injection and concurrent RF3/RF5 voters.
+              macOS/dynamic-chaos) limit=1 ;;
               Windows/dynamic-process) limit=$((cpus >= 4 ? cpus / 4 : 1)) ;;
               Windows/dynamic-hosting|Windows/dynamic-chaos) limit=$((cpus >= 2 ? cpus / 2 : 1)) ;;
             esac

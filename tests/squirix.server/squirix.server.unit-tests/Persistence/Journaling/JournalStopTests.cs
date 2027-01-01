@@ -94,7 +94,9 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
 
     /// <summary>A stop with a full queue times out without touching the writer, and a retry completes once the queue drains.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <remarks>The drain performs real single-record commits and needs isolation from other disk workloads.</remarks>
     [Test]
+    [NotInParallel]
     public async Task FullQueueStopTimesOutThenRetries(CancellationToken cancellationToken)
     {
         var log = new EventRecordingLogger();
@@ -261,8 +263,15 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(StallTimeout);
-        while (journal.Journal.ReadyQueue.Outstanding != 0)
-            await Task.Delay(TimeSpan.FromMilliseconds(1), TimeProvider.System, timeout.Token);
+        try
+        {
+            while (journal.Journal.ReadyQueue.Outstanding != 0)
+                await Task.Delay(TimeSpan.FromMilliseconds(1), TimeProvider.System, timeout.Token);
+        }
+        catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Journal drain stalled with {journal.Journal.ReadyQueue.Outstanding} outstanding and {journal.Writer.FlushCount} flushes.", error);
+        }
     }
 
     /// <summary>Records every entry and signals the first one with a watched event id.</summary>

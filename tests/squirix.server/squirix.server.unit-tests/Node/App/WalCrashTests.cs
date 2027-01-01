@@ -65,6 +65,7 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
     /// <param name="token">Test cancellation.</param>
     /// <exception cref="InvalidOperationException">The child missed the requested barrier.</exception>
     [Test]
+    [NotInParallel]
     public async Task CrashAndRestart(CancellationToken token)
     {
         if (Environment.GetEnvironmentVariable(ChildDirectory) is { Length: > 0 } directory)
@@ -130,10 +131,10 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
         budget.CancelAfter(TimeSpan.FromSeconds(30));
         using var child = ThrowHelper.Required(Process.Start(info), "Cannot start the WAL crash child.");
         var errors = child.StandardError.ReadToEndAsync(CancellationToken.None);
+        var output = new System.Text.StringBuilder();
         try
         {
             string? observed = null;
-            var output = new System.Text.StringBuilder();
             while (await child.StandardOutput.ReadLineAsync(budget.Token) is { } line)
             {
                 if (!line.StartsWith(Marker, StringComparison.Ordinal))
@@ -156,6 +157,10 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
                 ? throw new InvalidOperationException($"WAL {stage}/{phase}, exit {child.ExitCode}: {output} {diagnostics}")
                 : observed;
         }
+        catch (OperationCanceledException error) when (budget.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            throw new TimeoutException($"WAL child timed out at {stage}/{phase}. Output: {output}", error);
+        }
         finally
         {
             if (!child.HasExited)
@@ -167,7 +172,8 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
     }
 
     private static void Signal(string message) =>
-        ChildOutput.Stream.Write(System.Text.Encoding.UTF8.GetBytes(Marker + message + Environment.NewLine));
+        // The test runner can leave a progress line open on the same redirected stream.
+        ChildOutput.Stream.Write(System.Text.Encoding.UTF8.GetBytes(Environment.NewLine + Marker + message + Environment.NewLine));
 
     private static void Park(Stage stage)
     {
