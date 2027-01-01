@@ -154,7 +154,10 @@ public sealed class RangePlacementAdmissionTests
         _ = await Assert.That(TransferLeadershipCommand.PlanTransfer(trace.State, reverse, partial, trace.Clock)).IsNull();
         var full = Observe(trace, "d", 8);
         full[0] = full[0] with { Demand = full[0].Demand with { Rows = [] } };
+        _ = await Assert.That(TransferLeadershipCommand.PlanTransfer(trace.State, reverse, full, trace.Clock)).IsNotNull();
+        full[0] = full[0] with { Demand = full[0].Demand with { Complete = false } };
         _ = await Assert.That(TransferLeadershipCommand.PlanTransfer(trace.State, reverse, full, trace.Clock)).IsNull();
+        full[0] = full[0] with { Demand = full[0].Demand with { Complete = true } };
         full[3] = full[3] with { Demand = full[3].Demand with { Rows = demand.Rows } };
         var back = await Assert.That(TransferLeadershipCommand.PlanTransfer(trace.State, reverse, full, trace.Clock)).IsNotNull();
         _ = await Assert.That(Check(trace.State, back, partial, trace.Clock)).IsEqualTo(Veto.Missing);
@@ -213,6 +216,11 @@ public sealed class RangePlacementAdmissionTests
         };
         var resolved = TransferLeadershipCommand.PlanTransfer(state, observed, samples, trace.Clock);
         _ = await Assert.That(resolved?.LeaderTerm).IsEqualTo(7UL);
+        samples[0] = samples[0] with { Demand = samples[0].Demand with { Rows = [] } };
+        _ = await Assert.That(Check(state, plan, samples, trace.Clock)).IsEqualTo(Veto.Idle);
+        _ = await Assert.That(Check(state, plan with { Manual = null }, samples, trace.Clock)).IsEqualTo(Veto.Missing);
+        _ = await Assert.That(TransferLeadershipCommand.PlanTransfer(state, observed, samples, trace.Clock)).IsNull();
+        _ = await Assert.That(TransferLeadershipCommand.PlanTransfer(state, request, samples, trace.Clock)).IsNotNull();
         var host = samples[1].Resources;
         samples[1] = samples[1] with { Resources = host with { Groups = [host.Groups[0] with { LagEntries = 1 }] } };
         _ = await Assert.That(TransferLeadershipCommand.PlanTransfer(state, request, samples, trace.Clock)).IsNull();

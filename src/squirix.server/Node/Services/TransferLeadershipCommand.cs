@@ -59,7 +59,11 @@ internal sealed record TransferLeadershipCommand(TransferLeadershipRequest Reque
             {
                 Manual = new ManualLeadership(request.OperationId, leader.Incarnation, request.Target.Incarnation, request.ExpectedVotingConfigurationIndex),
             };
-            return plan.Manual.Current(state, plan) && RangePlacementAdmission.Check(state, plan, samples, clock) == RangePlacementAdmission.Veto.None ? plan : null;
+
+            // Without foreground traffic require the caller to pin the observed leader term.
+            var veto = RangePlacementAdmission.Check(state, plan, samples, clock);
+            var admitted = veto == RangePlacementAdmission.Veto.None || (veto == RangePlacementAdmission.Veto.Idle && request.ExpectedTerm != null);
+            return admitted && plan.Manual.Current(state, plan) ? plan : null;
         }
         catch (OverflowException)
         {
