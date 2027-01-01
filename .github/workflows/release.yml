@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       packageVersion:
-        description: "Package version to validate, for example 0.2.0"
+        description: "Package version to validate, for example 0.3.0"
         required: true
         type: string
       includeIntegrationTests:
@@ -157,7 +157,7 @@ jobs:
           name: squirix-server-host
           path: out/squirix.server.host-*.zip
 
-      - name: Request draft release notes
+      - name: Prepare draft release notes
         if: github.event_name == 'push'
         id: release-notes
         env:
@@ -172,6 +172,14 @@ jobs:
             exit 1
           fi
           new_tag="v${version}"
+          notes="out/release-notes-${version}.md"
+          mkdir -p out
+          curated="docs/release-notes/${new_tag}.md"
+          if [ -s "$curated" ] && [ "$(head -n 1 "$curated")" = "# $new_tag" ] && grep -q '^## Summary$' "$curated"; then
+            tail -n +3 "$curated" > "$notes"
+            echo "file=${notes}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           prev_tag="$(git describe --tags --abbrev=0 "${new_tag}^" 2>/dev/null || true)"
           if [ -z "${prev_tag}" ]; then
             prev_tag="$(git tag --merged "${new_tag}" --sort=-v:refname 2>/dev/null | grep -Fxv -- "${new_tag}" | head -n 1 || true)"
@@ -184,8 +192,6 @@ jobs:
             prev_tag="${new_tag}"
           fi
           echo "Requesting draft release notes for ${prev_tag}...${new_tag}"
-          notes="out/release-notes-${version}.md"
-          mkdir -p out
           if ! dotnet run --file tools/ci/request-release-notes.cs -- \
             --notes-repo squirix/release-notes \
             --project "${REPO#*/}" \

@@ -7,11 +7,11 @@
         <RootNamespace>Squirix</RootNamespace>
         <PackageId>squirix</PackageId>
         <Authors>Squirix Team</Authors>
-        <Description>.NET client for the Squirix distributed cache. Provides a typed ICache&lt;T&gt; API, configurable serialization, TLS support, and failover between configured server addresses during startup.</Description>
+        <Description>.NET client for the Squirix distributed cache with typed ICache&lt;T&gt; access, configurable serialization, TLS, cluster discovery and automatic route refresh.</Description>
         <RepositoryUrl>https://github.com/squirix/squirix</RepositoryUrl>
         <PackageProjectUrl>https://github.com/squirix/squirix</PackageProjectUrl>
         <PackageTags>dotnet;cache;distributed-cache;csharp;tls;key-value-store;client</PackageTags>
-        <PackageReleaseNotes>Squirix 0.2.0 adds a RESP cache endpoint and batches pipelined responses. Client connections use plain TCP by default. For TLS configuration and upgrade guidance, see https://github.com/squirix/squirix/blob/v0.2.0/docs/release-notes/v0.2.0.md</PackageReleaseNotes>
+        <PackageReleaseNotes>The SDK discovers dynamic clusters during connection setup and refreshes routes as ownership changes. Upgrade clients and servers together and start with empty cache storage. https://github.com/squirix/squirix/blob/v0.3.0/docs/release-notes/v0.3.0.md</PackageReleaseNotes>
         <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
         <IncludeSymbols>true</IncludeSymbols>
         <SymbolPackageFormat>snupkg</SymbolPackageFormat>

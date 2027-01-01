@@ -4,10 +4,13 @@
         <TargetFramework Condition="'$(SquirixPackAllFrameworks)' != 'true'">$(SquirixTargetFramework)</TargetFramework>
         <TargetFrameworks Condition="'$(SquirixPackAllFrameworks)' == 'true'">net10.0;net11.0</TargetFrameworks>
         <PackageId>squirix.benchmark</PackageId>
+        <Version>$(SquirixPackageVersion)</Version>
         <PackageVersion>$(SquirixPackageVersion)</PackageVersion>
         <Authors>Squirix Team</Authors>
         <Description>Measure throughput and client-observed latency against a running Squirix cache.</Description>
         <RepositoryUrl>https://github.com/squirix/squirix</RepositoryUrl>
+        <PackageProjectUrl>https://github.com/squirix/squirix</PackageProjectUrl>
+        <PackageReleaseNotes>Use squirix-bench to measure throughput and client-observed latency against a running server. Use the 0.3.0 tool with a matching server. https://github.com/squirix/squirix/blob/v0.3.0/docs/release-notes/v0.3.0.md</PackageReleaseNotes>
         <PackageTags>dotnet;cache;distributed-cache;tool;cli;benchmark</PackageTags>
         <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
         <PackageReadmeFile>README.md</PackageReadmeFile>
