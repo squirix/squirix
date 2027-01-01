@@ -146,6 +146,7 @@ static void ParseEvidence()
 
 static async Task InspectFaultsAsync(string output)
 {
+    var freeBlocks = new Queue<string>(["0", "1"]);
     var calls = new List<string[]>();
     var options = new ChaosOptions(3, "test", output, "synthetic", 1478, "chaos", 15);
     const string targetGroup = "1234567890ab8000a000112233445566";
@@ -180,6 +181,10 @@ static async Task InspectFaultsAsync(string output)
         && calls.Exists(call => string.Equals(call[2], session.Nodes[2], StringComparison.Ordinal) && call[^1].Contains("/metrics", StringComparison.Ordinal))
         && !calls.Exists(static call => string.Equals(call[1], "restart", StringComparison.Ordinal)),
         "Election must be witnessed before the disk is healed.");
+    Check(
+        calls[^1].AsSpan().SequenceEqual(session.PrivilegedArguments(["stat", "-f", "-c", "%a", Path.Join(session.NodeDirectory(0), "data", "chaos-fill")])),
+        "Check the stopped owner's disk after the replacement has been observed.");
+    _ = await MustFailAsync(() => faults.ReplaceWhileFullAsync(planned, before), "Disk pressure ended").ConfigureAwait(false);
 
     Task<(string Output, string Error)> CommandAsync(string[] args, string directory, TimeSpan timeout, bool check, CancellationToken cancellationToken)
     {
@@ -187,6 +192,9 @@ static async Task InspectFaultsAsync(string output)
         Check(string.Equals(directory, output, StringComparison.Ordinal) && timeout == TimeSpan.FromSeconds(120), "Chaos commands are bounded in the evidence directory.");
         Check(check || string.Equals(args[3], "sh", StringComparison.Ordinal), "Only HTTP diagnostics allow nonzero exits.");
         calls.Add(args);
+        if (Array.IndexOf(args, "stat") >= 0 && args[^1].EndsWith("chaos-fill", StringComparison.Ordinal))
+            return Task.FromResult((freeBlocks.Dequeue(), string.Empty));
+
         var answer = args[1] switch
         {
             "inspect" when args[3].Contains(".State.ExitCode", StringComparison.Ordinal) => "137",

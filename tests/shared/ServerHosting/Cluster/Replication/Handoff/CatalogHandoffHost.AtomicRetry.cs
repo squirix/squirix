@@ -29,7 +29,8 @@ internal static partial class CatalogHandoffHost
             Authority source,
             (string First, string Second) keys,
             AtomicRemoveHistory history,
-            CancellationToken token)
+            CancellationToken token,
+            CursorHosts? recovery = null)
         {
             var (first, second) = keys;
             var view = source.App.Services.Require<CatalogHostState>().Current!;
@@ -58,35 +59,28 @@ internal static partial class CatalogHandoffHost
             history.End(invoked, AtomicRemoveHistory.Action.Remove, int.CreateChecked(replay.Removed));
             await CheckAsync(next, first, "new-one");
             await CheckAsync(next, second, "new-two");
+            var restart = 0;
+            if (recovery != null)
+            {
+                // Reopen the original voter before stopping the entire cluster on its existing volumes.
+                await recovery.RestartAsync(source.Address, token);
+                restart = history.Begin();
+                await recovery.RestartWithoutGenesisAsync(token);
+                await VerifyRecoveredAsync(nodes, next, (view.Revision, route.Epoch), request, CheckAsync, token);
+            }
+
             var events = history.Snapshot();
             var order = AtomicRemoveHistory.Witness(events);
-            var evidence = new AtomicEvidence(first, second, request.OperationId, invoked, lostAt, retryAt, source.Term, next.Term, events, order);
+            var evidence = new AtomicEvidence(first, second, request.OperationId, invoked, lostAt, retryAt, source.Term, next.Term, restart, events, order);
             await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync(("atomic-history " + JsonSerializer.Serialize(evidence, EvidenceJsonContext.Default.AtomicEvidence)).AsMemory(), token);
             _ = await Assert.That(order).IsNotNull();
 
             await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"atomic-retry id={request.OperationId} term={source.Term}->{next.Term} removed={replay.Removed} replacements=2".AsMemory(), token);
             return;
 
-            async Task CheckAsync(Authority leader, string key, string? expected)
+            Task CheckAsync(Authority leader, string key, string? expected)
             {
-                using var observer = CreateBinaryChannel(leader.Address);
-                var direct = CursorWire.DirectHint(leader, CursorWire.Cache, key, route.Epoch);
-                var read = new GetValueAsyncRequest { CacheName = CursorWire.Cache, Key = key };
-                var start = history.Begin();
-                var value = await CursorWire.ExchangeAsync(observer, in direct, BinaryOperation.GetValue, read, GetValueAsyncResponse.Parser, token);
-                _ = await Assert.That(value.Found).IsEqualTo(expected != null);
-                if (expected == null)
-                {
-                    history.End(start, string.Equals(key, first, StringComparison.Ordinal) ? AtomicRemoveHistory.Action.ReadFirst : AtomicRemoveHistory.Action.ReadSecond, 0);
-                }
-                else
-                {
-                    _ = await Assert.That(Encoding.UTF8.GetString(value.Value!.BinaryValue.Span)).IsEqualTo(expected);
-                    history.End(
-                        start,
-                        string.Equals(key, first, StringComparison.Ordinal) ? AtomicRemoveHistory.Action.ReadFirst : AtomicRemoveHistory.Action.ReadSecond,
-                        string.Equals(key, first, StringComparison.Ordinal) ? 1 : 2);
-                }
+                return ObserveAsync(leader, key, expected, first, route.Epoch, history, token);
             }
         }
 
@@ -104,6 +98,48 @@ internal static partial class CatalogHandoffHost
             await CursorWire.WriteNativeAsync(source, route.Epoch, first, "one", token);
             await CursorWire.WriteNativeAsync(source, route.Epoch, second, "two", token);
             await LoseAtomicReplyAsync(nodes, source, (first, second), new AtomicRemoveHistory(), token);
+        }
+
+        private static async Task ObserveAsync(Authority leader, string key, string? expected, string first, ulong epoch, AtomicRemoveHistory history, CancellationToken token)
+        {
+            using var observer = CreateBinaryChannel(leader.Address);
+            var direct = CursorWire.DirectHint(leader, CursorWire.Cache, key, epoch);
+            var read = new GetValueAsyncRequest { CacheName = CursorWire.Cache, Key = key };
+            var start = history.Begin();
+            var value = await CursorWire.ExchangeAsync(observer, in direct, BinaryOperation.GetValue, read, GetValueAsyncResponse.Parser, token);
+            _ = await Assert.That(value.Found).IsEqualTo(expected != null);
+            if (expected == null)
+            {
+                history.End(start, string.Equals(key, first, StringComparison.Ordinal) ? AtomicRemoveHistory.Action.ReadFirst : AtomicRemoveHistory.Action.ReadSecond, 0);
+            }
+            else
+            {
+                _ = await Assert.That(Encoding.UTF8.GetString(value.Value!.BinaryValue.Span)).IsEqualTo(expected);
+                history.End(
+                    start,
+                    string.Equals(key, first, StringComparison.Ordinal) ? AtomicRemoveHistory.Action.ReadFirst : AtomicRemoveHistory.Action.ReadSecond,
+                    string.Equals(key, first, StringComparison.Ordinal) ? 1 : 2);
+            }
+        }
+
+        private static async Task VerifyRecoveredAsync(
+            (ServerApplication App, Uri Address)[] nodes,
+            Authority next,
+            (ulong Revision, ulong Epoch) range,
+            AtomicRemoveRequest request,
+            Func<Authority, string, string?, Task> check,
+            CancellationToken token)
+        {
+            var restored = await FindLeaderAsync(nodes, next.Committer.GroupId, null, token);
+            _ = await Assert.That(restored.Term).IsGreaterThan(next.Term);
+            await WaitForCatalogAsync(restored, range.Revision, token);
+            using var channel = CreateBinaryChannel(restored.Address);
+            var restoredHint = CursorWire.DirectHint(restored, CursorWire.Cache, request.Keys[0], range.Epoch);
+            var recovered = await CursorWire.ExchangeAsync(channel, in restoredHint, BinaryOperation.AtomicRemove, request, AtomicRemoveResponse.Parser, token);
+            _ = await Assert.That(recovered.Removed).IsEqualTo(2U);
+            await check(restored, request.Keys[0], "new-one");
+            await check(restored, request.Keys[1], "new-two");
+            await TestContext.GetRequiredCurrent().OutputWriter.WriteLineAsync($"atomic-recovery id={request.OperationId} term={restored.Term} removed={recovered.Removed} replacements=2".AsMemory(), token);
         }
 
         private static async Task<(int Invoked, int LostAt)> InterruptAtomicAsync(

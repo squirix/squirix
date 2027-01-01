@@ -230,7 +230,7 @@ internal static partial class CatalogHandoffHost
             var reunited = await TransferRunner.ResumeRangeAsync(nodes, null, tail, current.App.Services.Require<CatalogHostState>().Current!.Revision, keys.NativeTail, token);
             await ReadTextAsync(reunited, keys.Prefix, Guid.Empty, "moving");
             await ReadTextAsync(reunited, keys.NativeTail, Guid.Empty, "before");
-            await AtomicRetry.LoseAtomicReplyAsync(nodes, reunited, (keys.Prefix, keys.NativeTail), history, token);
+            await AtomicRetry.LoseAtomicReplyAsync(nodes, reunited, (keys.Prefix, keys.NativeTail), history, token, recovery);
             return;
 
             async Task ReadTextAsync(Authority owner, string key, Guid attempt, string expected)

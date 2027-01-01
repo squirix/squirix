@@ -209,6 +209,16 @@ internal sealed class ChaosClusterFaults
         var started = Stopwatch.GetTimestamp();
         await this.FaultAsync("kill", nodes).ConfigureAwait(false);
         _ = await this.AwaitReplacementAsync(victim, leader, started).ConfigureAwait(false);
+
+        // The victim is stopped. Probe the same loop-mounted ext4 volume from the host before healing it.
+        var fill = Path.Join(this.session.NodeDirectory(victim), "data", "chaos-fill");
+        var available = (await this.session.PrivilegedAsync(["stat", "-f", "-c", "%a", fill]).ConfigureAwait(false)).Trim();
+        if (!string.Equals(available, "0", StringComparison.Ordinal))
+            throw new IOException($"Disk pressure ended before election was witnessed: {available} available blocks");
+
+        await this.session.RecordAsync(
+            "disk-full-after-election",
+            new JsonObject { ["node"] = victim, ["group"] = this.session.TargetGroup, ["availableBlocks"] = 0 }).ConfigureAwait(false);
     }
 
     internal async Task RequireWithdrawnAsync(int victim)

@@ -76,6 +76,21 @@ static async Task VerifyAsync(string trx)
 
             Require(match != null, scenario);
             Require(long.Parse(match.Groups["next"].Value, CultureInfo.InvariantCulture) > long.Parse(match.Groups["old"].Value, CultureInfo.InvariantCulture), scenario);
+            var prefix = $"atomic-recovery id={record.Text("OperationId")} term=";
+            const string suffix = " removed=2 replacements=2";
+            var found = false;
+            foreach (var line in lines)
+            {
+                if (!line.StartsWith("atomic-recovery ", StringComparison.Ordinal))
+                    continue;
+
+                Require(!found && line.StartsWith(prefix, StringComparison.Ordinal) && line.EndsWith(suffix, StringComparison.Ordinal), scenario);
+                var number = line.AsSpan(prefix.Length, line.Length - prefix.Length - suffix.Length);
+                Require(long.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var term) && term > record.Number("elected"), "Missing recovered authority");
+                found = true;
+            }
+
+            Require(found, "Missing cold retry");
         }
 
         Check(record, false, queued);
@@ -90,7 +105,7 @@ static void Check(JsonElement record, bool recovery, bool queued)
     var order = record.Rows("order");
     var positions = new HashSet<long>();
     var pending = new Dictionary<long, JsonElement>();
-    var expected = queued ? 15 : 9;
+    var expected = queued ? 17 : 9;
     Require(events.Length == expected && order.Length == expected, "Incomplete atomic history");
     foreach (var item in events)
     {
@@ -129,6 +144,9 @@ static void Check(JsonElement record, bool recovery, bool queued)
         var lost = record.Number("lostAt");
         var retry = record.Number("retryAt");
         var remove = pending[start];
+        var restart = queued ? record.Number("restart") : long.MaxValue;
+        if (queued)
+            Require(restart > remove.Number("End") && positions.Add(restart), "Invalid restart boundary");
         Require(
             !Same(record.Text("first"), record.Text("second")) && Identity(record.Text("OperationId")) &&
                 record.Number("previous") >= 1 && record.Number("elected") > record.Number("previous") && remove.Number("Kind") == 0 &&
@@ -140,6 +158,7 @@ static void Check(JsonElement record, bool recovery, bool queued)
             var before = 0;
             var during = 0;
             var after = 0;
+            var reopened = 0;
             var writes = 0;
             foreach (var item in events)
             {
@@ -157,14 +176,18 @@ static void Check(JsonElement record, bool recovery, bool queued)
                 if (between && result == 0)
                     during++;
 
-                if (item.Number("Start") > remove.Number("End") && result == kind - 4)
+                if (item.Number("Start") > remove.Number("End") && item.Number("End") < restart && result == kind - 4)
                     after++;
+
+                if (item.Number("Start") > restart && result == kind - 4)
+                    reopened++;
             }
 
             Require(before == 1 && during == 1 && after == 1 && writes == 1, "Missing replacement or retry observation");
+            Require(reopened == (queued ? 1 : 0), "Missing restored replacement");
         }
 
-        long[] wanted = queued ? [0, 2, 2, 3, 4, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6] : [0, 3, 4, 5, 5, 5, 6, 6, 6];
+        long[] wanted = queued ? [0, 2, 2, 3, 4, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6] : [0, 3, 4, 5, 5, 5, 6, 6, 6];
         Require(kinds.AsSpan().SequenceEqual(wanted), "Unexpected operations");
     }
 
