@@ -13,6 +13,7 @@ namespace Squirix.Server.Node.Services;
 internal sealed class CatalogHandoffBatch
 {
     private static readonly TimeSpan PartnerWindow = TimeSpan.FromMilliseconds(4);
+    private readonly Func<HandoffCommitQueue<CatalogLogCommand, CatalogCheckpoint?>.Cohort, CancellationToken, Task<CatalogCheckpoint?[]>> _commit;
     private readonly ReplicaGroupCommitter _leader;
     private readonly HandoffCommitQueue<CatalogLogCommand, CatalogCheckpoint?> _queue = new();
     private readonly Func<CatalogLogCommand, CancellationToken, Task<CatalogCheckpoint>> _single;
@@ -26,6 +27,7 @@ internal sealed class CatalogHandoffBatch
         _leader = leader;
         _tenure = tenure;
         _single = single;
+        _commit = CommitAsync;
     }
 
     internal static bool CanPair(CatalogCheckpoint state, RangeCatalogCommand command)
@@ -81,7 +83,7 @@ internal sealed class CatalogHandoffBatch
 
         // These fixed-shape commands have no key cursors. Reserve half the queue for each source.
         const int charge = HandoffCommitBounds.MaximumBytes / 2;
-        var result = await _queue.SubmitAsync(command, charge, CommitAsync, _leader.CommitBudget, _leader.BudgetTimeProvider, token).ConfigureAwait(false);
+        var result = await _queue.SubmitAsync(command, charge, _commit, _leader.CommitBudget, _leader.BudgetTimeProvider, token).ConfigureAwait(false);
         return result ?? ThrowHelper.Throw<CatalogCheckpoint>(ServerOpContract.SlotTransferInProgress());
     }
 

@@ -28,7 +28,9 @@ internal sealed partial class CatalogHandoffPeerClient
             PeerOperation.RangeRetirement,
             request,
             RangeRetirementFrame.Parser,
-            ct => _local is IRangeRetirementHandler handler ? handler.ExecuteRetirementAsync(node, request, ct) : Task.FromResult<RangeRetirementFrame?>(null),
+            static (local, target, frame, ct) => local is IRangeRetirementHandler handler
+                ? handler.ExecuteRetirementAsync(target, frame, ct)
+                : Task.FromResult<RangeRetirementFrame?>(null),
             token).ConfigureAwait(false);
         if (reply == null)
             return null;

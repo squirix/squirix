@@ -1062,7 +1062,7 @@ internal sealed class MemoryStore : IDisposable
                 return owner._disk.SkipCompaction();
             try
             {
-                return owner._disk.Maintain((segment => TryEnter(owner, segment), segment => Exit(owner, segment)), now, seekReclamation);
+                return owner._disk.Maintain(owner, (TryEnter, Exit), now, seekReclamation);
             }
             finally
             {

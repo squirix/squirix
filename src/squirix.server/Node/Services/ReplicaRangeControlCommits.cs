@@ -41,11 +41,12 @@ internal static class ReplicaRangeControlCommits
 
             var run = new RangeControlRun(batch.Commands.Count, prefix.ForkReplay(), first);
             var entries = new List<PreparedReplicaMutation>(batch.Commands.Count);
+            var authorizes = participant.Authorizes;
             for (var i = 0; i < batch.Commands.Count; i++)
             {
                 var request = batch.Commands[i];
                 if (request.Record.Group == group && request.Record.Identity.Cluster == cluster && request.Record.Identity.TargetConfiguration == voting.Index &&
-                    run.Prepare(i, in request, participant.Authorizes) is { } entry)
+                    run.Prepare(i, in request, authorizes) is { } entry)
                     entries.Add(factory.Rebuild(entry));
             }
 

@@ -27,7 +27,7 @@ internal sealed class CatalogRespRangeAuthority : IRespRangeAuthority
     private readonly IGroupLeaderTable _leaders;
     private readonly IServerLogger _logger;
     private readonly OwnerRouteMetrics _metrics;
-    private readonly CatalogLearnerProofObserver _observer;
+    private readonly Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> _observe;
     private readonly IServerClientPool _peers;
     private readonly Action<string, string?> _report;
 
@@ -42,7 +42,7 @@ internal sealed class CatalogRespRangeAuthority : IRespRangeAuthority
     {
         _catalog = catalog;
         _leaders = leaders;
-        _observer = observer;
+        _observe = observer.ObserveLeaderAsync;
         _metrics = metrics;
         _peers = peers;
         _clock = clock;
@@ -76,7 +76,7 @@ internal sealed class CatalogRespRangeAuthority : IRespRangeAuthority
         _catalog.LocalNodeId,
         () => _catalog.Serving,
         _leaders,
-        _observer.ObserveLeaderAsync,
+        _observe,
         token,
         _report);
 

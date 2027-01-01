@@ -14,7 +14,9 @@ namespace Squirix.Server.Storage.Journaling.Ready;
 internal sealed class WalSegmentStore
 {
     private readonly string _directory;
+    private readonly Action<Exception> _latch;
     private readonly Ledger _ledger;
+    private readonly Action _published;
     private readonly WalReadyQueue _queue;
     private int _count;
     private int _current;
@@ -29,6 +31,8 @@ internal sealed class WalSegmentStore
         _directory = directory;
         _ledger = ledger;
         _queue = queue;
+        _latch = queue.Latch;
+        _published = Published;
         _current = recovery.Current;
         Recovery = recovery;
     }
@@ -137,7 +141,7 @@ internal sealed class WalSegmentStore
 
         // Park via the writer's normal arm/recheck protocol. The batch stays sealed until the ledger responds.
         _pending = index;
-        _ledger.EnqueueRoll(index, first, Published, _queue.Latch);
+        _ledger.EnqueueRoll(index, first, _published, _latch);
         return false;
     }
 

@@ -76,7 +76,7 @@ internal sealed partial class CatalogHandoffPeerClient
         PeerOperation operation,
         T request,
         WireParser<T> parser,
-        Func<CancellationToken, Task<T?>> local,
+        Func<IRangeHandoffHandler, string, T, CancellationToken, Task<T?>> local,
         CancellationToken token)
         where T : WireMessage
     {
@@ -85,7 +85,7 @@ internal sealed partial class CatalogHandoffPeerClient
         try
         {
             if (string.Equals(node, _self, StringComparison.Ordinal))
-                return await local(attempt.Token).ConfigureAwait(false);
+                return await local(_local, node, request, attempt.Token).ConfigureAwait(false);
 
             using var channel = _peers.LeaseChannel(node, attempt.Token);
             return await channel.Client.SendAsync(operation, request, parser, channel.Token).ConfigureAwait(false);
@@ -127,7 +127,9 @@ internal sealed partial class CatalogHandoffPeerClient
             PeerOperation.RangeGeometry,
             request,
             RangeGeometryFrame.Parser,
-            ct => _local is IRangeGeometryHandler handler ? handler.ExecuteGeometryAsync(node, request, ct) : Task.FromResult<RangeGeometryFrame?>(null),
+            static (local, target, frame, ct) => local is IRangeGeometryHandler handler
+                ? handler.ExecuteGeometryAsync(target, frame, ct)
+                : Task.FromResult<RangeGeometryFrame?>(null),
             token).ConfigureAwait(false);
         if (reply == null)
             return null;

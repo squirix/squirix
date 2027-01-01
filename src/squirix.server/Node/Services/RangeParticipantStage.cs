@@ -39,10 +39,11 @@ internal static class RangeParticipantStage
         {
             var receiver = new RangeTransferChunks(fence, stream);
             var sealedStage = false;
+            Func<RangeTransferRecord, ValueTask> consume = ConsumeAsync;
             if (snapshot != null)
-                await ReplaySnapshotAsync(snapshot, ConsumeAsync, token).ConfigureAwait(false);
+                await ReplaySnapshotAsync(snapshot, consume, token).ConfigureAwait(false);
 
-            await ReplayLogAsync(snapshot?.Applied ?? default, activation, read, ConsumeAsync, token).ConfigureAwait(false);
+            await ReplayLogAsync(snapshot?.Applied ?? default, activation, read, consume, token).ConfigureAwait(false);
 
             token.ThrowIfCancellationRequested();
             if (!sealedStage)

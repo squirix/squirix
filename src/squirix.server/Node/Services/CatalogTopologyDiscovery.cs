@@ -21,6 +21,7 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
     private readonly TimeProvider _clock;
     private readonly AsyncLock _gate = new();
     private readonly IGroupLeaderTable _leaders;
+    private readonly Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> _observe;
     private readonly CatalogLearnerProofObserver _observer;
     private ClusterTopologyResponse? _cached;
     private long _readAt;
@@ -31,6 +32,7 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
         _catalog = catalog;
         _leaders = leaders;
         _observer = observer;
+        _observe = ObserveAsync;
         _clock = clock;
     }
 
@@ -45,7 +47,7 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
         if (_cached != null && view.Revision == _revision && _clock.GetElapsedTime(_readAt) < RefreshWindow)
             return _cached;
 
-        var topology = await ProjectAsync(view, ObserveAsync, cancellationToken).ConfigureAwait(false);
+        var topology = await ProjectAsync(view, _observe, cancellationToken).ConfigureAwait(false);
         if (topology == null)
             return null;
 
