@@ -77,7 +77,7 @@ internal static partial class CatalogHandoffHost
             await original.App.DisposeAsync();
             var parked = await HandoffVolume.ParkVolumeAsync(setup.Directory, setup.Nodes, original.Address, token);
             await HandoffVolume.DamageParkedJournalAsync(parked, claim.Cluster, group, token);
-            var live = Array.FindAll(hosts, host => host.App != original.App);
+            var live = WithoutHost(hosts, original.App);
             _ = await Assert.That(live.Length).IsEqualTo(hosts.Length - 1);
             var target = await FindLeaderAsync(live, group, null, token, TimeSpan.FromSeconds(25));
             _ = await Assert.That(target.Term).IsGreaterThan(original.Term);

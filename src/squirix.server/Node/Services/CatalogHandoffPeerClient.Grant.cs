@@ -58,7 +58,9 @@ internal sealed partial class CatalogHandoffPeerClient
             PeerOperation.RangeGrant,
             request,
             RangeGrantFrame.Parser,
-            ct => _local is IRangeGrantHandler handler ? handler.ExecuteGrantAsync(node, request, ct) : Task.FromResult<RangeGrantFrame?>(null),
+            static (local, target, frame, ct) => local is IRangeGrantHandler handler
+                ? handler.ExecuteGrantAsync(target, frame, ct)
+                : Task.FromResult<RangeGrantFrame?>(null),
             token).ConfigureAwait(false);
         if (reply == null)
             return null;

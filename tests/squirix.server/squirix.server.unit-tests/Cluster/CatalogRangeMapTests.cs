@@ -122,8 +122,8 @@ public sealed class CatalogRangeMapTests
         _ = await Assert.That(map[0]).IsEqualTo(parent);
     }
 
-    private static RangeRouteMap Create(params RangeRoute[] routes) =>
+    private static RangeRouteMap Create(params ReadOnlySpan<RangeRoute> routes) =>
         RangeRouteMap.TryCreate(Cluster, 3, routes, out var map) ? map : throw new InvalidDataException("Invalid fixture geometry.");
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }

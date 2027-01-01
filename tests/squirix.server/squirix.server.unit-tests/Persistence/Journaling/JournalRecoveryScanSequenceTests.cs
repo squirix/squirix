@@ -111,7 +111,7 @@ public sealed class JournalRecoveryScanSequenceTests : IsolatedStorageTestBase
 
     private PersistenceOptions NewPersistence() => new() { DataDir = Dir, JournalMaxSegmentMb = 16 };
 
-    private void WriteSegment(int index, params ulong[] sequences)
+    private void WriteSegment(int index, params ReadOnlySpan<ulong> sequences)
     {
         var records = new JournalRecord[sequences.Length];
         for (var i = 0; i < sequences.Length; i++)

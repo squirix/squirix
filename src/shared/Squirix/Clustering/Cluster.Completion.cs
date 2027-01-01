@@ -18,7 +18,13 @@ public sealed partial class Cluster
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
-        return CompleteAsync(() => SubmitRemoveNodeAsync(request, cancellationToken), request.ClusterId, OperationKind.NodeRemoval, request.OperationId, cancellationToken);
+        return CompleteAsync(
+            request,
+            static (cluster, command, token) => cluster.SubmitRemoveNodeAsync(command, token),
+            request.ClusterId,
+            OperationKind.NodeRemoval,
+            request.OperationId,
+            cancellationToken);
     }
 
     /// <summary>Submits the rebalance request and follows the recorded operation to its terminal decision.</summary>
@@ -29,7 +35,13 @@ public sealed partial class Cluster
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
-        return CompleteAsync(() => SubmitRebalanceAsync(request, cancellationToken), request.ClusterId, OperationKind.PlacementEvaluation, request.OperationId, cancellationToken);
+        return CompleteAsync(
+            request,
+            static (cluster, command, token) => cluster.SubmitRebalanceAsync(command, token),
+            request.ClusterId,
+            OperationKind.PlacementEvaluation,
+            request.OperationId,
+            cancellationToken);
     }
 
     /// <summary>Submits the group creation request and follows the recorded operation to its terminal decision.</summary>
@@ -40,7 +52,13 @@ public sealed partial class Cluster
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
-        return CompleteAsync(() => SubmitCreateGroupAsync(request, cancellationToken), request.ClusterId, OperationKind.GroupDeclaration, request.OperationId, cancellationToken);
+        return CompleteAsync(
+            request,
+            static (cluster, command, token) => cluster.SubmitCreateGroupAsync(command, token),
+            request.ClusterId,
+            OperationKind.GroupDeclaration,
+            request.OperationId,
+            cancellationToken);
     }
 
     /// <summary>Submits the move replica request and follows the recorded operation to its terminal decision.</summary>
@@ -51,7 +69,13 @@ public sealed partial class Cluster
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
-        return CompleteAsync(() => SubmitMoveReplicaAsync(request, cancellationToken), request.ClusterId, OperationKind.ReplicaMove, request.OperationId, cancellationToken);
+        return CompleteAsync(
+            request,
+            static (cluster, command, token) => cluster.SubmitMoveReplicaAsync(command, token),
+            request.ClusterId,
+            OperationKind.ReplicaMove,
+            request.OperationId,
+            cancellationToken);
     }
 
     /// <summary>Submits the expand request and follows the recorded operation to its terminal decision.</summary>
@@ -62,7 +86,13 @@ public sealed partial class Cluster
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
-        return CompleteAsync(() => SubmitExpandAsync(request, cancellationToken), request.ClusterId, OperationKind.Expansion, request.TargetGroupId, cancellationToken);
+        return CompleteAsync(
+            request,
+            static (cluster, command, token) => cluster.SubmitExpandAsync(command, token),
+            request.ClusterId,
+            OperationKind.Expansion,
+            request.TargetGroupId,
+            cancellationToken);
     }
 
     /// <summary>Submits the transfer leadership request and follows the recorded operation to its terminal decision.</summary>
@@ -73,7 +103,13 @@ public sealed partial class Cluster
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
-        return CompleteAsync(() => SubmitTransferLeadershipAsync(request, cancellationToken), request.ClusterId, OperationKind.LeadershipTransfer, request.OperationId, cancellationToken);
+        return CompleteAsync(
+            request,
+            static (cluster, command, token) => cluster.SubmitTransferLeadershipAsync(command, token),
+            request.ClusterId,
+            OperationKind.LeadershipTransfer,
+            request.OperationId,
+            cancellationToken);
     }
 
     /// <summary>Looks up a retained operation using the reference returned in a result or event.</summary>
@@ -153,9 +189,15 @@ public sealed partial class Cluster
         return new OperationResult(page);
     }
 
-    private async Task<CommandResult> CompleteAsync(Func<Task<CommandResult>> submit, Guid clusterId, OperationKind kind, Guid identity, CancellationToken token)
+    private async Task<CommandResult> CompleteAsync<TRequest>(
+        TRequest request,
+        Func<Cluster, TRequest, CancellationToken, Task<CommandResult>> submit,
+        Guid clusterId,
+        OperationKind kind,
+        Guid identity,
+        CancellationToken token)
     {
-        var result = await submit().ConfigureAwait(false);
+        var result = await submit(this, request, token).ConfigureAwait(false);
         var final = await WaitAsync(result, token).ConfigureAwait(false);
         if (kind != OperationKind.Expansion)
             final.RequestId = identity;

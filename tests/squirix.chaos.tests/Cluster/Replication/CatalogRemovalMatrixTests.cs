@@ -259,7 +259,7 @@ public sealed partial class CatalogRemovalMatrixTests : NodeIntegrationTestBase
         internal async Task VerifyFreshJoinAsync(ServerApplication fresh, CancellationToken token)
         {
             var id = _ids[^1].NodeId;
-            await Observer.WaitUntilAsync(view => view.Current?.Membership?.Contains(id) == true, Progress, TimeProvider.System, token);
+            await (Observer, id).WaitUntilAsync(static s => s.Observer.Current?.Membership?.Contains(s.id) == true, Progress, TimeProvider.System, token);
             var members = Observer.Current!.Membership!;
             var count = 0;
             foreach (var entry in members.Admissions)

@@ -78,7 +78,7 @@ public sealed class PartitionFailoverTests
         var registers = new RegisterWorkload(writer, reader, keys);
         var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var running = registers.RunUntilAsync(recovered.Task, TailOperations, cancellationToken);
-        var safety = probe.Ledger(Group).UntilAsync(() => running.IsCompleted, "the workload ends", cancellationToken);
+        var safety = probe.Ledger(Group).UntilAsync(running.GetAwaiter(), static pending => pending.IsCompleted, "the workload ends", cancellationToken);
         try
         {
             var cut = await CutOffAsync(scene, cluster.GetUri(former), recovered, cancellationToken);

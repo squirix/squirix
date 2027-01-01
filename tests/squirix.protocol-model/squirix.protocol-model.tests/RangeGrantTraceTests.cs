@@ -9,9 +9,9 @@ namespace Squirix.ProtocolModel.Tests;
 
 public sealed class RangeGrantTraceTests
 {
-    private static readonly Guid Attempt = new(3, 0, 0, new byte[8]);
-    private static readonly Guid Source = new(1, 0, 0, new byte[8]);
-    private static readonly Guid Target = new(2, 0, 0, new byte[8]);
+    private static readonly Guid Attempt = new(3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private static readonly Guid Source = new(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private static readonly Guid Target = new(2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     private static readonly RangeGrantMove Move = new("a", Attempt, 1, Source, 0, Target, 0, 1, "key");
     private static readonly Guid NextAttempt = new(3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
 

@@ -170,8 +170,9 @@ public sealed partial class Cluster
 
         var selected = ImmutableArray.CreateBuilder<NodeReference>(voters.Count);
         var found = false;
-        foreach (var voter in voters)
+        for (var i = 0; i < voters.Count; i++)
         {
+            var voter = voters[i];
             if (voter.ClusterId != preferredLeader.ClusterId)
                 return Task.FromResult(new CommandResult(CommandCode.ClusterIdMismatch));
 

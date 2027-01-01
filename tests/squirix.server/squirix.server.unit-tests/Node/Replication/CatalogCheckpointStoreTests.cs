@@ -90,7 +90,7 @@ public sealed class CatalogCheckpointStoreTests
         _ = await Assert.That(persisted.AsSpan().SequenceEqual(original)).IsTrue();
     }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static CatalogCheckpoint Initial(Guid cluster) =>
         RangeHostingManifest.CreateReady(RangeHostingManifest.Create(cluster, [Node(1), Node(2), Node(3)])) with { Revision = 18 };

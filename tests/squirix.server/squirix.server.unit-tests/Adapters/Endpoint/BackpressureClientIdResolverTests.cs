@@ -132,7 +132,15 @@ public sealed class BackpressureClientIdResolverTests : ServerUnitTestBase
         _ = await Assert.That(admission.ResolveClientId(owner)).IsEqualTo(ClientIds.InternalOwner);
     }
 
-    private static ClaimsPrincipal Authenticated(params Claim[] claims) => new(new ClaimsIdentity(claims, "Bearer"));
+    private static ClaimsPrincipal Authenticated(Claim first, Claim? second = null)
+    {
+        var identity = new ClaimsIdentity("Bearer");
+        identity.AddClaim(first);
+        if (second != null)
+            identity.AddClaim(second);
+
+        return new ClaimsPrincipal(identity);
+    }
 
     private static ClaimsPrincipal AuthenticatedWithoutClaims() => new(new ClaimsIdentity("Bearer"));
 

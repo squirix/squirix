@@ -62,7 +62,7 @@ internal static partial class CatalogHandoffHost
             participant.BeforeApplied = gate.ObserveAsync;
             start.SetResult();
             var position = await StopApplyingAsync(target, claim, gate, token);
-            var live = Array.FindAll(hosts, host => host.App != target.App);
+            var live = WithoutHost(hosts, target.App);
             Authority successor;
             try
             {
@@ -157,7 +157,17 @@ internal static partial class CatalogHandoffHost
         {
             var evidence = await ReadSealedAsync(target, claim, token);
             _ = await Assert.That((evidence.Keys, evidence.Receipts.Length)).IsEqualTo((2, 3));
-            _ = await Assert.That(Array.Exists(evidence.Receipts, record => string.Equals(record.OperationId, declined, StringComparison.Ordinal))).IsTrue();
+            var found = false;
+            foreach (var record in evidence.Receipts)
+            {
+                if (string.Equals(record.OperationId, declined, StringComparison.Ordinal))
+                {
+                    found = true;
+                    break;
+                }
+            }
+
+            _ = await Assert.That(found).IsTrue();
             return evidence.Receipts;
         }
 

@@ -347,7 +347,7 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     /// <summary>Publishes one record per term through a fresh store, which is closed again before the call returns.</summary>
     /// <param name="dir">The persistence root.</param>
     /// <param name="terms">The terms to publish in order.</param>
-    private static void PublishTerms(string dir, params ulong[] terms)
+    private static void PublishTerms(string dir, params ReadOnlySpan<ulong> terms)
     {
         _ = Directory.CreateDirectory(GroupStoragePaths.GetGroupDirectory(dir, GroupId));
         using var store = NewStore(dir, new CountingFollowerLogFaultHooks());

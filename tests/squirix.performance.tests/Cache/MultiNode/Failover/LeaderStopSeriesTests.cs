@@ -269,7 +269,7 @@ public sealed class LeaderStopSeriesTests
                 }
 
                 _ = await probe.WaitForStableLeaderAsync(Group, survivors, FailoverSteps.Bound, cancellationToken);
-                await probe.Ledger(Group).UntilAsync(() => timeline.TimestampOf(FailoverPhase.Converged) != null, "the timeline sees the survivors converge", cancellationToken);
+                await probe.Ledger(Group).UntilAsync(timeline, static t => t.TimestampOf(FailoverPhase.Converged) != null, "the timeline sees the survivors converge", cancellationToken);
                 await FailoverSteps.ReadFinalAsync(run.Workload.History, run.Reader, run.Keys, cancellationToken);
 
                 var history = run.Workload.History;

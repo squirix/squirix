@@ -304,7 +304,7 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
                 _ = _probeHeld.TrySetResult();
 
                 // The held probe ends only by the release, so a stalled runner cannot end it at the probe timeout.
-                await using var registration = cancellationToken.Register(() => HeldProbeCanceled = true);
+                await using var registration = cancellationToken.Register(static state => (state as ProbeHoldingGateway)!.HeldProbeCanceled = true, this);
                 await _released.Task.WaitAsync(CancellationToken.None).ConfigureAwait(false);
             }
 

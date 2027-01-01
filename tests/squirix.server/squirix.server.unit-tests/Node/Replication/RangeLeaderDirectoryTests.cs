@@ -95,7 +95,7 @@ public sealed class RangeLeaderDirectoryTests
         };
     }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static CatalogNodeIdentity Node(string name) => new(
         name,

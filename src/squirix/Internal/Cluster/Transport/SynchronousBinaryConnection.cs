@@ -337,8 +337,8 @@ internal sealed class SynchronousBinaryConnection : IDisposable
 
         void Start()
         {
-            _ = Task.Factory.StartNew(ReadLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            _ = Task.Factory.StartNew(SendLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            _ = Task.Factory.StartNew(static state => (state as SynchronousBinaryConnection)!.ReadLoop(), this, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            _ = Task.Factory.StartNew(static state => (state as SynchronousBinaryConnection)!.SendLoop(), this, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
     }
 
@@ -381,7 +381,7 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         using var message = new WireSegments(buffer);
         var header = request.Frame.WriteTo(message, request.Id);
         WriteTimeout(header.Span, request.Deadline, TimeProvider.System.GetUtcNow());
-        foreach (var chunk in message.Chunks())
+        foreach (var chunk in message)
             _stream.Write(chunk.Span);
     }
 

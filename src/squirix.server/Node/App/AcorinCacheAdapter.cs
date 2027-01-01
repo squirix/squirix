@@ -151,14 +151,14 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
 
     NodeCacheValueResult<T> ICacheOwner<T>.GetValueUtf8(string cacheName, in Utf8CacheKey key, CancellationToken cancellationToken)
     {
-        var utf8Key = key;
-        return Call(() =>
+        return Call((this, cacheName, key, cancellationToken), static state =>
         {
+            var (adapter, name, utf8Key, token) = state;
             var slotKey = new SlotUtf8Key(utf8Key.Bytes, utf8Key.Hash) { Destination = utf8Key.Destination == null ? null : new ReadBuffer() };
-            if (_storedCache == null)
-                return FromSlotResult(_cache!.GetValueUtf8(cacheName, in slotKey, cancellationToken));
-            var result = _storedCache.GetValueUtf8(cacheName, in slotKey, cancellationToken);
-            return new NodeCacheValueResult<T>(result.Found, FromStoredValue(result.Value));
+            if (adapter._storedCache == null)
+                return FromSlotResult(adapter._cache!.GetValueUtf8(name, in slotKey, token));
+            var result = adapter._storedCache.GetValueUtf8(name, in slotKey, token);
+            return new NodeCacheValueResult<T>(result.Found, adapter.FromStoredValue(result.Value));
         });
     }
 
@@ -202,11 +202,14 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
         {
             var (adapter, now, limit, predicate) = s;
             var keys = adapter._storedCache != null
-                ? adapter._storedCache.ListExpired(now, limit, slot => predicate(slot.ToCore()))
-                : adapter._cache!.ListExpired(now, limit, slot => predicate(slot.ToCore()));
-            var result = new List<CacheKey>(keys.Count);
-            foreach (var slotKey in keys)
-                result.Add(slotKey.ToCore());
+                ? adapter._storedCache.ListExpired(now, limit, predicate, static (filter, slot) => filter(slot.ToCore()))
+                : adapter._cache!.ListExpired(now, limit, predicate, static (filter, slot) => filter(slot.ToCore()));
+            if (keys.Count == 0)
+                return [];
+
+            var result = new CacheKey[keys.Count];
+            for (var i = 0; i < result.Length; i++)
+                result[i] = keys[i].ToCore();
             return result;
         });
 
@@ -351,8 +354,6 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
     internal long ReadCharge(CacheKey key) => _storedCache?.ReadCharge(key.ToSlot()) ?? _cache!.ReadCharge(key.ToSlot());
 
     internal int MutationGroupIndex(CacheKey key) => _storedCache?.MutationGroupIndex(key.ToSlot()) ?? _cache!.MutationGroupIndex(key.ToSlot());
-
-    private static TResult Call<TResult>(Func<TResult> action) => Call(action, static a => a());
 
     private static TResult Call<TState, TResult>(TState state, Func<TState, TResult> action)
     {

@@ -16,7 +16,7 @@ internal static class OwnerRouters
     /// <summary>Creates a replica group locator whose every group holds every given node.</summary>
     /// <param name="nodes">The voters of the group; at most five.</param>
     /// <returns>The locator.</returns>
-    internal static IReplicaGroupLocator Locator(params string[] nodes) => new ReplicaGroupLocator(new ReplicaAssignments(nodes), nodes.Length);
+    internal static IReplicaGroupLocator Locator(params ReadOnlySpan<string> nodes) => new ReplicaGroupLocator(new ReplicaAssignments(nodes), nodes.Length);
 
     /// <summary>Creates a router over the static leader table of <paramref name="self" />, as on a node no election leads.</summary>
     /// <param name="ownership">Resolves the slot owner of a key.</param>

@@ -31,7 +31,7 @@ public sealed class LedgerDisposeTests : IsolatedStorageTestBase
         ledger.EnqueueRoll(3, 3, probe.RecordDrainedRoll, static _ => { });
         await probe.WaitUntilHeldAsync();
 
-        var disposing = Task.Factory.StartNew(ledger.Dispose, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var disposing = Task.Factory.StartNew(static state => (state as Ledger)!.Dispose(), ledger, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
             // The publisher is held on the first roll, so a stop that only comes after the drain never happens here and the wait times out.
@@ -60,7 +60,7 @@ public sealed class LedgerDisposeTests : IsolatedStorageTestBase
         ledger.EnqueueRoll(3, 3, static () => { }, failure => refused.TrySetResult(failure));
         await probe.WaitUntilHeldAsync();
 
-        var disposing = Task.Factory.StartNew(ledger.Dispose, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var disposing = Task.Factory.StartNew(static state => (state as Ledger)!.Dispose(), ledger, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
             await disposing.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);

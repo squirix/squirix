@@ -49,8 +49,9 @@ internal static class RangeLogSuffix
         var remaining = SuffixBytes;
         var previous = anchor;
         var codec = new RangeMutationCodec(fence.Identity.Cluster, fence.Identity.Parent, fence.Identity.SourceConfiguration);
-        foreach (var entry in prefix.Entries)
+        for (var i = 0; i < prefix.Entries.Count; i++)
         {
+            var entry = prefix.Entries[i];
             var position = new HandoffLogPosition(entry.LogIndex, entry.Term);
             if (entry.LogIndex != previous.Index + 1 || !position.Follows(in previous) || entry.Payload.Length > remaining)
                 return null;

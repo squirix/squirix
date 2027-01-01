@@ -147,7 +147,7 @@ internal sealed class BackingStores : IDisposable
 
     internal static long HeadCharge(int buckets) => SegmentCount * DiskStore.HeadCharge(buckets / SegmentCount);
 
-    internal static string SegmentStem(string path, int segment) => path + $"-segment-{segment}";
+    internal static string SegmentStem(string path, int segment) => $"{path}-segment-{segment}";
 
     internal DiskStore.CompactionResult CompactScratch(
         (Action Enter, Action Exit) maintenance,
@@ -214,7 +214,11 @@ internal sealed class BackingStores : IDisposable
 
     internal StoreLifetime? LifetimeForGroup(int group) => SegmentLifetimes?[group & _segmentMask];
 
-    internal DiskStore.CompactionResult Maintain((Func<int, bool> TryEnter, Action<int> Exit) maintenance, long now, bool seekReclamation)
+    internal DiskStore.CompactionResult Maintain<T>(
+        T state,
+        (Func<T, int, bool> TryEnter, Action<T, int> Exit) maintenance,
+        long now,
+        bool seekReclamation)
     {
         if (!Segmented)
             return SkipCompaction();
@@ -222,19 +226,21 @@ internal sealed class BackingStores : IDisposable
         var before = BackingBytes;
         var turn = ++_maintenanceTurn;
         var skipped = 0;
-        int segment;
+        var segment = -1;
         var lastPublication = default(DiskStore.CompactionResult);
 
         bool TryEnter()
         {
-            return maintenance.TryEnter(segment);
+            return maintenance.TryEnter(state, segment);
         }
 
         void Exit()
         {
-            maintenance.Exit(segment);
+            maintenance.Exit(state, segment);
         }
 
+        Func<bool> tryEnter = TryEnter;
+        Action exit = Exit;
         while (true)
         {
             segment = SelectMaintenanceSegment(turn, skipped);
@@ -242,7 +248,7 @@ internal sealed class BackingStores : IDisposable
                 return lastPublication.Published ? lastPublication with { BytesBefore = before, BytesAfter = BackingBytes } : SkipCompaction();
 
             _lastCompactedTurns![segment] = turn;
-            var result = CompactHealthyCandidate(_stores[segment], (NoMaintenance, Exit), now, TryEnter);
+            var result = CompactHealthyCandidate(_stores[segment], (NoMaintenance, exit), now, tryEnter);
             if (result.Published)
             {
                 Volatile.Write(ref _lastCompactedBytes![segment], result.BytesAfter);

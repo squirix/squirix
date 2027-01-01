@@ -23,7 +23,7 @@ public sealed partial class ParallelHandoffModelTests
     {
         var geometry = ParallelHandoff.BaseRanges();
         var old = new ParallelHandoff(replicas, geometry: geometry).Plan(0, 1);
-        geometry[0] = geometry[0] with { Id = new Guid(91, 0, 0, new byte[8]) };
+        geometry[0] = geometry[0] with { Id = new Guid(91, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) };
         var m = new ParallelHandoff(replicas, geometry: geometry);
         _ = await Assert.That(m.Placement.Claim(old)).IsFalse();
         var skipped = m.Plan(1, 1);

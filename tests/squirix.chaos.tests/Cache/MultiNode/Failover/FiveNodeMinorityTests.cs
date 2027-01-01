@@ -86,7 +86,7 @@ public sealed class FiveNodeMinorityTests
         var registers = new RegisterWorkload(writer, reader, keys);
         var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var running = registers.RunUntilAsync(recovered.Task, TailOperations, cancellationToken);
-        var safety = probe.Ledger(Group).UntilAsync(() => running.IsCompleted, "the workload ends", cancellationToken);
+        var safety = probe.Ledger(Group).UntilAsync(running.GetAwaiter(), static pending => pending.IsCompleted, "the workload ends", cancellationToken);
         try
         {
             await probe.Ledger(Group).UntilValueAsync(
@@ -261,7 +261,7 @@ public sealed class FiveNodeMinorityTests
                 FailoverSteps.Bound,
                 attempts,
                 cancellationToken);
-            await scene.Probe.Ledger(Group).UntilAsync(() => scene.Probe.Ledger(Group).Observe([scene.Former.NodeId]).Term == 0UL, "the former leader steps down", cancellationToken);
+            await scene.Probe.Ledger(Group).UntilAsync(scene, static s => s.Probe.Ledger(Group).Observe([s.Former.NodeId]).Term == 0UL, "the former leader steps down", cancellationToken);
             var deposedLeaderReading = wires.Leader.ReadAsync(CacheName, singles.Stale, DeposedReadDeadline, cancellationToken);
             calls.Add(deposedLeaderReading);
             var deposedFollowerReading = wires.Follower.ReadAsync(CacheName, singles.Stale, DeposedReadDeadline, cancellationToken);

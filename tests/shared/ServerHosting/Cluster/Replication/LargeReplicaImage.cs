@@ -172,8 +172,20 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
     {
         var issued = RangeRejectionFloor.IssuedAt(original.OperationId);
         var hash = RangePartitioner.HashUtf8(original.RoutingKey.Span);
-        if (issued < 0 || original.ResolvedUtc is not { } resolved || Range is not { } range || image.Group != range.Owner || !image.Owned.AsSpan().Contains(range) ||
-            !Array.Exists(image.Floors, floor => floor.Start >= range.Start && floor.End <= range.End && floor.Start <= hash && floor.End > hash && floor.Issued >= issued))
+        if (issued < 0 || original.ResolvedUtc is not { } resolved || Range is not { } range || image.Group != range.Owner || !image.Owned.AsSpan().Contains(range))
+            return false;
+
+        var covered = false;
+        foreach (var floor in image.Floors)
+        {
+            if (floor.Start >= range.Start && floor.End <= range.End && floor.Start <= hash && floor.End > hash && floor.Issued >= issued)
+            {
+                covered = true;
+                break;
+            }
+        }
+
+        if (!covered)
             return false;
 
         // Only a replicated cutoff can authorize collection. Elapsed test time proves nothing on replay.

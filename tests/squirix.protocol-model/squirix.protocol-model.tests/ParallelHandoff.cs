@@ -312,16 +312,16 @@ internal sealed class ParallelHandoff
             _model = model;
         }
 
-        internal bool Claim(params ReadOnlySpan<Move> moves)
+        internal bool Claim(Move first, params ReadOnlySpan<Move> rest)
         {
-            var items = new Func<bool>[moves.Length];
-            for (var i = 0; i < items.Length; i++)
-            {
-                var move = moves[i];
-                items[i] = Reservation(move);
-            }
+            if (rest.IsEmpty)
+                return _model.Catalog.Append(Reservation(first));
 
-            return _model.Catalog.Append(items);
+            var items = new Func<bool>[rest.Length];
+            for (var i = 0; i < rest.Length; i++)
+                items[i] = Reservation(rest[i]);
+
+            return _model.Catalog.Append(Reservation(first), items);
         }
 
         internal bool Collect(Move move) => _model.Catalog.Append(() =>
@@ -605,7 +605,7 @@ internal sealed class ParallelHandoff
 
         internal int Count => _ranges.Length;
 
-        internal static Guid MakeId(int value) => new(value, 0, 0, new byte[8]);
+        internal static Guid MakeId(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
         internal GeometrySpan AtKey(int key) => _ranges[RangeOf(key)];
 
@@ -637,7 +637,16 @@ internal sealed class ParallelHandoff
         {
             var range = RangeOf(key);
             var cursor = _tuples[key];
-            var more = Array.Exists(_tuples, other => other.Hash == cursor.Hash && other.CompareTo(cursor) > 0);
+            var more = false;
+            foreach (var other in _tuples)
+            {
+                if (other.Hash == cursor.Hash && other.CompareTo(cursor) > 0)
+                {
+                    more = true;
+                    break;
+                }
+            }
+
             return new Batch(_ranges[range], _after[range], more ? cursor : null, _groups[target]);
         }
 
@@ -661,7 +670,13 @@ internal sealed class ParallelHandoff
         internal int RangeOf(int key)
         {
             var hash = _tuples[key].Hash;
-            return Array.FindIndex(_ranges, span => span.Start <= hash && hash < span.End);
+            for (var i = 0; i < _ranges.Length; i++)
+            {
+                if (_ranges[i].Start <= hash && hash < _ranges[i].End)
+                    return i;
+            }
+
+            return -1;
         }
 
         internal bool RangeRoutable(int key) => _after[RangeOf(key)] == null;

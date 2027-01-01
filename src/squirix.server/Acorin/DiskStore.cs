@@ -1582,7 +1582,7 @@ internal sealed class DiskStore : IDisposable
             {
                 var count = Math.Min(slice, bytes.Length);
                 RandomAccess.Write(destination, bytes[..count], position);
-                owner._window.Drain(owner.Sync);
+                owner._window.Drain(owner, static store => store.Sync());
 
                 bytes = bytes[count..];
                 position += count;

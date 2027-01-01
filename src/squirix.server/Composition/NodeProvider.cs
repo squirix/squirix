@@ -19,8 +19,9 @@ internal sealed class NodeProvider : IServiceProvider, IAsyncDisposable
     internal NodeProvider(NodeServices services)
     {
         var servicesByType = new Dictionary<Type, List<Entry>>();
-        foreach (var registration in services.Registrations)
+        for (var i = 0; i < services.Registrations.Count; i++)
         {
+            var registration = services.Registrations[i];
             if (!servicesByType.TryGetValue(registration.Type, out var entries))
             {
                 entries = [];

@@ -68,7 +68,7 @@ public sealed partial class CatalogRemovalMatrixTests
 
         private async Task ChangeVotersAsync(string group, CatalogLearnerPlan step, bool partition, CancellationToken token)
         {
-            await Observer.WaitUntilAsync(view => Assignment(view, step)?.Plan == step, Progress, TimeProvider.System, token);
+            await (Observer, step).WaitUntilAsync(static s => Assignment(s.Observer, s.step)?.Plan == s.step, Progress, TimeProvider.System, token);
             var controller = await LeaderAsync(_hosts, CatalogLogCommand.GroupId, token);
             var before = (await PlacementWorker(controller).SubmitRemovalAsync(_request, token)).RemovalStatus!;
             _ = await Assert.That(before.Reason.StartsWith("LearnerCatchUp", StringComparison.Ordinal)).IsTrue();
@@ -88,7 +88,7 @@ public sealed partial class CatalogRemovalMatrixTests
             }
 
             await AdvanceAsync(group, step, false, token);
-            await Observer.WaitUntilAsync(view => Assignment(view, step)?.Promotion != null, Progress, TimeProvider.System, token);
+            await (Observer, step).WaitUntilAsync(static s => Assignment(s.Observer, s.step)?.Promotion != null, Progress, TimeProvider.System, token);
             var leader = await LeaderAsync(_hosts, group, token);
             var final = (await Log(leader, group).GetStatusAsync(token)).VotingConfiguration!;
             _ = await Assert.That(final.IsJoint || final.CanVote(step.ReplacedNodeId)).IsFalse();
@@ -149,8 +149,28 @@ public sealed partial class CatalogRemovalMatrixTests
             try
             {
                 await links.Ballots.Task.WaitAsync(Progress, TimeProvider.System, token);
-                await _hosts.WaitUntilAsync(all => all.TrueForAll(host => Authorized(host, group) == null), Progress, TimeProvider.System, token);
-                var isolated = _hosts.FindAll(host => voters.Contains(Catalog(host).LocalNodeId));
+                await (Hosts: _hosts, group).WaitUntilAsync(
+                    static s =>
+                    {
+                        for (var i = 0; i < s.Hosts.Count; i++)
+                        {
+                            if (Authorized(s.Hosts[i], s.group) != null)
+                                return false;
+                        }
+
+                        return true;
+                    },
+                    Progress,
+                    TimeProvider.System,
+                    token);
+                var isolated = new List<ServerApplication>(voters.Count);
+                for (var i = 0; i < _hosts.Count; i++)
+                {
+                    var host = _hosts[i];
+                    if (voters.Contains(Catalog(host).LocalNodeId))
+                        isolated.Add(host);
+                }
+
                 _ = await Assert.That(isolated.Count).IsEqualTo(voters.Count);
                 var ceiling = 0UL;
                 foreach (var host in isolated)

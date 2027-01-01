@@ -32,6 +32,8 @@ internal readonly struct WireBodyParser<T>
 
     private T Decode(ref WireReader reader)
     {
+        // In both single-key requests the first non-namespace text field is the key.
+        reader.ReuseKey = typeof(T) == typeof(GetValueAsyncRequest) || typeof(T) == typeof(SetEntryAsyncRequest);
         var result = _decode(ref reader);
         return reader.Remaining == 0 ? result : throw new InvalidDataException("Unexpected trailing bytes in a wire message.");
     }

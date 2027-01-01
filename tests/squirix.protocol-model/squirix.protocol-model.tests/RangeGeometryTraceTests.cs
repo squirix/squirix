@@ -285,7 +285,7 @@ public sealed class RangeGeometryTraceTests
         }
     }
 
-    private static Guid Id(int n) => new(n, 0, 0, new byte[8]);
+    private static Guid Id(int n) => new(n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static List<RangeGeometryEvent> PausedTransfer(int cut)
     {

@@ -156,7 +156,7 @@ public sealed class RangeGroupLogTests
         return registry.TryGetLog(plan.StorageId, out var log) ? log : throw new InvalidOperationException("Assigned group missing.");
     }
 
-    private static CatalogGroupPlan Plan(int i) => new(new Guid(11 + i, 0, 0, new byte[8]), new Guid(21 + i, 0, 0, new byte[8]), "b", ["a", "b", "c"]);
+    private static CatalogGroupPlan Plan(int i) => new(new Guid(11 + i, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), new Guid(21 + i, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), "b", ["a", "b", "c"]);
 
     private static ReplicaGroupRegistry Registry(string root, Guid? cluster = null, string node = "a") => new(
         root,

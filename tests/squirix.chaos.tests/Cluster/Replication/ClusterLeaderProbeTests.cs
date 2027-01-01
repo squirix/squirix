@@ -80,7 +80,7 @@ public sealed class ClusterLeaderProbeTests : ClusterLeaderProbeFixture
         {
             timeline.Mark("the leader stops");
             await cluster.StopNodeAsync(former);
-            var survivors = Array.FindAll(Three, id => !string.Equals(id, former, StringComparison.Ordinal));
+            var survivors = TestNodeIds.Without(Three, former);
             _ = await probe.WaitForNewLeaderAsync(Group, formerTerm, Bound, cancellationToken);
             _ = await probe.WaitForStableLeaderAsync(Group, survivors, Bound, cancellationToken);
             await timeline.WaitUntilAsync(static t => t[FailoverPhase.Converged] != null, Bound, TimeProvider.System, cancellationToken);

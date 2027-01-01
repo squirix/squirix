@@ -90,7 +90,7 @@ public sealed class RangeExpansionPlanTests
         return routes;
     }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static async Task RefusedAsync(RangeRoute[] parents, Guid target)
     {

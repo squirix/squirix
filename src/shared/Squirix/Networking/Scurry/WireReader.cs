@@ -24,6 +24,8 @@ internal ref struct WireReader
         _names = names;
     }
 
+    internal bool ReuseKey { private get; set; }
+
     internal readonly int Remaining => _frame.Length - _offset;
 
     internal static byte[] CopyBytes(ReadOnlySpan<byte> source)
@@ -119,7 +121,13 @@ internal ref struct WireReader
 
     internal ReadOnlyMemory<byte> TailBytes(out byte[]? owned) => ReadBytes(Remaining, out owned);
 
-    internal string Text(bool tail = false, bool cacheName = false) => Text(tail ? Remaining : Count(), cacheName ? _names : null);
+    internal string Text(bool tail = false, bool cacheName = false)
+    {
+        var key = !cacheName && ReuseKey;
+        if (key)
+            ReuseKey = false;
+        return Text(tail ? Remaining : Count(), cacheName || key ? _names : null, key);
+    }
 
     internal DateTime Timestamp()
     {
@@ -152,16 +160,16 @@ internal ref struct WireReader
 
     private static InvalidDataException Invalid() => new("Malformed binary message.");
 
-    private string Text(int length, WireNameCache? names = null)
+    private string Text(int length, WireNameCache? names = null, bool key = false)
     {
         var text = _frame.Slice(_offset, length);
         _offset += length;
         try
         {
-            if (names?.Find(text) is { } last)
+            if (names?.Find(text, key) is { } last)
                 return last;
             var decoded = Utf8.GetString(text);
-            names?.Remember(decoded);
+            names?.Remember(decoded, key);
             return decoded;
         }
         catch (DecoderFallbackException error)

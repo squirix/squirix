@@ -49,12 +49,12 @@ internal sealed class RebalanceRaft
 
     internal int Term { get; private set; } = 1;
 
-    internal bool Append(params Func<bool>[] items)
+    internal bool Append(Func<bool> first, params Func<bool>[] rest)
     {
         if (!CanServe)
             return false;
 
-        var entry = Propose(items);
+        var entry = Propose(first, rest);
         if (!Commit(entry))
             return false;
 
@@ -74,9 +74,9 @@ internal sealed class RebalanceRaft
             return false;
 
         var entry = _logs[Leader][Applied];
-        entry.Results[_appliedItems] = entry.Items[_appliedItems]();
+        entry.Results[_appliedItems] = entry.Apply(_appliedItems);
         _appliedItems++;
-        if (_appliedItems != entry.Items.Length && !publishPartial)
+        if (_appliedItems != entry.Results.Length && !publishPartial)
             return true;
         _appliedItems = 0;
         Applied++;
@@ -173,10 +173,10 @@ internal sealed class RebalanceRaft
         return true;
     }
 
-    internal Entry Propose(params Func<bool>[] items)
+    internal Entry Propose(Func<bool> first, params Func<bool>[] rest)
     {
         var log = _logs[Leader];
-        var entry = new Entry(Term, log.Count + 1, items);
+        var entry = new Entry(Term, log.Count + 1, first, rest);
         log.Add(entry);
         return entry;
     }
@@ -207,20 +207,24 @@ internal sealed class RebalanceRaft
 
     internal sealed class Entry
     {
-        internal Entry(int term, int index, Func<bool>[] items)
+        private readonly Func<bool> _first;
+        private readonly Func<bool>[] _rest;
+
+        internal Entry(int term, int index, Func<bool> first, Func<bool>[] rest)
         {
             Term = term;
             Index = index;
-            Items = items;
-            Results = new bool[items.Length];
+            _first = first;
+            _rest = rest;
+            Results = new bool[rest.Length + 1];
         }
 
         internal int Index { get; }
 
-        internal Func<bool>[] Items { get; }
-
         internal bool[] Results { get; }
 
         internal int Term { get; }
+
+        internal bool Apply(int ordinal) => ordinal == 0 ? _first() : _rest[ordinal - 1]();
     }
 }

@@ -13,7 +13,7 @@ internal static class RemoteBatch
     internal static async Task<IReadOnlyList<CacheBatchItemResult<TResult>>> RunAsync<TItem, TState, TResult>(
         IReadOnlyList<TItem> items,
         Func<TItem, string> keyOf,
-        Func<CancellationToken, ValueTask<NativeClusterTopology?>> topology,
+        Func<TState, CancellationToken, ValueTask<NativeClusterTopology?>> topology,
         TState state,
         Func<TState, TItem, CancellationToken, Task<TResult>> call,
         CancellationToken token)
@@ -32,9 +32,15 @@ internal static class RemoteBatch
             pending[i] = (key, item);
         }
 
-        var view = await topology(token).ConfigureAwait(false);
-        var groups = Group(pending, view);
+        var view = await topology(state, token).ConfigureAwait(false);
         var results = new CacheBatchItemResult<TResult>[count];
+        if (view == null)
+        {
+            await RunGroupAsync(null, pending, results, state, call, token).ConfigureAwait(false);
+            return results;
+        }
+
+        var groups = Group(pending, view);
         var calls = new Task[groups.Count];
         var groupIndex = 0;
         foreach (var group in groups.Values)
@@ -44,12 +50,12 @@ internal static class RemoteBatch
         return results;
     }
 
-    private static Dictionary<string, List<int>> Group<TItem>((string Key, TItem Value)[] items, NativeClusterTopology? topology)
+    private static Dictionary<string, List<int>> Group<TItem>((string Key, TItem Value)[] items, NativeClusterTopology topology)
     {
         var groups = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         for (var index = 0; index < items.Length; index++)
         {
-            var destination = topology?.GroupFor(items[index].Key) ?? string.Empty;
+            var destination = topology.GroupFor(items[index].Key);
             if (!groups.TryGetValue(destination, out var group))
             {
                 group = [];
@@ -63,15 +69,17 @@ internal static class RemoteBatch
     }
 
     private static async Task RunGroupAsync<TItem, TState, TResult>(
-        List<int> positions,
+        List<int>? positions,
         (string Key, TItem Value)[] items,
         CacheBatchItemResult<TResult>[] results,
         TState state,
         Func<TState, TItem, CancellationToken, Task<TResult>> call,
         CancellationToken token)
     {
-        foreach (var position in positions)
+        var count = positions?.Count ?? items.Length;
+        for (var i = 0; i < count; i++)
         {
+            var position = positions == null ? i : positions[i];
             token.ThrowIfCancellationRequested();
             try
             {

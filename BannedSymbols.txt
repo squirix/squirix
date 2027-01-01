@@ -1,3 +1,6 @@
+M:System.Array.Exists``1(``0[],System.Predicate{``0});Use an explicit loop with early exit to avoid predicate delegates and captures.
+M:System.Array.FindAll``1(``0[],System.Predicate{``0});Use an explicit loop to avoid predicate delegates and unnecessary result arrays.
+M:System.Collections.Generic.List`1.FindAll(System.Predicate{`0});Use an explicit loop to avoid predicate delegates and unnecessary result lists.
 // Documentation Comment ID strings (ECMA format). Partial names like M:System.String.Format are ignored silently.
 // Enumerable.ToArray is matched on static calls; extension syntax (list.ToArray()) is not always reported by RS0030.
 M:System.String.Format(System.IFormatProvider,System.String,System.Object);Use string interpolation ($"") instead.

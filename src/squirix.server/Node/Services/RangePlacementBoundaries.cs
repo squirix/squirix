@@ -6,7 +6,9 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Propose cuts only between whole observed bins. Nothing here authorizes a geometry change.</summary>
 internal static class RangePlacementBoundaries
 {
-    internal static ulong[] Select(in RangeRoute route, RangeDemand row, bool bytes)
+    internal const int MaximumCuts = 3;
+
+    internal static ReadOnlySpan<ulong> Select(scoped in RangeRoute route, RangeDemand row, bool bytes, Span<ulong> cuts)
     {
         if (route.Owner != row.Group || route.Id != row.Range || route.Start >= route.End || route.End > RangeBoundaryCodec.EndOfSpace ||
             row.Bins is not { Length: >= 2 and <= 256 } || row.Reads < 0 || row.Writes < 0 || row.Reads > long.MaxValue - row.Writes ||
@@ -21,7 +23,7 @@ internal static class RangePlacementBoundaries
         row.Bins.CopyTo(bins);
         bins.Sort(static (a, b) => a.Hash.CompareTo(b.Hash));
         var distinct = CountHashes(in route, row, bins, bytes, total);
-        return distinct < 4 ? [] : SelectCuts(bins, distinct, bytes, total);
+        return distinct < 4 ? [] : SelectCuts(bins, distinct, bytes, total, cuts);
     }
 
     private static int CountHashes(in RangeRoute route, RangeDemand row, ReadOnlySpan<RangeLoadBin> bins, bool bytes, long total)
@@ -56,18 +58,21 @@ internal static class RangePlacementBoundaries
         return reads == 0 && writes == 0 && remaining == 0 ? distinct : 0;
     }
 
-    private static ulong[] Neighbors(ReadOnlySpan<RangeLoadBin> bins, int first, int best, int last)
+    private static ReadOnlySpan<ulong> Neighbors(scoped ReadOnlySpan<RangeLoadBin> bins, int first, int best, int last, Span<ulong> cuts)
     {
         // Legal cuts form a contiguous interval because both prefix sums are monotonic.
         if (best < 0)
             return [];
-        var median = bins[best].Hash;
-        if (best == first)
-            return best == last ? [median] : [median, bins[best + 1].Hash];
-        return best == last ? [median, bins[best - 1].Hash] : [median, bins[best - 1].Hash, bins[best + 1].Hash];
+        var count = 0;
+        cuts[count++] = bins[best].Hash;
+        if (best != first)
+            cuts[count++] = bins[best - 1].Hash;
+        if (best != last)
+            cuts[count++] = bins[best + 1].Hash;
+        return cuts[..count];
     }
 
-    private static ulong[] SelectCuts(ReadOnlySpan<RangeLoadBin> bins, int distinct, bool bytes, long total)
+    private static ReadOnlySpan<ulong> SelectCuts(scoped ReadOnlySpan<RangeLoadBin> bins, int distinct, bool bytes, long total, Span<ulong> cuts)
     {
         long left = 0, bestWeight = long.MaxValue;
         var leftHashes = 0;
@@ -91,7 +96,7 @@ internal static class RangePlacementBoundaries
             }
         }
 
-        return Neighbors(bins, first, best, last);
+        return Neighbors(bins, first, best, last, cuts);
     }
 
     private static int Witnesses(in RangeLoadBin bin) => bin.Hash == bin.Last ? 1 : 2;

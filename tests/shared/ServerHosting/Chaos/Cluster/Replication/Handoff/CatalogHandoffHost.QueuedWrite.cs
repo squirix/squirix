@@ -428,10 +428,10 @@ internal static partial class CatalogHandoffHost
             CancellationToken token)
         {
             var group = source.Committer.GroupId;
-            var replicas = Array.FindAll(hosts, host => host.App != source.App);
+            var replicas = WithoutHost(hosts, source.App);
             var candidate = replicas[0].App;
             var catalog = candidate.Services.Require<CatalogHostState>();
-            await catalog.WaitUntilAsync(state => state.Current?.Revision >= move.Revision, token);
+            await (catalog, move).WaitUntilAsync(static s => s.catalog.Current?.Revision >= s.move.Revision, token);
             _ = await Assert.That(candidate.Services.Require<ReplicaGroupRegistry>().TryGetLog(group, out var first)).IsTrue();
             _ = await Assert.That(replicas[1].App.Services.Require<ReplicaGroupRegistry>().TryGetLog(group, out var second)).IsTrue();
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

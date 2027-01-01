@@ -53,7 +53,7 @@ internal sealed class WriteWindow
                         _ = Monitor.Wait(_gate);
 
                     if (Records != 0)
-                        Drain(flush);
+                        Drain(flush, static action => action());
                     _appended = 0;
                     Records = 0;
                 }
@@ -82,10 +82,10 @@ internal sealed class WriteWindow
         }
     }
 
-    internal void Drain(Action flush)
+    internal void Drain<T>(T state, Action<T> flush)
     {
         var t = Stopwatch.GetTimestamp();
-        flush();
+        flush(state);
         _ = Interlocked.Increment(ref Waits);
         _ = Interlocked.Add(ref WaitTicks, Stopwatch.GetTimestamp() - t);
     }

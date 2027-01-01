@@ -51,7 +51,17 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
 
         _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.VoteLost, 2UL));
         _ = await Assert.That((state.Role, leadership.Calls)).IsEqualTo((ReplicaGroupRole.Follower, string.Empty));
-        _ = await Assert.That(Array.Exists(votes.GetCalls(), static call => !call.PreVote)).IsFalse().Because("No vote is asked for a round the copy gave up.");
+        var requestedVote = false;
+        foreach (var call in votes.GetCalls())
+        {
+            if (!call.PreVote)
+            {
+                requestedVote = true;
+                break;
+            }
+        }
+
+        _ = await Assert.That(requestedVote).IsFalse().Because("No vote is asked for a round the copy gave up.");
     }
 
     /// <summary>A higher term the log cannot make durable is retried after a full election timeout, never in a busy loop.</summary>

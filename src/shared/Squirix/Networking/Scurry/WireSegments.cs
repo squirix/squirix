@@ -1,6 +1,5 @@
 using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,7 +12,8 @@ internal sealed class WireSegments : IBufferWriter<byte>, IDisposable
     private const int ChunkBytes = 1024 * 1024;
     private const int MetadataBytes = 16 * 1024;
 
-    private readonly List<Segment> _segments = [];
+    private Segment[]? _segments;
+    private int _segmentCount;
     private byte[]? _current;
     private Memory<byte> _frame;
     private Memory<byte> _scratch;
@@ -31,17 +31,31 @@ internal sealed class WireSegments : IBufferWriter<byte>, IDisposable
         if (_current != null)
             ArrayPool<byte>.Shared.Return(_current, true);
 
-        for (var i = 0; i < _segments.Count; i++)
+        if (_segments != null)
         {
-            if (_segments[i].Buffer is { } buffer)
-                ArrayPool<byte>.Shared.Return(buffer, true);
+            for (var i = 0; i < _segmentCount; i++)
+            {
+                if (_segments[i].Buffer is { } buffer)
+                    ArrayPool<byte>.Shared.Return(buffer, true);
+            }
+
+            ArrayPool<Segment>.Shared.Return(_segments, true);
+            _segments = null;
+            _segmentCount = 0;
         }
 
         _current = null;
         _used = 0;
         _scratch = default;
         _frame = default;
-        _segments.Clear();
+    }
+
+    public ChunkEnumerator GetEnumerator()
+    {
+        if (_frame.IsEmpty)
+            Seal();
+
+        return new ChunkEnumerator(this);
     }
 
     public Memory<byte> GetMemory(int sizeHint = 0)
@@ -58,27 +72,6 @@ internal sealed class WireSegments : IBufferWriter<byte>, IDisposable
 
     public Span<byte> GetSpan(int sizeHint = 0) => GetMemory(sizeHint).Span;
 
-    internal IEnumerable<ReadOnlyMemory<byte>> Chunks()
-    {
-        if (!_frame.IsEmpty)
-        {
-            yield return _frame;
-            yield break;
-        }
-
-        Seal();
-        for (var i = 0; i < _segments.Count; i++)
-        {
-            var remaining = _segments[i].Bytes;
-            while (!remaining.IsEmpty)
-            {
-                var count = Math.Min(ChunkBytes, remaining.Length);
-                yield return remaining[..count];
-                remaining = remaining[count..];
-            }
-        }
-    }
-
     /// <summary>Reserves a complete ordinary frame for a single TLS write.</summary>
     /// <param name="length">Length of the encoded frame, including its header.</param>
     /// <returns>The writable frame, valid until disposal.</returns>
@@ -86,30 +79,82 @@ internal sealed class WireSegments : IBufferWriter<byte>, IDisposable
 
     internal async ValueTask SendAsync(Stream stream, CancellationToken cancellationToken)
     {
-        foreach (var chunk in Chunks())
+        foreach (var chunk in this)
             await stream.WriteAsync(chunk, cancellationToken).ConfigureAwait(false);
     }
 
     internal void Write(ReadOnlyMemory<byte> value)
     {
         Seal();
-        _segments.Add(new Segment(value, null));
+        AddSegment(new Segment(value, null));
+    }
+
+    private void AddSegment(in Segment segment)
+    {
+        var segments = _segments ??= ArrayPool<Segment>.Shared.Rent(4);
+        if (_segmentCount == segments.Length)
+        {
+            var larger = ArrayPool<Segment>.Shared.Rent(checked(segments.Length * 2));
+            segments.CopyTo(larger, 0);
+            ArrayPool<Segment>.Shared.Return(segments, true);
+            _segments = larger;
+            segments = larger;
+        }
+
+        segments[_segmentCount++] = segment;
     }
 
     private void Seal()
     {
         if (_current != null)
         {
-            _segments.Add(new Segment(_current.AsMemory(0, _used), _current));
+            AddSegment(new Segment(_current.AsMemory(0, _used), _current));
             _current = null;
         }
         else if (_used != 0)
         {
-            _segments.Add(new Segment(_scratch[.._used], null));
+            AddSegment(new Segment(_scratch[.._used], null));
             _scratch = _scratch[_used..];
         }
 
         _used = 0;
+    }
+
+    internal struct ChunkEnumerator
+    {
+        private readonly WireSegments _owner;
+        private int _index;
+        private ReadOnlyMemory<byte> _remaining;
+
+        internal ChunkEnumerator(WireSegments owner)
+        {
+            _owner = owner;
+        }
+
+        public ReadOnlyMemory<byte> Current { get; private set; }
+
+        public bool MoveNext()
+        {
+            // An ordinary frame is always written in one piece, even when larger than ChunkBytes.
+            if (!_owner._frame.IsEmpty)
+            {
+                Current = _owner._frame;
+                return _index++ == 0;
+            }
+
+            while (_remaining.IsEmpty)
+            {
+                if (_index >= _owner._segmentCount)
+                    return false;
+
+                _remaining = _owner._segments![_index++].Bytes;
+            }
+
+            var count = Math.Min(ChunkBytes, _remaining.Length);
+            Current = _remaining[..count];
+            _remaining = _remaining[count..];
+            return true;
+        }
     }
 
     private readonly record struct Segment(ReadOnlyMemory<byte> Bytes, byte[]? Buffer);

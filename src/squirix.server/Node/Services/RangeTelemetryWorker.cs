@@ -85,15 +85,10 @@ internal sealed class RangeTelemetryWorker : NodeWorkerBase
             return;
         }
 
-        var sample = new RangeObservation(_node, current.ClusterId, current.Revision, map.Revision, window, resources);
-        if (storage != null && current.Revision == _storageRevision)
+        var sample = new RangeObservation(_node, current.ClusterId, current.Revision, map.Revision, window, resources)
         {
-            var local = new HashSet<Guid>();
-            foreach (var replica in resources.Groups)
-                _ = local.Add(replica.GroupId);
-            sample = sample with { Storage = Array.FindAll(storage, item => local.Contains(item.Group)) };
-        }
-
+            Storage = storage != null && current.Revision == _storageRevision ? LocalStorage(storage, resources) : null,
+        };
         _baseline = sample;
         var stable = previous != null && previous.Cluster == sample.Cluster && previous.Revision == sample.Revision && previous.MapRevision == sample.MapRevision &&
                      StableLeaders(previous.Resources, resources);
@@ -116,6 +111,33 @@ internal sealed class RangeTelemetryWorker : NodeWorkerBase
                 remaining = RangeSamplingPolicy.Duration - _clock.GetElapsedTime(start);
             }
         }
+    }
+
+    private static RangeStorageEstimate[] LocalStorage(RangeStorageEstimate[] storage, RangeHostResources resources)
+    {
+        var local = new HashSet<Guid>();
+        foreach (var replica in resources.Groups)
+            _ = local.Add(replica.GroupId);
+
+        var count = 0;
+        foreach (var item in storage)
+        {
+            if (local.Contains(item.Group))
+                count++;
+        }
+
+        if (count == 0)
+            return [];
+
+        var localStorage = new RangeStorageEstimate[count];
+        var index = 0;
+        foreach (var item in storage)
+        {
+            if (local.Contains(item.Group))
+                localStorage[index++] = item;
+        }
+
+        return localStorage;
     }
 
     private static bool StableLeaders(RangeHostResources before, RangeHostResources after)

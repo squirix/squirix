@@ -26,10 +26,10 @@ public sealed class RangePlacementBoundariesTests
         var row = Demand(load);
         ulong[] requests = [4UL << 56, 3UL << 56, 5UL << 56];
         ulong[] bytes = [6UL << 56, 5UL << 56];
-        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, false).AsSpan().SequenceEqual(requests)).IsTrue();
+        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, false, stackalloc ulong[RangePlacementBoundaries.MaximumCuts]).SequenceEqual(requests)).IsTrue();
         Array.Reverse(row.Bins);
-        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, false).AsSpan().SequenceEqual(requests)).IsTrue();
-        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, true).AsSpan().SequenceEqual(bytes)).IsTrue();
+        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, false, stackalloc ulong[RangePlacementBoundaries.MaximumCuts]).SequenceEqual(requests)).IsTrue();
+        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, true, stackalloc ulong[RangePlacementBoundaries.MaximumCuts]).SequenceEqual(bytes)).IsTrue();
         _ = await Assert.That(row.Bins[0].Hash).IsEqualTo(7UL << 56);
     }
 
@@ -43,11 +43,11 @@ public sealed class RangePlacementBoundariesTests
             load.Observe(i < 60 ? 0 : ulong.CreateChecked(i) << 56, false, 1);
 
         var row = Demand(load);
-        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, false).Length).IsEqualTo(0);
+        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, false, stackalloc ulong[RangePlacementBoundaries.MaximumCuts]).Length).IsEqualTo(0);
 
         // Two distinct extrema still allow one hash to hold 59 of the 60 samples.
         row.Bins[0] = row.Bins[0] with { Last = 1 };
-        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, true).Length).IsEqualTo(0);
+        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, true, stackalloc ulong[RangePlacementBoundaries.MaximumCuts]).Length).IsEqualTo(0);
     }
 
     /// <summary>Checks that permuted high cardinality replay refuses gaps collisions and wrong owner.</summary>
@@ -61,12 +61,12 @@ public sealed class RangePlacementBoundariesTests
         var row = Demand(load);
 
         // Either side of the midpoint has equal cost. Prefer the smaller unsigned hash.
-        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, false)[0]).IsEqualTo(50UL << 56);
-        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row with { Writes = 102 }, false).Length).IsEqualTo(0);
-        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row with { ClientBytes = 1009 }, true).Length).IsEqualTo(0);
-        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row with { Group = Guid.Empty }, true).Length).IsEqualTo(0);
+        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, false, stackalloc ulong[RangePlacementBoundaries.MaximumCuts])[0]).IsEqualTo(50UL << 56);
+        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row with { Writes = 102 }, false, stackalloc ulong[RangePlacementBoundaries.MaximumCuts]).Length).IsEqualTo(0);
+        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row with { ClientBytes = 1009 }, true, stackalloc ulong[RangePlacementBoundaries.MaximumCuts]).Length).IsEqualTo(0);
+        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row with { Group = Guid.Empty }, true, stackalloc ulong[RangePlacementBoundaries.MaximumCuts]).Length).IsEqualTo(0);
         row.Bins[0] = row.Bins[0] with { Hash = row.Bins[1].Hash, Last = row.Bins[1].Hash };
-        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, false).Length).IsEqualTo(0);
+        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, false, stackalloc ulong[RangePlacementBoundaries.MaximumCuts]).Length).IsEqualTo(0);
     }
 
     /// <summary>Checks that two multihash bins prove two distinct witnesses per side.</summary>
@@ -85,11 +85,17 @@ public sealed class RangePlacementBoundariesTests
 
         var row = Demand(load);
         _ = await Assert.That(row.Bins.Length).IsEqualTo(2);
-        var selected = RangePlacementBoundaries.Select(in Route, row, true);
-        _ = await Assert.That(selected.Length).IsEqualTo(1);
-        _ = await Assert.That(selected[0]).IsEqualTo(ulong.MaxValue - 1);
+        var (length, first) = SelectFirst(row);
+        _ = await Assert.That(length).IsEqualTo(1);
+        _ = await Assert.That(first).IsEqualTo(ulong.MaxValue - 1);
         row.Bins[0] = row.Bins[0] with { Last = 0 };
-        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, true).Length).IsEqualTo(0);
+        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, true, stackalloc ulong[RangePlacementBoundaries.MaximumCuts]).Length).IsEqualTo(0);
+    }
+
+    private static (int Length, ulong First) SelectFirst(RangeDemand row)
+    {
+        var selected = RangePlacementBoundaries.Select(in Route, row, true, stackalloc ulong[RangePlacementBoundaries.MaximumCuts]);
+        return (selected.Length, selected[0]);
     }
 
     private static RangeDemand Demand(RangeLoadBins load)

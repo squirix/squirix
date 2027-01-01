@@ -12,7 +12,7 @@ internal static class RangePlannerTrace
     internal static readonly Guid Range = Id(3);
     internal static readonly Guid Neighbor = Id(6);
 
-    internal static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    internal static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     internal sealed class Trace
     {

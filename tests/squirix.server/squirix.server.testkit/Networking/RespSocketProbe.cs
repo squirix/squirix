@@ -53,12 +53,11 @@ internal sealed class RespSocketProbe : IAsyncDisposable
         }
     }
 
-    internal async Task<string?> SendAsync(CancellationToken token, params string[] parts)
+    internal Task<string?> SendAsync(CancellationToken token, params ReadOnlySpan<string> parts)
     {
         var command = new StringBuilder();
         AppendCommand(command, parts);
-        await _stream.WriteAsync(Encoding.UTF8.GetBytes(command.ToString()), token);
-        return await ReadReplyAsync(token);
+        return SendCommandAsync(command, token);
     }
 
     internal async Task<string?[]> SendPipelineAsync(string[][] commands, CancellationToken token)
@@ -75,11 +74,17 @@ internal sealed class RespSocketProbe : IAsyncDisposable
         return replies;
     }
 
-    private static void AppendCommand(StringBuilder destination, string[] parts)
+    private static void AppendCommand(StringBuilder destination, ReadOnlySpan<string> parts)
     {
         _ = destination.Append(CultureInfo.InvariantCulture, $"*{parts.Length}\r\n");
         foreach (var part in parts)
             _ = destination.Append('$').Append(CultureInfo.InvariantCulture, $"{Encoding.UTF8.GetByteCount(part)}\r\n{part}\r\n");
+    }
+
+    private async Task<string?> SendCommandAsync(StringBuilder command, CancellationToken token)
+    {
+        await _stream.WriteAsync(Encoding.UTF8.GetBytes(command.ToString()), token);
+        return await ReadReplyAsync(token);
     }
 
     private async Task<string?> ReadReplyAsync(CancellationToken token)

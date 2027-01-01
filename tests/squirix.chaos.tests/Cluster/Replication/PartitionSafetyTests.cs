@@ -106,7 +106,7 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
 
         // A leader authorized by one follower while the other still starts may lose its quorum check to that start, not to the cut.
         var eligibility = cluster[leader].GetRequiredService<ReplicaGroupRegistry>().EligibilityFor(Group);
-        await ledger.UntilAsync(eligibility.AllCanCountInWriteQuorum, "every follower counts in the write quorum", cancellationToken);
+        await ledger.UntilAsync(eligibility, static e => e.AllCanCountInWriteQuorum(), "every follower counts in the write quorum", cancellationToken);
         var isolated = Without(Three, leader)[0];
         var campaigned = rounds.RoundsAfterNow(Group, [isolated], FailedRounds);
         await fabric.PartitionAsync(leader, isolated);
@@ -156,7 +156,7 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
 
         await fabric.IsolateAsync(former);
         var (next, nextTerm) = await ledger.LeaderAsync(Without(Three, former), formerTerm, "the majority elects a leader", cancellationToken);
-        await ledger.UntilAsync(() => !HasAuthority(cluster[former]), "the cut-off leader loses its authority", cancellationToken);
+        await ledger.UntilAsync((cluster, former), static s => !HasAuthority(s.cluster[s.former]), "the cut-off leader loses its authority", cancellationToken);
         var formerLast = (await Log(cluster[former]).GetStatusAsync(cancellationToken)).LastLogIndex;
         var refused = NodeExceptionAssert.For<ServerCallException>().Throws(Committers(cluster[former]), key, static (committers, k) => _ = committers.ForKey(Scope, k));
         await LedgerWrites.CommitAsync(ledger, cluster[next], Scope, key, cancellationToken);
@@ -218,7 +218,7 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
             cancellationToken);
         var (next, _) = await ledger.LeaderAsync(Without(Three, former), formerTerm, "the majority elects a leader", cancellationToken);
         await LedgerWrites.CommitAsync(ledger, cluster[next], Scope, key, cancellationToken);
-        await ledger.UntilAsync(() => !HasAuthority(cluster[former]), "the cut-off leader loses its authority", cancellationToken);
+        await ledger.UntilAsync((cluster, former), static s => !HasAuthority(s.cluster[s.former]), "the cut-off leader loses its authority", cancellationToken);
         var deposed = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(
             FencedReads.Fenced(cluster[former]).GetEntryAsync(new CacheKey(Scope, key), cancellationToken),
             TimeSpan.FromSeconds(30),
@@ -297,16 +297,16 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
         var ledger = new GroupAuthorityLedger<IntegrationStartOptions>(cluster, Group, Bound);
         var (leader, _) = await ledger.LeaderAsync(Three, 0UL, "the group gets a leader", cancellationToken);
         var eligibility = cluster[leader].GetRequiredService<ReplicaGroupRegistry>().EligibilityFor(Group);
-        await ledger.UntilAsync(eligibility.AllCanCountInWriteQuorum, "every follower counts in the write quorum", cancellationToken);
+        await ledger.UntilAsync(eligibility, static e => e.AllCanCountInWriteQuorum(), "every follower counts in the write quorum", cancellationToken);
         var returned = Without(Three, leader)[0];
         var slot = SlotOf(cluster[leader], returned);
 
         await fabric.IsolateAsync(returned);
         await LedgerWrites.CommitAsync(ledger, cluster[leader], Scope, cluster[leader].FindKeyOwnedBy(Scope, Group), cancellationToken);
-        await ledger.UntilAsync(() => !eligibility.CanCountInWriteQuorum(slot), "the cut-off follower leaves the write quorum", cancellationToken);
+        await ledger.UntilAsync((eligibility, slot), static s => !s.eligibility.CanCountInWriteQuorum(s.slot), "the cut-off follower leaves the write quorum", cancellationToken);
         var committed = (await Log(cluster[leader]).GetStatusAsync(cancellationToken)).CommitIndex;
         fabric.HealAll();
-        await ledger.UntilAsync(() => eligibility.CanCountInWriteQuorum(slot), "the returned follower counts in the write quorum again", cancellationToken);
+        await ledger.UntilAsync((eligibility, slot), static s => s.eligibility.CanCountInWriteQuorum(s.slot), "the returned follower counts in the write quorum again", cancellationToken);
 
         _ = await Assert.That((await Log(cluster[returned]).GetStatusAsync(cancellationToken)).LastLogIndex).IsGreaterThanOrEqualTo(committed);
         _ = await Assert.That(ledger.Observe(Three).NodeId).IsEqualTo(leader);
@@ -334,7 +334,7 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
         await SplitAsync(fabric, minority, majority);
         var (next, nextTerm) = await ledger.LeaderAsync(majority, formerTerm, "the three-node majority elects a leader", cancellationToken);
         await LedgerWrites.CommitAsync(ledger, cluster[next], Scope, cluster[next].FindKeyOwnedBy(Scope, Group), cancellationToken);
-        await ledger.UntilAsync(() => ledger.Observe(minority).Term == 0UL, "the two-node minority holds no authority", cancellationToken);
+        await ledger.UntilAsync((ledger, minority), static s => s.ledger.Observe(s.minority).Term == 0UL, "the two-node minority holds no authority", cancellationToken);
         await ledger.HoldsUntilAsync(() => ledger.Observe(minority).Term == 0UL, campaigned, Watch, "the two-node minority never leads", cancellationToken);
 
         // A stall under load may cost the majority leader its authority; the majority may then elect another of its nodes in a later term.
@@ -363,7 +363,7 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
 
         var campaigned = rounds.RoundsAfterNow(Group, four, FailedRounds);
         await SplitAsync(fabric, [leader, others[0]], [others[1], others[2]]);
-        await ledger.UntilAsync(() => ledger.Observe(four).Term == 0UL, "the leader of the split group loses its authority", cancellationToken);
+        await ledger.UntilAsync((ledger, four), static s => s.ledger.Observe(s.four).Term == 0UL, "the leader of the split group loses its authority", cancellationToken);
         await ledger.HoldsUntilAsync(() => ledger.Observe(four).Term == 0UL, campaigned, Watch, "no node of the split group holds authority", cancellationToken);
         fabric.HealAll();
         var (_, healed) = await ledger.LeaderAsync(four, term, "the healed group elects a leader", cancellationToken);
@@ -450,7 +450,7 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
         throw new InvalidOperationException($"The node reports no status of group {Group}.");
     }
 
-    private static string[] Without(string[] nodes, string nodeId) => Array.FindAll(nodes, id => !string.Equals(id, nodeId, StringComparison.Ordinal));
+    private static string[] Without(string[] nodes, string nodeId) => TestNodeIds.Without(nodes, nodeId);
 
     private ValueTask<TestCluster<IntegrationStartOptions>> StartAsync(string[] nodes, IntegrationStartOptions options, CancellationToken cancellationToken)
     {

@@ -107,7 +107,7 @@ public sealed class ElectionFailoverTests : ElectionFailoverFixture
         CancellationToken cancellationToken)
     {
         await cluster.StopNodeAsync(first.NodeId);
-        var others = Array.FindAll(Nodes, id => !string.Equals(id, first.NodeId, StringComparison.Ordinal));
+        var others = TestNodeIds.Without(Nodes, first.NodeId);
         var (secondLeader, elected) = await ledger.LeaderAsync(others, 0UL, "another node gains authority over the group", cancellationToken);
         var (noop, committed) = await NoopAsync(cluster[secondLeader], elected, cancellationToken);
 

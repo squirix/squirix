@@ -151,8 +151,15 @@ internal sealed partial class NodeCache<T>
 
     internal IReadOnlyList<SlotKey> ListExpired(DateTime nowUtc, int max, Func<SlotKey, bool> include)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
+        ArgumentNullException.ThrowIfNull(include);
+        return ListExpired(nowUtc, max, include, static (predicate, key) => predicate(key));
+    }
+
+    internal IReadOnlyList<SlotKey> ListExpired<TState>(DateTime nowUtc, int max, TState state, Func<TState, SlotKey, bool> include)
+    {
         lock (_deadlineListingLock)
-            return Group<T>.DeadlineIndex.ListAcrossGroups(_groups, nowUtc, max, include);
+            return Group<T>.DeadlineIndex.ListAcrossGroups(_groups, nowUtc, max, state, include);
     }
 
     internal int PolicyGroupIndex(string scope) => StringComparer.Ordinal.GetHashCode(scope) & (_groups.Length - 1);

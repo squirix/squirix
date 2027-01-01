@@ -147,7 +147,7 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
     [Test]
     public async Task LeaderAtSlotOneMapsSenders(CancellationToken cancellationToken)
     {
-        await using var followers = await OpenFollowersAsync(Dir, cancellationToken, "n1", "n3");
+        await using var followers = await OpenFollowersAsync(Dir, cancellationToken, "n1");
         var routing = new FollowerLogRoutingGateway(followers);
         await using var registry = await OpenRegistryAsync(Path.Join(Dir, "owner"), cancellationToken);
         var eligibility = new ReplicaEligibility(3);

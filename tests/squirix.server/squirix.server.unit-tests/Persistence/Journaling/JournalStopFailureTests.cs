@@ -126,7 +126,7 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
         var stop = journal.Journal.StopAsync().AsTask();
         try
         {
-            await WaitUntilAsync(() => journal.Journal.WriterStopped, cancellationToken);
+            await WaitForWriterStopAsync(journal, cancellationToken);
             var refused = journal.Journal.ReadyQueue.TakeAsync(0, 64, cancellationToken).AsTask();
             var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(refused, StallTimeout, TimeProvider.System, cancellationToken);
             _ = await Assert.That(error.InnerException).IsTypeOf<ObjectDisposedException>();
@@ -172,7 +172,7 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
         // An in-flight apply holds the stop in its teardown, after the journal thread exited, so the latch is set after the shutdown began.
         journal.Journal.InFlightApplyGate.Enter();
         var stop = journal.Journal.StopAsync().AsTask();
-        await WaitUntilAsync(() => journal.Journal.WriterStopped, cancellationToken);
+        await WaitForWriterStopAsync(journal, cancellationToken);
         journal.Journal.FailJournalPipeline(failure);
         journal.Journal.InFlightApplyGate.Exit();
         try
@@ -195,11 +195,11 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
         await journal.Journal.WaitForWriterAsync(StallTimeout, token);
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken cancellationToken)
+    private static async Task WaitForWriterStopAsync(StallableJournal journal, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(StallTimeout);
-        while (!condition())
+        while (!journal.Journal.WriterStopped)
             await Task.Delay(TimeSpan.FromMilliseconds(1), TimeProvider.System, timeout.Token);
     }
 }

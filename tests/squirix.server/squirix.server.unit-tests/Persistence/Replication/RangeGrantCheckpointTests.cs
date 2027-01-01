@@ -13,9 +13,9 @@ namespace Squirix.Server.UnitTests.Persistence.Replication;
 /// <summary>Checks group-local capacity recovery with a retained movement history.</summary>
 public sealed class RangeGrantCheckpointTests
 {
-    private static readonly Guid Donor = new(1, 0, 0, new byte[8]);
+    private static readonly Guid Donor = new(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     private static readonly HandoffLogPosition Prefix = new(9, 3);
-    private static readonly Guid Recipient = new(2, 0, 0, new byte[8]);
+    private static readonly Guid Recipient = new(2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     /// <summary>Units remain unavailable after a debit without terminal proof.</summary>
     [Test]
@@ -92,7 +92,7 @@ public sealed class RangeGrantCheckpointTests
     }
 
     private static RangeGrantOperation Occupied() => new(
-        new Guid(3, 0, 0, new byte[8]),
+        new Guid(3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
         Donor,
         0,
         Recipient,

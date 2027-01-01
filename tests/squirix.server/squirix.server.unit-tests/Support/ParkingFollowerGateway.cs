@@ -43,7 +43,7 @@ internal sealed class ParkingFollowerGateway : IReplicaRpcGateway
         }
 
         if (ObservesCancellation)
-            _ = cancellationToken.Register(call.Cancel);
+            _ = cancellationToken.Register(static state => (state as Call)!.Cancel(), call);
 
         _ = arrival.TrySetResult(call);
         return call.Answer;

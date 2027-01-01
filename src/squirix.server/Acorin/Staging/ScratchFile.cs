@@ -29,6 +29,14 @@ internal static class ScratchFile
     /// <summary>Gets the delay between <see cref="PublishFile" /> attempts under a transient Windows sharing failure.</summary>
     internal static TimeSpan PublishRetryDelay { get; } = TimeSpan.FromMilliseconds(50);
 
+    internal static byte[] EncodeUnixPath(string path)
+    {
+        var bytes = GC.AllocateUninitializedArray<byte>(checked(Encoding.UTF8.GetByteCount(path) + 1));
+        var written = Encoding.UTF8.GetBytes(path, bytes);
+        bytes[written] = 0;
+        return bytes;
+    }
+
     internal static string? FindFile(ReadOnlySpan<string> paths)
     {
         var cwd = Directory.GetCurrentDirectory();
@@ -232,7 +240,7 @@ internal static class ScratchFile
         // EINTR (interrupted system call) is 4 on Linux, macOS, and the *BSD family.
         // This path only runs on Unix, where open(2) can be interrupted by a signal.
         const int eintr = 4;
-        var pathBytes = Encoding.UTF8.GetBytes(directory + "\0");
+        var pathBytes = EncodeUnixPath(directory);
 
         for (var attempt = 0; attempt < 5; attempt++)
         {

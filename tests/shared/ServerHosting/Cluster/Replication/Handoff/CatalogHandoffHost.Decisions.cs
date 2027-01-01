@@ -193,7 +193,7 @@ internal static partial class CatalogHandoffHost
             ulong revision,
             CancellationToken token)
         {
-            var live = Array.FindAll(hosts, host => host.App != former.App);
+            var live = WithoutHost(hosts, former.App);
             var left = live[0].App.Services.Require<CatalogHostState>().LocalNodeId;
             var right = live[1].App.Services.Require<CatalogHostState>().LocalNodeId;
             _ = network.Connect(left, right);

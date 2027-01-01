@@ -247,7 +247,7 @@ public sealed class RangeHandoffDriverTests
         _ = await Assert.That(run.Decision.Aborted).IsFalse();
     }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private sealed class Run
     {

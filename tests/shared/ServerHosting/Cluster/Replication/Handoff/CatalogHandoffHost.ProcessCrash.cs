@@ -133,9 +133,16 @@ internal static partial class CatalogHandoffHost
                 }
             }
 
-            private static bool ContainsReceipt(GroupIdempotencyRecord[] receipts, string expectedKey) => Array.Exists(
-                receipts,
-                receipt => string.Equals(Encoding.UTF8.GetString(receipt.RoutingKey.Span), expectedKey, StringComparison.Ordinal));
+            private static bool ContainsReceipt(GroupIdempotencyRecord[] receipts, string expectedKey)
+            {
+                foreach (var receipt in receipts)
+                {
+                    if (string.Equals(Encoding.UTF8.GetString(receipt.RoutingKey.Span), expectedKey, StringComparison.Ordinal))
+                        return true;
+                }
+
+                return false;
+            }
 
             private static async Task<(Authority Metadata, Authority Target, RangeTransferIdentity Id)> DecideAsync(
                 (ServerApplication App, Uri Address)[] hosts,

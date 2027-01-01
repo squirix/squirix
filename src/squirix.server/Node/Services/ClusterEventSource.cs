@@ -80,8 +80,10 @@ internal sealed class ClusterEventSource
     private void SampleLeaders(ClusterEventLog? log)
     {
         _next.Clear();
-        foreach (var id in _registry.GroupIds)
+        var groupIds = _registry.GroupIds;
+        for (var i = 0; i < groupIds.Count; i++)
         {
+            var id = groupIds[i];
             var group = Guid.Empty;
             if (!id.Equals(CatalogLogCommand.GroupId, StringComparison.Ordinal) && !Guid.TryParseExact(id, "N", out group))
                 continue;

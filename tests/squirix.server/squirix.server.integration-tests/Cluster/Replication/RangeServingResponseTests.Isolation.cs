@@ -85,7 +85,7 @@ public sealed partial class RangeServingResponseTests
             var count = joint ? rf + 1 : rf;
             var voters = new RangeResponseVoter[count];
             for (var i = 0; i < count; i++)
-                voters[i] = new RangeResponseVoter(new Guid(i + 1, 0, 0, new byte[8]), 1);
+                voters[i] = new RangeResponseVoter(new Guid(i + 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 1);
             var members = (1UL << rf) - 1;
             var incoming = voters[..rf];
             if (joint)

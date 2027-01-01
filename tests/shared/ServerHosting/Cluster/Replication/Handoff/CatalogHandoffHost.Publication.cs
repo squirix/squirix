@@ -262,7 +262,17 @@ internal static partial class CatalogHandoffHost
         {
             var former = restored.Committer;
             var (key, hint) = stamp;
-            _ = await Assert.That(Array.Exists(prefix.Image.Owned, range => range.Id == parentId)).IsFalse();
+            var ownsParent = false;
+            foreach (var range in prefix.Image.Owned)
+            {
+                if (range.Id == parentId)
+                {
+                    ownsParent = true;
+                    break;
+                }
+            }
+
+            _ = await Assert.That(ownsParent).IsFalse();
             var address = new CacheKey(CursorWire.Cache, key);
             if (string.Equals(key, hit, StringComparison.Ordinal))
                 await former.Local.WaitUntilValueAsync(async (cache, stopping) => await cache.GetEntryAsync(address, stopping) != null, token);

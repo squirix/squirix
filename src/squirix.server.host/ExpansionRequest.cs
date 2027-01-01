@@ -227,8 +227,11 @@ internal sealed record ExpansionRequest(
             if (!page.IsSuccess)
                 return null;
 
-            foreach (var member in page.Items)
+            for (var i = 0; i < page.Items.Count; i++)
+            {
+                var member = page.Items[i];
                 members.Add(member.NodeId, new NodeReference { NodeId = member.NodeId, Incarnation = member.Incarnation });
+            }
 
             cursor = page.Continuation;
         }

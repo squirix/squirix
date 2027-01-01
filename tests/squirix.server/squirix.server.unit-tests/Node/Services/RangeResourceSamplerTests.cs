@@ -212,7 +212,7 @@ public sealed class RangeResourceSamplerTests
 
     private static RangeResourceWindow.Input Reading(int number)
     {
-        var id = new Guid(number, 0, 0, new byte[8]);
+        var id = new Guid(number, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         var status = new ReplicaStatusSnapshot("a", id.ToString("N"), 3, 3, 3, 10, 10, 10, true, true, true, true, true, GroupMemberState.Complete)
         {
             HasAuthority = true,

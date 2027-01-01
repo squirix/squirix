@@ -60,7 +60,7 @@ internal static class FailoverFault
         var ledger = scene.Probe.Ledger(scene.Group);
         var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var running = registers.RunUntilAsync(recovered.Task, TailOperations, cancellationToken);
-        var safety = ledger.UntilAsync(() => running.IsCompleted, "the workload ends", cancellationToken);
+        var safety = ledger.UntilAsync(running.GetAwaiter(), static pending => pending.IsCompleted, "the workload ends", cancellationToken);
         Task? stopping = null;
         try
         {
@@ -80,7 +80,7 @@ internal static class FailoverFault
             var stoppedWhileAcked = !scene.Cluster.Cluster.TryGetNode(fault.NodeId, out _);
             scene.Timeline.Mark($"a write and a read through {clientNodes[0]} succeed under {acked.NodeId} in term {acked.Term}");
             if (string.Equals(fault.NodeId, scene.Timeline.Baseline.NodeId, StringComparison.Ordinal))
-                await ledger.UntilAsync(() => scene.Timeline.TimestampOf(FailoverPhase.NewLeader) != null, "the timeline sees the new leader", cancellationToken);
+                await ledger.UntilAsync(scene, static s => s.Timeline.TimestampOf(FailoverPhase.NewLeader) != null, "the timeline sees the new leader", cancellationToken);
 
             recovered.SetResult();
             await running;

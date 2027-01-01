@@ -211,5 +211,5 @@ public sealed class DynamicTopologyProbeTests
             : throw new InvalidOperationException("Invalid test boundary.");
     }
 
-    private static string Id(int value) => new Guid(value, 0, 0, new byte[8]).ToString("N");
+    private static string Id(int value) => new Guid(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0).ToString("N");
 }

@@ -53,7 +53,7 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
         var (former, term) = await ElectLeaderAsync(cluster, ledger, faults, token);
         var leader = cluster[former];
         await StopPeriodicCompactionAsync(leader, token);
-        var survivors = Array.FindAll(Nodes, node => !string.Equals(node, former, StringComparison.Ordinal));
+        var survivors = TestNodeIds.Without(Nodes, former);
         var key = leader.FindKeyOwnedBy(Cache, Group);
         var prefixKey = leader.FindKeyOwnedBy(PrefixCache, Group);
         await LedgerWrites.CommitAsync(ledger, leader, PrefixCache, prefixKey, token, value: "acknowledged");
@@ -113,7 +113,7 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
         var key = leader.FindKeyOwnedBy(Cache, Group);
         var prefixKey = leader.FindKeyOwnedBy(PrefixCache, Group);
         await LedgerWrites.CommitAsync(ledger, leader, PrefixCache, prefixKey, cancellationToken, value: "acknowledged");
-        var survivors = Array.FindAll(Nodes, node => !string.Equals(node, former, StringComparison.Ordinal));
+        var survivors = TestNodeIds.Without(Nodes, former);
         await PrepareLiveSendersAsync(ledger, leader, [(survivors[0], cluster[survivors[0]]), (survivors[1], cluster[survivors[1]])], holdCatchUp, cancellationToken);
         var previous = await Log(leader).GetStatusAsync(cancellationToken);
         var index = previous.LastLogIndex + 1;
@@ -177,14 +177,15 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
         ReplicaGroupCommitter committer,
         List<ReplicaFollowerSender> senders,
         CancellationToken token) => ledger.UntilAsync(
-        () =>
+        (committer, senders),
+        static s =>
         {
-            if (!committer.Registry.EligibilityFor(Group).AllCanCountInWriteQuorum())
+            if (!s.committer.Registry.EligibilityFor(Group).AllCanCountInWriteQuorum())
                 return false;
 
             var ready = true;
-            for (var index = 0; index < senders.Count; index++)
-                ready &= senders[index].TryEnqueueHeartbeat(committer.Coordinator!.CommitIndex);
+            for (var index = 0; index < s.senders.Count; index++)
+                ready &= s.senders[index].TryEnqueueHeartbeat(s.committer.Coordinator!.CommitIndex);
             return ready;
         },
         "both follower senders can send live appends",
@@ -263,7 +264,7 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
         var node = cluster[bootstrap];
         await LedgerWrites.CommitAsync(ledger, node, PrefixCache, node.FindKeyOwnedBy(PrefixCache, Group), token, value: "bootstrap");
         await cluster.StopNodeAsync(bootstrap);
-        var survivors = Array.FindAll(Nodes, id => !string.Equals(id, bootstrap, StringComparison.Ordinal));
+        var survivors = TestNodeIds.Without(Nodes, bootstrap);
         _ = await ledger.LeaderAsync(survivors, term, "a leader wins an election before overlap is tested", token);
         _ = await cluster.StartNodeAsync(bootstrap, Options(false, faults), token);
         var (leader, electedTerm) = await ledger.LeaderAsync(Nodes, term, "the tested group has elected authority", token);

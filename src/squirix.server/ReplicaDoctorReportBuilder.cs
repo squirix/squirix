@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Threading;
 using Squirix.Server.Attributes;
@@ -79,9 +78,8 @@ internal static class ReplicaDoctorReportBuilder
             lines.Add($"group '{groupId}': stored fingerprint {Convert.ToHexString(meta.TopologyFingerprint.Span)}");
         var applyLag = meta.CommitIndex >= meta.LastAppliedIndex ? meta.CommitIndex - meta.LastAppliedIndex : 0UL;
         lines.Add(
-            $"group '{groupId}': term {meta.CurrentTerm.ToString(CultureInfo.InvariantCulture)}" + $" commit {meta.CommitIndex.ToString(CultureInfo.InvariantCulture)}" +
-            $" applied {meta.LastAppliedIndex.ToString(CultureInfo.InvariantCulture)}" + $" apply-lag {applyLag.ToString(CultureInfo.InvariantCulture)}" +
-            $" fingerprint {(fingerprintMatch ? "match" : "MISMATCH")}" + $" generation {(generationMatch ? "match" : "MISMATCH")}" + $" member {DescribeMember(in meta)}");
+            $"group '{groupId}': term {meta.CurrentTerm} commit {meta.CommitIndex} applied {meta.LastAppliedIndex} apply-lag {applyLag}" +
+            $" fingerprint {(fingerprintMatch ? "match" : "MISMATCH")} generation {(generationMatch ? "match" : "MISMATCH")} member {DescribeMember(in meta)}");
     }
 
     /// <summary>Describes whether the copy holds the data of the group, and for an unseeded copy whether the owner offered it a place.</summary>

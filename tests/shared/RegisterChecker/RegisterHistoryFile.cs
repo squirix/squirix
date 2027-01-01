@@ -224,8 +224,19 @@ internal static class RegisterHistoryFile
         json.WriteEndArray();
         json.WriteEndObject();
         _ = await FlushAsync(json, buffer, handle, offset, cancellationToken).ConfigureAwait(false);
-        if (captured && Array.Exists(writes, static write => !write.Attempts.IsDefault))
+        if (captured && HasAttempts(writes))
             await SaveAttemptsAsync(path, history.Namespace!, writes, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool HasAttempts(RegisterWrite[] writes)
+    {
+        foreach (var write in writes)
+        {
+            if (!write.Attempts.IsDefault)
+                return true;
+        }
+
+        return false;
     }
 
     private static void Stamp(Utf8JsonWriter json, in RegisterStamp stamp, string outcome)

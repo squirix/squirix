@@ -53,8 +53,8 @@ public sealed partial class NativeClusterTopologyTests
         var batch = RemoteBatch.RunAsync(
             items,
             static item => item.Key,
-            _ => ValueTask.FromResult<NativeClusterTopology?>(topology),
-            (Started: started, Release: release, Independent: independent, Repeated: repeated, Failure: failure),
+            static (state, _) => ValueTask.FromResult<NativeClusterTopology?>(state.Topology),
+            (Topology: topology, Started: started, Release: release, Independent: independent, Repeated: repeated, Failure: failure),
             static async (state, item, stopping) =>
             {
                 switch (item.Value)
@@ -158,9 +158,9 @@ public sealed partial class NativeClusterTopologyTests
         var batch = RemoteBatch.RunAsync(
             ["valid", string.Empty],
             static key => key,
-            _ =>
+            static (calls, _) =>
             {
-                activity.Add("topology");
+                calls.Add("topology");
                 return ValueTask.FromResult<NativeClusterTopology?>(null);
             },
             activity,

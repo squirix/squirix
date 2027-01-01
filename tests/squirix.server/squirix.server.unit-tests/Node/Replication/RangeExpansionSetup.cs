@@ -76,7 +76,7 @@ internal static class RangeExpansionSetup
                 ]));
     }
 
-    internal static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    internal static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     internal static CatalogCheckpoint ParallelPlan()
     {

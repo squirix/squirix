@@ -24,6 +24,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
     private readonly TimeProvider _clock;
     private readonly ReplicaGroupCommitters _committers;
     private readonly CatalogLearnerProofObserver _learners;
+    private readonly Func<CatalogGroupPlan, CancellationToken, Task<CatalogGroupProof?>> _observe;
     private readonly Action<ServerPeer> _registerPeer;
     private readonly ReplicaGroupRegistry _registry;
     private readonly Func<string, CancellationToken, Task<bool>> _retireLeadership;
@@ -47,6 +48,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         (_registerPeer, _retirePeer) = peers;
         _seedClient = seedClient;
         _learners = learners;
+        _observe = ObserveAsync;
         _retireLeadership = committers.RetireAsync;
     }
 
@@ -242,7 +244,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
             }
 
             var tenure = committer.Tenure;
-            var command = current?.Membership == null ? genesis : await NextPlacementAsync(genesis, current, plans, ObserveAsync, token).ConfigureAwait(false);
+            var command = current?.Membership == null ? genesis : await NextPlacementAsync(genesis, current, plans, _observe, token).ConfigureAwait(false);
             if (command == null)
                 return BootstrapStep.Waiting;
 

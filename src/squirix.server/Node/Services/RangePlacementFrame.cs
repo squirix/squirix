@@ -31,7 +31,16 @@ internal sealed class RangePlacementFrame
                 leaders++;
         }
 
-        return limit.Eligible && leaders < limit.LeaderLimit && Array.Exists(_samples[node].Resources.Groups, x => x.GroupId == group && x.LagEntries == 0);
+        if (!limit.Eligible || leaders >= limit.LeaderLimit)
+            return false;
+
+        foreach (var replica in _samples[node].Resources.Groups)
+        {
+            if (replica.GroupId == group && replica.LagEntries == 0)
+                return true;
+        }
+
+        return false;
     }
 
     internal RangeDemand? Demand(Guid group, Guid range) => _rows.GetValueOrDefault((group, range));

@@ -125,7 +125,8 @@ internal sealed class ClusterLeaderProbe<TOptions>
     /// <returns>A task that completes once the node knows no leader for the group.</returns>
     /// <exception cref="TimeoutException">The node still knew a leader at the bound.</exception>
     internal Task WaitForNoKnownLeaderAsync(string nodeId, string groupId, TimeSpan bound, CancellationToken cancellationToken) => Ledger(groupId).UntilAsync(
-        () => LeaderTableReads.KnowsNoLeader(_cluster, nodeId, groupId),
+        (Cluster: _cluster, nodeId, groupId),
+        static s => LeaderTableReads.KnowsNoLeader(s.Cluster, s.nodeId, s.groupId),
         $"node {nodeId} knows no leader of group {groupId}",
         bound,
         cancellationToken);
@@ -146,10 +147,11 @@ internal sealed class ClusterLeaderProbe<TOptions>
         var ledger = Ledger(groupId);
         var leader = (NodeId: string.Empty, Term: 0UL);
         await ledger.UntilAsync(
-            () =>
+            members,
+            nodes =>
             {
-                leader = ledger.Observe(members);
-                return leader.Term != 0UL && AllFollow(groupId, members, new LeaderRoute(leader.NodeId, leader.Term));
+                leader = ledger.Observe(nodes);
+                return leader.Term != 0UL && AllFollow(groupId, nodes, new LeaderRoute(leader.NodeId, leader.Term));
             },
             $"every member of group {groupId} follows one leader",
             bound,

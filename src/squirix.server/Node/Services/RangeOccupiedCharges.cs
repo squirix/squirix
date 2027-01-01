@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
 using System.Runtime.InteropServices;
 using Squirix.Server.Runtime.Contracts;
@@ -58,15 +59,7 @@ internal static class RangeOccupiedCharges
         for (var i = 0; i < updated.Length; i++)
         {
             var grant = updated[i];
-            var keys = grant.Keys;
-            var count = 0;
-            foreach (var key in Members(grant, record.Identity))
-            {
-                count++;
-                if (record.Step == RangeTransferStep.Retire)
-                    keys = keys.Remove(key);
-            }
-
+            var (keys, count) = ApplyMembers(grant, record.Identity, record.Step == RangeTransferStep.Retire);
             if (record.Step != RangeTransferStep.Freeze && Debit(grant, record) != count)
                 throw Invalid();
             if (count == 0)
@@ -124,7 +117,7 @@ internal static class RangeOccupiedCharges
 
     private static InvalidDataException Invalid() => new("Occupied transfer does not match the frozen namespace charges.");
 
-    private static IEnumerable<string> Members(RangeGrantState grant, RangeTransferIdentity interval)
+    private static (ImmutableSortedSet<string> Keys, int Count) ApplyMembers(RangeGrantState grant, RangeTransferIdentity interval, bool retire)
     {
         // Seek to the batch frontier, then examine only intersecting hashes and collision peers.
         var lower = interval.After == null ? interval.Start : RangePartitioner.HashUtf8(Convert.FromHexString(interval.After.Key));
@@ -140,6 +133,8 @@ internal static class RangeOccupiedCharges
                 right = middle;
         }
 
+        var remaining = keys;
+        var count = 0;
         for (var i = left; i < keys.Count; i++)
         {
             var key = keys[i];
@@ -147,7 +142,13 @@ internal static class RangeOccupiedCharges
             if (hash >= upper)
                 break;
             if (hash >= interval.Start && hash < interval.End && RangeServingPrefix.Inside(interval, hash, grant.Cache, key))
-                yield return key;
+            {
+                count++;
+                if (retire)
+                    remaining = remaining.Remove(key);
+            }
         }
+
+        return (remaining, count);
     }
 }

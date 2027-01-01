@@ -78,7 +78,7 @@ internal static partial class CatalogHandoffHost
                 throw new InvalidOperationException("Missing activation buffer.");
             await DeliverTogetherAsync(receiver, handler.Inner, old, next, token);
             Volatile.Write(ref _released, true);
-            await current.WaitUntilAsync(state => RangeHandoffProof.Find(state.Current, id) is { Released: > 0 }, token);
+            await (current, id).WaitUntilAsync(static s => RangeHandoffProof.Find(s.current.Current, s.id) is { Released: > 0 }, token);
             var final = current.Current!;
             _ = await Assert.That(NativeRangeAuthority.TryResolve(final, "default", add, out var moved)).IsTrue();
             _ = await Assert.That((moved.Parent.Owner, moved.Parent.Epoch)).IsEqualTo((target, parent.Epoch + 1));
@@ -176,7 +176,7 @@ internal static partial class CatalogHandoffHost
             Delivery old,
             CancellationToken token)
         {
-            var live = Array.FindAll(hosts, host => host.App != former.App);
+            var live = WithoutHost(hosts, former.App);
             _ = network.Connect(live[0].App.Services.Require<CatalogHostState>().LocalNodeId, live[1].App.Services.Require<CatalogHostState>().LocalNodeId);
             var successor = await FindLeaderAsync(live, CatalogLogCommand.GroupId, null, token);
             _ = await Assert.That(successor.Term).IsGreaterThan(former.Term);

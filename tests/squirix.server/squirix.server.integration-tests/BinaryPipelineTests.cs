@@ -227,7 +227,7 @@ public sealed class BinaryPipelineTests : NodeIntegrationTestBase
             var (link, abort) = await tail.Task.WaitAsync(bound, TimeProvider.System, token);
             _ = await link.WaitForLaneAsync().WaitAsync(bound, TimeProvider.System, token);
             var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            await using var registration = abort.Register(closed.SetResult);
+            await using var registration = abort.Register(static state => (state as TaskCompletionSource)!.SetResult(), closed);
             socket.Close(0);
             await closed.Task.WaitAsync(bound, TimeProvider.System, token);
             await journal.WaitUntilAsync(BothStaged, bound, TimeProvider.System, token);

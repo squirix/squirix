@@ -126,9 +126,10 @@ internal sealed class GroupAuthorityLedger<TOptions>
     {
         var leader = (NodeId: string.Empty, Term: 0UL);
         await UntilAsync(
-            () =>
+            candidates,
+            nodes =>
             {
-                leader = Observe(candidates);
+                leader = Observe(nodes);
                 return leader.Term > above;
             },
             phase,
@@ -170,27 +171,32 @@ internal sealed class GroupAuthorityLedger<TOptions>
     }
 
     /// <summary>Waits until a condition holds, checking election safety over every node on every poll.</summary>
+    /// <typeparam name="TState">The type of the state.</typeparam>
+    /// <param name="state">The state the condition reads.</param>
     /// <param name="condition">The condition.</param>
     /// <param name="phase">What the wait expects, for the timeout message.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes once the condition holds.</returns>
     /// <exception cref="TimeoutException">The condition did not hold within <see cref="Bound" />; the message names the phase.</exception>
-    internal Task UntilAsync(Func<bool> condition, string phase, CancellationToken cancellationToken) => UntilAsync(condition, phase, Bound, cancellationToken);
+    internal Task UntilAsync<TState>(TState state, Func<TState, bool> condition, string phase, CancellationToken cancellationToken) =>
+        UntilAsync(state, condition, phase, Bound, cancellationToken);
 
     /// <summary>Waits until a condition holds, checking election safety over every node on every poll.</summary>
+    /// <typeparam name="TState">The type of the state.</typeparam>
+    /// <param name="state">The state the condition reads.</param>
     /// <param name="condition">The condition.</param>
     /// <param name="phase">What the wait expects, for the timeout message.</param>
     /// <param name="bound">The longest wait.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes once the condition holds.</returns>
     /// <exception cref="TimeoutException">The condition did not hold within <paramref name="bound" />; the message names the phase.</exception>
-    internal Task UntilAsync(Func<bool> condition, string phase, TimeSpan bound, CancellationToken cancellationToken) => PhaseAsync(
+    internal Task UntilAsync<TState>(TState state, Func<TState, bool> condition, string phase, TimeSpan bound, CancellationToken cancellationToken) => PhaseAsync(
         phase,
-        () => (Ledger: this, Condition: condition).WaitUntilAsync(
+        (Ledger: this, State: state, Condition: condition).WaitUntilAsync(
             static wait =>
             {
                 _ = wait.Ledger.Observe();
-                return wait.Condition();
+                return wait.Condition(wait.State);
             },
             bound,
             TimeProvider.System,
@@ -207,7 +213,7 @@ internal sealed class GroupAuthorityLedger<TOptions>
     internal Task UntilValueAsync<TState>(TState state, Func<TState, CancellationToken, ValueTask<bool>> condition, string phase, CancellationToken cancellationToken) =>
         PhaseAsync(
             phase,
-            () => (Ledger: this, State: state, Condition: condition).WaitUntilValueAsync(
+            (Ledger: this, State: state, Condition: condition).WaitUntilValueAsync(
                 static (wait, token) =>
                 {
                     _ = wait.Ledger.Observe();
@@ -216,11 +222,11 @@ internal sealed class GroupAuthorityLedger<TOptions>
                 Bound,
                 cancellationToken));
 
-    private static async Task PhaseAsync(string phase, Func<Task> wait)
+    private static async Task PhaseAsync(string phase, Task wait)
     {
         try
         {
-            await wait();
+            await wait;
         }
         catch (TimeoutException exception)
         {

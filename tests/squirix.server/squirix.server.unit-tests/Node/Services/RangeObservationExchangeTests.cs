@@ -288,7 +288,7 @@ public sealed class RangeObservationExchangeTests
         }
     }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static (CatalogCheckpoint State, RangeCatalogOverlay Overlay) PartialState(ulong cut, Guid target, Guid independent)
     {

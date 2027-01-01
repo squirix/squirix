@@ -16,18 +16,14 @@ internal static class ServerSourceFiles
     /// Resolves <c language="csharp">src/squirix.server</c> (optionally a subdirectory), validates it exists,
     /// and returns recursive <c language="csharp">*.cs</c> paths excluding <c language="csharp">obj</c> trees.
     /// </summary>
-    /// <param name="relativePathSegments">Optional path segments under the server project root.</param>
+    /// <param name="subdirectory">Optional subdirectory under the server project root.</param>
     /// <returns>Matching source file paths.</returns>
-    internal static async Task<IReadOnlyList<string>> EnumerateCsharpFilesAsync(params string[] relativePathSegments)
+    internal static async Task<IReadOnlyList<string>> EnumerateCsharpFilesAsync(string? subdirectory = null)
     {
-        ArgumentNullException.ThrowIfNull(relativePathSegments);
-
         var serverRoot = Path.Join(RepositoryPaths.FindRepositoryRoot(), "src", "squirix.server");
         _ = await Assert.That(Directory.Exists(serverRoot)).IsTrue().Because($"Expected source root '{serverRoot}'.");
 
-        var searchRoot = serverRoot;
-        for (var index = 0; index < relativePathSegments.Length; index++)
-            searchRoot = Path.Join(searchRoot, relativePathSegments[index]);
+        var searchRoot = subdirectory == null ? serverRoot : Path.Join(serverRoot, subdirectory);
 
         _ = await Assert.That(Directory.Exists(searchRoot)).IsTrue().Because($"Expected source root '{searchRoot}'.");
 

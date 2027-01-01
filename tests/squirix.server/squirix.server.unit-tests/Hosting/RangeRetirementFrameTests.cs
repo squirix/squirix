@@ -137,7 +137,7 @@ public sealed class RangeRetirementFrameTests
         default,
         new RangePlacementResources(1, 1, 1, 1, 1));
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static GenesisManifest Manifest() => new(GenesisManifest.RangeVersion, Cluster, [Node("a"), Node("b"), Node("c")])
     {

@@ -23,8 +23,9 @@ internal sealed class JwtValidationOptions
             return false;
         if (string.Equals(issuer, Issuer, StringComparison.Ordinal) || string.Equals(issuer, metadata?.Issuer, StringComparison.Ordinal))
             return true;
-        foreach (var alternate in AdditionalIssuers)
+        for (var i = 0; i < AdditionalIssuers.Count; i++)
         {
+            var alternate = AdditionalIssuers[i];
             if (string.Equals(issuer, alternate, StringComparison.Ordinal))
                 return true;
         }

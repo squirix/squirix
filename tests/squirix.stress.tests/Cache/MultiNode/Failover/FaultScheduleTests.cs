@@ -184,7 +184,7 @@ public sealed class FaultScheduleTests
         var registers = new RegisterWorkload(rig.Clients.Writer, rig.Clients.Reader, keys) { Pace = Pace };
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var running = registers.RunUntilAsync(done.Task, TailOperations, cancellationToken);
-        var safety = ledger.UntilAsync(() => running.IsCompleted, "the workload ends", cancellationToken);
+        var safety = ledger.UntilAsync(running.GetAwaiter(), static pending => pending.IsCompleted, "the workload ends", cancellationToken);
         try
         {
             await ledger.UntilValueAsync((rig.Clients.Reader, Key: keys[0], Value: Progress), FailoverSteps.ReachedAsync, "the workload makes progress", cancellationToken);
@@ -198,7 +198,7 @@ public sealed class FaultScheduleTests
             var healthy = rig.Schedule.Healthy();
             _ = await rig.Probe.WaitForStableLeaderAsync(Group, healthy, FailoverSteps.Bound, cancellationToken);
             if (timeline != null)
-                await ledger.UntilAsync(() => timeline.TimestampOf(FailoverPhase.NewLeader) != null, "the timeline sees the new leader", cancellationToken);
+                await ledger.UntilAsync(timeline, static t => t.TimestampOf(FailoverPhase.NewLeader) != null, "the timeline sees the new leader", cancellationToken);
 
             done.SetResult();
             await running;

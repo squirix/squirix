@@ -106,7 +106,7 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
     public async Task CommittedPinIsResolvedByApply(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-outcome-resolved");
-        var records = await SeedTailAsync(dir, cancellationToken, "k1", "k2");
+        var records = await SeedTailAsync(dir, cancellationToken);
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
         var log = LogOf(registry);
         _ = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
@@ -145,7 +145,7 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
     public async Task RecoveredTailIsPinned(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-outcome-pinned");
-        var records = await SeedTailAsync(dir, cancellationToken, "k1", "k2");
+        var records = await SeedTailAsync(dir, cancellationToken);
 
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
         var log = LogOf(registry);
@@ -161,7 +161,7 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
     public async Task TruncationReleasesRecoveredPin(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-outcome-truncated");
-        var records = await SeedTailAsync(dir, cancellationToken, "k1", "k2");
+        var records = await SeedTailAsync(dir, cancellationToken);
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
         var log = LogOf(registry);
         var replacement = Prepare("k9", 1UL) with { Term = 2UL };
@@ -237,17 +237,11 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
     /// <summary>Appends uncommitted records of the given keys to the follower group log, then closes it, as a follower that stopped before they committed.</summary>
     /// <param name="dir">Node data directory.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <param name="keys">The keys, in log order from index 1.</param>
     /// <returns>The appended records.</returns>
-    private static async Task<ReplicaLogRecord[]> SeedTailAsync(string dir, CancellationToken cancellationToken, params string[] keys)
+    private static async Task<ReplicaLogRecord[]> SeedTailAsync(string dir, CancellationToken cancellationToken)
     {
-        var records = new ReplicaLogRecord[keys.Length];
-        var entries = new FollowerLogEntry[keys.Length];
-        for (var i = 0; i < keys.Length; i++)
-        {
-            records[i] = Prepare(keys[i], ulong.CreateChecked(i + 1));
-            entries[i] = Entry(in records[i]);
-        }
+        ReplicaLogRecord[] records = [Prepare("k1", 1), Prepare("k2", 2)];
+        FollowerLogEntry[] entries = [Entry(in records[0]), Entry(in records[1])];
 
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
         await AppendAsync(LogOf(registry), 0UL, 1UL, entries, 0UL, cancellationToken);

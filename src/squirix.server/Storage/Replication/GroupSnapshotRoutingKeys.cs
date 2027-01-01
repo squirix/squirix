@@ -16,8 +16,8 @@ internal static class GroupSnapshotRoutingKeys
     internal static long Measure(IReadOnlyList<GroupIdempotencyRecord> outcomes)
     {
         var length = 0L;
-        foreach (var outcome in outcomes)
-            length += Charge(outcome.RoutingKey.Length);
+        for (var i = 0; i < outcomes.Count; i++)
+            length += Charge(outcomes[i].RoutingKey.Length);
 
         return length == 0 ? 0L : length + sizeof(int);
     }

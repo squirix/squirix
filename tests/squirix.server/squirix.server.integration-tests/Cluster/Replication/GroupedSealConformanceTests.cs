@@ -330,11 +330,11 @@ public sealed class GroupedSealConformanceTests
 
     private static RangeTransferRecord Seal(int start, int attempt)
     {
-        var parent = new RangeRoute(new Guid(start + 100, 0, 0, new byte[8]), ulong.CreateChecked(start), ulong.CreateChecked(start) + 1, Source, 1);
+        var parent = new RangeRoute(new Guid(start + 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), ulong.CreateChecked(start), ulong.CreateChecked(start) + 1, Source, 1);
         var id = new RangeTransferIdentity(
             Cluster,
-            new Guid(start + 200, 0, 0, new byte[8]),
-            new Guid(attempt, 0, 0, new byte[8]),
+            new Guid(start + 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            new Guid(attempt, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
             parent,
             parent.Start,
             parent.End,
