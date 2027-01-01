@@ -103,9 +103,18 @@ internal static partial class Replay
     private static void VerifySchedule(JsonElement[] calls)
     {
         Array.Sort(calls, static (a, b) => a.Number("invoked").CompareTo(b.Number("invoked")));
-        var lost = Array.FindAll(calls, static c => Same(c.Text("result"), "unknown"));
-        Require(lost.Length == 1, "Missing lost response");
-        var first = lost[0];
+        var first = default(JsonElement);
+        var lost = 0;
+        foreach (var call in calls)
+        {
+            if (Same(call.Text("result"), "unknown"))
+            {
+                first = call;
+                lost++;
+            }
+        }
+
+        Require(lost == 1, "Missing lost response");
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var retries = 0;
         var observed = false;

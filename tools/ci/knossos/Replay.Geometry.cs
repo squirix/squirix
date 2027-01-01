@@ -75,21 +75,51 @@ internal static partial class Campaign
 
             void CheckKey(JsonElement key)
             {
-                var writes = Array.FindAll(history.Rows("writes"), row => JsonElement.DeepEquals(row[0], key));
-                var reads = Array.FindAll(history.Rows("reads"), row => JsonElement.DeepEquals(row[0], key));
-                var failed = Array.FindAll(history.Rows("failedReadCalls"), row => JsonElement.DeepEquals(row[0], key));
-                Require(Array.Exists(writes, row => row[4].GetBoolean() && Response(row) <= active && positions[Operation(row)] < fence), "Missing pre-fence SET");
-                Require(Array.Exists(writes, During) && (Array.Exists(reads, During) || Array.Exists(failed, During)), "Missing call during geometry fence");
-                foreach (var write in writes)
+                var beforeFence = false;
+                var duringFence = false;
+                var readback = false;
+                foreach (var write in history.GetProperty("writes").EnumerateArray())
                 {
+                    if (!JsonElement.DeepEquals(write[0], key))
+                        continue;
+
+                    duringFence |= During(write);
                     if (Invoke(write) > active && positions.TryGetValue(Operation(write), out var index))
                         Require(index > cleanup, "Late SET before geometry release");
+
+                    if (!write[4].GetBoolean())
+                        continue;
+
+                    beforeFence = beforeFence || (Response(write) <= active && positions[Operation(write)] < fence);
+                    readback = readback || (Invoke(write) > completed && HasReadback(write));
                 }
 
-                Require(
-                    Array.Exists(writes, w => w[4].GetBoolean() && Invoke(w) > completed &&
-                        Array.Exists(reads, r => Response(w) < Invoke(r) && Response(r) <= verified && r[3].GetInt64() == w[1].GetInt64())),
-                    "Missing geometry readback");
+                Require(beforeFence, "Missing pre-fence SET");
+                Require(duringFence && (HasRead("reads") || HasRead("failedReadCalls")), "Missing call during geometry fence");
+                Require(readback, "Missing geometry readback");
+
+                bool HasRead(string table)
+                {
+                    foreach (var read in history.GetProperty(table).EnumerateArray())
+                    {
+                        if (JsonElement.DeepEquals(read[0], key) && During(read))
+                            return true;
+                    }
+
+                    return false;
+                }
+
+                bool HasReadback(JsonElement write)
+                {
+                    foreach (var read in history.GetProperty("reads").EnumerateArray())
+                    {
+                        if (JsonElement.DeepEquals(read[0], key) && Response(write) < Invoke(read) && Response(read) <= verified &&
+                            read[3].GetInt64() == write[1].GetInt64())
+                            return true;
+                    }
+
+                    return false;
+                }
             }
 
             bool During(JsonElement row)

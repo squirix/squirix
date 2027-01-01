@@ -92,9 +92,15 @@ internal static partial class Campaign
         var acknowledged = new HashSet<string>(StringComparer.Ordinal);
         var values = new HashSet<long>();
         var overlap = false;
-        var rows = Array.FindAll(writes, row => Same(row[0].GetString(), target));
-        Array.Sort(rows, static (a, b) => Invoke(a).CompareTo(Invoke(b)));
-        foreach (var row in rows)
+        var rows = new List<JsonElement>();
+        foreach (var write in writes)
+        {
+            if (Same(write[0].GetString(), target))
+                rows.Add(write);
+        }
+
+        rows.Sort(static (a, b) => Invoke(a).CompareTo(Invoke(b)));
+        foreach (var row in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rows))
         {
             var client = Stamp(row)[0].GetString()!;
             Require(values.Add(row[1].GetInt64()) && latest.GetValueOrDefault(client) < Invoke(row), "Duplicate value or overlapping calls by one writer");
@@ -188,11 +194,17 @@ internal static partial class Campaign
             limits[group] = Math.Max(limits.GetValueOrDefault(group), row.Number("Index"));
         }
 
-        var prefix = Array.FindAll(effects, row => row.Number("Index") <= limits.GetValueOrDefault(row.Text("Group")));
-        Require(checkpoint.Length > 0 && prefix.Length == checkpoint.Length, "Incomplete checkpoint");
+        var prefix = new List<JsonElement>(checkpoint.Length);
+        foreach (var row in effects)
+        {
+            if (row.Number("Index") <= limits.GetValueOrDefault(row.Text("Group")))
+                prefix.Add(row);
+        }
+
+        Require(checkpoint.Length > 0 && prefix.Count == checkpoint.Length, "Incomplete checkpoint");
         Array.Sort(checkpoint, ComparePosition);
-        Array.Sort(prefix, ComparePosition);
-        for (var i = 0; i < prefix.Length; i++)
+        prefix.Sort(ComparePosition);
+        for (var i = 0; i < prefix.Count; i++)
             Require(JsonElement.DeepEquals(checkpoint[i], prefix[i]), "Changed checkpoint");
     }
 
@@ -244,7 +256,14 @@ internal static partial class Campaign
         {
             var probe = manifest.Text("probe");
             Require(probe.StartsWith($"step-{steps.Length + 1}-0:", StringComparison.Ordinal) && !declared.Contains(probe), "Wrong DNS probe");
-            committed = Array.FindAll(committed, row => !Same(row.Text("Key"), probe));
+            var count = 0;
+            foreach (var row in committed)
+            {
+                if (!Same(row.Text("Key"), probe))
+                    committed[count++] = row;
+            }
+
+            Array.Resize(ref committed, count);
         }
 
         var indexes = Effects([.. writes], [.. records], committed, groups);

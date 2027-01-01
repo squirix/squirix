@@ -198,17 +198,35 @@ internal static partial class Campaign
 
     private static void CheckReadback(JsonElement key, JsonElement before, JsonElement history, long boundary)
     {
-        Require(Array.Exists(before.Rows("writes"), Confirmed) && Array.Exists(before.Rows("reads"), Confirmed), "No progress");
+        Require(Confirmed("writes") && Confirmed("reads"), "No progress");
 
-        bool Confirmed(JsonElement row)
+        bool Confirmed(string table)
         {
-            return Same(row[0].GetString(), key.GetString()) && Same(Stamp(row)[4].GetString(), "ok");
+            foreach (var row in before.GetProperty(table).EnumerateArray())
+            {
+                if (Same(row[0].GetString(), key.GetString()) && Same(Stamp(row)[4].GetString(), "ok"))
+                    return true;
+            }
+
+            return false;
         }
 
-        var reads = Array.FindAll(history.Rows("reads"), row => Same(row[0].GetString(), key.GetString()) && Invoke(row) > boundary);
-        var writes = Array.FindAll(history.Rows("writes"), row => Same(row[0].GetString(), key.GetString()) && Invoke(row) > boundary);
+        List<JsonElement> AfterBoundary(string table)
+        {
+            var matches = new List<JsonElement>(2);
+            foreach (var row in history.GetProperty(table).EnumerateArray())
+            {
+                if (Same(row[0].GetString(), key.GetString()) && Invoke(row) > boundary)
+                    matches.Add(row);
+            }
+
+            return matches;
+        }
+
+        var reads = AfterBoundary("reads");
+        var writes = AfterBoundary("writes");
         Require(
-            reads.Length == 2 && writes.Length == 1 && reads[0][3].GetInt64() > 0 && writes[0][4].GetBoolean() &&
+            reads.Count == 2 && writes.Count == 1 && reads[0][3].GetInt64() > 0 && writes[0][4].GetBoolean() &&
                 Response(reads[0]) < Invoke(writes[0]) && Response(writes[0]) < Invoke(reads[1]) &&
                 reads[1][3].GetInt64() == writes[0][1].GetInt64(),
             "Missing recovery readback");
