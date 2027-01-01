@@ -93,8 +93,9 @@ internal sealed class RangeResourceWindow
         // does not establish that the current replica has caught up.
         if (!status.HasAuthority)
             return long.CreateSaturating(lag);
-        foreach (var peer in status.Peers)
+        for (var i = 0; i < status.Peers.Count; i++)
         {
+            var peer = status.Peers[i];
             if (!string.Equals(peer.State, ReplicaParticipantStateNames.Of(ReplicaParticipantState.Ready), StringComparison.Ordinal))
                 return -1;
             lag = Math.Max(lag, peer.LagEntries);

@@ -116,8 +116,8 @@ public sealed class SquirixClient : ISquirixClient
     internal static void RegisterSerializerContexts(SquirixClientOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        foreach (var context in options.JsonSerializerContexts)
-            ClientSerializerMetadata.RegisterContext(context);
+        for (var i = 0; i < options.JsonSerializerContexts.Count; i++)
+            ClientSerializerMetadata.RegisterContext(options.JsonSerializerContexts[i]);
     }
 
     private async Task DisposeCoreAsync()

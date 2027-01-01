@@ -61,10 +61,18 @@ public sealed class LeaderRecoveryRequestTests
         catch (Exception error) when (error is not OperationCanceledException)
         {
             timeline.MarkRoutes();
-            var failed = Array.FindAll(requests, static task => task.IsFaulted);
-            var canceled = Array.FindAll(requests, static task => task.IsCanceled);
+            var failed = 0;
+            var canceled = 0;
+            foreach (var task in requests)
+            {
+                if (task.IsFaulted)
+                    failed++;
+                else if (task.IsCanceled)
+                    canceled++;
+            }
+
             throw new InvalidOperationException(
-                $"Leader recovery failed for {failed.Length}/{Writes} writes ({canceled.Length} canceled): {error.Message}{Environment.NewLine}{timeline.Dump()}",
+                $"Leader recovery failed for {failed}/{Writes} writes ({canceled} canceled): {error.Message}{Environment.NewLine}{timeline.Dump()}",
                 error);
         }
 

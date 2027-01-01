@@ -169,7 +169,7 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
         await using var cluster = await StartClusterAsync(Nodes[0], Nodes[1], Nodes[2], Options("leader-routing", true, null, true), cancellationToken);
         var first = await LeaderAsync(cluster, Nodes, cancellationToken);
         await cluster.StopNodeAsync(first);
-        var others = Array.FindAll(Nodes, id => !string.Equals(id, first, StringComparison.Ordinal));
+        var others = TestNodeIds.Without(Nodes, first);
         var second = await LeaderAsync(cluster, others, cancellationToken);
         var entry = Array.Find(others, id => !string.Equals(id, second, StringComparison.Ordinal))!;
         await cluster.WaitUntilAsync(
@@ -306,7 +306,16 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
         var writes = string.Join("; ", outcomes);
         _ = await Assert.That(refusal).IsNull().Because($"the write through {SilentEntry} must reach the new leader; writes: {writes}");
         _ = await Assert.That(outcomes.Contains(ServerOpContract.OwnerUnreachableDetail)).IsFalse().Because($"writes: {writes}");
-        var dialed = Array.Exists(probe.Forwards(), forward => string.Equals(forward.Target, leader, StringComparison.Ordinal));
+        var dialed = false;
+        foreach (var (target, _) in probe.Forwards())
+        {
+            if (string.Equals(target, leader, StringComparison.Ordinal))
+            {
+                dialed = true;
+                break;
+            }
+        }
+
         _ = await Assert.That(dialed).IsFalse().Because($"{SilentEntry} must not forward to the stopped leader {leader}");
         fabric.HealAll();
     }

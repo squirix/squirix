@@ -57,7 +57,7 @@ public sealed class CoordinatorConcurrencyTests : IsolatedStorageTestBase
         gate.Set();
         var results = await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
-        _ = await Assert.That(Array.FindAll(results, static published => published).Length).IsEqualTo(1);
+        _ = await Assert.That(results.AsSpan().Count(true)).IsEqualTo(1);
         var manifest = await store.ReadCurrentOrDefaultAsync(cancellationToken);
         _ = await Assert.That(manifest.LastSnapshot?.Index).IsEqualTo(1);
     }

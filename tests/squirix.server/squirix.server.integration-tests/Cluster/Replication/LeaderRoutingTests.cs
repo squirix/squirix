@@ -63,7 +63,7 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
         var probe = new LeaderRouteProbe();
         await using var cluster = await StartClusterAsync(Nodes[0], Nodes[1], Nodes[2], Options("leader-reroute", true, probe.Register), cancellationToken);
         var leader = await LeaderAsync(cluster, Nodes, cancellationToken);
-        var others = Array.FindAll(Nodes, id => !string.Equals(id, leader, StringComparison.Ordinal));
+        var others = TestNodeIds.Without(Nodes, leader);
         var (follower, entry) = (others[0], others[1]);
         var term = 0UL;
         await cluster.WaitUntilAsync(nodes => Follows(nodes[follower], leader, out term) && Follows(nodes[entry], leader, out _), Bound, TimeProvider.System, cancellationToken);

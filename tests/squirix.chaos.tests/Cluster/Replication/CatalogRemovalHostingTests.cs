@@ -125,8 +125,8 @@ public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
 
     private static async Task VerifyRetryAsync(ServerApplication[] hosts, CatalogRemoval removal, ulong retirement, CancellationToken token)
     {
-        await hosts.WaitUntilAsync(static all => Array.Exists(all, IsLeader), ProgressTimeout, TimeProvider.System, token);
-        await using var handle = new SquirixServer.ApplicationHandle(Array.Find(hosts, IsLeader)!);
+        await hosts.WaitUntilAsync(static all => FindLeader(all) != null, ProgressTimeout, TimeProvider.System, token);
+        await using var handle = new SquirixServer.ApplicationHandle(FindLeader(hosts)!);
         await using var server = new SquirixServer(handle);
         var cluster = server.Cluster;
         var query = new PageQuery
@@ -149,6 +149,17 @@ public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(wrong.Code).IsEqualTo(CommandCode.InvalidIdentity);
         _ = await Assert.That(wrong.Operation).IsNull();
         return;
+
+        static ServerApplication? FindLeader(ServerApplication[] all)
+        {
+            foreach (var host in all)
+            {
+                if (IsLeader(host))
+                    return host;
+            }
+
+            return null;
+        }
 
         static bool IsLeader(ServerApplication host)
         {

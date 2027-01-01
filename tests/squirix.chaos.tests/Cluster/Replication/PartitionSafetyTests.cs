@@ -450,7 +450,7 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
         throw new InvalidOperationException($"The node reports no status of group {Group}.");
     }
 
-    private static string[] Without(string[] nodes, string nodeId) => Array.FindAll(nodes, id => !string.Equals(id, nodeId, StringComparison.Ordinal));
+    private static string[] Without(string[] nodes, string nodeId) => TestNodeIds.Without(nodes, nodeId);
 
     private ValueTask<TestCluster<IntegrationStartOptions>> StartAsync(string[] nodes, IntegrationStartOptions options, CancellationToken cancellationToken)
     {

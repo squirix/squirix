@@ -184,7 +184,7 @@ internal static partial class CatalogHandoffHost
                         await control.OpenNodeAsync(i, token);
                 }
 
-                var live = Array.FindAll(hosts, static host => host.App != null);
+                var live = WithoutHost(hosts, null);
                 _ = await Assert.That(live.Length).IsEqualTo(replicas - 1);
                 if (replicas == GenesisManifest.MetadataVoters)
                     _ = await FindLeaderAsync(live, CatalogLogCommand.GroupId, null, token);

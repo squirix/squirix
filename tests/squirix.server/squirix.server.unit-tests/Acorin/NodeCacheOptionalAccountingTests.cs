@@ -40,7 +40,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
 
         start.SetResult();
         var outcomes = await Task.WhenAll(writes);
-        var accepted = Array.FindAll(outcomes, static outcome => outcome).Length;
+        var accepted = outcomes.AsSpan().Count(true);
 
         _ = await Assert.That(accepted).IsEqualTo(2);
         _ = await Assert.That(stats.EntryCount).IsEqualTo(2);

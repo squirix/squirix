@@ -40,6 +40,26 @@ internal static partial class CatalogHandoffHost
         services.Require<IRangeHandoffHandler>(),
         services.Require<TimeProvider>());
 
+    private static (ServerApplication App, Uri Address)[] WithoutHost((ServerApplication App, Uri Address)[] hosts, ServerApplication? excluded)
+    {
+        var count = 0;
+        foreach (var (app, _) in hosts)
+        {
+            if (app != excluded)
+                count++;
+        }
+
+        var remaining = new (ServerApplication App, Uri Address)[count];
+        var index = 0;
+        foreach (var host in hosts)
+        {
+            if (host.App != excluded)
+                remaining[index++] = host;
+        }
+
+        return remaining;
+    }
+
     private static Authority? FindAuthorizedLeader((ServerApplication App, Uri Address)[] hosts, string group, ServerApplication? removed)
     {
         foreach (var (app, address) in hosts)
@@ -552,7 +572,7 @@ internal static partial class CatalogHandoffHost
             var group = serving.Committer.GroupId;
             if (loadAfter)
             {
-                var live = Array.FindAll(hosts, host => host.App != fixture.Former.App);
+                var live = WithoutHost(hosts, fixture.Former.App);
                 var revision = serving.App.Services.Require<CatalogHostState>().Current!.Revision;
                 staged = await WriteAsync(live, group, fixture.Range, revision, token);
                 serving = await FindLeaderAsync(live, group, null, token);

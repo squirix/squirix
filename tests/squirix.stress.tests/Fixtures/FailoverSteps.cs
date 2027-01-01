@@ -45,7 +45,7 @@ internal static class FailoverSteps
     /// <param name="members">The members.</param>
     /// <param name="nodeId">The node left out.</param>
     /// <returns>The other members, in order.</returns>
-    internal static string[] Except(string[] members, string nodeId) => Array.FindAll(members, id => !string.Equals(id, nodeId, StringComparison.Ordinal));
+    internal static string[] Except(string[] members, string nodeId) => TestNodeIds.Without(members, nodeId);
 
     /// <summary>Tells whether a failure is a refusal the client can act on: an unavailable, timed out or shed call, or a commit with an unknown outcome.</summary>
     /// <param name="exception">The failure.</param>

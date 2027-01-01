@@ -105,8 +105,9 @@ internal sealed class RangeResourceSampler
         out GroupResourceCounters? catalog)
     {
         catalog = null;
-        foreach (var snapshot in snapshots)
+        for (var i = 0; i < snapshots.Count; i++)
         {
+            var snapshot = snapshots[i];
             if (!registry.TryGetLog(snapshot.GroupId, out var log) || log is not FollowerLog local)
                 return false;
             if (registry.EntryPolicy.IsCatalogGroup(snapshot.GroupId))

@@ -171,7 +171,15 @@ internal sealed class ServerClientPool : IServerClientPool
             policy = _policies[nodeId];
             _ = _policies.TryRemove(nodeId, out _);
 
-            Volatile.Write(ref _nodeIds, Array.FindAll(_nodeIds, id => !string.Equals(id, nodeId, StringComparison.Ordinal)));
+            var remaining = new string[_nodeIds.Length - _nodeIds.AsSpan().Count(nodeId)];
+            var index = 0;
+            foreach (var id in _nodeIds)
+            {
+                if (!string.Equals(id, nodeId, StringComparison.Ordinal))
+                    remaining[index++] = id;
+            }
+
+            Volatile.Write(ref _nodeIds, remaining);
         }
 
         try

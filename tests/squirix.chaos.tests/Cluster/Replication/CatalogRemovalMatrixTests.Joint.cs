@@ -163,7 +163,14 @@ public sealed partial class CatalogRemovalMatrixTests
                     Progress,
                     TimeProvider.System,
                     token);
-                var isolated = _hosts.FindAll(host => voters.Contains(Catalog(host).LocalNodeId));
+                var isolated = new List<ServerApplication>(voters.Count);
+                for (var i = 0; i < _hosts.Count; i++)
+                {
+                    var host = _hosts[i];
+                    if (voters.Contains(Catalog(host).LocalNodeId))
+                        isolated.Add(host);
+                }
+
                 _ = await Assert.That(isolated.Count).IsEqualTo(voters.Count);
                 var ceiling = 0UL;
                 foreach (var host in isolated)

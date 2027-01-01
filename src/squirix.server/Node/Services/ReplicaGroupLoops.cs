@@ -45,8 +45,10 @@ internal static class ReplicaGroupLoops
             while (!token.IsCancellationRequested)
             {
                 var added = registry.GroupAdded;
-                foreach (var group in registry.GroupIds)
+                var groupIds = registry.GroupIds;
+                for (var i = 0; i < groupIds.Count; i++)
                 {
+                    var group = groupIds[i];
                     if (started.Add(group))
                     {
                         loops.Add(

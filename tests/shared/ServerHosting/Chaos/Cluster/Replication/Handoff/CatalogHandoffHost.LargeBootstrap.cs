@@ -55,7 +55,7 @@ internal static partial class CatalogHandoffHost
                 await WaitForCatalogAsync(target, moved.Revision, token);
                 var replay = await DeleteAndRecreateAsync(target, moved.Route, token);
                 var through = await TransferRunner.CompactCommittedPrefixAsync(target, token);
-                var survivors = Array.FindAll(hosts, host => host.App != moved.Source.App);
+                var survivors = WithoutHost(hosts, moved.Source.App);
                 var originals = (survivors[0].App, survivors[1].App);
                 var victim = Array.FindIndex(nodes, node => node.Uri == moved.Source.Address);
                 var first = Array.FindIndex(nodes, node => node.Uri == survivors[0].Address);

@@ -137,7 +137,7 @@ public sealed partial class RangeParticipantTransferTests
         await applier.CatchUpAsync(log, through, 3, token);
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(3UL);
         await journal.ShutdownAsync();
-        _ = await Assert.That(harness.ReadFrames(token).FindAll(static frame => frame.Operation == JournalOperationKind.Remove)).Count().IsEqualTo(2);
+        _ = await Assert.That(CountRemovals(harness, token)).IsEqualTo(2);
         await AssertRetiredAsync(harness.Physical, names[0], retained, token);
         await AssertRetiredAsync(await harness.RecoverAsync(token), names[0], retained, token);
         return;
@@ -146,6 +146,19 @@ public sealed partial class RangeParticipantTransferTests
         {
             return harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey(ns, key), Entry("identical-value").WithReplicaOrigin(in origin), null, (true, null), token);
         }
+    }
+
+    private static int CountRemovals(FusedWriteHarness harness, CancellationToken token)
+    {
+        var frames = harness.ReadFrames(token);
+        var removed = 0;
+        for (var i = 0; i < frames.Count; i++)
+        {
+            if (frames[i].Operation == JournalOperationKind.Remove)
+                removed++;
+        }
+
+        return removed;
     }
 
     private static async Task AssertRetiredAsync(ICacheOwner<StoredValue> physical, string reclaimed, (string Key, ReplicaEntryOrigin Origin)[] retained, CancellationToken token)

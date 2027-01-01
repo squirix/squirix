@@ -83,8 +83,9 @@ internal readonly record struct RangeBatchFrontier(HandoffBoundary? Through, int
         }
 
         // Receipts are not ordered by the key index. Keep only the lowest K+1 distinct tuples.
-        foreach (var receipt in receipts)
+        for (var i = 0; i < receipts.Count; i++)
         {
+            var receipt = receipts[i];
             token.ThrowIfCancellationRequested();
             var position = ReceiptPosition(in receipt);
             if (!bounds.Contains(in position))

@@ -38,7 +38,7 @@ public sealed class GroupLogAuditTests : GroupLogAuditFixture
         await CommitAsync(probe, cluster[former], key, before, cancellationToken);
 
         await cluster.StopNodeAsync(former);
-        var survivors = Array.FindAll(Three, id => !string.Equals(id, former, StringComparison.Ordinal));
+        var survivors = TestNodeIds.Without(Three, former);
         _ = await probe.WaitForNewLeaderAsync(Group, formerTerm, Bound, cancellationToken);
         var (next, _) = await probe.WaitForStableLeaderAsync(Group, survivors, Bound, cancellationToken);
         await CommitAsync(probe, cluster[next], key, Guid.NewGuid().ToString("N"), cancellationToken);
@@ -69,7 +69,7 @@ public sealed class GroupLogAuditTests : GroupLogAuditFixture
         _ = await Assert.That(await snapshot.SnapshotAsync(oldLeader.GetRequiredService<IJournalCoordinator>(), cancellationToken)).IsTrue();
 
         await cluster.StopNodeAsync(former);
-        var survivors = Array.FindAll(Three, id => !string.Equals(id, former, StringComparison.Ordinal));
+        var survivors = TestNodeIds.Without(Three, former);
         _ = await probe.WaitForNewLeaderAsync(Group, term, Bound, cancellationToken);
         var (next, _) = await probe.WaitForStableLeaderAsync(Group, survivors, Bound, cancellationToken);
         await CommitAsync(probe, cluster[next], keys[3], "fourth", cancellationToken);

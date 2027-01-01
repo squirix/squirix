@@ -121,8 +121,8 @@ internal sealed class CatalogSeedClient
         {
             var canonical = manifest.Canonicalize();
             var tried = new HashSet<string>(StringComparer.Ordinal) { localNodeId };
-            foreach (var (nodeId, _) in configured)
-                _ = tried.Add(nodeId);
+            for (var i = 0; i < configured.Count; i++)
+                _ = tried.Add(configured[i].NodeId);
 
             var voters = reply.Referrals.IsDefaultOrEmpty ? canonical.Voters : reply.Referrals;
             if (voters.Length < canonical.Voters.Length || voters.Length > canonical.Voters.Length + 1)

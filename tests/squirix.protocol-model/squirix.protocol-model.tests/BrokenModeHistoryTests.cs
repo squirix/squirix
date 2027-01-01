@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -70,12 +71,16 @@ public sealed class BrokenModeHistoryTests
 
         // Every member is either driven by the client-history scenarios or named as a transfer mode, so a mode added later
         // cannot be skipped by both lists and still pass here.
-        var notDriven = Array.FindAll(
-            Enum.GetNames<BrokenMode>(),
-            static name => !string.Equals(name, nameof(BrokenMode.None), StringComparison.Ordinal) && Array.IndexOf(ClientHistoryModes, name) < 0);
-        _ = await Assert.That(notDriven.Length).IsEqualTo(transferModes.Length);
+        var notDriven = new List<string>();
+        foreach (var name in Enum.GetNames<BrokenMode>())
+        {
+            if (!string.Equals(name, nameof(BrokenMode.None), StringComparison.Ordinal) && Array.IndexOf(ClientHistoryModes, name) < 0)
+                notDriven.Add(name);
+        }
+
+        _ = await Assert.That(notDriven.Count).IsEqualTo(transferModes.Length);
         foreach (var transferMode in transferModes)
-            _ = await Assert.That(Array.IndexOf(notDriven, transferMode)).IsGreaterThanOrEqualTo(0);
+            _ = await Assert.That(notDriven.IndexOf(transferMode)).IsGreaterThanOrEqualTo(0);
     }
 
     [Test]

@@ -49,8 +49,9 @@ internal static class RangeRetryCheckpoint
 
         var floorBytes = writer.Written;
         var identities = new HashSet<(string Scope, string Id)>();
-        foreach (var record in receipts)
+        for (var i = 0; i < receipts.Count; i++)
         {
+            var record = receipts[i];
             Validate(in record, identities);
             if (Measure(in record) > maximumBytes - writer.Written)
                 return null;

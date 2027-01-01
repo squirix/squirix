@@ -176,7 +176,7 @@ internal static partial class CatalogHandoffHost
             Delivery old,
             CancellationToken token)
         {
-            var live = Array.FindAll(hosts, host => host.App != former.App);
+            var live = WithoutHost(hosts, former.App);
             _ = network.Connect(live[0].App.Services.Require<CatalogHostState>().LocalNodeId, live[1].App.Services.Require<CatalogHostState>().LocalNodeId);
             var successor = await FindLeaderAsync(live, CatalogLogCommand.GroupId, null, token);
             _ = await Assert.That(successor.Term).IsGreaterThan(former.Term);

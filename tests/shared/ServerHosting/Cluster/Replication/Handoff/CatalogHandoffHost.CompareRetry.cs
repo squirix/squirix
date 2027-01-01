@@ -115,8 +115,14 @@ internal static partial class CatalogHandoffHost
                     var snapshot = await log!.CaptureSnapshotAsync(token);
                     _ = await Assert.That(snapshot.Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.Captured);
                     var image = RangeGroupImage.Unpack(snapshot.Snapshot.RangeImage.Span);
-                    var receipts = Array.FindAll(image.Receipts, item => string.Equals(item.OperationId, lost.Request.OperationId, StringComparison.Ordinal));
-                    _ = await Assert.That(receipts.Length).IsEqualTo(1);
+                    var matches = 0;
+                    foreach (var item in image.Receipts)
+                    {
+                        if (string.Equals(item.OperationId, lost.Request.OperationId, StringComparison.Ordinal))
+                            matches++;
+                    }
+
+                    _ = await Assert.That(matches).IsEqualTo(1);
                     checkpoint = snapshot.Snapshot.LastIncludedIndex;
                     var compacted = await log.CompactThroughAsync(checkpoint, token);
                     _ = await Assert.That(compacted).IsEqualTo(GroupCompactionOutcome.Compacted);

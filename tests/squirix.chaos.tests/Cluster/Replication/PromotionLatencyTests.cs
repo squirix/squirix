@@ -62,7 +62,7 @@ public sealed class PromotionLatencyTests : NodeIntegrationTestBase
         await using var cluster = await StartClusterAsync(topology, Options(fabric), cancellationToken);
         var ledger = new GroupAuthorityLedger<IntegrationStartOptions>(cluster, Group, Bound);
         var (former, formerTerm) = await ledger.LeaderAsync(Three, 0UL, "the group gets a leader", cancellationToken);
-        var survivors = Array.FindAll(Three, id => !string.Equals(id, former, StringComparison.Ordinal));
+        var survivors = TestNodeIds.Without(Three, former);
         await using var watch = new RouteWatch([cluster[survivors[0]], cluster[survivors[1]]], formerTerm);
 
         await fabric.BlackHoleAsync(former);
