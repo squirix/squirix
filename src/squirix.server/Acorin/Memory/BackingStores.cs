@@ -147,7 +147,7 @@ internal sealed class BackingStores : IDisposable
 
     internal static long HeadCharge(int buckets) => SegmentCount * DiskStore.HeadCharge(buckets / SegmentCount);
 
-    internal static string SegmentStem(string path, int segment) => path + $"-segment-{segment}";
+    internal static string SegmentStem(string path, int segment) => $"{path}-segment-{segment}";
 
     internal DiskStore.CompactionResult CompactScratch(
         (Action Enter, Action Exit) maintenance,

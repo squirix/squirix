@@ -328,7 +328,7 @@ internal sealed class RangeAdaptivePlanner
         {
             var id = route.Owner;
             var bytes = _frame.PreferBytes(leader);
-            var boundaries = RangePlacementBoundaries.Select(in route, row, bytes);
+            var boundaries = RangePlacementBoundaries.Select(in route, row, bytes, stackalloc ulong[RangePlacementBoundaries.MaximumCuts]);
             if (boundaries.Length == 0)
                 Indivisible++;
             if (!_frame.TrySize(leader, id, route.Id, _clock, out var size))

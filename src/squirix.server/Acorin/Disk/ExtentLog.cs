@@ -227,7 +227,7 @@ internal sealed class ExtentLog : IDisposable
 
     private Extent OpenExtent()
     {
-        var path = _stem + $".ext-{_extents.Count:x8}";
+        var path = $"{_stem}.ext-{_extents.Count:x8}";
         var mirror = _writer.RentAvailableAppendMirror();
         Extent? extent = null;
         try

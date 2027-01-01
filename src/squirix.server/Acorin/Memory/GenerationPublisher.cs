@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Text;
 using Squirix.Server.Acorin.Staging;
 
 namespace Squirix.Server.Acorin.Memory;
@@ -31,7 +30,7 @@ internal static class GenerationPublisher
         if (OperatingSystem.IsWindows())
             renamed = NativeMethods.MoveFileEx(WindowsPath(pending), WindowsPath(active), replaceExisting);
         else
-            renamed = NativeMethods.Rename(Encoding.UTF8.GetBytes(pending + '\0'), Encoding.UTF8.GetBytes(active + '\0')) == 0;
+            renamed = NativeMethods.Rename(ScratchFile.EncodeUnixPath(pending), ScratchFile.EncodeUnixPath(active)) == 0;
         if (!renamed)
             throw new IOException($"Cannot replace '{active}', OS error {Marshal.GetLastPInvokeError()}.");
     }
@@ -46,7 +45,7 @@ internal static class GenerationPublisher
         {
             { Length: < 260 } => full,
             _ when full.StartsWith(extended, StringComparison.Ordinal) => full,
-            _ when full.StartsWith(@"\\", StringComparison.Ordinal) => @"\\?\UNC\" + full[2..],
+            _ when full.StartsWith(@"\\", StringComparison.Ordinal) => $@"\\?\UNC\{full.AsSpan(2)}",
             _ => extended + full,
         };
     }

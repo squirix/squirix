@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Runtime.InteropServices;
 using Squirix.Server.ClusterRuntime.Dynamic;
 using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
@@ -13,27 +12,26 @@ internal static class RangeImageOwnership
 {
     internal static RangeGroupImage Add(RangeGroupImage image, in RangeRoute route)
     {
-        var owned = new List<RangeRoute>(image.Owned);
         if (route.Owner != image.Group)
             throw new InvalidDataException("Wrong target for a published range.");
-        foreach (ref readonly var other in CollectionsMarshal.AsSpan(owned))
+        foreach (ref readonly var other in image.Owned.AsSpan())
         {
             if (other.Start < route.End && other.End > route.Start)
                 throw new InvalidDataException("Overlapping local range ownership.");
         }
 
-        owned.Add(route);
-        owned.Sort(static (a, b) => a.Start.CompareTo(b.Start));
-        if (!RangeRejectionFloor.Covers(image.Floors, route.Start, route.End))
+        RangeRoute[] owned = [.. image.Owned, route];
+        Array.Sort(owned, static (a, b) => a.Start.CompareTo(b.Start));
+        var floors = image.Floors;
+        if (!RangeRejectionFloor.Covers(floors, route.Start, route.End))
         {
             if (route.Epoch != 1)
                 throw new InvalidDataException("Transferred authority requires complete rejection floors.");
-            var floors = new List<RangeRejectionFloor>(image.Floors) { new(route.Start, route.End, -1) };
-            floors.Sort(static (a, b) => a.Start.CompareTo(b.Start));
-            image = image with { Floors = [.. floors] };
+            floors = [.. floors, new RangeRejectionFloor(route.Start, route.End, -1)];
+            Array.Sort(floors, static (a, b) => a.Start.CompareTo(b.Start));
         }
 
-        return image with { Owned = [.. owned] };
+        return image with { Owned = owned, Floors = floors };
     }
 
     internal static RangeQuotaShare? QuotaFor(CatalogCheckpoint? catalog, Guid group) => catalog?.Ranges?.Metadata.NamespaceQuota is { } policy
@@ -42,8 +40,14 @@ internal static class RangeImageOwnership
 
     internal static RangeGroupImage Remove(RangeGroupImage image, in RangeRoute route)
     {
-        var owned = new List<RangeRoute>(image.Owned);
-        return !owned.Remove(route) ? throw new InvalidDataException("Cannot retire a different range generation.") : image with { Owned = [.. owned] };
+        var index = Array.IndexOf(image.Owned, route);
+        if (index < 0)
+            throw new InvalidDataException("Cannot retire a different range generation.");
+
+        var owned = new RangeRoute[image.Owned.Length - 1];
+        image.Owned.AsSpan(0, index).CopyTo(owned);
+        image.Owned.AsSpan(index + 1).CopyTo(owned.AsSpan(index));
+        return image with { Owned = owned };
     }
 
     internal static RangeGroupImage SplitFloors(RangeGroupImage image, ulong cut)
