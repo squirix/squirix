@@ -1,8 +1,6 @@
-name: Nightly chaos
+name: G3 fixed RF3 and RF5
 
 on:
-    schedule:
-        - cron: '0 20 * * *'
     workflow_dispatch:
 
 permissions:
@@ -11,6 +9,7 @@ permissions:
 jobs:
     checker-controls:
         name: Checker controls
+        if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
         runs-on: ubuntu-latest
         timeout-minutes: 15
         outputs:
@@ -20,8 +19,14 @@ jobs:
               id: checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  ref: ${{ github.event_name == 'schedule' && 'develop' || github.sha }}
+                  ref: '1aac20357108ef8f9592dfefb4b5fed3094116cc'
                   persist-credentials: false
+
+            - name: Verify the tested candidate
+              shell: bash
+              run: |
+                  test "$(git rev-parse HEAD)" = '1aac20357108ef8f9592dfefb4b5fed3094116cc'
+                  test "$(git rev-parse 'HEAD^{tree}')" = 'd823190c3386e5a125bf8ea42a00670e8958b89c'
 
             - name: Set up .NET
               uses: ./.github/actions/setup-sdk
@@ -201,10 +206,11 @@ jobs:
             - name: Simulate quorum loss
               shell: pwsh
               env:
+                  SQUIRIX_FAULT_SEED: '1285140768'
                   CHAOS_REPLICAS: '5'
               run: |
                   $seed = dotnet run --file tools/chaos/run.cs -- --ci-seed
-                  if ($LASTEXITCODE -ne 0 -or $seed -notmatch '^-?\d+$') {
+                  if ($LASTEXITCODE -ne 0 -or $seed -cne '1285140768') {
                     throw "The dynamic quorum-loss seed could not be resolved."
                   }
                   $env:SQUIRIX_DYNAMIC_TEST_SEED = $seed
@@ -491,12 +497,14 @@ jobs:
             - name: Record seed
               shell: bash
               env:
+                  SQUIRIX_FAULT_SEED: '1285140768'
                   CHAOS_REPLICAS: ${{ matrix.replicas }}
                   DOTNET_NOLOGO: "1"
                   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
               run: |
                   echo "CHAOS_ROOT=$RUNNER_TEMP/squirix-chaos" >> "$GITHUB_ENV"
                   seed=$(dotnet run --file tools/chaos/run.cs -- --ci-seed)
+                  test "$seed" = '1285140768'
                   echo "SQUIRIX_FAULT_SEED=$seed" >> "$GITHUB_ENV"
                   echo "RF=$CHAOS_REPLICAS, seed=$seed" >> "$GITHUB_STEP_SUMMARY"
 
@@ -514,6 +522,13 @@ jobs:
                   cp -r artifacts/knossos "$CHAOS_ROOT/bundle/artifacts/"
                   cp tools/ci/knossos/check.clj "$CHAOS_ROOT/bundle/tools/ci/knossos/"
                   docker build -f tools/chaos/Dockerfile -t squirix-chaos:local "$CHAOS_ROOT/bundle"
+                  {
+                    git rev-parse HEAD
+                    echo "rf=${{ matrix.replicas }} seed=$SQUIRIX_FAULT_SEED"
+                    docker image inspect squirix-chaos:local --format '{{.Id}}'
+                    dotnet --info
+                    (cd "$CHAOS_ROOT/bundle" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+                  } > "$CHAOS_ROOT/candidate.txt"
 
             - name: Test RF3 and RF5 handoffs
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' && matrix.replicas == 3 }}
@@ -597,6 +612,7 @@ jobs:
                   retention-days: 30
                   if-no-files-found: error
                   path: |
+                      ${{ runner.temp }}/squirix-chaos/candidate.txt
                       ${{ runner.temp }}/squirix-chaos/knossos/**
                       ${{ runner.temp }}/squirix-chaos/dynamic-handoff/**
                       ${{ runner.temp }}/squirix-chaos/dns-loss/run.json
