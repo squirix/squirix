@@ -104,7 +104,7 @@ public sealed class NativeHostingTests : IsolatedStorageTestBase
     {
         using var held = ListenPortPool.ServerUnitTests.HoldPort();
         var services = TestNodeBuilder.CreateServices();
-        Action<SquirixServerOptions> configure = persistent
+        var configure = persistent
             ? new PersistenceOptionsConfigurator(held.Port, Dir).Apply
             : options => options.Uri = new Uri(NodeInvariantIndexStrings.FormatHttpsOrigin("localhost", held.Port));
         _ = await services.ConfigureNodeAsync(configure, loadDiscoveredSettings: false, cancellationToken: cancellationToken);

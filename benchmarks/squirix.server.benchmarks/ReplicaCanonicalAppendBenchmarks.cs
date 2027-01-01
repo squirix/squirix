@@ -99,9 +99,11 @@ public class ReplicaCanonicalAppendBenchmarks
             return batchEntries;
         }
 
-        static FollowerLogEntry Prepare(PreparedReplicaMutation mutation) =>
-            ReplicaLogCodec.IsWellFormed(mutation.CanonicalPayload.Span, mutation.LogIndex, mutation.Term)
+        static FollowerLogEntry Prepare(PreparedReplicaMutation mutation)
+        {
+            return ReplicaLogCodec.IsWellFormed(mutation.CanonicalPayload.Span, mutation.LogIndex, mutation.Term)
                 ? new FollowerLogEntry(mutation.LogIndex, mutation.Term, mutation.CanonicalPayload)
                 : throw new InvalidOperationException("Prepared mutation carries an undecodable canonical payload.");
+        }
     }
 }

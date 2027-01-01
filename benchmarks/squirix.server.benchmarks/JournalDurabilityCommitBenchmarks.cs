@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage;
-using Squirix.Server.TestKit;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
