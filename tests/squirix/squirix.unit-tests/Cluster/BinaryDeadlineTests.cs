@@ -1,8 +1,10 @@
 using System;
 using System.Buffers;
 using System.Net.Security;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Clustering;
 using Squirix.Internal.Cluster.Transport;
 using Squirix.Networking.Scurry;
 using Squirix.TestKit;
@@ -41,6 +43,15 @@ public sealed class BinaryDeadlineTests
     [Test]
     public Task ExpiredOversizedWriteKeepsItsSizeError(CancellationToken cancellationToken) =>
         BinaryCompletionPeer.WithPeerAsync(CheckOversizedWriteAsync, cancellationToken, legacy: true);
+
+    /// <summary>A zero-budget watch must observe caller cancellation even when its callback runs after the reply.</summary>
+    /// <param name="replay">Whether the peer supports mutation replay.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public Task CancelledWatchWinsOverDeadlineReply(bool replay, CancellationToken cancellationToken) =>
+        BinaryCompletionPeer.WithPeerAsync(CheckCancelledWatchAsync, cancellationToken, replay);
 
     /// <summary>A timer observation from the previous use of a slot cannot cancel a later call.</summary>
     [Test]
@@ -83,6 +94,54 @@ public sealed class BinaryDeadlineTests
 
         _ = await Assert.That(BinaryConnectionLifetime.TryEnter(ref lifetime)).IsFalse();
         _ = await Assert.That(BinaryConnectionLifetime.TryClose(ref lifetime)).IsFalse();
+    }
+
+    private static async Task CheckCancelledWatchAsync(BinaryCacheClient client, SslStream peer, CancellationToken token)
+    {
+        using var send = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        using var caller = new CancellationTokenSource();
+        using var bytes = new PausedPayload(send, token);
+        var options = new BinaryCallOptions(DateTime.UtcNow.AddMinutes(1), caller.Token, caller.Token);
+        var request = new AdministrationRequest { Version = 1, Method = Unsafe.BitCast<ClusterMethod, uint>(ClusterMethod.Watch), Payload = bytes.Payload[..1] };
+        var watch = client.CallAsync(BinaryOperation.ClusterEvents, request, AdministrationResponse.Parser, in options).AsTask();
+        await bytes.Entered.Task.WaitAsync(token);
+
+        // The last registration runs first. Hold the transport callback while the peer answers.
+        await using var registration = caller.Token.Register(() => resume.Wait(token));
+        var cancellation = caller.CancelAsync();
+        try
+        {
+            send.Set();
+            var header = GC.AllocateUninitializedArray<byte>(Frames.RequestBytes);
+            await peer.ReadExactlyAsync(header, token);
+            var (id, size, control) = Frames.ReadRequest(header);
+            _ = await Assert.That(control & 0xffff).IsEqualTo(0);
+            await peer.ReadExactlyAsync(new byte[size], token);
+            var reply = GC.AllocateUninitializedArray<byte>(Frames.ReplyBytes);
+            Frames.WriteReply(reply, id, 0, Unsafe.BitCast<CacheTransportStatusCode, int>(CacheTransportStatusCode.DeadlineExceeded));
+            await peer.WriteAsync(reply, token);
+            var error = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, AdministrationResponse>(
+                new ValueTask<AdministrationResponse>(watch), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That(error.CancellationToken).IsEqualTo(caller.Token);
+        }
+        finally
+        {
+            resume.Set();
+            await cancellation;
+        }
+
+        await VerifyCatalogReadAsync(client, peer, token);
+    }
+
+    private static async Task VerifyCatalogReadAsync(BinaryCacheClient client, SslStream peer, CancellationToken token)
+    {
+        var read = new AdministrationRequest { Version = 1, Method = Unsafe.BitCast<ClusterMethod, uint>(ClusterMethod.GetConfirmedSnapshot) };
+        var live = new BinaryCallOptions(DateTime.UtcNow.AddSeconds(10), token, token);
+        var survivor = client.CallAsync(BinaryOperation.ClusterRead, read, AdministrationResponse.Parser, in live).AsTask();
+        var next = await BinaryCompletionPeer.ReadRequestAsync(peer, BinaryOperation.ClusterRead, read, token);
+        await BinaryCompletionPeer.ReplyAsync(peer, next, new AdministrationResponse { Version = 1 }, token);
+        _ = await Assert.That((await survivor.WaitAsync(token)).Version).IsEqualTo(1U);
     }
 
     private static async Task CheckOversizedWriteAsync(BinaryCacheClient client, SslStream peer, CancellationToken token)
