@@ -58,7 +58,7 @@ internal static class StoreFactory
                         continue;
 
                     foreach (var row in SnapshotMerge.ReadPartition(generation, i, cancellationToken))
-                        records.AddEntry(row.Body);
+                        records.AddPartitionEntry(row.Body);
                 }
 
                 return new LoadResult<T>(records.Entries, records.IdempotencyRecords, records.Lengths);
@@ -161,6 +161,8 @@ internal static class StoreFactory
 
             internal List<int?> Lengths { get; } = [];
 
+            internal void AddPartitionEntry(byte[] body) => AddEntry(body, PayloadBuffer.IsPooled(body.Length) ? null : body);
+
             internal void AddReceipt(ReadOnlySpan<byte> body)
             {
                 if (_accept != null)
@@ -171,10 +173,11 @@ internal static class StoreFactory
 
             /// <summary>Adds an entry record, skipping it when it expired by the load cutoff.</summary>
             /// <param name="body">The entry record body.</param>
+            /// <param name="ownedFrame">A dedicated partition row that can outlive the reader.</param>
             /// <exception cref="InvalidDataException">The body is not a readable entry.</exception>
-            internal void AddEntry(ReadOnlySpan<byte> body)
+            internal void AddEntry(ReadOnlySpan<byte> body, byte[]? ownedFrame = null)
             {
-                if (!SnapshotCodec.TryReadEntryBody<T>(body, out var key, out var entry, out var encodedLength, _expiredAsOf))
+                if (!SnapshotCodec.TryReadEntryBody<T>(body, out var key, out var entry, out var encodedLength, _expiredAsOf, ownedFrame))
                     throw new InvalidDataException("Binary snapshot entry body could not be read.");
 
                 if (entry == null)

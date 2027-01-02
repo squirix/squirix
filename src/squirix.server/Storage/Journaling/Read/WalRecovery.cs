@@ -7,7 +7,6 @@ using System.Threading;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
 using Squirix.Server.Storage.Manifest;
-using Squirix.Server.Utils;
 
 namespace Squirix.Server.Storage.Journaling.Read;
 
@@ -94,7 +93,8 @@ internal sealed class WalRecovery
         return new WalRecovery(segments, first, cut, next, current, used);
     }
 
-    internal static IEnumerable<JournalRecord> ReadPrefix(string directory, SnapshotRef? basis, int lastSegment, ulong through, CancellationToken token)
+    internal static void ReadPrefix(
+        string directory, SnapshotRef? basis, int lastSegment, ulong through, Action<JournalRecord, WalEntryReader?> stage, CancellationToken token)
     {
         var cut = basis?.LastAppliedSequence ?? 0;
         var floor = basis?.ReplayFromJournalSegment ?? 1;
@@ -102,7 +102,7 @@ internal sealed class WalRecovery
             throw new InvalidDataException("Invalid incremental snapshot range.");
 
         if (cut == through)
-            yield break;
+            return;
 
         var next = floor == 1 ? 1UL : ReadFloor(new JournalSegment { Path = JournalPaths.BuildSegmentPath(directory, floor), Index = floor }, cut);
         for (var index = floor; index <= lastSegment; index++)
@@ -115,13 +115,9 @@ internal sealed class WalRecovery
             while (stream.Position < stream.Length)
             {
                 token.ThrowIfCancellationRequested();
-                var group = ReadRequired(stream, next);
-                var end = group[^1].Sequence;
-                foreach (var record in SelectGroup(group, cut, through))
-                    yield return record;
-
+                var end = StageGroup(stream, next, cut, through, stage);
                 if (end == through)
-                    yield break;
+                    return;
 
                 next = checked(end + 1);
             }
@@ -143,8 +139,8 @@ internal sealed class WalRecovery
             while (stream.Position < limit)
             {
                 token.ThrowIfCancellationRequested();
-                var records = ReadRequired(stream, next);
-                next += Convert.ToUInt64(records.Length);
+                var count = WalBlockScanner.ReadRequired(stream, next, next <= Cut, out var records);
+                next += Convert.ToUInt64(count);
                 foreach (var record in records)
                 {
                     if (record.Sequence > Cut)
@@ -157,12 +153,20 @@ internal sealed class WalRecovery
             throw new InvalidDataException("WAL replay did not reach the verified prefix.");
     }
 
-    private static JournalRecord[] SelectGroup(JournalRecord[] group, ulong cut, ulong through)
+    private static ulong StageGroup(WalInput stream, ulong next, ulong cut, ulong through, Action<JournalRecord, WalEntryReader?> stage)
     {
-        var selected = group[0].Sequence > cut ? group : [];
-        return (group[0].Sequence <= cut && group[^1].Sequence > cut) || group[^1].Sequence > through
-            ? throw new InvalidDataException("Incremental snapshot splits a WAL group.")
-            : selected;
+        var count = WalBlockScanner.ReadRequired(stream, next, true, out var group, next > cut ? stage : null);
+        var end = checked(next + Convert.ToUInt64(count - 1));
+        if ((next <= cut && end > cut) || end > through)
+            throw new InvalidDataException("Incremental snapshot splits a WAL group.");
+
+        if (next > cut)
+        {
+            foreach (var record in group)
+                stage(record, null);
+        }
+
+        return end;
     }
 
     private static bool IsEmpty(State manifest, ulong cut) => manifest is { CurrentJournal: 1, NextSequence: 1 } && cut == 0;
@@ -182,12 +186,6 @@ internal sealed class WalRecovery
         }
 
         return skip == 0 ? all : all[skip..];
-    }
-
-    private static JournalRecord[] ReadRequired(WalInput stream, ulong next)
-    {
-        var records = WalBlockScanner.ReadNext(stream, next);
-        return records ?? ThrowHelper.Throw<JournalRecord[]>(new InvalidDataException("WAL group disappeared during recovery."));
     }
 
     private static void ValidateLength(WalInput stream, long limit)

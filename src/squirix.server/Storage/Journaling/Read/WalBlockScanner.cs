@@ -8,7 +8,7 @@ using Squirix.Server.Utils;
 
 namespace Squirix.Server.Storage.Journaling.Read;
 
-/// <summary>Read-only scan of a stable segment. Only verified groups reach the callback.</summary>
+/// <summary>Read-only scan of a stable segment. Replay and scan consumers receive only verified groups.</summary>
 internal static class WalBlockScanner
 {
     internal static (ulong NextSequence, long ValidBytes, bool IncompleteTail) Scan(
@@ -36,6 +36,20 @@ internal static class WalBlockScanner
     {
         _ = ReadBlock(stream, expected, false, out var records);
         return records;
+    }
+
+    internal static int ReadRequired(
+        WalInput stream, ulong expected, bool streamLarge, out JournalRecord[] records, Action<JournalRecord, WalEntryReader?>? stage = null)
+    {
+        // Only private scratch storage can consume bytes before the checksum and trailer pass.
+        // Discard all staged rows if this read fails.
+        var count = ReadBlock(stream, expected, streamLarge, out var decoded, stage);
+        if (count == 0)
+            throw new InvalidDataException("WAL group disappeared during recovery.");
+
+        // A streamed entry advances the sequence without producing a materialized record.
+        records = decoded ?? [];
+        return count;
     }
 
     private static (ulong NextSequence, long ValidBytes, bool IncompleteTail) ScanCore(
@@ -87,7 +101,8 @@ internal static class WalBlockScanner
         return bytes;
     }
 
-    private static int ReadBlock(WalInput stream, ulong expected, bool validateOnly, out JournalRecord[]? records)
+    private static int ReadBlock(
+        WalInput stream, ulong expected, bool streamLarge, out JournalRecord[]? records, Action<JournalRecord, WalEntryReader?>? stage = null)
     {
         records = null;
         Span<byte> header = stackalloc byte[WalBlockHeader.Size];
@@ -102,9 +117,9 @@ internal static class WalBlockScanner
             return 0;
 
         var checksum = BinaryPrimitives.ReadUInt32LittleEndian(header[20..]);
-        if (validateOnly && count == 1 && length > PreparedWalBlock.MaxGroupBytes)
+        if (streamLarge && count == 1 && length > PreparedWalBlock.MaxGroupBytes)
         {
-            ValidateLargeRecord(stream, length, checksum, expected);
+            ValidateLargeRecord(stream, length, checksum, expected, stage);
         }
         else
         {
@@ -145,7 +160,7 @@ internal static class WalBlockScanner
             : throw new InvalidDataException("Invalid WAL completion trailer.");
     }
 
-    private static void ValidateLargeRecord(WalInput stream, int length, uint checksum, ulong expected)
+    private static void ValidateLargeRecord(WalInput stream, int length, uint checksum, ulong expected, Action<JournalRecord, WalEntryReader?>? stage)
     {
         // Keep only the bounded record metadata until the entire payload passes its checksum.
         var buffer = ArrayPool<byte>.Shared.Rent(BinaryJournalCodec.MaxRecordPrefixSize);
@@ -153,21 +168,15 @@ internal static class WalBlockScanner
         {
             var prefix = buffer.AsSpan(0, BinaryJournalCodec.MaxRecordPrefixSize);
             stream.ReadExactly(prefix);
-            var crc = Crc32C.Append(Crc32C.InitialValue, prefix);
-            var remaining = length - prefix.Length;
-            while (remaining > 0)
-            {
-                var chunk = stream.ReadWindow(remaining);
-                crc = Crc32C.Append(crc, chunk);
-                remaining -= chunk.Length;
-            }
-
-            if (Crc32C.Finalize(crc) != checksum)
-                throw new InvalidDataException("Invalid WAL payload checksum.");
             if (ReadRecordLength(prefix, length) != length)
                 throw new InvalidDataException("Trailing WAL payload bytes.");
 
-            BinaryJournalCodec.ValidateRecordPrefix(prefix, length, expected);
+            var record = BinaryJournalCodec.DecodePrefix(prefix, length, expected, out var offset);
+            var first = buffer.AsMemory(offset, prefix.Length - offset);
+            var reader = new WalEntryReader(stream, first, length - prefix.Length, Crc32C.Append(Crc32C.InitialValue, prefix));
+            stage?.Invoke(record, reader);
+            if (reader.Finish() != checksum)
+                throw new InvalidDataException("Invalid WAL payload checksum.");
         }
         finally
         {

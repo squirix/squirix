@@ -60,16 +60,7 @@ internal static class BinaryJournalCodec
 
     internal static EncodeContext PrepareEncode(JournalRecord record) => EncodeContext.From(record);
 
-    internal static void ValidateRecordPrefix(ReadOnlySpan<byte> prefix, int length, ulong sequence) =>
-        _ = DecodePrefix(prefix, length, sequence, out _);
-
-    private static NotSupportedException CreateOperationNotEncodableException() => new("Journal operation cannot be encoded.");
-
-    private static string DecodeKey(ReadOnlySpan<byte> bytes) => System.Text.Unicode.Utf8.IsValid(bytes)
-        ? Encoding.UTF8.GetString(bytes)
-        : throw new InvalidDataException("Invalid UTF-8 in WAL key.");
-
-    private static JournalRecord DecodePrefix(ReadOnlySpan<byte> body, int length, ulong sequence, out int offset)
+    internal static JournalRecord DecodePrefix(ReadOnlySpan<byte> body, int length, ulong sequence, out int offset)
     {
         var header = ReadCheckedFrameHeader(body, sequence);
         var cacheKey = ReadCacheKey(body, in header, out offset);
@@ -105,6 +96,12 @@ internal static class BinaryJournalCodec
             EvictedKey = victim,
         };
     }
+
+    private static NotSupportedException CreateOperationNotEncodableException() => new("Journal operation cannot be encoded.");
+
+    private static string DecodeKey(ReadOnlySpan<byte> bytes) => System.Text.Unicode.Utf8.IsValid(bytes)
+        ? Encoding.UTF8.GetString(bytes)
+        : throw new InvalidDataException("Invalid UTF-8 in WAL key.");
 
     private static CacheKey ReadCacheKey(ReadOnlySpan<byte> frameBody, in FrameHeader header, out int offset)
     {
