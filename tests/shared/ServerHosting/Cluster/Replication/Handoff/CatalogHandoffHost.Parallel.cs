@@ -176,6 +176,13 @@ internal static partial class CatalogHandoffHost
             var pair = await CreateRace.FindAsync(hosts, groups, null, token);
             await VerifyActiveAsync(pair, keys[0], epoch, "target-ack", token);
             await VerifyActiveAsync(pair, keys[1], epoch, "target-ack", token);
+
+            // Restarting the target leader can also elect a new source leader. The moved keys
+            // only prove that the target serves reads. Fence the source before the control GET
+            // captures its range prefix, since the wire read pins it before confirming ReadIndex.
+            await pair.Source.Committer.ConfirmReadAsync(token);
+            var prefix = pair.Source.Committer.Applier.ServingRangePrefix;
+            _ = await Assert.That(prefix?.Image.Applied.Term).IsEqualTo(pair.Source.Term);
             await CursorWire.ReadAsync(pair.Source, keys[2].Route.Epoch, Values(keys[2], "control-ack"), keys[2].History, token);
         }
 
