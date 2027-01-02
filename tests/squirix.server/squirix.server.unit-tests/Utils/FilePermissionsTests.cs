@@ -19,7 +19,6 @@ public sealed class FilePermissionsTests : ServerUnitTestBase
     private const UnixFileMode LooseFile = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
 
     /// <summary>A group directory created through <see cref="DirectoryEx" /> is owner-only.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CreateDirectoryIsOwnerOnly(CancellationToken cancellationToken)
     {
@@ -33,7 +32,6 @@ public sealed class FilePermissionsTests : ServerUnitTestBase
     }
 
     /// <summary>A file opened for creation, and one that already existed, ends up owner-only.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OpenPrivateRestrictsNewAndExistingFiles(CancellationToken cancellationToken)
     {

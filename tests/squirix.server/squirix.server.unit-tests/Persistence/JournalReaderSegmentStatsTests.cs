@@ -17,7 +17,6 @@ namespace Squirix.Server.UnitTests.Persistence;
 public sealed class JournalReaderSegmentStatsTests : IsolatedStorageTestBase
 {
     /// <summary>GetOnDiskSegmentStats counts journal segments and sums their byte lengths in one pass.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SegmentStatsCountsAndSumsBytes(CancellationToken cancellationToken)
     {

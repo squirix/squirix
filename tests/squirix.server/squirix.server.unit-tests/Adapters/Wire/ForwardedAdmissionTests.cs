@@ -31,7 +31,6 @@ public sealed class ForwardedAdmissionTests : DisposableServerUnitTestBase
     private readonly Meter _meterB = new("test-forwarded-b");
 
     /// <summary>A forward to an owner whose only permit is taken is refused at once and never holds an entry slot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BusyPeerRejectsWithoutHoldingEntrySlot(CancellationToken cancellationToken)
     {
@@ -67,7 +66,6 @@ public sealed class ForwardedAdmissionTests : DisposableServerUnitTestBase
     /// Both entry nodes hold their only slot while their forwarded request reaches the other node, which is full too.
     /// Each owner refuses at once, so both callers fail without a queue timeout and both slots come back.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SymmetricCrossForwardFailsFast(CancellationToken cancellationToken)
     {

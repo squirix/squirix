@@ -22,7 +22,6 @@ namespace Squirix.Server.UnitTests.Acorin;
 public sealed class CacheExpirationTests : ServerUnitTestBase
 {
     /// <summary>Verifies TryAddAsync stores absolute expiration metadata that GetEntryAsync can read back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddPreservesAbsoluteExpiry(CancellationToken cancellationToken)
     {
@@ -42,7 +41,6 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies TryAddAsync treats an expired existing entry as absent and inserts a new value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddReplacesExpiredEntry(CancellationToken cancellationToken)
     {
@@ -59,7 +57,6 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>When the absolute deadline is earlier than the relative one, the absolute one wins.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarliestAbsoluteDeadlineWins(CancellationToken cancellationToken)
     {
@@ -77,7 +74,6 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>Both relative and absolute expiration are respected; the earlier deadline wins.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarliestDeadlineWins(CancellationToken cancellationToken)
     {
@@ -152,7 +148,6 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>A raw read observes expiry without triggering local deletion.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RawReadDoesNotDeleteExpiredEntry(CancellationToken cancellationToken)
     {
@@ -169,7 +164,6 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies remove operations treat expired keys as missing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpiredKeyReturnsFalse(CancellationToken cancellationToken)
     {
@@ -185,7 +179,6 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>Relative expiration exceeding the DateTime range saturates instead of throwing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetAsyncSaturatesHugeRelativeExpiration(CancellationToken cancellationToken)
     {
@@ -199,7 +192,6 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>TouchAsync with relative expiration exceeding the DateTime range saturates instead of throwing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchAsyncSaturatesHugeExpiration(CancellationToken cancellationToken)
     {

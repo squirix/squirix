@@ -27,7 +27,6 @@ public sealed class OwnerRouterRerouteTests
     private const int TightDeadlineMilliseconds = 500;
 
     /// <summary>Canceling the call while it waits for a leader ends it without any attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelDuringWaitMakesNoAttempt(CancellationToken cancellationToken)
     {
@@ -44,7 +43,6 @@ public sealed class OwnerRouterRerouteTests
     }
 
     /// <summary>A reroute never starts once the deadline of the operation passed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredBudgetMakesNoAttempt(CancellationToken cancellationToken)
     {
@@ -136,7 +134,6 @@ public sealed class OwnerRouterRerouteTests
     }
 
     /// <summary>A stale answer with no other route known ends as unavailable instead of repeating the refused attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoOtherRouteIsUnavailable(CancellationToken cancellationToken)
     {
@@ -201,7 +198,6 @@ public sealed class OwnerRouterRerouteTests
     /// A second stale answer ends the operation as unavailable with the leader-changed detail, after exactly two attempts; the hinted route is
     /// not refuted, so a term a peer supplied never hides a leader in the table.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SecondStaleIsUnavailable(CancellationToken cancellationToken)
     {
@@ -269,7 +265,6 @@ public sealed class OwnerRouterRerouteTests
     }
 
     /// <summary>A hint naming a node outside the replica set reaches no peer client; with no other leader the operation is unavailable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnknownNodeHintIsNotForwarded(CancellationToken cancellationToken)
     {

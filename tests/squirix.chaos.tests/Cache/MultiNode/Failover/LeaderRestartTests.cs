@@ -27,7 +27,6 @@ public sealed class LeaderRestartTests
     private const string Group = "nodeA";
 
     /// <summary>The leader stops, the majority elects a new leader and commits a write, and the former leader restarts and catches up.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
     [ExecutionPriority(Priority.Critical)]

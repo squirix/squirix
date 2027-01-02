@@ -25,7 +25,6 @@ namespace Squirix.Server.UnitTests.Persistence.Manifest;
 public sealed class RetentionWorkerTests : ServerUnitTestBase
 {
     /// <summary>Invalid DataDir causes cleanup failure reporting without crashing the worker.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CleanupWithBadDirRecordsFailure(CancellationToken cancellationToken)
     {
@@ -47,7 +46,6 @@ public sealed class RetentionWorkerTests : ServerUnitTestBase
     }
 
     /// <summary>A manifest whose current journal lies below the replay floor deletes nothing: the layout is not trusted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PassKeepsAllBelowCurrentFloor(CancellationToken cancellationToken)
     {
@@ -66,7 +64,6 @@ public sealed class RetentionWorkerTests : ServerUnitTestBase
     }
 
     /// <summary>A pass never deletes the replay floor segment, the active segment or a roll target above it, and records nothing when it deleted nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PassKeepsReplayFloorActiveAndTarget(CancellationToken cancellationToken)
     {
@@ -86,7 +83,6 @@ public sealed class RetentionWorkerTests : ServerUnitTestBase
     }
 
     /// <summary>A pass deletes only the segments below the replay floor and tells the journal exactly how many segments and bytes it freed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PassRecordsFreedCapacity(CancellationToken cancellationToken)
     {
@@ -112,7 +108,6 @@ public sealed class RetentionWorkerTests : ServerUnitTestBase
     /// After a stop, the pass already running finishes but no further pass starts: work queued behind it before the stop is dropped and work
     /// scheduled after the stop is ignored.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StoppedWorkerStartsNoFurtherPass(CancellationToken cancellationToken)
     {

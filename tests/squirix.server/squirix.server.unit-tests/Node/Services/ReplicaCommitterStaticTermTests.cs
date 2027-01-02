@@ -33,7 +33,6 @@ public sealed class ReplicaCommitterStaticTermTests : ServerUnitTestBase
     /// A static pipeline running in term one when an election raises the log refuses its next write as stale-term, and the restart that
     /// follows refuses with no leader authority; nothing is appended.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RunningStaticPipelineRefuses(CancellationToken cancellationToken)
     {
@@ -64,7 +63,6 @@ public sealed class ReplicaCommitterStaticTermTests : ServerUnitTestBase
     }
 
     /// <summary>A static leader of a fresh log commits in term one, and its followers see term one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaticLeaderLeadsTermOne(CancellationToken cancellationToken)
     {
@@ -83,7 +81,6 @@ public sealed class ReplicaCommitterStaticTermTests : ServerUnitTestBase
     }
 
     /// <summary>A static leader whose log an election raised to term two refuses every write with no leader authority; nothing is appended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaticLeaderRefusesTermAboveOne(CancellationToken cancellationToken)
     {
@@ -116,7 +113,6 @@ public sealed class ReplicaCommitterStaticTermTests : ServerUnitTestBase
     /// Verification of a static leader whose log moved past term one reports the group blocked on every pass, warns once per log term,
     /// and sends no entry to any follower.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaticProbeBlockedAboveTermOne(CancellationToken cancellationToken)
     {
@@ -146,7 +142,6 @@ public sealed class ReplicaCommitterStaticTermTests : ServerUnitTestBase
     /// An election that raises the log past term one while verification probes the followers of a restarted owner makes the static start refuse under the commit
     /// gate: verification reports the group blocked instead of failing, and nothing is appended.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TermRaisedDuringProbeIsBlocked(CancellationToken cancellationToken)
     {

@@ -19,7 +19,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class RejoinSafetyTests : NodeIntegrationTestBase
 {
     /// <summary>A restarted replica with a ready log regains eligibility while stale terms still step it down.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadyLogRegainsEligibility(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class RejoinSafetyTests : NodeIntegrationTestBase
     }
 
     /// <summary>A restarted replica whose log has not finished startup validation stays out of elections.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnreadyLogStaysIneligible(CancellationToken cancellationToken)
     {

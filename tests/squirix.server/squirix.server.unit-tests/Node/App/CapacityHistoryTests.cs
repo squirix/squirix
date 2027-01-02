@@ -121,7 +121,6 @@ public sealed class CapacityHistoryTests : IsolatedStorageTestBase
     }
 
     /// <summary>Repeated committed replacements on independent segments must finish before the compactor resumes.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task CompactionIsolation(CancellationToken token)
     {

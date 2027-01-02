@@ -41,14 +41,12 @@ public sealed class NoQuorumFailoverTests
     /// The surviving node followed the group, so no leader exists to commit the write. Once the node knows no leader, a read through it is
     /// refused as unavailable by the node itself, within one per-attempt timeout of the SDK, so the SDK reports the refusal and not a timeout.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]
     public Task SurvivingFollowerFailsWrites(CancellationToken cancellationToken) => WriteFailsAsync(nameof(SurvivingFollowerFailsWrites), false, cancellationToken);
 
     /// <summary>The surviving node led the group, so it alone appends the write and never gets a majority for it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]

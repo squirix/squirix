@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling.Recovery;
 public sealed class JournalTruncatedSegmentReplayTests : IsolatedStorageTestBase
 {
     /// <summary>Verifies replay failure reporting is non-destructive: reading malformed frames does not mutate segment bytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MalformedFrameLeavesSegmentFileIntact(CancellationToken cancellationToken)
     {
@@ -48,7 +47,6 @@ public sealed class JournalTruncatedSegmentReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>CRC mismatch throws <see cref="InvalidDataException" /> to surface corruption.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadAllThrowsOnCrcMismatch(CancellationToken cancellationToken)
     {
@@ -73,7 +71,6 @@ public sealed class JournalTruncatedSegmentReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies the first complete block survives a torn completion trailer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TornSecondTrailerYieldsFirstOnly(CancellationToken cancellationToken)
     {

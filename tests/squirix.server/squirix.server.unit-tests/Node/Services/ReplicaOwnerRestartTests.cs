@@ -20,7 +20,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class ReplicaOwnerRestartTests : ServerUnitTestBase
 {
     /// <summary>A retry of a committed write replays its outcome while the group has no write majority; a new write is still refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedRetryReplaysWithoutMajority(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class ReplicaOwnerRestartTests : ServerUnitTestBase
     }
 
     /// <summary>Followers that do not hold the leader tail are never marked ready, so no write reaches a majority.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DivergedFollowersNeverBecomeReady(CancellationToken cancellationToken)
     {
@@ -81,7 +79,6 @@ public sealed class ReplicaOwnerRestartTests : ServerUnitTestBase
     }
 
     /// <summary>A follower that becomes reachable after the coordinator started is admitted and counts toward later writes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateFollowerCountsAfterVerification(CancellationToken cancellationToken)
     {
@@ -103,7 +100,6 @@ public sealed class ReplicaOwnerRestartTests : ServerUnitTestBase
     }
 
     /// <summary>A follower reporting a longer log than the leader is held back for catch-up instead of counting.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LongerFollowerIsNotReady(CancellationToken cancellationToken)
     {
@@ -122,7 +118,6 @@ public sealed class ReplicaOwnerRestartTests : ServerUnitTestBase
     }
 
     /// <summary>Followers holding the leader tail are verified on the first write and the write commits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnerRestartCommitsWithFollowersUp(CancellationToken cancellationToken)
     {
@@ -139,7 +134,6 @@ public sealed class ReplicaOwnerRestartTests : ServerUnitTestBase
     }
 
     /// <summary>A follower refusing for a reason unrelated to its log leaves its slot untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedFollowerStaysRecovering(CancellationToken cancellationToken)
     {
@@ -156,7 +150,6 @@ public sealed class ReplicaOwnerRestartTests : ServerUnitTestBase
     }
 
     /// <summary>A follower that is down at restart stays out of the quorum while the write still commits on the majority.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartedOwnerCommitsWithFollowerDown(CancellationToken cancellationToken)
     {
@@ -176,7 +169,6 @@ public sealed class ReplicaOwnerRestartTests : ServerUnitTestBase
     }
 
     /// <summary>Verification without any reachable follower leaves every slot recovering and starts nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VerificationWithoutFollowersStaysPending(CancellationToken cancellationToken)
     {
@@ -197,7 +189,6 @@ public sealed class ReplicaOwnerRestartTests : ServerUnitTestBase
     }
 
     /// <summary>A write that cannot reach a majority is refused retryably before the local append, so it leaves no uncommitted tail behind.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteWithoutMajorityLeavesNoTail(CancellationToken cancellationToken)
     {

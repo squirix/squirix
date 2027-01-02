@@ -27,7 +27,6 @@ public sealed class ReplicaGroupBootstrapTests : ServerUnitTestBase
     private static readonly string[] Members = ["n1", "n2", "n3"];
 
     /// <summary>An offer call that the stopping token canceled and that surfaces as an RPC fault ends the iteration with a cancellation, not as a refused offer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledOfferCallPropagates(CancellationToken cancellationToken)
     {
@@ -49,7 +48,6 @@ public sealed class ReplicaGroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A status call that the stopping token canceled and that surfaces as an RPC fault ends the iteration with a cancellation, not as a member to wait for.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledStatusCallPropagates(CancellationToken cancellationToken)
     {
@@ -71,7 +69,6 @@ public sealed class ReplicaGroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A member that holds a complete copy blocks every offer, and the outcome names it, even when another member does not answer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompleteMemberBlocksOffersAndIsNamed(CancellationToken cancellationToken)
     {
@@ -89,7 +86,6 @@ public sealed class ReplicaGroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A copy that is complete already ends the start at once and calls nobody.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompleteOwnerCallsNobody(CancellationToken cancellationToken)
     {
@@ -106,7 +102,6 @@ public sealed class ReplicaGroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A member that is incomplete, not ready, refusing, of another topology or generation, or of an unknown state blocks every offer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MemberUnfitToSeedBlocksOffers(CancellationToken cancellationToken)
     {
@@ -139,7 +134,6 @@ public sealed class ReplicaGroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A member that is reachable for the status but not for the offer is reported as having given no answer, with no state.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OfferWithoutAnswerIsRefused(CancellationToken cancellationToken)
     {
@@ -156,7 +150,6 @@ public sealed class ReplicaGroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A member that refuses the offer keeps the own copy unseeded, although the offers before it were accepted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedOfferKeepsOwnerUnseeded(CancellationToken cancellationToken)
     {
@@ -175,7 +168,6 @@ public sealed class ReplicaGroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>An iteration that stopped after some offers leaves harmless offers, and the next iteration offers again and completes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SecondIterationCompletes(CancellationToken cancellationToken)
     {
@@ -197,7 +189,6 @@ public sealed class ReplicaGroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A member that does not answer blocks every offer, and the own copy stays unseeded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnreachableMemberBlocksOffers(CancellationToken cancellationToken)
     {
@@ -216,7 +207,6 @@ public sealed class ReplicaGroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>Every member reports an unseeded copy: every one is offered, and then the own copy is complete.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnseededMembersAreOffered(CancellationToken cancellationToken)
     {

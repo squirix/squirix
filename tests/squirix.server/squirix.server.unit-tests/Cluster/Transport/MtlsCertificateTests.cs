@@ -27,7 +27,6 @@ public sealed class MtlsCertificateTests : ServerUnitTestBase
     }
 
     /// <summary>The loader's dispose releases its hold once; repeating it cannot steal the hold of another holder.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeReleasesTheLoaderHoldOnce(CancellationToken cancellationToken)
     {
@@ -44,7 +43,6 @@ public sealed class MtlsCertificateTests : ServerUnitTestBase
     }
 
     /// <summary>A hold releases once; repeating its dispose cannot free the certificates under the loader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HoldReleasesOnce(CancellationToken cancellationToken)
     {
@@ -63,7 +61,6 @@ public sealed class MtlsCertificateTests : ServerUnitTestBase
     }
 
     /// <summary>The certificates are freed when the last transport hold releases after the loader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LastReleaseByHoldFreesCertificates(CancellationToken cancellationToken)
     {
@@ -84,7 +81,6 @@ public sealed class MtlsCertificateTests : ServerUnitTestBase
     }
 
     /// <summary>The certificates are freed when the loader releases after the last transport hold.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LastReleaseByLoaderFreesCertificates(CancellationToken cancellationToken)
     {
@@ -103,7 +99,6 @@ public sealed class MtlsCertificateTests : ServerUnitTestBase
     }
 
     /// <summary>Freed material cannot be retained again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetainAfterReleaseThrows(CancellationToken cancellationToken)
     {

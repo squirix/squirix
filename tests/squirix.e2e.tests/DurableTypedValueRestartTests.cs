@@ -16,7 +16,6 @@ namespace Squirix.E2ETests;
 public sealed class DurableTypedValueRestartTests
 {
     /// <summary>Verifies both custom value types are restored from the journal after a restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartRestoresTypedValuesFromJournal(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class DurableTypedValueRestartTests
     }
 
     /// <summary>Verifies RestartSkipsExpiredCustomRecord.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartSkipsExpiredCustomRecord(CancellationToken cancellationToken)
     {

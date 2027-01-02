@@ -19,7 +19,6 @@ public sealed class ReplicaApplySignalTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>Canceling the token ends the wait with the canceled result, without an exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationEndsTheWaitWithoutThrowing(CancellationToken cancellationToken)
     {
@@ -33,7 +32,6 @@ public sealed class ReplicaApplySignalTests : ServerUnitTestBase
     }
 
     /// <summary>With nothing pending the wait ends when the delay elapses on the given clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DelayEndsAnIdleWait(CancellationToken cancellationToken)
     {
@@ -48,7 +46,6 @@ public sealed class ReplicaApplySignalTests : ServerUnitTestBase
     }
 
     /// <summary>Notifications raised before the wait coalesce into one, and the signal can be raised again afterwards.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotificationsCoalesce(CancellationToken cancellationToken)
     {
@@ -65,7 +62,6 @@ public sealed class ReplicaApplySignalTests : ServerUnitTestBase
     }
 
     /// <summary>A notification raised before the wait ends it at once, long before the delay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotifyBeforeWaitEndsItAtOnce(CancellationToken cancellationToken)
     {
@@ -79,7 +75,6 @@ public sealed class ReplicaApplySignalTests : ServerUnitTestBase
     }
 
     /// <summary>A notification raised while the loop waits ends the wait at once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotifyDuringWaitEndsIt(CancellationToken cancellationToken)
     {
@@ -93,7 +88,6 @@ public sealed class ReplicaApplySignalTests : ServerUnitTestBase
     }
 
     /// <summary>A notification pending when the token is already canceled is still taken, so no entry is missed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingNotificationWinsOverCancellation(CancellationToken cancellationToken)
     {

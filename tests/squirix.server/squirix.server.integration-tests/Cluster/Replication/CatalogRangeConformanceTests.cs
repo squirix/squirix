@@ -34,7 +34,6 @@ public sealed class CatalogRangeConformanceTests
     private static readonly CatalogGroupPlan Target = RangeGroupAdmission.Initial(Manifest)[1];
 
     /// <summary>A mirror confirms admission after restart and persists the new owner before serving it.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task MirrorRetainsPublishedMapAcrossRestart(CancellationToken token)
     {
@@ -142,7 +141,6 @@ public sealed class CatalogRangeConformanceTests
     }
 
     /// <summary>Compaction preserves the epoch fence when a range returns to its original owner.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RecycledSlotRejectsOldAttempt(CancellationToken token)
     {
@@ -233,7 +231,6 @@ public sealed class CatalogRangeConformanceTests
     }
 
     /// <summary>A replacement leader recovers a published prefix and an independent, reserved neighbor.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ReplayedRangeTraceMatchesModel(CancellationToken token)
     {

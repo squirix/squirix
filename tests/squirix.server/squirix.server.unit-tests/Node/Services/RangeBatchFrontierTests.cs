@@ -28,7 +28,6 @@ public sealed class RangeBatchFrontierTests
     private static readonly RangeTransferRecord Freeze = new(Interval, FreezeStamp, RangeTransferStep.Freeze, FreezeStamp, 0, ReplicaTargetStageDigest.Empty);
 
     /// <summary>A missing source value cannot hide a retained outcome, incomplete rebuild or unsettled operation.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task EmptyRequiresExactPinAndNoMetadata(CancellationToken token)
     {
@@ -60,7 +59,6 @@ public sealed class RangeBatchFrontierTests
     }
 
     /// <summary>Partition hash, then the exact UTF-8 namespace and key, determines the cursor.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task HashPrecedesNamespace(CancellationToken token)
     {
@@ -75,7 +73,6 @@ public sealed class RangeBatchFrontierTests
     }
 
     /// <summary>A receipt-only tuple leads the page. A duplicate value and receipt count as one tuple.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ResumesAfterExactTuple(CancellationToken token)
     {

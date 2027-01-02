@@ -18,7 +18,6 @@ namespace Squirix.UnitTests;
 public sealed class RemoteRpcErrorMappingTests
 {
     /// <summary>The missing-operation-id mapping retains its original transport cause.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RequiredIdPreservesTransportCause(CancellationToken cancellationToken)
     {
@@ -31,7 +30,6 @@ public sealed class RemoteRpcErrorMappingTests
     }
 
     /// <summary>The exact reuse detail maps to the public exception and retains the transport cause.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReuseMismatchPreservesTransportCause(CancellationToken cancellationToken)
     {

@@ -16,7 +16,6 @@ namespace Squirix.Server.UnitTests.Persistence.Replication;
 public sealed class GroupLogDurabilityTests : ServerUnitTestBase
 {
     /// <summary>A segmented write retains the exact payload slice and produces the original recoverable frame layout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SegmentedFramePreservesLayout(CancellationToken cancellationToken)
     {
@@ -49,7 +48,6 @@ public sealed class GroupLogDurabilityTests : ServerUnitTestBase
     }
 
     /// <summary>Adopting a sealed file leaves the length unknown, so the first write at its end sizes the file once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdoptLeavesTheLengthUnknown(CancellationToken cancellationToken)
     {
@@ -85,7 +83,6 @@ public sealed class GroupLogDurabilityTests : ServerUnitTestBase
     }
 
     /// <summary>Adopting a sealed file makes it the live log and empties the file it supersedes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdoptMovesTheLiveLogAndEmptiesTheOldFile(CancellationToken cancellationToken)
     {
@@ -137,7 +134,6 @@ public sealed class GroupLogDurabilityTests : ServerUnitTestBase
     }
 
     /// <summary>Creating the first log seals generation 1 into the file and leaves it as the live log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CreateSealsTheFirstGeneration(CancellationToken cancellationToken)
     {
@@ -155,7 +151,6 @@ public sealed class GroupLogDurabilityTests : ServerUnitTestBase
     }
 
     /// <summary>A failed write leaves the length unknown, so the next write at the former end still sizes the file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedWriteMakesTheNextWriteSizeTheFile(CancellationToken cancellationToken)
     {
@@ -211,7 +206,6 @@ public sealed class GroupLogDurabilityTests : ServerUnitTestBase
     }
 
     /// <summary>Opening a standby file empties whatever an earlier generation left in it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OpenStandbyEmptiesAnExistingFile(CancellationToken cancellationToken)
     {
@@ -224,7 +218,6 @@ public sealed class GroupLogDurabilityTests : ServerUnitTestBase
     }
 
     /// <summary>Appending exactly at the known end of the file does not size the file again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SequentialAppendsDoNotSizeTheFile(CancellationToken cancellationToken)
     {
@@ -248,7 +241,6 @@ public sealed class GroupLogDurabilityTests : ServerUnitTestBase
     }
 
     /// <summary>After a truncate the next write skips sizing at the new end and sizes the file when it starts before it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TruncateSetsTheKnownLength(CancellationToken cancellationToken)
     {
@@ -300,7 +292,6 @@ public sealed class GroupLogDurabilityTests : ServerUnitTestBase
     }
 
     /// <summary>A write that starts before the end of the file cuts the stale suffix.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WritingBeforeTheEndCutsTheStaleSuffix(CancellationToken cancellationToken)
     {

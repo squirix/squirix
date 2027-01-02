@@ -29,7 +29,6 @@ public sealed class DynamicLargeTransferTests
     }
 
     /// <summary>Every large value and deadline survives bounded range movement and physical target-leader loss.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(720_000)]

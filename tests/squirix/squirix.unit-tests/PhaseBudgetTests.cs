@@ -48,7 +48,6 @@ public sealed class PhaseBudgetTests
     }
 
     /// <summary>Caller cancellation during a budget-limited backoff remains caller cancellation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerCancelDuringBackoff(CancellationToken cancellationToken)
     {
@@ -65,7 +64,6 @@ public sealed class PhaseBudgetTests
     }
 
     /// <summary>Time spent queued is not granted again when the attempt starts.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedAttemptKeepsSpentBudget(CancellationToken cancellationToken)
     {
@@ -94,7 +92,6 @@ public sealed class PhaseBudgetTests
     }
 
     /// <summary>Retrying a timed-out attempt retains the time spent before the next attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetryKeepsRemainingBudget(CancellationToken cancellationToken)
     {
@@ -144,7 +141,6 @@ public sealed class PhaseBudgetTests
     }
 
     /// <summary>An operation whose budget is already spent never enters the action or creates a timer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SpentBudgetDoesNotStartAttempt(CancellationToken cancellationToken)
     {

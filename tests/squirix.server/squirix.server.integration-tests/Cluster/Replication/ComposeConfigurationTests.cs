@@ -17,7 +17,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class ComposeConfigurationTests
 {
     /// <summary>Development compose matches the RF=3 layout with mTLS.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DevComposeMatchesRfThreeLayout(CancellationToken cancellationToken)
     {
@@ -26,7 +25,6 @@ public sealed class ComposeConfigurationTests
     }
 
     /// <summary>The mounted manifest admits the three demo groups. Expansion uses only the join path.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RangeManifestMatchesExpansion(CancellationToken cancellationToken)
     {
@@ -78,7 +76,6 @@ public sealed class ComposeConfigurationTests
     }
 
     /// <summary>Release compose matches the RF=3 layout with homogeneous images.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReleaseComposeMatchesRfThreeLayout(CancellationToken cancellationToken)
     {
@@ -88,7 +85,6 @@ public sealed class ComposeConfigurationTests
     }
 
     /// <summary>All compose node settings enable persistence and agree on the RF=3 topology.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SharedSettingsMatchRfThreeLayout(CancellationToken cancellationToken)
     {

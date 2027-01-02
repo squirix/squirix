@@ -114,7 +114,6 @@ public sealed class RespClusterTests : RespClusterFixture
     }
 
     /// <summary>A quorum-committed conditional replacement is visible after the original leader stops.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(90_000)]
     public async Task RespReplacementSurvivesLeaderLoss(CancellationToken cancellationToken)

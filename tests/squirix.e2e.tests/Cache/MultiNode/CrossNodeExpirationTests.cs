@@ -14,7 +14,6 @@ namespace Squirix.E2ETests.Cache.MultiNode;
 public sealed class CrossNodeExpirationTests : CrossNodeClockTestBase
 {
     /// <summary>Verifies remote AddAsync treats an expired key as absent and inserts a new value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddNodeBTreatsExpiredRemoteKeyAsAbsent(CancellationToken cancellationToken)
     {
@@ -26,7 +25,6 @@ public sealed class CrossNodeExpirationTests : CrossNodeClockTestBase
     }
 
     /// <summary>Verifies remote TryAddAsync treats an expired key as absent and inserts a new value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddReplacesExpiredRemote(CancellationToken cancellationToken)
     {
@@ -38,7 +36,6 @@ public sealed class CrossNodeExpirationTests : CrossNodeClockTestBase
     }
 
     /// <summary>Verifies an expired remote-owner entry is observed as missing from another node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredFromNodeAIsMissingOnNodeB(CancellationToken cancellationToken)
     {
@@ -52,7 +49,6 @@ public sealed class CrossNodeExpirationTests : CrossNodeClockTestBase
     }
 
     /// <summary>Verifies GetExpirationAsync sees the expiration for a named-cache entry written by another node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetExpiryOnNodeBReturnsEntryFromNodeA(CancellationToken cancellationToken)
     {
@@ -64,7 +60,6 @@ public sealed class CrossNodeExpirationTests : CrossNodeClockTestBase
     }
 
     /// <summary>Verifies RemoveExpirationAsync from another node prevents expiration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PersistBeforeExpiryKeepsRemoteKeyAlive(CancellationToken cancellationToken)
     {
@@ -80,7 +75,6 @@ public sealed class CrossNodeExpirationTests : CrossNodeClockTestBase
     }
 
     /// <summary>Verifies remote RemoveExpirationAsync on a non-expiring key returns false and keeps the key live.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PersistNonExpiringOnNodeBKeepsKeyLive(CancellationToken cancellationToken)
     {
@@ -92,7 +86,6 @@ public sealed class CrossNodeExpirationTests : CrossNodeClockTestBase
     }
 
     /// <summary>Verifies remote RemoveExpirationAsync removes expiration once and returns false on subsequent calls for an already persistent key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PersistOnNodeBIdempotentForRemoteKey(CancellationToken cancellationToken)
     {
@@ -105,7 +98,6 @@ public sealed class CrossNodeExpirationTests : CrossNodeClockTestBase
     }
 
     /// <summary>Verifies remote RemoveExpirationAsync treats an expired key as missing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PersistOnNodeBSkipsExpiredRemoteKey(CancellationToken cancellationToken)
     {
@@ -117,7 +109,6 @@ public sealed class CrossNodeExpirationTests : CrossNodeClockTestBase
     }
 
     /// <summary>Verifies TouchAsync from another node extends a key before it expires.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoteTouchBeforeExpirationKeepsKeyAlive(CancellationToken cancellationToken)
     {
@@ -136,7 +127,6 @@ public sealed class CrossNodeExpirationTests : CrossNodeClockTestBase
     }
 
     /// <summary>Verifies remote RemoveAsync treats an expired key as missing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemovingOnNodeBIgnoresExpiredRemoteKey(CancellationToken cancellationToken)
     {
@@ -148,7 +138,6 @@ public sealed class CrossNodeExpirationTests : CrossNodeClockTestBase
     }
 
     /// <summary>Verifies remote TouchAsync on a non-expiring key adds expiration and keeps the value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchOnNodeBAddsExpiryAndKeepsValue(CancellationToken cancellationToken)
     {
@@ -161,7 +150,6 @@ public sealed class CrossNodeExpirationTests : CrossNodeClockTestBase
     }
 
     /// <summary>Verifies remote TouchAsync treats an expired key as missing and does not resurrect it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchOnNodeBDoesNotResurrectExpiredKey(CancellationToken cancellationToken)
     {
@@ -173,7 +161,6 @@ public sealed class CrossNodeExpirationTests : CrossNodeClockTestBase
     }
 
     /// <summary>Verifies TouchAsync can update expiration for a named-cache entry written by another node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchOnNodeBExtendsExpiryFromNodeAEntry(CancellationToken cancellationToken)
     {

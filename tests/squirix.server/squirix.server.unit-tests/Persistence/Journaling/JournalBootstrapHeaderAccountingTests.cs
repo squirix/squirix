@@ -24,7 +24,6 @@ public sealed class JournalBootstrapHeaderAccountingTests : ServerUnitTestBase
     private static readonly byte[] SamplePayload = [1, 2, 3];
 
     /// <summary>First append on a fresh journal includes the segment file header in UsedBytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FirstAppendCountsFileHeaderInUsedBytes(CancellationToken cancellationToken)
     {

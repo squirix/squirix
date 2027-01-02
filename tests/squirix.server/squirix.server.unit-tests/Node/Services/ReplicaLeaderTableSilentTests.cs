@@ -24,7 +24,6 @@ public sealed class ReplicaLeaderTableSilentTests : ServerUnitTestBase
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(2);
 
     /// <summary>A leader not heard from for one election timeout is no leader, while the view of the group is still served.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SilentLeaderIsNoLeader(CancellationToken cancellationToken)
     {
@@ -42,7 +41,6 @@ public sealed class ReplicaLeaderTableSilentTests : ServerUnitTestBase
     }
 
     /// <summary>A wait that began while the known leader was silent ends when a contact from that leader revives it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitEndsWhenSilentLeaderReturns(CancellationToken cancellationToken)
     {

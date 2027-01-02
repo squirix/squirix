@@ -22,7 +22,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class LargeWalEntryTests : IsolatedStorageTestBase
 {
     /// <summary>A large value can outlive replay without a copy and survives a snapshot spill.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ReplayAndMerge(CancellationToken token)
     {
@@ -64,7 +63,6 @@ public sealed class LargeWalEntryTests : IsolatedStorageTestBase
     }
 
     /// <summary>Splitting the key and payload preserves the exact partition bytes, checksum and expiry.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task IdenticalPartition(CancellationToken token)
     {
@@ -116,7 +114,6 @@ public sealed class LargeWalEntryTests : IsolatedStorageTestBase
     }
 
     /// <summary>A covered entry still needs checksum validation on replay, without another payload allocation.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task CoveredEntry(CancellationToken token)
     {

@@ -33,7 +33,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test-owner-forwarder");
 
     /// <summary>Admission is taken on the cache transport with the real client identity, and a refusal never reaches the owner.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdmissionPrecedesTheHop(CancellationToken cancellationToken)
     {
@@ -59,7 +58,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A write that may have committed on the owner is passed through without a second attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommitOutcomeUnknownIsNotRetried(CancellationToken cancellationToken)
     {
@@ -81,7 +79,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     /// A hop that failed to connect, as a raw failure or as the client status that carries it, surfaces as the retryable unreachable failure
     /// raised on this node; a transport failure that may follow a sent request stays an ordinary Unavailable.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConnectionFailureMapsToUnavailable(CancellationToken cancellationToken)
     {
@@ -117,7 +114,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A pool that is disposed under the call, at the client lookup or in the policy, surfaces as Unavailable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposedPoolMapsToUnavailable(CancellationToken cancellationToken)
     {
@@ -147,7 +143,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Every RPC reaches the owner as the same request instance on the matching method.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EveryRpcKeepsTheRequestInstance(CancellationToken cancellationToken)
     {
@@ -187,7 +182,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     }
 
     /// <summary>The forwarding defaults size the per-owner permits as half of the entry admission limit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardingDefaultsSizeThePermits(CancellationToken cancellationToken)
     {
@@ -225,7 +219,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     }
 
     /// <summary>The owner response is returned as is.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnerResponseIsReturnedUnchanged(CancellationToken cancellationToken)
     {
@@ -238,7 +231,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     }
 
     /// <summary>The owner failure keeps its status, detail and application trailers, including binary trailer values.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RelayPreservesApplicationTrailers(CancellationToken cancellationToken)
     {
@@ -272,7 +264,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     /// A failure the owner sent with the unreachable detail, or a client failure after the call started, is relayed and never taken for a
     /// failed connect of this node.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RelayedUnreachableIsNotLocal(CancellationToken cancellationToken)
     {
@@ -300,7 +291,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     }
 
     /// <summary>An admission refusal by the owner passes through to the client after one attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ResourceExhaustedIsNotRetried(CancellationToken cancellationToken)
     {
@@ -319,7 +309,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A ring-fenced refusal from the owner does not fence the entry node, because the owner agrees with it on the ring.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RingFencedFromOwnerDoesNotFence(CancellationToken cancellationToken)
     {
@@ -339,7 +328,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A ring-mismatch refusal from the owner fences the entry node and reaches the client with its trailer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RingMismatchFromOwnerFencesEntryNode(CancellationToken cancellationToken)
     {
@@ -360,7 +348,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A stale-owner refusal from the owner does not fence the entry node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleOwnerFromOwnerDoesNotFence(CancellationToken cancellationToken)
     {
@@ -379,7 +366,6 @@ public sealed class OwnerRpcForwarderTests : DisposableServerUnitTestBase
     }
 
     /// <summary>An Unavailable from the owner is relayed after one attempt and frees the entry slot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnavailableFromOwnerIsNotRetried(CancellationToken cancellationToken)
     {

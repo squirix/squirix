@@ -58,7 +58,6 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     /// Disposing the committer while a write past its majority is stuck in the memory apply returns within the shutdown budget, logs the
     /// leak, refuses new writes, and leaves the in-flight write to complete once the apply recovers.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommitterDisposeBoundedUnderStall(CancellationToken cancellationToken)
     {
@@ -95,7 +94,6 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     /// A new operation refused because the group idempotency state is full gets a retryable refusal before anything is appended, and the
     /// refusal is counted once; the committer keeps running: a retry of a recorded operation still replays its outcome.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FullIdempotencyRefusesRetryably(CancellationToken cancellationToken)
     {
@@ -142,7 +140,6 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     /// A write stuck in its commit-index advance after the majority, left behind by the committer's shutdown leak, is released by the
     /// registry dispose within the log budget: the caller gets COMMIT_OUTCOME_UNKNOWN caused by the dispose, and the log reports its leak.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LogDisposeReleasesLeakedCommit(CancellationToken cancellationToken)
     {
@@ -176,7 +173,6 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     /// A write stuck in its local frame flush, before the append counts, is released by the registry dispose after the committer's
     /// shutdown leak with COMMIT_OUTCOME_UNKNOWN: the flush may still land through the leaked handle, so the append is unconfirmed.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LogDisposeReleasesPreAppendStall(CancellationToken cancellationToken)
     {
@@ -212,7 +208,6 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     /// (not COMMIT_OUTCOME_UNKNOWN), because its outcome would be prepared from memory that misses the entry; once the apply recovers,
     /// the retried write applies after the entry, in log order.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingApplyRefusesWriteDefinitely(CancellationToken cancellationToken)
     {
@@ -244,7 +239,6 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     /// With one group log stuck in a flush, the registry dispose closes the other log without waiting for the stuck one's budget, which
     /// runs on a fake clock that moves only after the idle log closed, and returns once that single budget expired; the other group's directory can be reopened.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The stalled group log is not open.</exception>
     [Test]
     public async Task RegistryDisposeBoundedWithStalledLog(CancellationToken cancellationToken)
@@ -314,7 +308,6 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     /// Unavailable with COMMIT_OUTCOME_UNKNOWN), and the domain error mapping keeps it that way instead of turning it into a precondition failure.
     /// The unknown commit is counted once, by the kind of record it carried.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplicatedUnknownMapsToStableContract(CancellationToken cancellationToken)
     {
@@ -379,7 +372,6 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     /// A committer resync (the group lost and regained its write majority) applies the old coordinator's committed-but-unapplied entry
     /// before replacing the coordinator, instead of dropping it together with the coordinator.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ResyncDrivesCommittedPendingApply(CancellationToken cancellationToken)
     {
@@ -398,7 +390,6 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     /// A committer resync whose committed entry still cannot be applied refuses the write definitely and keeps the old coordinator with
     /// the entry, so the next resync after the apply recovers applies it before any newer write.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ResyncKeepsPendingApply(CancellationToken cancellationToken)
     {
@@ -424,7 +415,6 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     /// A write whose follower never answers ends with COMMIT_OUTCOME_UNKNOWN once a shortened commit budget expires on the committer's clock, with
     /// its entry kept in the local log.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ShortCommitBudgetYieldsUnknown(CancellationToken cancellationToken)
     {

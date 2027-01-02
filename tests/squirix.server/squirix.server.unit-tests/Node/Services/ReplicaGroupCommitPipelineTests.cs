@@ -29,7 +29,6 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>An append that ran out of its budget while it waited for the gate of the log is a failed append, and nothing stays in flight.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BudgetCancellationIsCounted(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
     }
 
     /// <summary>A log that is disposed under an append says nothing about its health: the append is not counted, and nothing stays in flight.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposedLogIsNotCounted(CancellationToken cancellationToken)
     {
@@ -63,7 +61,6 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
     }
 
     /// <summary>A drained dispose answers not ready: the write was refused by shutdown before anything was scheduled, and the append counts as a refusal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposedLogNotReadyIsShutdownRefusal(CancellationToken cancellationToken)
     {
@@ -80,7 +77,6 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
     }
 
     /// <summary>An elected leader heartbeats on its own schedule, so advancing its commit index sends nothing extra.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ElectedAdvanceSendsNoHeartbeat(CancellationToken cancellationToken)
     {
@@ -114,7 +110,6 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
     }
 
     /// <summary>The fan-out of an entry this pipeline did not append last is refused instead of sending it out of order.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FanOutOfOtherEntryIsRefused(CancellationToken cancellationToken)
     {
@@ -143,7 +138,6 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
     /// A leader at slot 1 sends to slots 0 and 2 through its two senders: the fan-out of slot 2 takes the acknowledgement of the sender of
     /// n3, and a lagging slot 0 is reported as n1.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaderAtSlotOneMapsSenders(CancellationToken cancellationToken)
     {
@@ -184,7 +178,6 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
     /// The local append alone sends the entry to every follower, so an exception between the append and the fan-out of the coordinator
     /// cannot leave it unsent; the fan-out then takes the queued acknowledgements.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LocalAppendQueuesEveryFollower(CancellationToken cancellationToken)
     {
@@ -212,7 +205,6 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
     }
 
     /// <summary>A not-ready answer of a log that is not disposed stays a plain refusal, and the append counts as a refusal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OpenLogNotReadyStaysPlainRefusal(CancellationToken cancellationToken)
     {
@@ -232,7 +224,6 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
     /// A static leader sends the commit index to idle followers once the debounce after it advanced passes, so the last committed entries do
     /// not wait for a write that may never come; advancing to the same index again sends nothing more.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaticAdvanceHeartbeatsIdleFollowers(CancellationToken cancellationToken)
     {
@@ -273,7 +264,6 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
     }
 
     /// <summary>An append that succeeds is counted and clears the blocked mark a refusal left.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SuccessClearsRefusal(CancellationToken cancellationToken)
     {
@@ -288,7 +278,6 @@ public sealed class ReplicaGroupCommitPipelineTests : IsolatedStorageTestBase
     }
 
     /// <summary>An append that throws and leaves the log latched is a refusal that stays, not a plain failure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ThrownAppendLeavingLatchedLogIsRefused(CancellationToken cancellationToken)
     {

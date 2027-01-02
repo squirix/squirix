@@ -48,7 +48,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>An append give-up neither counts toward nor lengthens the authority window of the next leadership.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendGiveUpKeepsAuthorityWindow(CancellationToken cancellationToken)
     {
@@ -69,7 +68,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A successful append restarts the window, even while the leader stays blocked afterwards.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendRestartsWindow(CancellationToken cancellationToken)
     {
@@ -89,7 +87,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>The timeout is reported and the authority revoked while the retirement would hang behind a stuck append, and no heartbeat follows.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendTimeoutIsReportedBeforeRetirement(CancellationToken cancellationToken)
     {
@@ -115,7 +112,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A leader that can neither apply nor append gives up on the apply timeout, which is judged first.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyTimeoutWinsOverAppendTimeout(CancellationToken cancellationToken)
     {
@@ -133,7 +129,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>The first observation after the leader got authority only records the counters: failures from before it start no window.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BaselineAfterAuthorityStartsNoWindow(CancellationToken cancellationToken)
     {
@@ -148,7 +143,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>An append that never returns, with no failure counted, gives the group up after the append timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BlockedAppendTimesOut(CancellationToken cancellationToken)
     {
@@ -166,7 +160,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A healthy append seen in flight on consecutive ticks after an old failure completes, and nothing ends the leadership.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompletedAppendAfterIdleHolds(CancellationToken cancellationToken)
     {
@@ -187,7 +180,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A higher term seen after the append window expired deposes the leader: no append timeout, no abstain.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DeposedWinsOverAppendWindow(CancellationToken cancellationToken)
     {
@@ -207,7 +199,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A failing leader holds the group until the append timeout, not a tick before, then steps down with authority revoked first.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailingLeaderHoldsUntilAppendDeadline(CancellationToken cancellationToken)
     {
@@ -230,7 +221,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A failure after the window expired gives the group up: a failure, an idle period, and another failure end the leadership.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailureAfterDeadlineGivesUp(CancellationToken cancellationToken)
     {
@@ -251,7 +241,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     /// After an old failure and a quiet period, an append in flight does not end the leadership from the old window: it must itself stand
     /// still for the whole timeout, and one that completes in time is no stall.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InFlightAppendMustStandStillItself(CancellationToken cancellationToken)
     {
@@ -272,7 +261,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A ready follower can win with the vote of an incomplete one, so a failing leader gives the group up at the append deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IncompleteFollowerLetsLeaderGiveUp(CancellationToken cancellationToken)
     {
@@ -289,7 +277,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>The clock of an append in flight restarts when another append is in flight at the next tick: only one append may stand still.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NewAppendRestartsInFlightClock(CancellationToken cancellationToken)
     {
@@ -310,7 +297,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A window that expired holds the group while no new failure appears and nothing is blocked: the stall is not visible.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoEvidenceAfterDeadlineHolds(CancellationToken cancellationToken)
     {
@@ -329,7 +315,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     /// Without a majority of followers that answer, nobody could take the group, so the leader keeps it; it gives the group up at the first
     /// tick after the contact is back.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoFollowerMajorityHolds(CancellationToken cancellationToken)
     {
@@ -347,7 +332,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>Followers whose logs are not ready answer but cannot vote, so nobody could take the group and the leader keeps it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotReadyFollowersHold(CancellationToken cancellationToken)
     {
@@ -365,7 +349,6 @@ public sealed class LeaderAppendDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A leader without authority is bound by the authority timeout alone, whatever its appends do.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnauthorizedLeaderUsesAuthorityWindow(CancellationToken cancellationToken)
     {

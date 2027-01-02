@@ -37,7 +37,6 @@ public sealed class NonMemberEntryFailoverTests
     /// The leader of the group stops under a register workload whose writer and reader connect to the two nodes outside the group. The
     /// members elect a new leader, the entry nodes route to it, and both learn it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">A step other than an assertion failed; the message carries the failover timeline.</exception>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]

@@ -23,7 +23,6 @@ public sealed class ReplicaLogPayloadTests : IsolatedStorageTestBase
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(15);
 
     /// <summary>A divergent uncommitted suffix is replaced without copying the new immutable payloads.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendReplacesDivergentTail(CancellationToken cancellationToken)
     {

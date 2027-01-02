@@ -80,7 +80,6 @@ public sealed class CapacityWriteTests : IsolatedStorageTestBase
     }
 
     /// <summary>A definite refusal must release both domains and leave the selected victim available.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task AbortedEviction(CancellationToken token)
     {
@@ -156,7 +155,6 @@ public sealed class CapacityWriteTests : IsolatedStorageTestBase
     }
 
     /// <summary>A stalled scratch append cannot prevent a different namespace from applying a durable write.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ScratchQuotaDuringApply(CancellationToken token)
     {

@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests.Persistence;
 public sealed class WindowsDurabilityTests : IsolatedStorageTestBase
 {
     /// <summary>Verifies that a current file of an earlier build is refused and left unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlierFileIsRefusedUnchanged(CancellationToken cancellationToken)
     {
@@ -38,7 +37,6 @@ public sealed class WindowsDurabilityTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies that an empty current file, as left by a crash during the first publish, reads as never published.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EmptyFileReadsAsDefault(CancellationToken cancellationToken)
     {
@@ -52,7 +50,6 @@ public sealed class WindowsDurabilityTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies that <see cref="Ledger" /> creates the current file holding the first manifest.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FirstWriteCreatesCurrentFile(CancellationToken cancellationToken)
     {
@@ -66,7 +63,6 @@ public sealed class WindowsDurabilityTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies that a manifest without a valid slot fails loudly and is left unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ManifestWithoutValidSlotFailsLoudly(CancellationToken cancellationToken)
     {
@@ -90,7 +86,6 @@ public sealed class WindowsDurabilityTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies that first boot without a current file returns a default manifest.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MissingFileReadsAsDefault(CancellationToken cancellationToken)
     {
@@ -104,7 +99,6 @@ public sealed class WindowsDurabilityTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies that subsequent manifest writes replace the manifest in the current file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RewriteReplacesManifest(CancellationToken cancellationToken)
     {
@@ -119,7 +113,6 @@ public sealed class WindowsDurabilityTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies that a torn newest slot falls back to the older slot, which holds the whole previous manifest with its snapshot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TornNewestSlotReadsPreviousManifest(CancellationToken cancellationToken)
     {

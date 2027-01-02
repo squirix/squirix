@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 public sealed class ReplicaFollowerValidationTests : ServerUnitTestBase
 {
     /// <summary>Verifies that appends on an unserved group are refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendOnUnknownGroupIsRefusedAsync(CancellationToken cancellationToken)
     {
@@ -42,7 +41,6 @@ public sealed class ReplicaFollowerValidationTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a pre-vote on an unserved group is refused before any log is reached.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreVoteOnUnknownGroupIsRefusedAsync(CancellationToken cancellationToken)
     {
@@ -57,7 +55,6 @@ public sealed class ReplicaFollowerValidationTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that status on an unserved group is missing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StatusOnUnknownGroupIsNullAsync(CancellationToken cancellationToken)
     {
@@ -70,7 +67,6 @@ public sealed class ReplicaFollowerValidationTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a vote on an unserved group is refused before any log is reached.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteOnUnknownGroupIsRefusedAsync(CancellationToken cancellationToken)
     {

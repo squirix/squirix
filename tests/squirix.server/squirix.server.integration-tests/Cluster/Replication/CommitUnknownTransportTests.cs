@@ -22,7 +22,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class CommitUnknownTransportTests : NodeIntegrationTestBase
 {
     /// <summary>Cancellation after local durability projects to unavailable commit unknown.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationAfterAppendIsUnknown(CancellationToken cancellationToken)
     {

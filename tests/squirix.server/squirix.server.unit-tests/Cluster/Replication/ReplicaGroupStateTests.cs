@@ -114,7 +114,6 @@ public sealed class ReplicaGroupStateTests : ServerUnitTestBase
     }
 
     /// <summary>A term above the driver's wakes the driver at once and keeps the leader from gaining authority in its own term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermWakesDriverAndBlocksAuthority(CancellationToken cancellationToken)
     {
@@ -130,7 +129,6 @@ public sealed class ReplicaGroupStateTests : ServerUnitTestBase
     }
 
     /// <summary>Without a driver a higher term is recorded but wakes nothing, and the group stays a follower.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermWithoutDriverWakesNothing(CancellationToken cancellationToken)
     {

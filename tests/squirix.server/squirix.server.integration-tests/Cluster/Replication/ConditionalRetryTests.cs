@@ -19,7 +19,6 @@ public sealed class ConditionalRetryTests : NodeIntegrationTestBase
     private const string CacheName = "conditional-retry";
 
     /// <summary>An add refused because its key exists appends nothing to the group log: refusals in a loop cost no replication.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedAddAppendsNothing(CancellationToken cancellationToken)
     {
@@ -37,7 +36,6 @@ public sealed class ConditionalRetryTests : NodeIntegrationTestBase
     }
 
     /// <summary>A retried add that succeeded replays <see langword="true" /> although its key now exists.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetriedAddReplaysTrue(CancellationToken cancellationToken)
     {
@@ -55,7 +53,6 @@ public sealed class ConditionalRetryTests : NodeIntegrationTestBase
     }
 
     /// <summary>A retried set of an absent key is accepted as the same operation: the first attempt was recorded as a set too.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetriedSetKeepsIdentity(CancellationToken cancellationToken)
     {

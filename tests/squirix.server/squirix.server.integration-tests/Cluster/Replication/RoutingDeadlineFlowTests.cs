@@ -19,7 +19,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class RoutingDeadlineFlowTests : NodeIntegrationTestBase
 {
     /// <summary>An expired shared deadline rejects transport attempts before the first try.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredDeadlineRejectsTransportAttempts(CancellationToken cancellationToken)
     {

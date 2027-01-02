@@ -33,7 +33,6 @@ public sealed class FiveNodeLeaderStopTests
     /// The leader of the group stops under a register workload and a new leader is elected among the four survivors; then that leader stops
     /// under a second workload, and the three nodes left, still a majority of five, elect a third leader and serve.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">A step other than an assertion failed; the message carries the failover timeline.</exception>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]

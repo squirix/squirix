@@ -92,7 +92,6 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
     }
 
     /// <summary>Another write after capture cannot change the image or strip inherited CAS identity.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ImmutableImagePreservesDeadlineAndOrigin(CancellationToken token)
     {
@@ -148,7 +147,6 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
     }
 
     /// <summary>The geometry exemption must not clear a live transfer pin in a disjoint range.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task TransferBlocksGeometryReseed(CancellationToken token)
     {

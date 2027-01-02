@@ -28,7 +28,6 @@ public sealed class JournalFootprintReplayTests : IsolatedStorageTestBase
     private JournalReplayKit Kit => new(Dir);
 
     /// <summary>Integer and floating-point values, which the codec returns as Int64 and Double, account the same bytes after a replay as in memory before it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NumericValuesKeepAccountedBytes(CancellationToken cancellationToken)
     {
@@ -57,7 +56,6 @@ public sealed class JournalFootprintReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>After sets, a replace, a touch and a remove, the recovered cache accounts the bytes the written cache held.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveredCacheKeepsAccountedBytes(CancellationToken cancellationToken)
     {

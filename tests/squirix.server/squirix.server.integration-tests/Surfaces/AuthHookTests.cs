@@ -22,7 +22,6 @@ namespace Squirix.Server.IntegrationTests.Surfaces;
 public sealed class AuthHookTests : ServerSurfaceTestBase
 {
     /// <summary>Preserves token event claims while transforming independent principals in real RPC contexts.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClaimsTransformOnRealRpcContexts(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class AuthHookTests : ServerSurfaceTestBase
     }
 
     /// <summary>An exception from one call maps to Unknown and preserves the authenticated connection.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedHookKeepsConnectionUsable(CancellationToken cancellationToken)
     {
@@ -72,7 +70,6 @@ public sealed class AuthHookTests : ServerSurfaceTestBase
     }
 
     /// <summary>Honors scoped token-validation denial for both connection and operational authentication.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ScopedEventsCanDenyCredentials(CancellationToken cancellationToken)
     {

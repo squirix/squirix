@@ -20,7 +20,6 @@ namespace Squirix.Server.UnitTests.Cluster.Transport;
 public sealed class TrackedConnectionStreamTests : ServerUnitTestBase
 {
     /// <summary>A connect after the connections were closed is refused with an object-disposed failure and is not counted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConnectAfterCloseIsRefused(CancellationToken cancellationToken)
     {
@@ -41,7 +40,6 @@ public sealed class TrackedConnectionStreamTests : ServerUnitTestBase
     }
 
     /// <summary>Independent calls can abandon a blocked lookup and a later dial resolves the peer again after its address changes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DialCancellationPreservesSharedLookup(CancellationToken cancellationToken)
     {
@@ -79,7 +77,6 @@ public sealed class TrackedConnectionStreamTests : ServerUnitTestBase
     }
 
     /// <summary>A failed DNS lookup is retried when the next call arrives after the peer returns.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NextDialRetriesFailedLookup(CancellationToken cancellationToken)
     {
@@ -95,7 +92,6 @@ public sealed class TrackedConnectionStreamTests : ServerUnitTestBase
     }
 
     /// <summary>A refused connect leaves the connection count at zero.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedConnectLeavesNoConnection(CancellationToken cancellationToken)
     {

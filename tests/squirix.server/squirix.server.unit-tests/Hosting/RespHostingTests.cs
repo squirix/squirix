@@ -57,7 +57,6 @@ public sealed class RespHostingTests
     }
 
     /// <summary>Disabled RESP never binds its configured port.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task DisabledListenerDoesNotBind(CancellationToken cancellationToken)
@@ -72,7 +71,6 @@ public sealed class RespHostingTests
     }
 
     /// <summary>Rejects a write on a connection whose accepted token has expired.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task ExpiredJwtCannotMutateCache(CancellationToken cancellationToken)
@@ -141,7 +139,6 @@ public sealed class RespHostingTests
     }
 
     /// <summary>Malformed lengths close the connection even when a valid command follows.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task FramingErrorClosesBeforeNextCommand(CancellationToken cancellationToken)
@@ -230,7 +227,6 @@ public sealed class RespHostingTests
     }
 
     /// <summary>Two negotiated modes, invalid commands and a coalesced pipeline preserve wire order.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task NegotiatesModesAndKeepsPipelineInOrder(CancellationToken cancellationToken)
@@ -248,7 +244,6 @@ public sealed class RespHostingTests
     }
 
     /// <summary>Refuses startup when a non-loopback RESP listener would be unauthenticated.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task RejectsUnauthenticatedExternalBinding(CancellationToken cancellationToken)
@@ -264,7 +259,6 @@ public sealed class RespHostingTests
     }
 
     /// <summary>A bind conflict on RESP releases the native socket reserved by the same startup.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task RespBindConflictRollsBackNativeListener(CancellationToken cancellationToken)
@@ -283,7 +277,6 @@ public sealed class RespHostingTests
     }
 
     /// <summary>A blocked reply ends the session without writing replies to later requests.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(20_000)]
     public async Task StalledReaderEndsRespSession(CancellationToken cancellationToken)
@@ -309,7 +302,6 @@ public sealed class RespHostingTests
     }
 
     /// <summary>An HTTPS primary endpoint also enables TLS on the RESP listener.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task TlsListenerAcceptsPing(CancellationToken cancellationToken)
@@ -321,7 +313,6 @@ public sealed class RespHostingTests
     }
 
     /// <summary>Failed authentication leaves the active protocol and prior identity intact.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task ValidatesJwtDuringAuthAndHello(CancellationToken cancellationToken)

@@ -64,7 +64,6 @@ public sealed class ClusterIdentityInternalPortTests
     }
 
     /// <summary>An allocated internal port must stay bound until released, so a parallel test cannot grab it between probing and the native bind.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InternalPortStaysBoundUntilReleased(CancellationToken cancellationToken)
     {
@@ -83,7 +82,6 @@ public sealed class ClusterIdentityInternalPortTests
     }
 
     /// <summary>A new node id introduced ahead of an already-assigned, released sibling must not reassign the sibling's internal port.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NewNodeDoesNotStealSiblingPort(CancellationToken cancellationToken)
     {
@@ -109,7 +107,6 @@ public sealed class ClusterIdentityInternalPortTests
     }
 
     /// <summary>A disposed identity refuses to resolve node startup material instead of recreating the CA bundle and internal ports.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ResolveNodeStartupThrowsAfterDispose(CancellationToken cancellationToken)
     {
@@ -129,7 +126,6 @@ public sealed class ClusterIdentityInternalPortTests
     }
 
     /// <summary>A restart keeps the released internal port; rebuilding peers does not re-hold it, the restarting node's own startup does.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartKeepsReleasedInternalPort(CancellationToken cancellationToken)
     {

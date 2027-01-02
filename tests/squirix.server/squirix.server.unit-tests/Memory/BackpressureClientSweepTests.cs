@@ -24,7 +24,6 @@ public sealed class BackpressureClientSweepTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test");
 
     /// <summary>Verifies a sweep examines at most the maximum batch and carries the remainder over to the next sweeps without waiting.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CappedSweepCarriesRemainderOver(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class BackpressureClientSweepTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies sweeps running between churning acquires and releases never let one client exceed its concurrency limit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChurnWithSweepsNeverExceedsClientLimit(CancellationToken cancellationToken)
     {
@@ -115,7 +113,6 @@ public sealed class BackpressureClientSweepTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies a burst whose buckets refill slower than the sweep interval keeps a large budget instead of draining at the minimum rate.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepBudgetDecaysWhileBucketsRefill(CancellationToken cancellationToken)
     {
@@ -138,7 +135,6 @@ public sealed class BackpressureClientSweepTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies idle client entries with a refilled bucket, including those left by rate-limit rejects, are swept by a later admission.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepEvictsRefilledIdleClients(CancellationToken cancellationToken)
     {
@@ -165,7 +161,6 @@ public sealed class BackpressureClientSweepTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies a client entry with an admitted request is never swept even when its bucket has refilled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepKeepsClientWithRequestInFlight(CancellationToken cancellationToken)
     {
@@ -190,7 +185,6 @@ public sealed class BackpressureClientSweepTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies a client entry whose bucket has not refilled to burst is kept, so its rate limit is not reset.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepKeepsClientWithUnrefilledBucket(CancellationToken cancellationToken)
     {
@@ -209,7 +203,6 @@ public sealed class BackpressureClientSweepTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies the sweep retains a client with a pending slowdown reservation and the client limit still holds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepKeepsSlowdownReservation(CancellationToken cancellationToken)
     {
@@ -251,7 +244,6 @@ public sealed class BackpressureClientSweepTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies a sweep examines enough entries to keep up when many entries were added since the previous one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepKeepsUpWithClientChurn(CancellationToken cancellationToken)
     {

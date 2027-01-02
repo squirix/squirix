@@ -62,7 +62,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>A request stops before the entry that would take it past the byte cap; a single larger entry goes out alone.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ByteCapSplitsRequests(CancellationToken cancellationToken)
     {
@@ -80,7 +79,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>Canceling the session token ends the session by throwing, not by an outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationPropagates(CancellationToken cancellationToken)
     {
@@ -107,7 +105,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>A follower behind the leader's compacted prefix is not sent anything: the session fails closed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactedPrefixFailsClosed(CancellationToken cancellationToken)
     {
@@ -160,7 +157,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>A follower that holds unverified entries past the leader's last index is reported as diverged; nothing is sent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerAheadIsDiverged(CancellationToken cancellationToken)
     {
@@ -178,7 +174,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>The first mismatch reports the follower's last index, and the next request starts right after it instead of walking back one by one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JumpsToFollowerLastIndex(CancellationToken cancellationToken)
     {
@@ -199,7 +194,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>A follower missing the leader's suffix gets it in one round after the first mismatch and is then confirmed at the target.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MissingSuffixIsSentThenConfirmed(CancellationToken cancellationToken)
     {
@@ -221,7 +215,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>A follower whose log is not ready refuses, and the session reports the refusal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotReadyIsRefused(CancellationToken cancellationToken)
     {
@@ -238,7 +231,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>A successful probe from another leader term cannot release a queued write as durable.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task ReusedIndexCannotCreditPausedSender(CancellationToken cancellationToken)
     {
@@ -263,7 +255,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>A session over a lease whose sender closed ends as aborted on its first request.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SenderClosedAborts(CancellationToken cancellationToken)
     {
@@ -282,7 +273,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>A success that does not cover the sent entry cannot certify its durable append.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task ShortPrefixCannotAcknowledgeLiveAppend(CancellationToken cancellationToken)
     {
@@ -296,7 +286,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>A follower with a higher term ends the session with that term, and nothing is sent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleTermAborts(CancellationToken cancellationToken)
     {
@@ -314,7 +303,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>A leader frame that cannot be read back intact ends the session as corrupt, before anything is sent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TornLeaderFrameIsCorrupt(CancellationToken cancellationToken)
     {
@@ -341,7 +329,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>A request that fails in transport ends the session as unreachable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TransportFailureIsUnreachable(CancellationToken cancellationToken)
     {
@@ -367,7 +354,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     }
 
     /// <summary>The leader's uncommitted tail is sent like any other entry, and the follower commit follows the leader's.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UncommittedLeaderTailIsSent(CancellationToken cancellationToken)
     {

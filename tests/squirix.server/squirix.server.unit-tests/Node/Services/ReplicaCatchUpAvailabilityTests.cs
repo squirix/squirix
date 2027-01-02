@@ -24,7 +24,6 @@ public sealed class ReplicaCatchUpAvailabilityTests : IsolatedStorageTestBase
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
 
     /// <summary>A hung live append cannot keep the healthy majority behind the catch-up lease acquisition.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task BusySenderDoesNotHoldTheWriteGate(CancellationToken token)
     {
@@ -129,7 +128,6 @@ public sealed class ReplicaCatchUpAvailabilityTests : IsolatedStorageTestBase
     }
 
     /// <summary>A write commits while a later replay batch is held, before the recovering follower is admitted.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task HealthyMajorityWritesDuringLongReplay(CancellationToken token)
     {
@@ -168,7 +166,6 @@ public sealed class ReplicaCatchUpAvailabilityTests : IsolatedStorageTestBase
     }
 
     /// <summary>A slow follower yields after bounded finalization attempts instead of monopolizing the repair loop.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task SlowFinalizationYieldsToTheRepairLoop(CancellationToken token)
     {

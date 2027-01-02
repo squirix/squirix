@@ -108,7 +108,6 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     public Task DeletedCreateSurvivesReceiptCollection(int replicas, CancellationToken token) => RaceScenarios.CollectionAsync(replicas, token);
 
     /// <summary>Refuses capture until the elected source applies the acknowledged write and its committed fence.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -127,7 +126,6 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     public Task OverlapSurvivesCatalogElection(int replicas, CancellationToken token) => RaceScenarios.OverlapAsync(replicas, token);
 
     /// <summary>Replaces an uncommitted source index in a new term, then moves the range without acknowledging the displaced operation.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -135,7 +133,6 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     public Task QueuedWriteCannotAcknowledgeReusedIndex(CancellationToken token) => RaceScenarios.DisplaceAsync(token);
 
     /// <summary>Resume the exact reserved range after the initial catalog leader loses its tenure.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -143,7 +140,6 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     public Task ReleaseContinuesAfterCatalogElection(CancellationToken token) => ReleaseAcrossElectionAsync(token);
 
     /// <summary>Exports a committed mutation only after the source has applied it and frozen the interval.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

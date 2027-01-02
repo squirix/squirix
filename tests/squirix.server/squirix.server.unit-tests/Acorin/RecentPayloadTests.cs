@@ -98,7 +98,6 @@ public sealed class RecentPayloadTests
     }
 
     /// <summary>A cold read shares its owned bytes through compaction but cannot bypass expiry.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ColdReadAcrossCompaction(CancellationToken token)
     {

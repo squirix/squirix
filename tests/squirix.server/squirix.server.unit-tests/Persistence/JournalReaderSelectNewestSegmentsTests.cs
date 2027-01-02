@@ -42,7 +42,6 @@ public sealed class JournalReaderSelectNewestSegmentsTests : IsolatedStorageTest
     }
 
     /// <summary>EnumerateSegments ignores journal-shaped names whose numeric index does not parse.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EnumerateSegmentsSkipsNonNumericNames(CancellationToken cancellationToken)
     {
@@ -54,7 +53,6 @@ public sealed class JournalReaderSelectNewestSegmentsTests : IsolatedStorageTest
     }
 
     /// <summary>EnumerateSegments returns sorted indices and respects the requested start segment.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EnumerateSegmentsSortedAscending(CancellationToken cancellationToken)
     {

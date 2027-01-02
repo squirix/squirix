@@ -86,7 +86,6 @@ public sealed class CatalogCommitPipelineTests
     }
 
     /// <summary>A committed current-term no-op preserves durable progress before genesis and the following genesis is quorum replicated.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaderCommitsBeforePublishingGenesis(CancellationToken cancellationToken)
     {
@@ -136,7 +135,6 @@ public sealed class CatalogCommitPipelineTests
     }
 
     /// <summary>A decision delayed at the coordinator's last pre-append boundary cannot consume the next log index.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task PlacementExpiresBeforeLogging(CancellationToken cancellationToken)
     {
@@ -197,7 +195,6 @@ public sealed class CatalogCommitPipelineTests
     }
 
     /// <summary>A volatile quorum index alone does not permit releasing the committed payload.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task CheckpointRequiresDurableCommit(CancellationToken token)
     {
@@ -219,7 +216,6 @@ public sealed class CatalogCommitPipelineTests
     }
 
     /// <summary>The metadata applier refuses a local command whose index is occupied by different committed bytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusesDifferentCommittedBytes(CancellationToken cancellationToken)
     {

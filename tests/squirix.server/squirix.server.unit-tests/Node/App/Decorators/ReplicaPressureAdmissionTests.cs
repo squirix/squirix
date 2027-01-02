@@ -39,7 +39,6 @@ public sealed class ReplicaPressureAdmissionTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("replica-pressure-admission");
 
     /// <summary>A write that grows memory is refused with the replica pressure reason while the group has a pressured member, though this node has room.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GrowingWriteRefusedOnMemberPressure(CancellationToken cancellationToken)
     {
@@ -61,7 +60,6 @@ public sealed class ReplicaPressureAdmissionTests : DisposableServerUnitTestBase
     }
 
     /// <summary>The group lookup is asked with the cache and the key of the write, so it reaches the group that owns the key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MemberLookupUsesKeyGroup(CancellationToken cancellationToken)
     {
@@ -87,7 +85,6 @@ public sealed class ReplicaPressureAdmissionTests : DisposableServerUnitTestBase
     }
 
     /// <summary>When this node itself refuses the write, its own reason is reported, not the replica one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnPressureTakesPrecedence(CancellationToken cancellationToken)
     {
@@ -108,7 +105,6 @@ public sealed class ReplicaPressureAdmissionTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A retried write whose outcome is recorded is replayed while a member is pressured, never refused, and counts no rejection.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecordedWriteReplaysWhileMemberPressured(CancellationToken cancellationToken)
     {
@@ -126,7 +122,6 @@ public sealed class ReplicaPressureAdmissionTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A removal passes while a member is pressured: it frees memory on every copy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveIsAdmittedWhileMemberPressured(CancellationToken cancellationToken)
     {
@@ -140,7 +135,6 @@ public sealed class ReplicaPressureAdmissionTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A write that shrinks the entry passes while a member is pressured.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ShrinkingWriteAdmittedOnMemberPressure(CancellationToken cancellationToken)
     {
@@ -158,7 +152,6 @@ public sealed class ReplicaPressureAdmissionTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A write passes while no member reports pressure, and a host that replicates nothing has no lookup.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteWithoutMemberPressurePasses(CancellationToken cancellationToken)
     {

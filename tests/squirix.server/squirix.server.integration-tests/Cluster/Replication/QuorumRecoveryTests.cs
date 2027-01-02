@@ -21,7 +21,6 @@ public sealed class QuorumRecoveryTests : NodeIntegrationTestBase
     private const string GroupId = "quorum-recovery";
 
     /// <summary>A committed-not-applied entry is selected once, then its durable applied index suppresses replay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedNotAppliedReplaysOnce(CancellationToken cancellationToken)
     {

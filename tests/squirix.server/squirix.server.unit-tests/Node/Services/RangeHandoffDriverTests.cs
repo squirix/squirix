@@ -61,7 +61,6 @@ public sealed class RangeHandoffDriverTests
     }
 
     /// <summary>Both reads start before the first reply, but no freeze may precede the target proof.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ConcurrentReadsRequireBothReplies(CancellationToken token)
     {
@@ -132,7 +131,6 @@ public sealed class RangeHandoffDriverTests
     }
 
     /// <summary>A frozen two-chunk export and the published ownership decision finish under continuous pressure.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task RecoveryDrainsAcrossCoordinatorChange(CancellationToken token)
     {
@@ -151,7 +149,6 @@ public sealed class RangeHandoffDriverTests
     }
 
     /// <summary>An old catalog view or foreign source proof cannot make a replacement driver acknowledge the decision.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RejectsCrossedAttemptAndLostDecisionRace(CancellationToken token)
     {
@@ -174,7 +171,6 @@ public sealed class RangeHandoffDriverTests
     }
 
     /// <summary>A second divergent export must abort without appending a suffix or publishing the target.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task RepeatedMismatchReleasesOnlyAfterAbort(CancellationToken token)
     {

@@ -26,7 +26,6 @@ public sealed class MixedMutationStressTests : LoadTestBase
     /// Races concurrent TryAdd then Insert over a shared key set and asserts a single add winner per key
     /// and a converged final value drawn from the writer set.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     public async Task ConcurrentMixedMutationsStayConsistent(CancellationToken cancellationToken)

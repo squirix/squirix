@@ -19,7 +19,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class ClusterLeaderProbeTests : ClusterLeaderProbeFixture
 {
     /// <summary>The election timing of the start options reaches every node, each with its own jitter seed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ElectionTimingReachesEveryNode(CancellationToken cancellationToken)
     {
@@ -38,7 +37,6 @@ public sealed class ClusterLeaderProbeTests : ClusterLeaderProbeFixture
     }
 
     /// <summary>A start hook that registers its own election options wins over the election timing of the start options.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HookOverridesElectionTiming(CancellationToken cancellationToken)
     {
@@ -58,7 +56,6 @@ public sealed class ClusterLeaderProbeTests : ClusterLeaderProbeFixture
     /// A member started alone cannot elect a leader: the no-election watch refuses to start without one unless told not to require it, and
     /// then sees no node gain authority and no term rise.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoElectionWatchWithoutLeader(CancellationToken cancellationToken)
     {
@@ -82,7 +79,6 @@ public sealed class ClusterLeaderProbeTests : ClusterLeaderProbeFixture
     /// With four nodes and three replicas, the probe tells the members of a group from the node outside it, and reads the leader that node
     /// learned from a hint.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProbeTellsNonMemberFromMembers(CancellationToken cancellationToken)
     {
@@ -102,7 +98,6 @@ public sealed class ClusterLeaderProbeTests : ClusterLeaderProbeFixture
     }
 
     /// <summary>A group whose members all run keeps its leader and term over two election rounds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QuietGroupRunsNoElection(CancellationToken cancellationToken)
     {
@@ -116,7 +111,6 @@ public sealed class ClusterLeaderProbeTests : ClusterLeaderProbeFixture
     }
 
     /// <summary>The stable leader the probe finds is the leader every member routes to, in its term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StableLeaderIsFollowedByAll(CancellationToken cancellationToken)
     {

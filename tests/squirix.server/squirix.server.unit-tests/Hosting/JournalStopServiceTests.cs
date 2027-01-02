@@ -24,7 +24,6 @@ public sealed class JournalStopServiceTests : IsolatedStorageTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A failed final flush of the journal fails the host stop, and the host disposal that follows stays quiet.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedJournalStopFailsHostStop(CancellationToken cancellationToken)
     {

@@ -13,7 +13,6 @@ namespace Squirix.ChaosTests.Cluster;
 public sealed class SynchronousReplicationE2ETests
 {
     /// <summary>RF=3 current reads are served locally without consulting a quorum.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfThreeCurrentReadRequiresQuorumReadGate(CancellationToken cancellationToken)
     {

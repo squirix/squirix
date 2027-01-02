@@ -79,7 +79,6 @@ public sealed class ConnectTimeoutOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>A settings file binds the timeout as a TimeSpan string.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileBindsTimeout(CancellationToken cancellationToken)
     {
@@ -91,7 +90,6 @@ public sealed class ConnectTimeoutOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>A settings file whose timeout is above the maximum fails loading and names the setting.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileRejectsSlowConnect(CancellationToken cancellationToken)
     {

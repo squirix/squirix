@@ -73,7 +73,6 @@ public sealed class HighResolutionDeadlineWaitTests
     }
 
     /// <summary>A work signal ends a finite wait while its timer is still armed; the following infinite wait cancels that timer and parks until signalled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InfiniteWaitCancelsArmedTimer(CancellationToken cancellationToken)
     {
@@ -162,7 +161,6 @@ public sealed class HighResolutionDeadlineWaitTests
     }
 
     /// <summary>A timer that fired during an earlier wait stays out of a later infinite wait, which only the work signal ends.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleTimerDoesNotWakeInfiniteWait(CancellationToken cancellationToken)
     {

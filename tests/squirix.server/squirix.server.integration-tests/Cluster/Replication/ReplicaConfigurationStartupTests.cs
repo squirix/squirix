@@ -26,7 +26,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
 {
     /// <summary>A node started with automatic failover on and quorum reads off refuses to start and names the missing switch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailoverPairRefusedAtStartup(CancellationToken cancellationToken)
     {
@@ -48,7 +47,6 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
     /// variables; nothing else differs from
     /// <see cref="TestNodeBuilder.ConfigureNodeAsync" />.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HostPathRegistersElection(CancellationToken cancellationToken)
     {
@@ -68,7 +66,6 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
     }
 
     /// <summary>The public RF1 hosting path cannot activate the test-only replication mode.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublicHostDisablesFoundationMode(CancellationToken cancellationToken)
     {
@@ -90,7 +87,6 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
     }
 
     /// <summary>RF=1 starts with planning services and network replication disabled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfOneStartsWithoutReplicationServices(CancellationToken cancellationToken)
     {
@@ -106,7 +102,6 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
     }
 
     /// <summary>RF1 persists and replays a mutation without opening a replica group log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfOneWritesWithoutGroupWal(CancellationToken cancellationToken)
     {
@@ -132,7 +127,6 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
     }
 
     /// <summary>RF=2 without persistence reports the persistence prerequisite first.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfTwoReportsMissingPersistenceFirst(CancellationToken cancellationToken)
     {
@@ -146,7 +140,6 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
     }
 
     /// <summary>RF=2 with persistence but without mTLS reports the mTLS prerequisite.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfTwoRequiresMtlsBeforeActivation(CancellationToken cancellationToken)
     {
@@ -163,7 +156,6 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
     }
 
     /// <summary>RF=2 starts with network replication activated when persistence and mTLS are present.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfTwoStartsWithPrerequisites(CancellationToken cancellationToken)
     {
@@ -185,7 +177,6 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
     }
 
     /// <summary>Obsolete static settings fail on input.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsRejectStaticTopology(CancellationToken cancellationToken)
     {
@@ -201,7 +192,6 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
     }
 
     /// <summary>Settings JSON round-trips the automatic failover and quorum read switches into the cluster configuration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsRoundTripFailoverSwitches(CancellationToken cancellationToken)
     {

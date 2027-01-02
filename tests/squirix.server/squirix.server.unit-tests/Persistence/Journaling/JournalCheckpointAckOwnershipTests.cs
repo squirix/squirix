@@ -20,7 +20,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class JournalCheckpointAckOwnershipTests : IsolatedStorageTestBase
 {
     /// <summary>Cancelling one fence cannot release another while an admitted block is pending.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledFenceLeavesOtherFencePending(CancellationToken cancellationToken)
     {

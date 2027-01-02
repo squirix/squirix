@@ -58,7 +58,6 @@ public sealed class EvictionSettingsTests : IsolatedStorageTestBase
     }
 
     /// <summary>Rejects memory eviction when the host explicitly disables accounting, even if the environment enables it.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     [NotInParallel]
     public async Task MemoryEvictionRequiresAccounting(CancellationToken cancellationToken)

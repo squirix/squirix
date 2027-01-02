@@ -31,7 +31,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     private static readonly TimeSpan Wait = TimeSpan.FromMinutes(5);
 
     /// <summary>A try-add decided false while the key was live stays rejected when applied after the key expired.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddExpiringBeforeApplyStaysRejected(CancellationToken cancellationToken)
     {
@@ -47,7 +46,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     }
 
     /// <summary>A key that is live, or absent, needs no tombstone; the live entry is handed back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpireOfLiveKeyPreparesNothing(CancellationToken cancellationToken)
     {
@@ -64,7 +62,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     }
 
     /// <summary>A tombstone takes the identity of the expired entry under the scope reserved for expiration, and reports nothing applied.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpireRecordCarriesExpiredIdentity(CancellationToken cancellationToken)
     {
@@ -85,7 +82,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     }
 
     /// <summary>The leader decides expiry once: the tombstone it commits deletes the key on replicas whose clocks are apart, and before it the key stays.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpireRecordDeletesOnSkewedClocks(CancellationToken cancellationToken)
     {
@@ -109,7 +105,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     }
 
     /// <summary>A try-add writes over an expired key, and a remove of it deletes it but reports nothing removed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredKeyCountsAsAbsentForAddAndRemove(CancellationToken cancellationToken)
     {
@@ -163,7 +158,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     }
 
     /// <summary>A removal of the expiration decided while the key was live clears the deadline even when the key expired before the apply.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpirationExpiresBeforeApply(CancellationToken cancellationToken)
     {
@@ -181,7 +175,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     }
 
     /// <summary>A remove decided while the key was live deletes it when applied after the key expired.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpiringBeforeApplyDeletes(CancellationToken cancellationToken)
     {
@@ -197,7 +190,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     }
 
     /// <summary>A remove decided while the key was absent still deletes the key, so a replica that holds it converges.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveOfAbsentKeyStillDeletes(CancellationToken cancellationToken)
     {
@@ -213,7 +205,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     }
 
     /// <summary>The same records applied to two caches whose clocks are apart write identical entries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SkewedClocksApplyIdenticalEntries(CancellationToken cancellationToken)
     {
@@ -252,7 +243,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     }
 
     /// <summary>A sub-millisecond TTL remains exact across replication.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SubMillisecondTtlKeepsTicks(CancellationToken cancellationToken)
     {
@@ -267,7 +257,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     }
 
     /// <summary>A touch decided while the key was live writes the decided deadline even when the key expired before the apply.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchExpiringBeforeApplyKeepsDeadline(CancellationToken cancellationToken)
     {
@@ -286,7 +275,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     }
 
     /// <summary>A touch keeps the version and the tags of the entry it decided on.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchKeepsVersionAndTags(CancellationToken cancellationToken)
     {
@@ -303,7 +291,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     }
 
     /// <summary>An update decided while the key was live writes the new value with the decided deadline even when the key expired before the apply.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateExpiringBeforeApplyWritesEntry(CancellationToken cancellationToken)
     {
@@ -322,7 +309,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     }
 
     /// <summary>An update keeps the version and the tags of the entry it decided on.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateKeepsVersionAndTags(CancellationToken cancellationToken)
     {

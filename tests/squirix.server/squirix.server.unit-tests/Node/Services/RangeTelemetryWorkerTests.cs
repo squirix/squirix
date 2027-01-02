@@ -31,7 +31,6 @@ public sealed class RangeTelemetryWorkerTests
     }
 
     /// <summary>Checks that election and lost sample require new continuous windows.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task ElectionOrGapResetsSampleWindows(CancellationToken token)
@@ -84,7 +83,6 @@ public sealed class RangeTelemetryWorkerTests
     }
 
     /// <summary>Checks that follower and partial resource counters cannot declare coldness.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task PartialCountersCannotProveColdness(CancellationToken token)
@@ -105,7 +103,6 @@ public sealed class RangeTelemetryWorkerTests
     }
 
     /// <summary>Checks that storage requires fresh complete local coverage.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task StorageNeedsFreshLocalCoverage(CancellationToken token)
@@ -148,7 +145,6 @@ public sealed class RangeTelemetryWorkerTests
     }
 
     /// <summary>Checks measured leader load, stable storage, revision changes and expiry without resampling.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task ExportsOnlyMatchingLiveRanges(CancellationToken token)
     {
@@ -182,7 +178,6 @@ public sealed class RangeTelemetryWorkerTests
     }
 
     /// <summary>A published prefix contributes demand under its target group and the parent range exactly once.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task ExportsHandoffDemandUnderEachLeaderTerm(CancellationToken token)
     {

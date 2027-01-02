@@ -21,7 +21,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class RangeParticipantTransferTests
 {
     /// <summary>Checks that large sealed stage survives restart.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task LargeSealedStageSurvivesRestart(CancellationToken token)
@@ -128,7 +127,6 @@ public sealed partial class RangeParticipantTransferTests
     }
 
     /// <summary>Checks that stage abort survives compaction.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task StageAbortSurvivesCompaction(CancellationToken token)

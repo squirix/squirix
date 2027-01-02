@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests.Persistence.Manifest;
 public sealed class RetentionBurstTests : ServerUnitTestBase
 {
     /// <summary>Rapid publishes leave the latest manifest in the slots.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="TimeoutException">Thrown if the background retention worker does not drain the burst within 30s.</exception>
     [Test]
     public async Task RapidPublishBurstKeepsCurrentManifest(CancellationToken cancellationToken)

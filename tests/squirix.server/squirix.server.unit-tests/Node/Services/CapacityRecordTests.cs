@@ -21,7 +21,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class CapacityRecordTests : ServerUnitTestBase
 {
     /// <summary>A new key that loses LFU admission is absent after both apply and replay. The retained resident can still be replaced.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LfuCanDiscardIncomingReplicatedKey(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
     }
 
     /// <summary>A restarted copy with only the deletion applied finishes the record. A follower with different access history makes the same change.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PartialApplyReplaysLeaderDecision(CancellationToken cancellationToken)
     {

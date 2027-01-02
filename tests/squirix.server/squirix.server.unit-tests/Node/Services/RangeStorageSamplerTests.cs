@@ -61,7 +61,6 @@ public sealed class RangeStorageSamplerTests
     }
 
     /// <summary>Checks that foreign copy cannot be counted as local demand.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task ForeignCopyCannotBeCountedAsLocalDemand(CancellationToken token)
@@ -74,7 +73,6 @@ public sealed class RangeStorageSamplerTests
     }
 
     /// <summary>Checks that overlay does not invalidate an unrelated range.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task OverlayDoesNotInvalidateAnUnrelatedRange(CancellationToken token)
@@ -107,7 +105,6 @@ public sealed class RangeStorageSamplerTests
     }
 
     /// <summary>Checks that continuous replacement bounds error without inventing an empty range.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task ReplacementKeepsBoundedError(CancellationToken token)
@@ -134,7 +131,6 @@ public sealed class RangeStorageSamplerTests
     }
 
     /// <summary>Checks that partial sweeps expire and restart on topology change.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task TopologyChangeRestartsPartialSweep(CancellationToken token)

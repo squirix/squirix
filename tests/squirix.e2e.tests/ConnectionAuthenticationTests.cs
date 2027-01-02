@@ -20,7 +20,6 @@ namespace Squirix.E2ETests;
 public sealed class ConnectionAuthenticationTests
 {
     /// <summary>Renews a gracefully closed connection while preserving its already admitted operation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CloseRenewsAndDrainsAdmittedRequest(CancellationToken cancellationToken)
     {
@@ -82,7 +81,6 @@ public sealed class ConnectionAuthenticationTests
     }
 
     /// <summary>Retains an authenticated primary when a secondary rejects the bootstrap credential.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DeniedSecondaryKeepsWorkingPrimary(CancellationToken cancellationToken)
     {
@@ -112,7 +110,6 @@ public sealed class ConnectionAuthenticationTests
     }
 
     /// <summary>Maps a real handshake denial to a terminal SDK authentication failure without retries or bootstrap failover.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InvalidCredentialIsNotRetried(CancellationToken cancellationToken)
     {

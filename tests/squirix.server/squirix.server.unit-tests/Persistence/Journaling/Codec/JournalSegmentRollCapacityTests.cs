@@ -68,7 +68,6 @@ public sealed class JournalSegmentRollCapacityTests
     }
 
     /// <summary>The segment-count ceiling can reject new reservations before the absolute volume limit.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task SegmentCeilingBeforeVolumeLimit(CancellationToken token)
     {

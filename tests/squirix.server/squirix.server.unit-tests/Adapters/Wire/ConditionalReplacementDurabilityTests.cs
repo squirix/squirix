@@ -17,7 +17,6 @@ namespace Squirix.Server.UnitTests.Adapters.Wire;
 public sealed class ConditionalReplacementDurabilityTests : IsolatedStorageTestBase
 {
     /// <summary>An accepted journal frame that cannot be written never applies the replacement in memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task FailedAppendLeavesValueAndDeadline(CancellationToken cancellationToken)
@@ -53,7 +52,6 @@ public sealed class ConditionalReplacementDurabilityTests : IsolatedStorageTestB
     }
 
     /// <summary>A native set waits for a same-key conditional replacement to become durable and apply.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task NativeSetWaitsForReplacement(CancellationToken cancellationToken)

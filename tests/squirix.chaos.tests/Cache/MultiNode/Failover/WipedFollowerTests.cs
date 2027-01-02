@@ -31,7 +31,6 @@ public sealed class WipedFollowerTests
     private const string Group = "nodeA";
 
     /// <summary>The follower restarts without its data; the group serves through the survivors, and the restarted node is repaired and answers ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
     public async Task WipedFollowerIsRepaired(CancellationToken cancellationToken)

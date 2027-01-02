@@ -77,7 +77,6 @@ public sealed class CatalogSettingsTests
     }
 
     /// <summary>A fresh voter without explicit authorization cannot initialize a catalog.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FreshVoterRequiresManifest(CancellationToken cancellationToken)
     {
@@ -92,7 +91,6 @@ public sealed class CatalogSettingsTests
     }
 
     /// <summary>Explicit startup refuses persisted legacy data before acquiring a directory lock.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task GenesisRefusesLegacyVolumeBeforeLock(CancellationToken token)
     {
@@ -177,7 +175,6 @@ public sealed class CatalogSettingsTests
     }
 
     /// <summary>A legacy topology is refused before public startup opens its configured data directory.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task StaticStartupLeavesVolumeUntouched(CancellationToken token)
     {

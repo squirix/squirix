@@ -33,7 +33,6 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>An unseeded copy applies its committed entries once it becomes complete, and none before.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CopyAppliesOnceComplete(CancellationToken cancellationToken)
     {
@@ -114,7 +113,6 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
     }
 
     /// <summary>A pass over a copy that is not complete leaves the apply block as it is: the election gate denies such a node anyway.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotCompleteCopyKeepsTheApplyBlock(CancellationToken cancellationToken)
     {
@@ -148,7 +146,6 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
     }
 
     /// <summary>A pass over a copy that is not complete leaves the group unassessed, so the pass after it becomes complete decides before the node campaigns.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotCompleteCopyStaysUnassessed(CancellationToken cancellationToken)
     {
@@ -182,7 +179,6 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
     }
 
     /// <summary>An offered copy that a member's append completes applies its committed entries and the appended one, with no other wake-up.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OfferedCopyAppliesAfterMemberAppend(CancellationToken cancellationToken)
     {

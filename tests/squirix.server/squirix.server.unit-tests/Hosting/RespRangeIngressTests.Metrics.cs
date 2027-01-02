@@ -11,7 +11,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed partial class RespRangeIngressTests
 {
     /// <summary>Only top-level redirects count, including an unexpected reply from a peer in a pipeline.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task CountsOnlyFramedRedirectsAtIngress(CancellationToken token)
     {

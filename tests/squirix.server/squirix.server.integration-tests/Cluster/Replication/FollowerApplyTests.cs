@@ -41,7 +41,6 @@ public sealed class FollowerApplyTests : NodeIntegrationTestBase
     private static readonly TimeSpan ManualMaintenanceInterval = TimeSpan.FromDays(1);
 
     /// <summary>Each follower's memory holds every write it knows as committed, read below replication on the follower itself.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerMemoryConvergesAfterAppend(CancellationToken cancellationToken)
     {
@@ -65,7 +64,6 @@ public sealed class FollowerApplyTests : NodeIntegrationTestBase
     }
 
     /// <summary>A restarted follower applies the committed entries again from its group log, from the durable applied index it persisted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerRestartReappliesCommittedEntries(CancellationToken cancellationToken)
     {
@@ -97,7 +95,6 @@ public sealed class FollowerApplyTests : NodeIntegrationTestBase
     }
 
     /// <summary>A restarted follower holds the outcome of every committed write of the group, so a retry that reaches it replays the outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerRetryFindsOutcomeAfterRestart(CancellationToken cancellationToken)
     {

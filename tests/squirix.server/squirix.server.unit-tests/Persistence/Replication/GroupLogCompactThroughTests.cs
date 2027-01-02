@@ -28,7 +28,6 @@ public sealed class GroupLogCompactThroughTests : ServerUnitTestBase
     /// A failure after the snapshot is published and the rewritten log is flushed to its temp file, before it is swapped in, leaves a log that
     /// reopens to the committed, applied state. The swapped log is the last durable step, so its reopen is the one of a completed compaction.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FaultReopensConsistent(CancellationToken cancellationToken)
     {
@@ -74,7 +73,6 @@ public sealed class GroupLogCompactThroughTests : ServerUnitTestBase
     }
 
     /// <summary>The first compaction retains the entire WAL as a fallback while publishing the snapshot baseline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FirstCompactionRetainsFullWal(CancellationToken cancellationToken)
     {
@@ -167,7 +165,6 @@ public sealed class GroupLogCompactThroughTests : ServerUnitTestBase
     }
 
     /// <summary>A prepared generation cannot change the snapshot after the log has observed another term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreparedCompactionRejectsChangedTerm(CancellationToken cancellationToken)
     {
@@ -182,7 +179,6 @@ public sealed class GroupLogCompactThroughTests : ServerUnitTestBase
     }
 
     /// <summary>A range read below the snapshot baseline is not retained, while one starting right above it verifies against the baseline term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadBelowSnapshotBaselineIsNotRetained(CancellationToken cancellationToken)
     {
@@ -203,7 +199,6 @@ public sealed class GroupLogCompactThroughTests : ServerUnitTestBase
     }
 
     /// <summary>A snapshot past the configured maximum size is refused before anything is written, readiness included.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusesOversizedSnapshot(CancellationToken cancellationToken)
     {
@@ -219,7 +214,6 @@ public sealed class GroupLogCompactThroughTests : ServerUnitTestBase
     }
 
     /// <summary>An index that is not both the commit and the applied index is refused before anything changes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusesUnappliedIndex(CancellationToken cancellationToken)
     {
@@ -232,7 +226,6 @@ public sealed class GroupLogCompactThroughTests : ServerUnitTestBase
     }
 
     /// <summary>An entry at or below the index with an unresolved outcome refuses the compaction before anything changes, readiness included.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusesUnresolvedOutcome(CancellationToken cancellationToken)
     {
@@ -249,7 +242,6 @@ public sealed class GroupLogCompactThroughTests : ServerUnitTestBase
     /// A compaction publishes no metadata of its own: after it and a reopen, the last, commit and applied indexes are as before the reopen,
     /// and the next append takes the following index.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReopenAfterCompactionKeepsIndexes(CancellationToken cancellationToken)
     {

@@ -35,7 +35,6 @@ public sealed class ReplicaCommitterOutcomeTests : IsolatedStorageTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A commit budget that expires while the write waits for the log, before its append, is a retryable refusal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BudgetBeforeAppendIsRetryable(CancellationToken cancellationToken)
     {
@@ -66,7 +65,6 @@ public sealed class ReplicaCommitterOutcomeTests : IsolatedStorageTestBase
     }
 
     /// <summary>A committed identifier reused with another request is reported as a reuse, and the group keeps committing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedIdReuseIsMismatch(CancellationToken cancellationToken)
     {
@@ -87,7 +85,6 @@ public sealed class ReplicaCommitterOutcomeTests : IsolatedStorageTestBase
     }
 
     /// <summary>An append whose frames reached the disk before its metadata write failed is an unknown outcome, never a refusal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DurableAppendFailureIsUnknown(CancellationToken cancellationToken)
     {
@@ -108,7 +105,6 @@ public sealed class ReplicaCommitterOutcomeTests : IsolatedStorageTestBase
     }
 
     /// <summary>A failed append whose entry the log already holds is an unknown outcome even when the failure reads as a stale-term refusal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HeldEntryWinsOverStaleTerm(CancellationToken cancellationToken)
     {

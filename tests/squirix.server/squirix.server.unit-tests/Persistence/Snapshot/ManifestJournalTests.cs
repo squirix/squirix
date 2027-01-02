@@ -30,7 +30,6 @@ public sealed class ManifestJournalTests : IsolatedStorageTestBase
     /// When a roll is published during the snapshot build, the published manifest never moves
     /// the journal pointer backward to the captured segment.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AheadManifestNeverMovesBackward(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class ManifestJournalTests : IsolatedStorageTestBase
     }
 
     /// <summary>A snapshot manifest publish that fails after a write began fails the journal pipeline, so no later tick captures another snapshot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedSnapshotPublishFailsPipeline(CancellationToken cancellationToken)
     {
@@ -159,7 +157,6 @@ public sealed class ManifestJournalTests : IsolatedStorageTestBase
     /// When the manifest lags behind a segment roll (roll published after the snapshot capture),
     /// the published manifest carries the captured segment instead of the stale pointer.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleManifestKeepsCapturedSegment(CancellationToken cancellationToken)
     {

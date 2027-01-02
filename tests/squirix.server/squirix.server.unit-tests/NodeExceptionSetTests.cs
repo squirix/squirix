@@ -15,7 +15,6 @@ namespace Squirix.Server.UnitTests;
 public sealed class NodeExceptionSetTests
 {
     /// <summary>A listed subtype is accepted even when its base type appears first in the allowed set.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OneOfAcceptsListedDerivedType(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class NodeExceptionSetTests
     }
 
     /// <summary>A guard timeout must not satisfy either expected type.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OneOfGuardTimeoutCannotPass(CancellationToken cancellationToken)
     {
@@ -73,7 +71,6 @@ public sealed class NodeExceptionSetTests
     }
 
     /// <summary>A subclass of a listed type is not an exact match.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OneOfRejectsDerivedType(CancellationToken cancellationToken)
     {
@@ -84,7 +81,6 @@ public sealed class NodeExceptionSetTests
     }
 
     /// <summary>Alternative exception matching cannot disable the finite guard requirement.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OneOfRejectsInfiniteTimeout(CancellationToken cancellationToken)
     {
@@ -99,7 +95,6 @@ public sealed class NodeExceptionSetTests
     }
 
     /// <summary>A null clock is rejected synchronously.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OneOfRejectsNullClock(CancellationToken cancellationToken)
     {
@@ -111,7 +106,6 @@ public sealed class NodeExceptionSetTests
     }
 
     /// <summary>A null operation is rejected synchronously.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OneOfRejectsNullOperation(CancellationToken cancellationToken)
     {
@@ -142,7 +136,6 @@ public sealed class NodeExceptionSetTests
     }
 
     /// <summary>Successful completion cannot satisfy an alternative exception assertion.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OneOfRejectsSuccessfulOperation(CancellationToken cancellationToken)
     {
@@ -152,7 +145,6 @@ public sealed class NodeExceptionSetTests
     }
 
     /// <summary>An unlisted failure is propagated unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OneOfRejectsUnexpectedType(CancellationToken cancellationToken)
     {

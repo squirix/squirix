@@ -45,7 +45,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     /// A dispose that outlasts its budget while waiting for the mirror copy leaks the handle loudly and faults the callers queued behind it with
     /// <see cref="ObjectDisposedException" />.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BudgetExpiryFaultsQueuedCallers(CancellationToken cancellationToken)
     {
@@ -83,7 +82,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A vote canceled while the previous mirror copy is pending writes nothing and leaves that copy pending, so the next publish still waits for it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledVoteKeepsPendingMirror(CancellationToken cancellationToken)
     {
@@ -115,7 +113,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A damaged newest slot after the combined record leaves the term and the vote in the mirror copy, so another candidate is refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DamagedNewestSlotKeepsTermAndVote(CancellationToken cancellationToken)
     {
@@ -140,7 +137,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A dispose waits for the pending mirror copy before the metadata handle closes, so both slots hold the record afterwards.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeWaitsForMirrorCopy(CancellationToken cancellationToken)
     {
@@ -174,7 +170,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A finished failed mirror copy fails readiness at the next gate entry, even one that publishes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedMirrorCopyFailsNextEntry(CancellationToken cancellationToken)
     {
@@ -202,7 +197,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A failed mirror copy leaves the reported grant valid and durable, and a publish that was waiting for it fails with its error and fails readiness.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedMirrorCopyFailsNextPublish(CancellationToken cancellationToken)
     {
@@ -237,7 +231,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A mirror copy that fails while the dispose waits for it is logged once, and the dispose still completes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedMirrorCopyIsLoggedOnDispose(CancellationToken cancellationToken)
     {
@@ -259,7 +252,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>After a failed mirror copy and a reopen, another candidate in the same term is refused because the first copy kept the vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedMirrorCopyKeepsVoteAfterReopen(CancellationToken cancellationToken)
     {
@@ -296,7 +288,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A grant at a higher term stores the term and the vote as one record in both slots, in two publishes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermGrantStoresOneRecord(CancellationToken cancellationToken)
     {
@@ -328,7 +319,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A later metadata publish waits for the pending mirror copy, so the store is never written concurrently.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LaterPublishWaitsForMirrorCopy(CancellationToken cancellationToken)
     {
@@ -352,7 +342,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A vote refused at a higher term stores the term step alone, with no vote, in two publishes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedHigherTermVoteStoresTermStepOnly(CancellationToken cancellationToken)
     {
@@ -377,7 +366,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>The vote is reported and current in memory while the mirror copy is still held, and status reads and pre-vote do not wait for it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplyPrecedesMirrorCopy(CancellationToken cancellationToken)
     {

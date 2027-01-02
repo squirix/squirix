@@ -20,7 +20,6 @@ public sealed class LedgerDisposeTests : IsolatedStorageTestBase
     private const int ManifestPublisherLeakedEventId = 1019;
 
     /// <summary>Retention is stopped before the publisher drains, so a roll committed during disposal cannot schedule a cleanup.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeStopsRetentionBeforeDrain(CancellationToken cancellationToken)
     {
@@ -47,7 +46,6 @@ public sealed class LedgerDisposeTests : IsolatedStorageTestBase
     }
 
     /// <summary>A manifest roll stuck on disk does not hang disposal: it returns within the budget, reports the leaked publisher, and refuses the roll queued behind.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StuckPublisherDoesNotHangDispose(CancellationToken cancellationToken)
     {

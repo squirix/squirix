@@ -16,7 +16,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class ReplicaOptInTests : NodeIntegrationTestBase
 {
     /// <summary>RF=1 starts without the opt-in and ignores it when set.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfOneNeedsNoOptIn(CancellationToken cancellationToken)
     {
@@ -28,7 +27,6 @@ public sealed class ReplicaOptInTests : NodeIntegrationTestBase
     }
 
     /// <summary>RF=2 with persistence, mTLS, and the opt-in activates network replication.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfTwoActivatesWithOptIn(CancellationToken cancellationToken)
     {
@@ -41,7 +39,6 @@ public sealed class ReplicaOptInTests : NodeIntegrationTestBase
     }
 
     /// <summary>RF=2 with persistence and mTLS but without the opt-in refuses startup to name the switch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfTwoRefusesWithoutOptIn(CancellationToken cancellationToken)
     {

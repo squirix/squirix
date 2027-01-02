@@ -23,7 +23,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed partial class CatalogSnapshotHostingTests
 {
     /// <summary>A late voter receives the observed election result after log compaction.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task ElectionReceiptSurvivesCompaction(CancellationToken token)
     {

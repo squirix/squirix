@@ -26,7 +26,6 @@ public sealed class ApplyBlockedElectionTests : ServerUnitTestBase
     private static readonly string[] Three = ["n2", "n1", "n3"];
 
     /// <summary>An apply that blocks while the pre-vote runs ends the candidacy before the own vote: no term is made durable and no vote is asked.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BlockDuringPreVoteEndsCandidacy(CancellationToken cancellationToken)
     {
@@ -53,7 +52,6 @@ public sealed class ApplyBlockedElectionTests : ServerUnitTestBase
     }
 
     /// <summary>An apply that blocks while the vote round runs keeps a won term from being promoted; the durable term stays.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BlockDuringVoteKeepsTheWinFromLeading(CancellationToken cancellationToken)
     {
@@ -81,7 +79,6 @@ public sealed class ApplyBlockedElectionTests : ServerUnitTestBase
     }
 
     /// <summary>While the apply is blocked the node sends no pre-vote and no vote, however many election timeouts pass, and keeps its term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BlockedNodeDoesNotCampaign(CancellationToken cancellationToken)
     {
@@ -106,7 +103,6 @@ public sealed class ApplyBlockedElectionTests : ServerUnitTestBase
     }
 
     /// <summary>After it sat out a round, a blocked node still grants the pre-vote and the vote of a candidate, through the follower path of its group.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BlockedNodeStillGrantsBallots(CancellationToken cancellationToken)
     {
@@ -150,7 +146,6 @@ public sealed class ApplyBlockedElectionTests : ServerUnitTestBase
     }
 
     /// <summary>Once the apply recovers, the node campaigns at its next election timeout and wins.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CampaignsAgainAfterRecovery(CancellationToken cancellationToken)
     {
@@ -175,7 +170,6 @@ public sealed class ApplyBlockedElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A copy that is not complete is denied for that reason, whether or not its apply is blocked.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlierDenialsKeepPrecedence(CancellationToken cancellationToken)
     {
@@ -192,7 +186,6 @@ public sealed class ApplyBlockedElectionTests : ServerUnitTestBase
     }
 
     /// <summary>The owner of a group does not lead it at its provisional term before the apply loop looked at it, nor while the apply is blocked.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnerWaitsForTheApplyLoopToLead(CancellationToken cancellationToken)
     {
@@ -214,7 +207,6 @@ public sealed class ApplyBlockedElectionTests : ServerUnitTestBase
     }
 
     /// <summary>Before the apply loop looked at the group the node waits: no pre-vote, no vote, no term; after the first decision it campaigns.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnassessedNodeWaitsForTheApplyLoop(CancellationToken cancellationToken)
     {

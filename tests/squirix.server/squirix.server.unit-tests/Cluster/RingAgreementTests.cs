@@ -40,7 +40,6 @@ public sealed class RingAgreementTests : ServerUnitTestBase
     }
 
     /// <summary>Concurrent reports for one peer fence the node and log the peer exactly once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentReportsFenceOnce(CancellationToken cancellationToken)
     {

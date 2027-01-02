@@ -94,7 +94,6 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
     }
 
     /// <summary>Deadline and payload growth respect the exact boundary; recovery and shrinking writes can proceed under critical pressure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CriticalAllowsRecoveryAndShrink(CancellationToken cancellationToken)
     {
@@ -137,7 +136,6 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
     }
 
     /// <summary>A replacement can reuse the bytes of an expired resident without waiting for a sweep.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredSlotFundsReplacement(CancellationToken cancellationToken)
     {

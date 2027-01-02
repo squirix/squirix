@@ -14,7 +14,6 @@ namespace Squirix.Server.IntegrationTests;
 public sealed class BackpressureClientIdTests : NodeIntegrationTestBase
 {
     /// <summary>Without a per-client limit every operation shares one client id, so no caller identity is computed per call.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DefaultHostSharesOneClientId(CancellationToken cancellationToken)
     {
@@ -26,7 +25,6 @@ public sealed class BackpressureClientIdTests : NodeIntegrationTestBase
     }
 
     /// <summary>A per-client limit makes the node tell callers apart by their JWT subject or connection.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PerClientLimitResolvesCallerIds(CancellationToken cancellationToken)
     {

@@ -89,7 +89,6 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
     /// reset on the same live key and silently return false - a no-op for an entry that needed
     /// touching.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentTouchNeverFailsOnLiveKey(CancellationToken cancellationToken)
     {

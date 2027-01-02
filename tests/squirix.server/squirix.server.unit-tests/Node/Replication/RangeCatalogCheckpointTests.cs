@@ -84,7 +84,6 @@ public sealed class RangeCatalogCheckpointTests
     }
 
     /// <summary>Restores both generations with routing, ownership and capacity proofs intact.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RestoresRangeStateAndRejectsCrossFormat(CancellationToken token)
     {

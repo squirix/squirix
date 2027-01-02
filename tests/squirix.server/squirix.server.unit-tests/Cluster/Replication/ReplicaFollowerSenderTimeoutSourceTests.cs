@@ -20,7 +20,6 @@ public sealed class ReplicaFollowerSenderTimeoutSourceTests : ServerUnitTestBase
     private static readonly TimeSpan AppendTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>Closing the sender cancels an append that runs on a reused source.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CloseCancelsAppendOnReusedSource(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class ReplicaFollowerSenderTimeoutSourceTests : ServerUnitTestBase
     }
 
     /// <summary>Consecutive appends that did not time out share one source.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <remarks>Runs on the system clock: a source whose timer runs on a fake clock cannot be reset, so only the system clock exercises the reuse.</remarks>
     [Test]
     public async Task ConsecutiveAppendsReuseTheSource(CancellationToken cancellationToken)
@@ -82,7 +80,6 @@ public sealed class ReplicaFollowerSenderTimeoutSourceTests : ServerUnitTestBase
     }
 
     /// <summary>An append that timed out leaves a canceled source behind, so the next append gets a fresh one that is not canceled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimedOutAppendGetsAFreshSourceNext(CancellationToken cancellationToken)
     {

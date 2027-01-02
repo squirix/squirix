@@ -17,7 +17,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class ConfiguratorTests : IsolatedStorageTestBase
 {
     /// <summary>A shared application settings file can contain logging and client settings only.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClientOnlyConfigUsesServerDefaults(CancellationToken cancellationToken)
     {
@@ -108,7 +107,6 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     }
 
     /// <summary>Renaming a settings file preserves a cluster configured at the root.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DiscoveryPreservesRootCluster(CancellationToken cancellationToken)
     {
@@ -142,7 +140,6 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     }
 
     /// <summary>Ensures invalid peer topology returns structured errors.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadFromFileErrorsForInvalidPeers(CancellationToken cancellationToken)
     {
@@ -155,7 +152,6 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     }
 
     /// <summary>TryLoadFromFile reports a clear error when the settings file is missing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadFromFileErrorsWhenFileMissing(CancellationToken cancellationToken)
     {
@@ -165,7 +161,6 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     }
 
     /// <summary>Ensures cluster settings can be loaded from a settings file path.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadFromFileReadsClusterSection(CancellationToken cancellationToken)
     {
@@ -179,7 +174,6 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     }
 
     /// <summary>Rejects settings paths that contain parent-directory segments.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadFromFileRejectsTraversalPath(CancellationToken cancellationToken)
     {
@@ -189,7 +183,6 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     }
 
     /// <summary>Without a settings file the default loader creates ephemeral local options.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadOrCreateCreatesDefaultsWithoutFile(CancellationToken cancellationToken)
     {
@@ -199,7 +192,6 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     }
 
     /// <summary>A discovered settings file that fails validation makes the default loader throw instead of falling back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadOrCreateThrowsForInvalidFile(CancellationToken cancellationToken)
     {
@@ -227,7 +219,6 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     }
 
     /// <summary>ResolveSettingsPath validates an explicit settings path.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsPathCanonicalizesExplicitInput(CancellationToken cancellationToken)
     {
@@ -238,7 +229,6 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     }
 
     /// <summary>Ensures strict validation rejects invalid memory pressure thresholds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ValidateFileFlagsInvalidMemoryPressure(CancellationToken cancellationToken)
     {

@@ -32,7 +32,6 @@ public sealed class CatalogRangeTopologyTests
     private static readonly RangeRoute Other = new(Id(5), 1UL << 63, RangeBoundaryCodec.EndOfSpace, Target, 1);
 
     /// <summary>Two published batches can end at one hash. Neither namespace nor key belongs on the wire.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task DiscoveryPreservesPublishedPrefixes(CancellationToken token)
     {
@@ -93,7 +92,6 @@ public sealed class CatalogRangeTopologyTests
     }
 
     /// <summary>Discovery refuses preview requests and never downgrades range clients to a slot map.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task DispatchNegotiatesOnlySupportedViews(CancellationToken token)
     {

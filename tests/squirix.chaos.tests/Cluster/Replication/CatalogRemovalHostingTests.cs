@@ -28,7 +28,6 @@ public sealed class CatalogRemovalHostingTests : NodeIntegrationTestBase
     private static readonly TimeSpan ProgressTimeout = TimeSpan.FromSeconds(40);
 
     /// <summary>A replacement that was offline at acceptance can finish without a second request.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

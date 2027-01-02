@@ -51,7 +51,6 @@ public sealed class StaticLeaderTableTests : ServerUnitTestBase
     }
 
     /// <summary>A leader is always known, so the wait returns at once, and a refutation changes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitReturnsAtOnce(CancellationToken cancellationToken)
     {

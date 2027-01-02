@@ -28,7 +28,6 @@ public sealed class ObserveTermTests : ServerUnitTestBase
     /// A cancellation that surfaces during the metadata write is no storage failure: the log stays ready, the term is not adopted in
     /// memory or on disk, and a later observation adopts it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelDuringWriteKeepsLogReady(CancellationToken cancellationToken)
     {
@@ -71,7 +70,6 @@ public sealed class ObserveTermTests : ServerUnitTestBase
     /// A crash at the metadata publish, before the record reaches the file, fails the log and leaves the old term durable: the
     /// failed log adopts no later term, and a restart recovers the old term with its vote.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CrashBeforePublishKeepsOldTerm(CancellationToken cancellationToken)
     {
@@ -108,7 +106,6 @@ public sealed class ObserveTermTests : ServerUnitTestBase
     }
 
     /// <summary>A disposed log adopts no term and reports the durable term it closed with.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposedLogKeepsTerm(CancellationToken cancellationToken)
     {
@@ -127,7 +124,6 @@ public sealed class ObserveTermTests : ServerUnitTestBase
     }
 
     /// <summary>A term at or below the durable one changes neither the term nor the vote, and no term step touches the log entries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EqualOrLowerTermChangesNothing(CancellationToken cancellationToken)
     {
@@ -148,7 +144,6 @@ public sealed class ObserveTermTests : ServerUnitTestBase
     }
 
     /// <summary>A higher term is in the metadata file before the call returns, clears the vote, and survives a restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermPersistsAndClearsVote(CancellationToken cancellationToken)
     {

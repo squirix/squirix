@@ -23,7 +23,6 @@ public sealed class ReplicaCommitBatchFanOutTests : ServerUnitTestBase
     private const int FollowerSlot = 1;
 
     /// <summary>A failure after the follower acknowledgements already hold the majority of the whole run does not fail the run: it commits and applies every entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompleteMajorityOutlivesWaitFailure(CancellationToken cancellationToken)
     {
@@ -45,7 +44,6 @@ public sealed class ReplicaCommitBatchFanOutTests : ServerUnitTestBase
     }
 
     /// <summary>Disposal after a run returned unknown, while a follower is still pending, ends the background observation, completes without a leak, and applies nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeEndsObservationAfterRun(CancellationToken cancellationToken)
     {
@@ -87,7 +85,6 @@ public sealed class ReplicaCommitBatchFanOutTests : ServerUnitTestBase
     }
 
     /// <summary>A follower that fails one entry of a run is reported lagging once at that entry, and the prefix before it still commits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedEntryMarksFollowerLaggingOnce(CancellationToken cancellationToken)
     {
@@ -110,7 +107,6 @@ public sealed class ReplicaCommitBatchFanOutTests : ServerUnitTestBase
     }
 
     /// <summary>When every follower fails the run, the commit reports an unknown outcome without waiting for its budget, and reports each follower lagging once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedFollowersMakeRunUnknown(CancellationToken cancellationToken)
     {
@@ -136,7 +132,6 @@ public sealed class ReplicaCommitBatchFanOutTests : ServerUnitTestBase
     /// A follower whose later entries fail before an earlier one is answered, as a disposed sender fails its waiting entries first, records in
     /// log order: nothing is recorded until the earlier entry completes, and then the acknowledgement comes before the single lagging report.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LaterEntriesFailingFirstRecordInLogOrder(CancellationToken cancellationToken)
     {
@@ -169,7 +164,6 @@ public sealed class ReplicaCommitBatchFanOutTests : ServerUnitTestBase
     }
 
     /// <summary>A failed advance of the covered prefix keeps the failure of the majority wait as a cause, and the outcome stays unknown.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PrefixFailureKeepsWaitFailure(CancellationToken cancellationToken)
     {
@@ -199,7 +193,6 @@ public sealed class ReplicaCommitBatchFanOutTests : ServerUnitTestBase
     }
 
     /// <summary>With three replicas, two followers that cover different prefixes commit the highest prefix a majority holds, with one advance, and apply it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PrefixesOfTwoFollowersCommitMajority(CancellationToken cancellationToken)
     {
@@ -233,7 +226,6 @@ public sealed class ReplicaCommitBatchFanOutTests : ServerUnitTestBase
     /// A majority that counts only recovered entries of an older term, under a run whose own entries no follower holds, commits nothing: the older
     /// entries wait for a current-term entry that a majority holds, and then commit with the run.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveredTailNotCommittedByRunCount(CancellationToken cancellationToken)
     {

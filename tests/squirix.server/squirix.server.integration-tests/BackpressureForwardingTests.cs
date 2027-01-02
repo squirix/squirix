@@ -28,7 +28,6 @@ public sealed class BackpressureForwardingTests : NodeIntegrationTestBase
     /// A forwarded request that finds every per-owner forwarding permit of the entry node taken is refused at once as
     /// `peer_busy`, and is served again once the permit is free.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedRequestFailsFastOnBusyPeer(CancellationToken cancellationToken)
     {
@@ -80,7 +79,6 @@ public sealed class BackpressureForwardingTests : NodeIntegrationTestBase
     /// A forwarded request that finds the owner without a free slot is refused at once with no queue wait, and the entry
     /// node gives its only slot back, so the same request is served once the owner has a free slot again.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedRequestFailsFastOnFullOwner(CancellationToken cancellationToken)
     {
@@ -121,7 +119,6 @@ public sealed class BackpressureForwardingTests : NodeIntegrationTestBase
     /// Principals with a per-client rate limit are refused independently on the entry node, and the owner does not
     /// pool the forwarded requests of all principals into one bucket of the forwarding connection.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedRequestsKeepPrincipalIsolation(CancellationToken cancellationToken)
     {

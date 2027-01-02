@@ -31,7 +31,6 @@ public sealed class UnseededMemberTests : NodeIntegrationTestBase
     /// Two members of three wiped: the group has no leader and refuses writes, the surviving copy stays complete, and the wiped copies stay unseeded
     /// and refuse votes, since no member that kept its copy is left to give the term ceiling.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -61,7 +60,6 @@ public sealed class UnseededMemberTests : NodeIntegrationTestBase
     /// A follower wiped while the owner is down gives no vote: the remaining member cannot elect a leader with it. Once the owner returns, a leader
     /// is elected among the members that kept their copies, and it repairs the wiped one with its vote.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -91,7 +89,6 @@ public sealed class UnseededMemberTests : NodeIntegrationTestBase
     /// A follower restarted on an empty disk is repaired by the owner without an operator: its copy ends complete at the owner's term with its
     /// vote for the owner, holds the value written before the loss, and takes the writes that follow.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

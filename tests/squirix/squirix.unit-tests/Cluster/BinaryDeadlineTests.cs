@@ -34,12 +34,10 @@ public sealed class BinaryDeadlineTests
         cancellationToken);
 
     /// <summary>Reuses one wire ID while an earlier response still belongs to its original caller.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task DelayedConsumerKeepsItsOwnReply(CancellationToken cancellationToken) => BinaryCompletionPeer.WithPeerAsync(VerifyDelayedConsumerAsync, cancellationToken);
 
     /// <summary>Rejects an oversized single-copy write even if its attempt expires while the sender measures it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task ExpiredOversizedWriteKeepsItsSizeError(CancellationToken cancellationToken) =>
         BinaryCompletionPeer.WithPeerAsync(CheckOversizedWriteAsync, cancellationToken, legacy: true);

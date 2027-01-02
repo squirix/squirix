@@ -22,7 +22,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test");
 
     /// <summary>Verifies disabled backpressure returns an accepted empty lease and emits bypass metrics.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AcquireBypassesDisabledBackpressure(CancellationToken cancellationToken)
     {
@@ -49,7 +48,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies admission succeeds immediately while slots are available.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AcquireSucceedsWithFreeCapacity(CancellationToken cancellationToken)
     {
@@ -129,7 +127,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies concurrent acquire and release does not exceed configured in-flight capacity.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrencyCannotExceedConfiguredCap(CancellationToken cancellationToken)
     {
@@ -158,7 +155,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies internal owner-routed calls still count against the node rate limit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InternalClientHitsNodeRateLimit(CancellationToken cancellationToken)
     {
@@ -186,7 +182,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies internal owner-routed calls are exempt from per-client limits but still count against node capacity.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InternalClientSkipsPerClientLimits(CancellationToken cancellationToken)
     {
@@ -224,7 +219,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies releasing a lease after the gate was disposed does not throw and keeps the in-flight gauge consistent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaseReleaseAfterGateDisposeDoesNotThrow(CancellationToken cancellationToken)
     {
@@ -247,7 +241,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies a lease releases the client entry it acquired, so a replacement entry keeps its own in-flight count and per-client limit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaseReleasesAcquiredClientEntry(CancellationToken cancellationToken)
     {
@@ -294,7 +287,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies an external client id containing the reserved owner id is still limited per client.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PrefixedInternalClientStillRateLimited(CancellationToken cancellationToken)
     {
@@ -323,7 +315,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies a request arriving while all slots are taken and the queue is full is rejected immediately as queue full.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueueFullRejectsImmediately(CancellationToken cancellationToken)
     {
@@ -365,7 +356,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies a queued request is rejected after exceeding the configured queue wait budget.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueueTimeoutRejectsAndEmitsMetrics(CancellationToken cancellationToken)
     {
@@ -399,7 +389,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies a queued acquire completes after a held lease is released.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedAcquireCompletesAfterLeaseRelease(CancellationToken cancellationToken)
     {
@@ -427,7 +416,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies queued admission observes caller cancellation and records queue cancellation metrics.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedAcquireObservesCallerCancellation(CancellationToken cancellationToken)
     {
@@ -458,7 +446,6 @@ public sealed class BackpressureGateTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies a request queued when the gate is disposed is rejected promptly instead of failing with a disposal error or waiting out the queue budget.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedRequestIsRejectedOnGateDispose(CancellationToken cancellationToken)
     {

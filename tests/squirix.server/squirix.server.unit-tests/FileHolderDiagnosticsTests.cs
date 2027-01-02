@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests;
 public sealed class FileHolderDiagnosticsTests : ServerUnitTestBase
 {
     /// <summary>A file held open by this process names this process.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HeldFileNamesThisProcess(CancellationToken cancellationToken)
     {
@@ -45,7 +44,6 @@ public sealed class FileHolderDiagnosticsTests : ServerUnitTestBase
     }
 
     /// <summary>A file nobody holds has no holder description.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnheldFileHasNoHolders(CancellationToken cancellationToken)
     {

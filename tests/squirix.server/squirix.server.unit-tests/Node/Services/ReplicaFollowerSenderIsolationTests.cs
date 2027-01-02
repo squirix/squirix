@@ -170,7 +170,6 @@ public sealed class ReplicaFollowerSenderIsolationTests : ServerUnitTestBase
     }
 
     /// <summary>Checks that short prefix cannot confirm heartbeat delivery.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task ShortPrefixCannotConfirmHeartbeat(CancellationToken token)
@@ -189,7 +188,6 @@ public sealed class ReplicaFollowerSenderIsolationTests : ServerUnitTestBase
     }
 
     /// <summary>A busy follower can sustain contact without acknowledging a write or a later read-index round.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ContactCannotConfirmReadOrWrite(CancellationToken token)
     {
@@ -224,7 +222,6 @@ public sealed class ReplicaFollowerSenderIsolationTests : ServerUnitTestBase
     }
 
     /// <summary>A reply from a different term or configuration cannot keep an isolated leader alive.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ContactRequiresCurrentTermAndVoters(CancellationToken token)
     {
@@ -248,7 +245,6 @@ public sealed class ReplicaFollowerSenderIsolationTests : ServerUnitTestBase
     }
 
     /// <summary>A delayed response cannot reset the leader's quorum timer even if the transport ignores cancellation.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ExpiredContactCannotRestoreQuorum(CancellationToken token)
     {

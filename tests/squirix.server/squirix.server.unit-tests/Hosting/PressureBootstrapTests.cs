@@ -29,7 +29,6 @@ public sealed class PressureBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies environment variables override defaults for memory pressure bootstrap.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [NotInParallel]
     public async Task EnvironmentOverridesApplyInOrder(CancellationToken cancellationToken)

@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 public sealed class ReplicaPendingAppliesTests : ServerUnitTestBase
 {
     /// <summary>Failed apply retains the failed entry and the suffix while the successful prefix stays removed on retry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedApplyRetainsRemainingEntries(CancellationToken cancellationToken)
     {

@@ -31,7 +31,6 @@ public sealed class ReplicaApplyCommitTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>A pass that cannot write the announced commit index applies nothing and marks the apply blocked, counting the pending entries from the announced index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedCommitWriteBlocksTheApply(CancellationToken cancellationToken)
     {
@@ -74,7 +73,6 @@ public sealed class ReplicaApplyCommitTests : ServerUnitTestBase
     }
 
     /// <summary>A pass writes the announced commit index to the metadata of the log, and only then applies the entries it covers.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PassMakesAnnouncedCommitDurable(CancellationToken cancellationToken)
     {
@@ -118,7 +116,6 @@ public sealed class ReplicaApplyCommitTests : ServerUnitTestBase
     /// Appends that announce the commit index publish no metadata, and the pass that follows them makes the latest announced index durable with one
     /// metadata publish however many appends it covers.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PassPublishesOnceForManyAppends(CancellationToken cancellationToken)
     {

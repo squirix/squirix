@@ -64,7 +64,6 @@ public sealed class RangeGeometryRecordTests
     }
 
     /// <summary>Reopening the real WAL must skip geometry when rebuilding client outcomes.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ColdRecoveryDoesNotInventAnOutcome(CancellationToken token)
     {

@@ -20,7 +20,6 @@ namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
 {
     /// <summary>Verifies that an append reply carries whether the node is at critical memory pressure right now.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendReplyCarriesMemoryPressureAsync(CancellationToken cancellationToken)
     {
@@ -37,7 +36,6 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that once an election driver runs for the own group, a vote for it reaches the log like any other group.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DrivenOwnGroupVoteReachesLogAsync(CancellationToken cancellationToken)
     {
@@ -53,7 +51,6 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that an empty append batch succeeds as a heartbeat.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EmptyAppendOnServedGroupSucceedsAsync(CancellationToken cancellationToken)
     {
@@ -69,7 +66,6 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that GetReplicaStatus reports a ready follower.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetStatusOnServedGroupReturnsReadyAsync(CancellationToken cancellationToken)
     {
@@ -86,7 +82,6 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>A verified sender outside the replica set of the group gets no vote and no pre-vote, and no term reaches the log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NonMemberVoteIsRefusedAsync(CancellationToken cancellationToken)
     {
@@ -105,7 +100,6 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that votes for the group this node statically leads are refused with failover on and leave its metadata unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnGroupVoteIsRefusedAsync(CancellationToken cancellationToken)
     {
@@ -128,7 +122,6 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a pre-vote on a served group answers from the log and leaves the term unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreVoteOnServedGroupKeepsTermAsync(CancellationToken cancellationToken)
     {
@@ -145,7 +138,6 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a vote for the static provisional leader term is refused without changing the log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProvisionalTermVoteIsRefusedAsync(CancellationToken cancellationToken)
     {
@@ -164,7 +156,6 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>The status wire fingerprint has identical bytes and independent storage from the durable status.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StatusFingerprintOwnsWireBytes(CancellationToken cancellationToken)
     {
@@ -181,7 +172,6 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that the replica status reports the election role: a leader only once it has authority.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StatusReportsElectionRoleAsync(CancellationToken cancellationToken)
     {
@@ -204,7 +194,6 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that GetReplicaStatus reports the term of the last log entry and the applied index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StatusReportsLogTermAndAppliedAsync(CancellationToken cancellationToken)
     {
@@ -225,7 +214,6 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>A follower with memory accounting disabled accepts an append without setting the pressure flag.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UntrackedFollowerOmitsPressureFlag(CancellationToken cancellationToken)
     {
@@ -238,7 +226,6 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a vote on a served group is granted to the verified sender and persisted before the answer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteOnServedGroupIsGrantedAsync(CancellationToken cancellationToken)
     {
@@ -257,7 +244,6 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that while automatic failover is off a vote on a served group is refused and changes no durable term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteWithFailoverOffChangesNoTermAsync(CancellationToken cancellationToken)
     {

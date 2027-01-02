@@ -46,7 +46,6 @@ public sealed class OwnerRouterFallbackTests
     /// The fallback is the single reroute: when the member it reached names the leader, the leader is learned and the call ends as leader-changed
     /// after two attempts, so the next attempt of the client goes straight to the leader.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FallbackConsumesTheReroute(CancellationToken cancellationToken)
     {
@@ -67,7 +66,6 @@ public sealed class OwnerRouterFallbackTests
     }
 
     /// <summary>Without elections nothing is learned, and an unreachable owner ends the call after its one attempt, as before leader routing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FlagOffIgnoresLearnedRoutes(CancellationToken cancellationToken)
     {
@@ -89,7 +87,6 @@ public sealed class OwnerRouterFallbackTests
     }
 
     /// <summary>The leader a member names is learned, so the next call of the group goes to it in one attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LearnedHintRoutesNextCall(CancellationToken cancellationToken)
     {
@@ -111,7 +108,6 @@ public sealed class OwnerRouterFallbackTests
     /// An owner cut off from its group but reachable from this node answers that it has no leader: the single reroute takes the same request to
     /// the next member, which is learned, so the next call of the group goes to it in one attempt.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoLeaderOwnerFallsBackToMember(CancellationToken cancellationToken)
     {
@@ -131,7 +127,6 @@ public sealed class OwnerRouterFallbackTests
     }
 
     /// <summary>A member without a leader takes no more than the single reroute: when the member it reached has none either, its refusal ends the call.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SecondNoLeaderEndsCall(CancellationToken cancellationToken)
     {
@@ -152,7 +147,6 @@ public sealed class OwnerRouterFallbackTests
     }
 
     /// <summary>A group this node serves follows its election state alone: an unreachable leader is not rerouted and no hint is learned for it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ServedGroupDoesNotFallBack(CancellationToken cancellationToken)
     {
@@ -175,7 +169,6 @@ public sealed class OwnerRouterFallbackTests
     /// A forward that timed out, as when the host of the owner does not answer or its connect outlasts the per-attempt timeout, may have reached
     /// the owner: it never falls back, and the client gets the timeout.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimedOutForwardDoesNotFallBack(CancellationToken cancellationToken)
     {
@@ -229,7 +222,6 @@ public sealed class OwnerRouterFallbackTests
     }
 
     /// <summary>A leader learned from a hint that turns out unreachable after the reroute is forgotten, and no third attempt runs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnreachableHintIsForgotten(CancellationToken cancellationToken)
     {
@@ -250,7 +242,6 @@ public sealed class OwnerRouterFallbackTests
     }
 
     /// <summary>A forward that could not connect to the owner takes the reroute to the next member with the same request; that member is learned.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnreachableOwnerFallsBackToMember(CancellationToken cancellationToken)
     {

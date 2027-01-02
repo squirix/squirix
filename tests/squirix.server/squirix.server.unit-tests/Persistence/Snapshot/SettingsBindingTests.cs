@@ -15,7 +15,6 @@ namespace Squirix.Server.UnitTests.Persistence.Snapshot;
 public sealed class SettingsBindingTests : IsolatedStorageTestBase
 {
     /// <summary>Verifies strict settings validation includes a valid <c language="csharp">Snapshot</c> section.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ValidateFileAcceptsSnapshotSection(CancellationToken cancellationToken)
     {

@@ -16,7 +16,6 @@ namespace Squirix.Server.UnitTests.Persistence.Manifest;
 public sealed class StoreWriteSafetyTests : IsolatedStorageTestBase
 {
     /// <summary>Verifies each write moves the slot sequence forward by a publish and its mirror.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteAdvancesSlotSequence(CancellationToken cancellationToken)
     {

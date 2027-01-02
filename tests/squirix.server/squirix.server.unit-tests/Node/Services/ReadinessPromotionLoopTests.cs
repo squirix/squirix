@@ -33,7 +33,6 @@ public sealed class ReadinessPromotionLoopTests : ServerUnitTestBase
     private static readonly TimeSpan SecondLoopWindow = TimeSpan.FromSeconds(2);
 
     /// <summary>A leadership promoted before the service starts is verified by one loop, not by one more for the led set read at start.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlyPromotionGetsOneLoop(CancellationToken cancellationToken)
     {

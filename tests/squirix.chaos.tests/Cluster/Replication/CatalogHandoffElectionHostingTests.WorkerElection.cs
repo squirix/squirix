@@ -18,7 +18,6 @@ namespace Squirix.ChaosTests.Cluster.Replication;
 public sealed partial class CatalogHandoffElectionHostingTests
 {
     /// <summary>Delivers both catalog leaders' activations together and replays the former leader's command after a write.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

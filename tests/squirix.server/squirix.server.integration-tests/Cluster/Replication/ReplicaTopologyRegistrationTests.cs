@@ -16,7 +16,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class ReplicaTopologyRegistrationTests : NodeIntegrationTestBase
 {
     /// <summary>Peer order does not change the topology fingerprint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PeerOrderDoesNotChangeFingerprint(CancellationToken cancellationToken)
     {
@@ -36,7 +35,6 @@ public sealed class ReplicaTopologyRegistrationTests : NodeIntegrationTestBase
     }
 
     /// <summary>RF=1 keeps network replication disabled and does not enable internode mTLS on a standalone node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfOneSkipsReplicationTransport(CancellationToken cancellationToken)
     {

@@ -29,7 +29,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
 {
     /// <summary>Verifies workers expand ownership into the right half of the range.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task WorkersExpandRightHalf(CancellationToken token)
     {

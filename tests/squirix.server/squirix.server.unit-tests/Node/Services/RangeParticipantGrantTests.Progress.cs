@@ -97,7 +97,6 @@ public sealed partial class RangeParticipantGrantTests
     }
 
     /// <summary>Checks that split uses distinct hashes within owner barrier.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task OwnerBarrierSplitsDistinctHashes(CancellationToken token)

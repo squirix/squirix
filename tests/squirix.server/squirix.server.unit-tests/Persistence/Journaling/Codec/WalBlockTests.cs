@@ -227,7 +227,6 @@ public sealed class WalBlockTests
     }
 
     /// <summary>Reopening a segment never rewrites or repairs incompatible data.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task Restart(CancellationToken cancellationToken)
     {

@@ -26,7 +26,6 @@ public sealed class LeaderOutcomeTests : ServerUnitTestBase
     /// An entry committed after its coordinator retired, with its pin still unresolved, is applied by the catch-up of the next start, which
     /// resolves the pin with the outcome the entry carries: a retry replays it instead of reporting an unknown outcome.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The owned group log is not open, or the prepared record does not decode.</exception>
     [Test]
     public async Task CatchUpResolvesRetiredPin(CancellationToken cancellationToken)

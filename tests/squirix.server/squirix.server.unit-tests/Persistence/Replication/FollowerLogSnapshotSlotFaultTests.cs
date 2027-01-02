@@ -66,7 +66,6 @@ public sealed class FollowerLogSnapshotSlotFaultTests : ServerUnitTestBase
     /// A state install that fails at the second slot write of its snapshot has published the snapshot: a reopen finds the copy incomplete with its
     /// baseline taken from that snapshot, and a second transfer completes it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallSlotFaultReopensIncomplete(CancellationToken cancellationToken)
     {

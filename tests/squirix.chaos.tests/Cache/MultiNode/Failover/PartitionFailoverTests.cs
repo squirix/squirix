@@ -51,7 +51,6 @@ public sealed class PartitionFailoverTests
     /// gets no acknowledged write and no current read, right after the cut and once the majority leads; after the links heal, the node serves
     /// what the majority committed and the write it was refused is gone.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]

@@ -28,7 +28,6 @@ public sealed class ReplicaGroupCommittersTests : ServerUnitTestBase
     private const string CacheName = "cache";
 
     /// <summary>Disposing the committers disposes every led committer, so each refuses a write afterwards.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeDisposesEveryGroup(CancellationToken cancellationToken)
     {
@@ -56,7 +55,6 @@ public sealed class ReplicaGroupCommittersTests : ServerUnitTestBase
     }
 
     /// <summary>A key of a group the node only follows is refused as a stale owner, and nothing is appended to any log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowedGroupKeyIsRefused(CancellationToken cancellationToken)
     {
@@ -76,7 +74,6 @@ public sealed class ReplicaGroupCommittersTests : ServerUnitTestBase
     }
 
     /// <summary>A committer refuses the applier of another group at construction, so no group's entries are applied by a foreign driver.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForeignApplierIsRefused(CancellationToken cancellationToken)
     {
@@ -93,7 +90,6 @@ public sealed class ReplicaGroupCommittersTests : ServerUnitTestBase
     }
 
     /// <summary>A node that leads only its own group takes every key to its committer without asking for the owner.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnGroupSkipsOwnerLookup(CancellationToken cancellationToken)
     {
@@ -109,7 +105,6 @@ public sealed class ReplicaGroupCommittersTests : ServerUnitTestBase
     }
 
     /// <summary>Each write commits in the log of the led group that owns its key, and nothing reaches the other logs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteCommitsInOwnerGroup(CancellationToken cancellationToken)
     {

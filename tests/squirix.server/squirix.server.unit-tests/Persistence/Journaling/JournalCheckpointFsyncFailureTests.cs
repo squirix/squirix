@@ -26,7 +26,6 @@ public sealed class JournalCheckpointFsyncFailureTests : IsolatedStorageTestBase
     private static readonly byte[] Payload = [1, 2, 3];
 
     /// <summary>A checkpoint waiter cancelled while its fsync is in flight observes the fsync failure instead of hanging.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelledCheckpointObservesFsyncFailure(CancellationToken cancellationToken)
     {
@@ -53,7 +52,6 @@ public sealed class JournalCheckpointFsyncFailureTests : IsolatedStorageTestBase
     }
 
     /// <summary>A failed checkpoint fsync faults the waiter with the I/O error and fails the journal pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedCheckpointFsyncFaultsWaiter(CancellationToken cancellationToken)
     {

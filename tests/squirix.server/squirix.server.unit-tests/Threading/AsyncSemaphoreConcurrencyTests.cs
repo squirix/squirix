@@ -18,7 +18,6 @@ public sealed class AsyncSemaphoreConcurrencyTests : ServerUnitTestBase
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(10);
 
     /// <summary>Canceling the queued head preserves the order and capacity of the remaining waits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledHeadPreservesRemainingOrder(CancellationToken cancellationToken)
     {
@@ -40,7 +39,6 @@ public sealed class AsyncSemaphoreConcurrencyTests : ServerUnitTestBase
     }
 
     /// <summary>Canceling the queued middle preserves the order and capacity of the remaining waits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledMiddlePreservesRemainingOrder(CancellationToken cancellationToken)
     {
@@ -67,7 +65,6 @@ public sealed class AsyncSemaphoreConcurrencyTests : ServerUnitTestBase
     }
 
     /// <summary>Canceling the queued tail preserves the order and capacity of the remaining waits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledTailPreservesRemainingOrder(CancellationToken cancellationToken)
     {
@@ -89,7 +86,6 @@ public sealed class AsyncSemaphoreConcurrencyTests : ServerUnitTestBase
     }
 
     /// <summary>The full positive integer capacity remains usable, and disposal outranks a pre-canceled wait.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CapacityBitsAndDisposalAreIndependent(CancellationToken cancellationToken)
     {
@@ -144,7 +140,6 @@ public sealed class AsyncSemaphoreConcurrencyTests : ServerUnitTestBase
     }
 
     /// <summary>Returning one held permit while disposing never grants more than one queued wait and leaves none parked.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeAndReturnCompleteEveryQueuedWait(CancellationToken cancellationToken)
     {
@@ -192,7 +187,6 @@ public sealed class AsyncSemaphoreConcurrencyTests : ServerUnitTestBase
     }
 
     /// <summary>A simultaneous empty-slot wait and return cannot lose the wakeup or create an extra permit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EmptySlotWaitRacingReturnPreservesPermit(CancellationToken cancellationToken)
     {

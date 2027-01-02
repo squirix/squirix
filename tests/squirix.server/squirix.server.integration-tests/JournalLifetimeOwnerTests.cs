@@ -34,7 +34,6 @@ public sealed class JournalLifetimeOwnerTests : NodeIntegrationTestBase
     private static readonly string[] ServedGroups = ["node-a", "node-b"];
 
     /// <summary>Stopping a production RF=2 node over a throwing journal neither throws nor skips the services disposed after the journal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NodeStopSurvivesThrowingJournalDispose(CancellationToken cancellationToken)
     {

@@ -27,7 +27,6 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test");
 
     /// <summary>Ensures RemoveAsync accounts for one removed local-owner entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentRemoveDeletesLocalKeyOnce(CancellationToken cancellationToken)
     {
@@ -56,7 +55,6 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures concurrent local-owner SetAsync misses account memory for one physical entry only.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentSetMissAccountsOneEntry(CancellationToken cancellationToken)
     {
@@ -75,7 +73,6 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures two concurrent sets of one absent key with differently sized entries leave the total equal to the bytes of the stored entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentSetsLeaveStoredEntryBytes(CancellationToken cancellationToken)
     {
@@ -96,7 +93,6 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures concurrent local-owner TryAddAsync misses account memory for one physical entry only.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentTryAddMissAddsSingleEntry(CancellationToken cancellationToken)
     {
@@ -123,7 +119,6 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures concurrent local-owner UpdateAsync applies to replace accounting once for one physical entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentUpdateReplacesLocalKeyOnce(CancellationToken cancellationToken)
     {
@@ -147,7 +142,6 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures RemoveExpirationAsync accounts for removed expiration metadata on a local-owner entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpiryAccountsShrinkForLocalKey(CancellationToken cancellationToken)
     {
@@ -173,7 +167,6 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures SetAsync replace accounts for value-size growth on a local-owner entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetReplaceAccountsValueDeltaForLocalKey(CancellationToken cancellationToken)
     {
@@ -194,7 +187,6 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures TouchAsync accounts for added expiration metadata on a previously non-expiring entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchAccountsExpiryGrowthForLocalKey(CancellationToken cancellationToken)
     {
@@ -215,7 +207,6 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures TouchAsync does not change accounting when expiration metadata was already present.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchChangesExpiryWhenMetadataPresent(CancellationToken cancellationToken)
     {
@@ -239,7 +230,6 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures UpdateAsync accounts for value-size growth on a local-owner entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateAccountsValueDeltaForLocalKey(CancellationToken cancellationToken)
     {

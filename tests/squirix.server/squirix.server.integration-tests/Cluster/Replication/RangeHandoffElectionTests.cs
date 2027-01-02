@@ -41,7 +41,6 @@ public sealed partial class RangeHandoffElectionTests
     private static readonly Guid Metadata = Fixture.Id(90);
 
     /// <summary>Checks that a paused catalog drains pending work after an election.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public Task PausedCatalogDrainsAfterElection(CancellationToken token) => ConcurrentMoves.ExerciseAsync(false, false, token, true);
 
@@ -54,7 +53,6 @@ public sealed partial class RangeHandoffElectionTests
     public Task ReplacesSharedLeaderDuringMoves(bool reverse, CancellationToken token) => ConcurrentMoves.ExerciseAsync(true, reverse, token);
 
     /// <summary>A replacement resumes the committed chunk while a disjoint move can complete without that leader.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public Task ReplacesTargetDuringConcurrentMoves(CancellationToken token) => ConcurrentMoves.ExerciseAsync(false, false, token);
 

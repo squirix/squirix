@@ -17,7 +17,6 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class PlacementComparisonTests
 {
     /// <summary>Every cell must share its manifest and machine, and only automatic placement can move.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RejectsIncomparableCells(CancellationToken token)
     {

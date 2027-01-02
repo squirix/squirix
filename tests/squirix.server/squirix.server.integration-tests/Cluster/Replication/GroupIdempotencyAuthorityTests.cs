@@ -25,7 +25,6 @@ public sealed class GroupIdempotencyAuthorityTests : NodeIntegrationTestBase
     private const string Owner = "node-a";
 
     /// <summary>Concurrent duplicates of one write join the first commit: the group log gets one entry and every caller gets its outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentDuplicatesCommitOnce(CancellationToken cancellationToken)
     {
@@ -49,7 +48,6 @@ public sealed class GroupIdempotencyAuthorityTests : NodeIntegrationTestBase
     }
 
     /// <summary>A retried get-or-add answers with the first outcome, the stored entry, and appends once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetOrAddRetryReplaysOutcome(CancellationToken cancellationToken)
     {
@@ -82,7 +80,6 @@ public sealed class GroupIdempotencyAuthorityTests : NodeIntegrationTestBase
     }
 
     /// <summary>A retry of a committed write replays the group outcome without appending another record.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetryReplaysGroupOutcome(CancellationToken cancellationToken)
     {
@@ -102,7 +99,6 @@ public sealed class GroupIdempotencyAuthorityTests : NodeIntegrationTestBase
     }
 
     /// <summary>An operation identifier reused with another request is refused by the group as a reuse, and nothing is appended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReuseIsRefusedByGroup(CancellationToken cancellationToken)
     {
@@ -128,7 +124,6 @@ public sealed class GroupIdempotencyAuthorityTests : NodeIntegrationTestBase
     }
 
     /// <summary>The group tells an operation by its group and cache: the same identifier on another cache is a separate operation, not a reuse.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SameIdOnOtherCacheIsSeparate(CancellationToken cancellationToken)
     {
@@ -150,7 +145,6 @@ public sealed class GroupIdempotencyAuthorityTests : NodeIntegrationTestBase
     }
 
     /// <summary>A retry of a committed touch replays the group outcome without appending another renewal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchRetryReplaysGroupOutcome(CancellationToken cancellationToken)
     {

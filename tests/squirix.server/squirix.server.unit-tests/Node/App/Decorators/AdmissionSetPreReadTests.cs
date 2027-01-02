@@ -36,7 +36,6 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("admission-set-pre-read");
 
     /// <summary>A retry whose outcome is recorded passes under critical pressure, after the stored read, as before.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecordedSetRetryPassesUnderPressure(CancellationToken cancellationToken)
     {
@@ -49,7 +48,6 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     }
 
     /// <summary>The full size of the proposed entry is refused but the real growth is not: the stored entry is read and the write is admitted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetReadsStoredAndAdmitsRealGrowth(CancellationToken cancellationToken)
     {
@@ -62,7 +60,6 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A shrinking Set under member pressure reads the stored entry and is admitted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetReadsStoredAndAdmitsShrink(CancellationToken cancellationToken)
     {
@@ -76,7 +73,6 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Under critical pressure a growing Set reads the stored entry and is refused as before.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetReadsStoredAndRefusesCritical(CancellationToken cancellationToken)
     {
@@ -93,7 +89,6 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A replacement that really grows past the limit is read and refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetReadsStoredAndRefusesPastLimit(CancellationToken cancellationToken)
     {
@@ -111,7 +106,6 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A pressured member of the owning group sends the Set through the stored read, and a growing write is refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetReadsStoredOnMemberPressure(CancellationToken cancellationToken)
     {
@@ -128,7 +122,6 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A member lookup that reports no pressure leaves the read out too.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetWithoutMemberPressureSkipsStoredRead(CancellationToken cancellationToken)
     {
@@ -141,7 +134,6 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Without pressure a Set goes straight to the inner pipeline and never reads the stored entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetWithoutPressureSkipsStoredRead(CancellationToken cancellationToken)
     {

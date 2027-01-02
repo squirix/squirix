@@ -35,7 +35,6 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
     /// Appends still ahead of a frame count toward its admission: a frame that fits what the journal holds now but not what it will hold
     /// once the backlog lands is refused, exactly the frame the journal thread would otherwise reject after the backlog was written.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BacklogCountsTowardAdmission(CancellationToken cancellationToken)
     {
@@ -73,7 +72,6 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
     /// Many small frames queued behind a stalled write near a segment end count as one possible roll, not one each: with eight segments
     /// allowed, the frame that needs a roll behind forty of them is admitted, the journal rolls once, and the pipeline stays healthy.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BacklogNearSegmentEndStillRolls(CancellationToken cancellationToken)
     {
@@ -109,7 +107,6 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
     /// A frame refused for capacity burns its sequence without writing it; a snapshot cut and a restart still place the next frame above the
     /// snapshot watermark, so it replays.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BurnedSequenceStaysBelowRestart(CancellationToken cancellationToken)
     {
@@ -145,7 +142,6 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
     /// A frame that does not fit even an empty segment is refused at admission instead of rolling segment after segment on the journal
     /// thread: the journal keeps exactly its one segment and accepts the next frame.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NeverFittingFrameRefused(CancellationToken cancellationToken)
     {
@@ -201,7 +197,6 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
     /// at the segment count limit the frame that rolls into it is admitted, the journal rolls without adding a segment, and the pipeline
     /// stays healthy.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartRollsIntoCountedTarget(CancellationToken cancellationToken)
     {
@@ -249,7 +244,6 @@ public sealed class JournalAppendAdmissionTests : IsolatedStorageTestBase
     /// While the journal thread is blocked in a segment write, a frame over the journal capacity is refused at once, before it takes a
     /// queued-append slot or a pending entry, and the stalled frame is written once the disk returns.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StalledJournalRefusesOversizedFrame(CancellationToken cancellationToken)
     {

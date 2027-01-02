@@ -14,7 +14,6 @@ namespace Squirix.E2ETests.Cache.SingleNode;
 public sealed class CrudTests : TestBase
 {
     /// <summary>Verifies AddAsync(string, T) adds on miss and throws on existing key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddAsyncEntryAddsOnMissThrowsOnHit(CancellationToken cancellationToken)
     {
@@ -29,7 +28,6 @@ public sealed class CrudTests : TestBase
     }
 
     /// <summary>Verifies TryAddAsync(string, T) returns true on miss and false on hit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddEntryAsyncKeepsExisting(CancellationToken cancellationToken)
     {
@@ -40,7 +38,6 @@ public sealed class CrudTests : TestBase
     }
 
     /// <summary>Verifies the public core transport does not round-trip internal tag metadata.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetEntryAsyncOmitsInternalTagMetadata(CancellationToken cancellationToken)
     {
@@ -51,7 +48,6 @@ public sealed class CrudTests : TestBase
     }
 
     /// <summary>Verifies GetValueAsync returns proper flags and value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetValueAsyncReturnsFlagsAndValue(CancellationToken cancellationToken)
     {
@@ -64,7 +60,6 @@ public sealed class CrudTests : TestBase
     }
 
     /// <summary>Verifies RemoveAsync deletes when present and returns false on miss.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveAsyncDeletesWhenPresent(CancellationToken cancellationToken)
     {
@@ -76,7 +71,6 @@ public sealed class CrudTests : TestBase
     }
 
     /// <summary>Verifies two cache facades for the same name share logical storage before client disposal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RepeatedGetCacheAsyncSharesStorage(CancellationToken cancellationToken)
     {
@@ -87,7 +81,6 @@ public sealed class CrudTests : TestBase
     }
 
     /// <summary>Verifies SetAsync(string, T) upserts unconditionally.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetAsyncEntryUpserts(CancellationToken cancellationToken)
     {
@@ -98,7 +91,6 @@ public sealed class CrudTests : TestBase
     }
 
     /// <summary>Verifies SetAsync rejects options that specify both ExpiresAt and Expiration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetAsyncRejectsExpiresUtcPlusExpiry(CancellationToken cancellationToken)
     {

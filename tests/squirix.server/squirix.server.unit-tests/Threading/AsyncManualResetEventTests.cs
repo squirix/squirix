@@ -12,7 +12,6 @@ namespace Squirix.Server.UnitTests.Threading;
 public sealed class AsyncManualResetEventTests : ServerUnitTestBase
 {
     /// <summary>Constructing with the ready state yields a set gate.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InitialStateTrueIsSet(CancellationToken cancellationToken)
     {
@@ -23,7 +22,6 @@ public sealed class AsyncManualResetEventTests : ServerUnitTestBase
     }
 
     /// <summary>A gate opened before the first wait completes the wait immediately.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetBeforeWaitCompletesImmediately(CancellationToken cancellationToken)
     {
@@ -35,7 +33,6 @@ public sealed class AsyncManualResetEventTests : ServerUnitTestBase
     }
 
     /// <summary>Repeated <see cref="AsyncManualResetEvent.Set" /> calls are idempotent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetIsIdempotent(CancellationToken cancellationToken)
     {
@@ -49,7 +46,6 @@ public sealed class AsyncManualResetEventTests : ServerUnitTestBase
     }
 
     /// <summary>A closed gate blocks waiters until <see cref="AsyncManualResetEvent.Set" /> is called.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StartsUnsetAndBlocksWaitUntilSet(CancellationToken cancellationToken)
     {

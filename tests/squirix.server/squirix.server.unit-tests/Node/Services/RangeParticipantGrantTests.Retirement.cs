@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class RangeParticipantGrantTests
 {
     /// <summary>A catalog tombstone revokes a previously restored disk before asynchronous local shutdown.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RetiredSourceRejectsServiceAndRestart(CancellationToken token)
     {

@@ -19,7 +19,6 @@ public sealed class PressureSettingsBindingTests : ServerUnitTestBase
     /// Verifies System.Text.Json binds private <c language="csharp">MemoryPressure</c> section properties
     /// (via <see cref="System.Text.Json.Serialization.JsonIncludeAttribute" />) and merge overrides the baseline.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MergeAppliesJsonOverrides(CancellationToken cancellationToken)
     {
@@ -44,7 +43,6 @@ public sealed class PressureSettingsBindingTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a partial JSON section overrides only present fields and keeps baseline for absent ones.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MergeKeepsBaselineForAbsentFields(CancellationToken cancellationToken)
     {

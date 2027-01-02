@@ -14,7 +14,6 @@ namespace Squirix.Server.UnitTests.Threading;
 public sealed class AsyncSemaphoreTests : ServerUnitTestBase
 {
     /// <summary>A queued waiter that is canceled leaves the queue, and the released permit becomes available instead of going to it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelRemovesQueuedWaiter(CancellationToken cancellationToken)
     {
@@ -31,7 +30,6 @@ public sealed class AsyncSemaphoreTests : ServerUnitTestBase
     }
 
     /// <summary>Disposing the semaphore faults waiters parked on a token that can never be canceled and on a cancelable one, instead of leaving them parked.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeFaultsQueuedWaiters(CancellationToken cancellationToken)
     {
@@ -50,7 +48,6 @@ public sealed class AsyncSemaphoreTests : ServerUnitTestBase
     }
 
     /// <summary>A permit held when the semaphore is disposed stays valid: returning it never throws, and new waits are refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HeldPermitReleaseAfterDisposeIsSafe(CancellationToken cancellationToken)
     {
@@ -76,7 +73,6 @@ public sealed class AsyncSemaphoreTests : ServerUnitTestBase
     }
 
     /// <summary>A non-blocking acquire takes a free permit, fails without queuing when none is free, and succeeds again after a release.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NonBlockingAcquireTakesFreePermits(CancellationToken cancellationToken)
     {
@@ -93,7 +89,6 @@ public sealed class AsyncSemaphoreTests : ServerUnitTestBase
     }
 
     /// <summary>A non-blocking acquire never overtakes a queued waiter: a released permit goes to the waiter, not to the next try.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NonBlockingAcquireYieldsToWaiter(CancellationToken cancellationToken)
     {
@@ -108,7 +103,6 @@ public sealed class AsyncSemaphoreTests : ServerUnitTestBase
     }
 
     /// <summary>The semaphore hands out as many permits as it was created with, then queues the next wait until one is released.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PermitsAreCounted(CancellationToken cancellationToken)
     {
@@ -124,7 +118,6 @@ public sealed class AsyncSemaphoreTests : ServerUnitTestBase
     }
 
     /// <summary>Releasing hands the permit to queued waiters one at a time in arrival order.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReleaseHandsOffToNextWaiterFifo(CancellationToken cancellationToken)
     {

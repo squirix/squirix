@@ -20,7 +20,6 @@ public sealed class ElectionPersistenceTests : NodeIntegrationTestBase
     private const string GroupId = "election-persistence";
 
     /// <summary>A granted vote survives a restart and still blocks a rival in the same term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GrantedVoteSurvivesRestart(CancellationToken cancellationToken)
     {
@@ -49,7 +48,6 @@ public sealed class ElectionPersistenceTests : NodeIntegrationTestBase
     }
 
     /// <summary>A higher-term vote clears the previous grant and the stepped term survives a restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermVoteClearsPreviousGrant(CancellationToken cancellationToken)
     {

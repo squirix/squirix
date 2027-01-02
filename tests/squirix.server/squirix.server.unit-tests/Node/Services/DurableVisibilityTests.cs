@@ -139,7 +139,6 @@ public sealed class DurableVisibilityTests : IsolatedStorageTestBase
     /// A write parked in the durability wait that precedes its apply when the journal stops gracefully is made durable by the final seal and
     /// applied, and the caller receives a successful response.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GracefulStopDuringPreApplyWait(CancellationToken cancellationToken)
     {

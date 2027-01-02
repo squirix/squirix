@@ -83,7 +83,6 @@ public sealed class GroupCommitOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>Invalid journal options fail the public hosting entry point.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InvalidJournalFailsHosting(CancellationToken cancellationToken)
     {
@@ -125,7 +124,6 @@ public sealed class GroupCommitOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>A settings file binds the wait as a TimeSpan string and the batch as a number.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileBindsJournal(CancellationToken cancellationToken)
     {
@@ -136,7 +134,6 @@ public sealed class GroupCommitOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>An empty Journal section keeps the defaults.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileKeepsDefaults(CancellationToken cancellationToken)
     {
@@ -147,7 +144,6 @@ public sealed class GroupCommitOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>A bare number string is read as days, rejected by the range check, and the error shows a valid example.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileRejectsBareNumberString(CancellationToken cancellationToken)
     {
@@ -159,7 +155,6 @@ public sealed class GroupCommitOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>A null Journal section fails loading with the validation error.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileRejectsNullJournal(CancellationToken cancellationToken)
     {
@@ -170,7 +165,6 @@ public sealed class GroupCommitOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>A numeric wait is rejected and the error names the field.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileRejectsNumericWait(CancellationToken cancellationToken)
     {
@@ -181,7 +175,6 @@ public sealed class GroupCommitOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>An out-of-range value in the settings file fails loading and names the setting.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileRejectsOutOfRangeWait(CancellationToken cancellationToken)
     {
@@ -192,7 +185,6 @@ public sealed class GroupCommitOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>A misspelled Journal key fails loading and names the key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileRejectsUnknownKey(CancellationToken cancellationToken)
     {
@@ -203,7 +195,6 @@ public sealed class GroupCommitOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>An explicit zero selects immediate grouping.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileZeroWaitUsesGroupedJournal(CancellationToken cancellationToken)
     {
@@ -216,7 +207,6 @@ public sealed class GroupCommitOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>The settings map onto the persistence options the host registers.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsMapToPersistenceOptions(CancellationToken cancellationToken)
     {
@@ -242,7 +232,6 @@ public sealed class GroupCommitOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>Settings validation (validate-config) reports a Journal error.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ValidateSettingsFileReportsJournalError(CancellationToken cancellationToken)
     {

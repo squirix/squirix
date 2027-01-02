@@ -21,7 +21,6 @@ public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(5);
 
     /// <summary>A blocked write leaves a second dedicated worker free to make progress.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IndependentWorkPassesBlockedHandler(CancellationToken cancellationToken)
     {
@@ -45,7 +44,6 @@ public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
     }
 
     /// <summary>Two active handlers finish on a timed-out stop. The queued item is refused and never runs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StopPreservesBothRunningHandlers(CancellationToken cancellationToken)
     {
@@ -74,7 +72,6 @@ public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
     }
 
     /// <summary>Disposal drains a backlog queued behind a running handler in enqueue order.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeDrainsBacklogInOrder(CancellationToken cancellationToken)
     {
@@ -129,7 +126,6 @@ public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
     }
 
     /// <summary>A stop requested by a handler returns at once instead of waiting for its own thread, and later items are refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeFromHandlerDoesNotDeadlock(CancellationToken cancellationToken)
     {
@@ -145,7 +141,6 @@ public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
     /// A dispose whose budget expires reports the timeout without throwing, even when the report itself fails, and a fire-and-forget item queued
     /// behind the blocked handler is refused through onFault.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeTimeoutReportsAndRefusesPosts(CancellationToken cancellationToken)
     {
@@ -204,7 +199,6 @@ public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
     }
 
     /// <summary>An enqueue racing a stop either runs its item or is refused with <see cref="ObjectDisposedException" />; no item is lost.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EnqueueRacingStopRunsOrRefusesEveryItem(CancellationToken cancellationToken)
     {
@@ -235,7 +229,6 @@ public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
     }
 
     /// <summary>Stopping an idle worker completes and raises no first-chance cancellation on the worker thread.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IdleStopRaisesNoFirstChanceCancel(CancellationToken cancellationToken)
     {
@@ -267,7 +260,6 @@ public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
     }
 
     /// <summary>A failing item does not prevent later items from being handled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IsolatesHandlerExceptions(CancellationToken cancellationToken)
     {
@@ -289,7 +281,6 @@ public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
     }
 
     /// <summary>A non-curated handler exception is isolated and does not kill the worker thread, so later items still run.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IsolatesNonCuratedHandlerExceptions(CancellationToken cancellationToken)
     {
@@ -344,7 +335,6 @@ public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
     }
 
     /// <summary>Queued items are handled in FIFO order by one consumer, even with a pending backlog drained during disposal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProcessesItemsInFifoOrder(CancellationToken cancellationToken)
     {
@@ -407,7 +397,6 @@ public sealed class DedicatedWorkerPoolTests : ServerUnitTestBase
     /// A stop whose budget expires while a handler is blocked returns <see langword="false" />, and the item queued behind is refused instead of run
     /// once the handler returns.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StopRefusesQueueAfterBudgetExpires(CancellationToken cancellationToken)
     {

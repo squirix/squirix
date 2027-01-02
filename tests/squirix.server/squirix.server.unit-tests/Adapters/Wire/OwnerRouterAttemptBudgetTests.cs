@@ -65,7 +65,6 @@ public sealed class OwnerRouterAttemptBudgetTests
     }
 
     /// <summary>A refusal that arrives once the time to refuse passed is relayed: no other member is tried.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FallbackSkippedAfterRefusalTime(CancellationToken cancellationToken)
     {
@@ -148,7 +147,6 @@ public sealed class OwnerRouterAttemptBudgetTests
     }
 
     /// <summary>A forward that ran out of its deadline late in the attempt relays the deadline failure: it is neither rerouted nor tried on another member.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateForwardDeadlineFailureIsRelayed(CancellationToken cancellationToken)
     {
@@ -170,7 +168,6 @@ public sealed class OwnerRouterAttemptBudgetTests
     }
 
     /// <summary>A target the entry node reached late in its own wait waits only for what is left of the attempt budget.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateLeaderCapsTargetWait(CancellationToken cancellationToken)
     {
@@ -192,7 +189,6 @@ public sealed class OwnerRouterAttemptBudgetTests
     }
 
     /// <summary>A leader wait override above the per-attempt timeout extends the attempt budget, so the first wait takes the whole override.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaderWaitOverrideExtendsAttemptBudget(CancellationToken cancellationToken)
     {
@@ -241,7 +237,6 @@ public sealed class OwnerRouterAttemptBudgetTests
     }
 
     /// <summary>A first wait that took the whole time to refuse leaves no reroute: the stale answer ends the call without a second wait.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleRerouteAfterFullWaitIsRefused(CancellationToken cancellationToken)
     {
@@ -262,7 +257,6 @@ public sealed class OwnerRouterAttemptBudgetTests
     }
 
     /// <summary>The wait after a stale answer takes only what the first wait left of the attempt budget.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleRerouteSharesBudget(CancellationToken cancellationToken)
     {

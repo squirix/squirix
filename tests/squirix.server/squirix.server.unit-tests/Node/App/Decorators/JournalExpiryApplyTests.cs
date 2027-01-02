@@ -45,7 +45,6 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
     protected override string TempDirectoryName => "squirix-journal-expiry-apply";
 
     /// <summary>A relative-TTL add applies the journaled deadline, not one recomputed when memory applies it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddAppliesJournaledDeadline(CancellationToken cancellationToken)
     {
@@ -61,7 +60,6 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
     }
 
     /// <summary>A relative-TTL set whose deadline passes before memory applies it lands expired instead of failing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PastDeadlineAppliesAsExpired(CancellationToken cancellationToken)
     {
@@ -81,7 +79,6 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
     }
 
     /// <summary>A remove of the expiration journals a put of the entry without a deadline and applies exactly that entry to memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PersistJournalsAppliedEntry(CancellationToken cancellationToken)
     {
@@ -102,7 +99,6 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
     }
 
     /// <summary>The payload-prepare entry point hands memory the same resolved add it journals.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreparedAddAppliesJournaledDeadline(CancellationToken cancellationToken)
     {
@@ -118,7 +114,6 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
     }
 
     /// <summary>The payload-prepare entry point hands memory the same resolved set it journals.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreparedSetAppliesJournaledDeadline(CancellationToken cancellationToken)
     {
@@ -134,7 +129,6 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
     }
 
     /// <summary>A relative-TTL set applies the journaled deadline, not one recomputed when memory applies it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetAppliesJournaledDeadline(CancellationToken cancellationToken)
     {
@@ -150,7 +144,6 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
     }
 
     /// <summary>A touch applies the journaled deadline even when the clock advances before memory applies it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchAppliesJournaledDeadline(CancellationToken cancellationToken)
     {
@@ -169,7 +162,6 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
     }
 
     /// <summary>A touch journals its deadline from the injected server clock as a put of the whole entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchJournalsServerClockDeadline(CancellationToken cancellationToken)
     {
@@ -187,7 +179,6 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
     }
 
     /// <summary>An update journals the replacement with the tags, version and deadline of the entry and applies exactly that entry to memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateJournalsAppliedEntry(CancellationToken cancellationToken)
     {

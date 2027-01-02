@@ -22,7 +22,6 @@ public sealed class LoopbackBindFailureTests
     private const string NodeId = "nodeA";
 
     /// <summary>A bind failure that is not an address-in-use error on an IP literal listen address fails node start instead of leaving the node serving elsewhere.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the assertions finish.</returns>
     [Test]
     public async Task UnbindableLoopbackAddressFailsNodeStart(CancellationToken cancellationToken)

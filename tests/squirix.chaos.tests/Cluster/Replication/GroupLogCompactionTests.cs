@@ -21,7 +21,6 @@ namespace Squirix.ChaosTests.Cluster.Replication;
 public sealed class GroupLogCompactionTests : GroupLogCompactionFixture
 {
     /// <summary>Below the retention limit a follower that misses committed entries blocks the compaction: the owner keeps every entry it may still need.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -46,7 +45,6 @@ public sealed class GroupLogCompactionTests : GroupLogCompactionFixture
     }
 
     /// <summary>A follower cut off from the owner by a network partition is caught up and admitted again once the partition heals, and the compaction resumes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -84,7 +82,6 @@ public sealed class GroupLogCompactionTests : GroupLogCompactionFixture
     /// A restarted owner recovers from its log compacted by the production maintenance step: the last value is readable, the next write lands right after the log, and a
     /// retry of an operation the snapshot covers replays its outcome without appending.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -135,7 +132,6 @@ public sealed class GroupLogCompactionTests : GroupLogCompactionFixture
     /// A follower stopped while the owner keeps writing is taken out of the quorum; once it is back it is caught up from the owner log
     /// and admitted again, and the compaction it blocked resumes, without a restart of the owner.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

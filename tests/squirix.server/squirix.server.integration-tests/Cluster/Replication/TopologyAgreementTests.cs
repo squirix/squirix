@@ -24,7 +24,6 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
     private const string Unsupported = "Legacy topology stamp found. Use a fresh volume.";
 
     /// <summary>Changing the startup configuration cannot authorize a legacy volume.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LegacyVolumeRejectsFailoverSwitchFlip(CancellationToken cancellationToken)
     {
@@ -55,7 +54,6 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
     }
 
     /// <summary>Changing the startup configuration cannot authorize a legacy volume.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LegacyVolumeRejectsGenerationChange(CancellationToken cancellationToken)
     {
@@ -80,7 +78,6 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
     }
 
     /// <summary>Changing the startup configuration cannot authorize a legacy volume.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LegacyVolumeRejectsPeerChange(CancellationToken cancellationToken)
     {
@@ -107,7 +104,6 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
     }
 
     /// <summary>A refused restart surfaces the topology error and leaves a torn journal segment untouched, because the stamp is checked before the journal opens.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedRestartLeavesTornSegmentUntouched(CancellationToken cancellationToken)
     {
@@ -138,7 +134,6 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
     }
 
     /// <summary>Changing the startup configuration cannot authorize a legacy volume.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LegacyVolumeRejectsReplicaCountChange(CancellationToken cancellationToken)
     {
@@ -161,7 +156,6 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
     }
 
     /// <summary>A restart with the same activated identity starts and its group logs stay ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartMatchingAllowsReadiness(CancellationToken cancellationToken)
     {
@@ -184,7 +178,6 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
     }
 
     /// <summary>An RF=1 data directory with journal state is refused as RF=2 because that migration is unsupported.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfOneDataRejectedAsRfTwo(CancellationToken cancellationToken)
     {
@@ -207,7 +200,6 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
     }
 
     /// <summary>A data directory activated as RF=2 is refused as RF=1, whose startup would ignore the replica group logs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfTwoDataRejectedAsRfOne(CancellationToken cancellationToken)
     {

@@ -17,7 +17,6 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class TopologyActivationE2ETests
 {
     /// <summary>Changing peers cannot allow a marked volume to rejoin a live cluster.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LiveClusterRejectsLegacyVolume(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class TopologyActivationE2ETests
     }
 
     /// <summary>A stopped cluster cannot reuse a marked volume with a new generation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StoppedClusterRejectsLegacyVolume(CancellationToken cancellationToken)
     {

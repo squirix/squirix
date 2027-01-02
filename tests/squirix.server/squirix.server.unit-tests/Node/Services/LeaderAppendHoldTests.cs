@@ -32,7 +32,6 @@ public sealed class LeaderAppendHoldTests : ServerUnitTestBase
     /// Three writes that each fail the group-log append leave the leader with its authority, no unapplied entry, a read that still
     /// completes, and a log without a partial or skipped entry.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The group log is not open.</exception>
     [Test]
     public async Task FailingAppendLeavesNoGap(CancellationToken cancellationToken)

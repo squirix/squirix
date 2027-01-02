@@ -42,7 +42,6 @@ public sealed class ReplicaVoteConnectionTests
     }
 
     /// <summary>Ends the round when the voter accepts TCP but never completes TLS.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task representing the test.</returns>
     [Test]
     [Timeout(15_000)]
@@ -60,7 +59,6 @@ public sealed class ReplicaVoteConnectionTests
     }
 
     /// <summary>Times out a voter which reads the request and gives no response.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task representing the test.</returns>
     [Test]
     [Timeout(15_000)]

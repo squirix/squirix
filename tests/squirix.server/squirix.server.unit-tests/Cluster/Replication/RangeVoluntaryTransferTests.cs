@@ -81,7 +81,6 @@ public sealed class RangeVoluntaryTransferTests
     }
 
     /// <summary>Checks that refuses joint voting even when target is in both majorities.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task RefusesJointVotingDespiteOverlap(CancellationToken token)

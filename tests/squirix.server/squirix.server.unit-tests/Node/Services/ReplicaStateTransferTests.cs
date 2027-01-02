@@ -35,7 +35,6 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
     private const string Transfer = "transfer-1";
 
     /// <summary>The copy ends complete at the transferred index, the applier is reseeded there without a gap report, and the apply driver is released.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplierIsReseededAtTransferredIndex(CancellationToken cancellationToken)
     {
@@ -67,7 +66,6 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
     }
 
     /// <summary>A transfer held by the node holds the apply driver, and the idle timer hands it back and wakes the apply loop.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DriverIsHeldDuringTransfer(CancellationToken cancellationToken)
     {
@@ -86,7 +84,6 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
     }
 
     /// <summary>A batch with an entry that the locator assigns to another group is refused before any entry of the batch is written, and the receiver ends the transfer on it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EntryOfAnotherGroupIsRefusedUnwritten(CancellationToken cancellationToken)
     {
@@ -110,7 +107,6 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
     }
 
     /// <summary>A crash after the first wipe step reopens an incomplete copy, and a new transfer wipes the keys memory got back and ends with the right data.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RepeatedTransferWipesAgain(CancellationToken cancellationToken)
     {
@@ -142,7 +138,6 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
     }
 
     /// <summary>JSON entries a transfer stores account the bytes the walk of the stored entries measures, whether or not the payload holds a deadline of its own.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TransferAccountsJsonEntriesLikeAWalk(CancellationToken cancellationToken)
     {
@@ -176,7 +171,6 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
     }
 
     /// <summary>The keys of the group are replaced by the entries sent, with their deadlines, and the keys of other groups stay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TransferReplacesKeysOfTheGroup(CancellationToken cancellationToken)
     {
@@ -210,7 +204,6 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
     /// An entry a transfer stores equals, field by field, the entry a follower stores by applying the records of the same writes: value, version,
     /// tags, absolute deadline, and the relative expiration, which no copy keeps because the leader resolves it into the absolute deadline.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TransferStoresWhatApplyStores(CancellationToken cancellationToken)
     {

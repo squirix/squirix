@@ -19,7 +19,6 @@ public sealed class ReplicaFollowerSenderDeferredStartTests : ServerUnitTestBase
     private const int RunLength = 3;
 
     /// <summary>When the backlog fills in the middle of a run, the entries queued before it are still sent and acknowledged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BacklogFullMidRunSendsEarlierEntries(CancellationToken cancellationToken)
     {
@@ -47,7 +46,6 @@ public sealed class ReplicaFollowerSenderDeferredStartTests : ServerUnitTestBase
     }
 
     /// <summary>Entries queued with the loop start deferred stay unsent until the sender is told to start.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DeferredRunStaysUnsentUntilStarted(CancellationToken cancellationToken)
     {
@@ -70,7 +68,6 @@ public sealed class ReplicaFollowerSenderDeferredStartTests : ServerUnitTestBase
     }
 
     /// <summary>An idle sender sends a deferred run as one request that names the entry before it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IdleSenderSendsRunAsOneRequest(CancellationToken cancellationToken)
     {
@@ -99,7 +96,6 @@ public sealed class ReplicaFollowerSenderDeferredStartTests : ServerUnitTestBase
     }
 
     /// <summary>A sender leased to a catch-up sends nothing on start; the run goes out once the lease ends.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaseEndingDuringDeferredRunStartsLoop(CancellationToken cancellationToken)
     {
@@ -127,7 +123,6 @@ public sealed class ReplicaFollowerSenderDeferredStartTests : ServerUnitTestBase
     }
 
     /// <summary>Starting a closed sender sends nothing, and the entries it still held are failed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task StartPendingOnClosedSenderSendsNothing(CancellationToken cancellationToken)
@@ -145,7 +140,6 @@ public sealed class ReplicaFollowerSenderDeferredStartTests : ServerUnitTestBase
     }
 
     /// <summary>Entries admitted before a drain began are still sent by the start of their run, so the drain leaves none unsent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StartPendingSendsWhileDraining(CancellationToken cancellationToken)
     {

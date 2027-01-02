@@ -30,7 +30,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
 {
     /// <summary>Checks Native and RESP access after joining and restarting.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task JoinAndRestartPreserveBothProtocols(CancellationToken token)
     {
@@ -93,7 +92,6 @@ public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies rejection of an earlier catalog leaves its volume intact.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task PriorCatalogRefusalPreservesVolume(CancellationToken token)
     {

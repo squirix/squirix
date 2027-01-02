@@ -18,7 +18,6 @@ public sealed class FollowerLogWriterTests : ServerUnitTestBase
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(5);
 
     /// <summary>Each blocked write starts a worker on admission up to the node limit, leaving other nodes independent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WorkersScaleOnDemandPerNode(CancellationToken cancellationToken)
     {

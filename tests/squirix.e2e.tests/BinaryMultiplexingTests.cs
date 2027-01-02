@@ -24,7 +24,6 @@ namespace Squirix.E2ETests;
 public sealed class BinaryMultiplexingTests
 {
     /// <summary>A late reply for a cancelled Get leaves the next replies intact on the same socket.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The test listener did not bind an IP endpoint.</exception>
     [Test]
     public async Task CancelledGetKeepsConnectionUsable(CancellationToken cancellationToken)

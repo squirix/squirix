@@ -14,7 +14,6 @@ namespace Squirix.E2ETests;
 public sealed class EphemeralRestartTests
 {
     /// <summary>Ensures a restarted ephemeral node does not restore previously written values.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EphemeralModeDropsValuesOnRestart(CancellationToken cancellationToken)
     {

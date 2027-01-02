@@ -38,7 +38,6 @@ public sealed class OwnerRouterSilentLeaderTests : ServerUnitTestBase
     private static readonly TimeSpan LeaderWait = TimeSpan.FromSeconds(2);
 
     /// <summary>A leader heard from within the election timeout is forwarded to at once, without any wait.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FreshLeaderIsForwardedAtOnce(CancellationToken cancellationToken)
     {
@@ -57,7 +56,6 @@ public sealed class OwnerRouterSilentLeaderTests : ServerUnitTestBase
     }
 
     /// <summary>A trusted internal call reaching a follower whose leader went silent is refused as having no leader, not as stale-owner.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SilentLeaderRefusesInternalCall(CancellationToken cancellationToken)
     {
@@ -78,7 +76,6 @@ public sealed class OwnerRouterSilentLeaderTests : ServerUnitTestBase
     }
 
     /// <summary>A call entering through a follower whose leader went silent parks and makes no forward attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SilentLeaderWaitsInsteadOfForwarding(CancellationToken cancellationToken)
     {
@@ -100,7 +97,6 @@ public sealed class OwnerRouterSilentLeaderTests : ServerUnitTestBase
     }
 
     /// <summary>A parked call resumes as soon as a new leader is named, and goes to it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitResumesOnNewLeader(CancellationToken cancellationToken)
     {
@@ -119,7 +115,6 @@ public sealed class OwnerRouterSilentLeaderTests : ServerUnitTestBase
     }
 
     /// <summary>When no leader is heard within the leader wait, the call is refused as having no leader and nothing is forwarded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitTimesOutAsNoLeader(CancellationToken cancellationToken)
     {

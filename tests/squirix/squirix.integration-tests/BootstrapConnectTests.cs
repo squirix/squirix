@@ -13,7 +13,6 @@ namespace Squirix.IntegrationTests;
 public sealed class BootstrapConnectTests
 {
     /// <summary>Verifies caller cancellation ends a connect that is still retrying an unreachable bootstrap endpoint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnreachableConnectHonorsCancellation(CancellationToken cancellationToken)
     {

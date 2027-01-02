@@ -22,7 +22,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class RangeParticipantReplayTests
 {
     /// <summary>A grant cannot pay for an insertion with an absent, foreign or already frozen victim.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task QuotaRejectsInvalidOrFrozenVictims(CancellationToken token)
     {

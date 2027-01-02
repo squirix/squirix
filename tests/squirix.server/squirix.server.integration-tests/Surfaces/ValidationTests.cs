@@ -13,7 +13,6 @@ namespace Squirix.Server.IntegrationTests.Surfaces;
 public sealed class ValidationTests : ServerSurfaceTestBase
 {
     /// <summary>Invalid node options fail during host startup through the options validation pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InvalidBackpressureOptionsFailOnStart(CancellationToken cancellationToken)
     {
@@ -34,7 +33,6 @@ public sealed class ValidationTests : ServerSurfaceTestBase
     }
 
     /// <summary>Invalid memory pressure options fail during host startup through the options validation pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InvalidMemoryPressureOptionsFailOnStart(CancellationToken cancellationToken)
     {

@@ -98,7 +98,6 @@ public sealed class EndpointFailoverTests
     }
 
     /// <summary>Verifies non-transport errors do not trigger bootstrap failover.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoFailOverOnApplicationRpcErrors(CancellationToken cancellationToken)
     {
@@ -120,7 +119,6 @@ public sealed class EndpointFailoverTests
     /// Verifies an ambiguous commit outcome never fails over: the next endpoint holds no idempotency
     /// record that would gate a re-execution of the already-possibly-committed mutation.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoFailOverOnCommitOutcomeUnknown(CancellationToken cancellationToken)
     {

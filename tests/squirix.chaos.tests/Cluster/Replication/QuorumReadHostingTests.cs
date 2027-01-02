@@ -16,7 +16,6 @@ namespace Squirix.ChaosTests.Cluster.Replication;
 public sealed class QuorumReadHostingTests : NodeIntegrationTestBase
 {
     /// <summary>RF=3 reads are served locally even after every follower stops.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The seed write did not commit before its bound.</exception>
     [Test]
     [Explicit]

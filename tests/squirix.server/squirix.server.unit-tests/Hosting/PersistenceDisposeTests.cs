@@ -34,7 +34,6 @@ public sealed class PersistenceDisposeTests : IsolatedStorageTestBase
     private const int JournalDisposeFailedEventId = 3016;
 
     /// <summary>A throwing journal dispose is reported at error level with the journal failure as its cause.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JournalDisposeFailureLoggedAsError(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class PersistenceDisposeTests : IsolatedStorageTestBase
     }
 
     /// <summary>The journal host is disposed while the ledger and the replica group logs are still open, and both are released afterwards.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JournalDisposedBeforeStorageOwners(CancellationToken cancellationToken)
     {
@@ -102,7 +100,6 @@ public sealed class PersistenceDisposeTests : IsolatedStorageTestBase
     }
 
     /// <summary>A throwing journal dispose neither escapes the container nor skips the manifest ledger.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LedgerDisposedWhenJournalDisposeThrows(CancellationToken cancellationToken)
     {
@@ -121,7 +118,6 @@ public sealed class PersistenceDisposeTests : IsolatedStorageTestBase
     }
 
     /// <summary>The ledger stays open while the journal is disposed even when the journal host is resolved before the ledger.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LedgerOutlivesHostResolvedFirst(CancellationToken cancellationToken)
     {
@@ -153,7 +149,6 @@ public sealed class PersistenceDisposeTests : IsolatedStorageTestBase
     }
 
     /// <summary>Opening storage a second time is refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OpeningStorageTwiceThrows(CancellationToken cancellationToken)
     {

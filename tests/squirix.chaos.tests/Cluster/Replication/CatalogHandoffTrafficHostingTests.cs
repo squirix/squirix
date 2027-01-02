@@ -46,7 +46,6 @@ public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
     public Task AtomicRetrySurvivesElection(int replicas, CancellationToken token) => TrafficScenarios.AtomicRetryAsync(replicas, token);
 
     /// <summary>Check a SET outside the leader clock window, including a request forwarded by another voter.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -54,7 +53,6 @@ public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
     public Task ClockSkewRefusesSetBeforeAppend(CancellationToken token) => TrafficScenarios.WindowRefusalAsync(token);
 
     /// <summary>Retirement survives snapshot recovery and a previously valid stamp cannot serve hits or misses.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -73,7 +71,6 @@ public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
     public Task DelayedActivationKeepsNeighborReceipts(bool reverse, CancellationToken token) => TrafficScenarios.NeighborReceiptsAsync(reverse, token);
 
     /// <summary>Replace the catalog leader after deciding the merge and before publishing it.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -81,7 +78,6 @@ public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
     public Task MergeFenceSurvivesCatalogElection(CancellationToken token) => TrafficScenarios.GeometryElectionAsync(token);
 
     /// <summary>Change the catalog leader after both writes and verify neighboring receipts through restart.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -111,7 +107,6 @@ public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
     public Task QueuedBatchSurvivesPartialMove(int replicas, CancellationToken token) => TrafficScenarios.PartialMoveAsync(replicas, token);
 
     /// <summary>Elect a different metadata leader between the confirmed writes and the reservation.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -119,7 +114,6 @@ public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
     public Task ReservationFollowsCatalogElection(CancellationToken token) => TrafficScenarios.ElectionBeforeReserveAsync(token);
 
     /// <summary>Refuse a scan on a data leader behind the catalog fence, then verify the complete page after catch-up.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

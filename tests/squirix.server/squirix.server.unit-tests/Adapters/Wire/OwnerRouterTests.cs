@@ -132,7 +132,6 @@ public sealed class OwnerRouterTests
     }
 
     /// <summary>The local guard reuses the router's group and reads authority on every operation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RoutedGroupUsesCurrentAuthority(CancellationToken cancellationToken)
     {
@@ -185,7 +184,6 @@ public sealed class OwnerRouterTests
     }
 
     /// <summary>A stale-owner refusal of the owner reaches the caller as it was, after one attempt: the static table never reroutes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaticTableRelaysStaleOnce(CancellationToken cancellationToken)
     {

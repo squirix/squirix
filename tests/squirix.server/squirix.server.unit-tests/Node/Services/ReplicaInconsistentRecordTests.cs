@@ -30,7 +30,6 @@ public sealed class ReplicaInconsistentRecordTests : ServerUnitTestBase
     private const string MetricName = "squirix_replication_inconsistent_records_total";
 
     /// <summary>A committed entry that is inconsistent stops the catch-up at start: memory is untouched and the applied index does not advance.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InconsistentCommittedEntryStopsCatchUp(CancellationToken cancellationToken)
     {
@@ -67,7 +66,6 @@ public sealed class ReplicaInconsistentRecordTests : ServerUnitTestBase
     }
 
     /// <summary>An uncommitted tail entry that is inconsistent stops the committer from starting, on every attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InconsistentRecoveredTailRefusesStart(CancellationToken cancellationToken)
     {
@@ -98,7 +96,6 @@ public sealed class ReplicaInconsistentRecordTests : ServerUnitTestBase
     }
 
     /// <summary>A start refused on its recovered tail leaves no pipeline behind, on the first attempt or on a retry: the committer stays not started.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedTailStartLeavesNoPipeline(CancellationToken cancellationToken)
     {
@@ -125,7 +122,6 @@ public sealed class ReplicaInconsistentRecordTests : ServerUnitTestBase
     }
 
     /// <summary>The same refused record, attempted again and again, is counted once; a different record is counted again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RepeatedRefusalsCountOnce(CancellationToken cancellationToken)
     {
@@ -163,7 +159,6 @@ public sealed class ReplicaInconsistentRecordTests : ServerUnitTestBase
     }
 
     /// <summary>An uncommitted tail entry whose entry payload does not decode stops the committer from starting.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UndecodableTailPayloadRefusesStart(CancellationToken cancellationToken)
     {
@@ -194,7 +189,6 @@ public sealed class ReplicaInconsistentRecordTests : ServerUnitTestBase
     }
 
     /// <summary>A failure of the cache write itself is not reported as an inconsistent record, even when it is an invalid-data failure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteFailureIsNotInconsistentRecord(CancellationToken cancellationToken)
     {

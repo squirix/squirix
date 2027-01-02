@@ -15,7 +15,6 @@ namespace Squirix.E2ETests.Cache.SingleNode;
 public sealed class ExpirationTouchTests : ClockTestBase
 {
     /// <summary>Verifies TouchAsync on a non-expiring key adds expiration and keeps the value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchAsyncAddsExpiryToNonExpiringKey(CancellationToken cancellationToken)
     {
@@ -30,7 +29,6 @@ public sealed class ExpirationTouchTests : ClockTestBase
     }
 
     /// <summary>Verifies TouchAsync extends the expiration window when the key exists.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchAsyncExtendsExpiration(CancellationToken cancellationToken)
     {
@@ -52,7 +50,6 @@ public sealed class ExpirationTouchTests : ClockTestBase
     /// The absolute deadline is on the client clock; the client sends the time left before it, which the server counts on its fake
     /// clock, so the key is still live when the touch runs.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchAsyncExtendsExpiryThroughPublicApi(CancellationToken cancellationToken)
     {
@@ -77,7 +74,6 @@ public sealed class ExpirationTouchTests : ClockTestBase
     /// Verifies TouchAsync extends expiration for an entry inserted with expiration through the public API.
     /// Ensures the key remains available past the original expiration after a successful touch.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchAsyncExtendsInsertedEntryExpiry(CancellationToken cancellationToken)
     {
@@ -94,7 +90,6 @@ public sealed class ExpirationTouchTests : ClockTestBase
     }
 
     /// <summary>Verifies TouchAsync rejects non-positive expiration without mutating the existing expiration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchAsyncRejectsUnchangedExistingExpiry(CancellationToken cancellationToken)
     {
@@ -116,7 +111,6 @@ public sealed class ExpirationTouchTests : ClockTestBase
     }
 
     /// <summary>Verifies TouchAsync returns false for missing and expired keys without resurrecting an expired entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchRejectsMissingAndExpiredKeys(CancellationToken cancellationToken)
     {

@@ -43,7 +43,6 @@ public sealed class JournalDecidedEntryGroupCommitTests : IsolatedStorageTestBas
     private JournalReplayKit Kit => new(Dir, true);
 
     /// <summary>The expiration removal applies the journaled entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PersistAppliesJournaledEntry(CancellationToken cancellationToken)
     {
@@ -56,7 +55,6 @@ public sealed class JournalDecidedEntryGroupCommitTests : IsolatedStorageTestBas
     }
 
     /// <summary>A skipped expiration removal releases the same-key guard, so an immediate set of the key succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PersistSkipReleasesKeyGuard(CancellationToken cancellationToken)
     {
@@ -86,7 +84,6 @@ public sealed class JournalDecidedEntryGroupCommitTests : IsolatedStorageTestBas
     }
 
     /// <summary>The touch applies the journaled entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchAppliesJournaledEntry(CancellationToken cancellationToken)
     {
@@ -98,7 +95,6 @@ public sealed class JournalDecidedEntryGroupCommitTests : IsolatedStorageTestBas
     }
 
     /// <summary>A skipped touch releases the same-key guard, so an immediate set of the key succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchSkipReleasesKeyGuard(CancellationToken cancellationToken)
     {
@@ -111,7 +107,6 @@ public sealed class JournalDecidedEntryGroupCommitTests : IsolatedStorageTestBas
     }
 
     /// <summary>The update applies the journaled entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateAppliesJournaledEntry(CancellationToken cancellationToken)
     {

@@ -26,7 +26,6 @@ public sealed class WriterMetricsTests : IsolatedStorageTestBase
     /// A snapshot file past 2 GiB is written and loaded back with every entry and a valid footer checksum; it takes minutes and several GiB of disk and memory, so it runs only
     /// when selected.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     public async Task FilePastTwoGiBRoundTrips(CancellationToken cancellationToken)

@@ -32,7 +32,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>The restart of an authorized leadership probes every follower: a held probe blocks the write until it is released, and is never given up.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AuthorizedRestartProbesEveryFollower(CancellationToken cancellationToken)
     {
@@ -55,7 +54,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
     }
 
     /// <summary>A higher term seen after the write was routed refuses it with stale-term before the append.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DeposedLeaderRefusesBeforeAppend(CancellationToken cancellationToken)
     {
@@ -77,7 +75,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
     }
 
     /// <summary>A log whose durable term moved past the led term refuses the local append; the write fails with stale-term, nothing appended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LogStaleTermMapsToStaleTerm(CancellationToken cancellationToken)
     {
@@ -100,7 +97,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
     }
 
     /// <summary>A leader whose election state has not granted authority yet refuses retryably.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PromotionPendingRefusesUnavailable(CancellationToken cancellationToken)
     {
@@ -125,7 +121,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
     }
 
     /// <summary>After a stale-term append, the restart of the dropped coordinator finds the higher log term and refuses with stale-term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartAfterStaleTermIsStaleTerm(CancellationToken cancellationToken)
     {
@@ -152,7 +147,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
     }
 
     /// <summary>Authority the election state grants in another term than the tenure of the committer refuses retryably.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TenureTermMismatchRefuses(CancellationToken cancellationToken)
     {
@@ -176,7 +170,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
     }
 
     /// <summary>A higher term seen while the write waits for the restart of the coordinator refuses it by the last check, before the append.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TermSeenDuringStartRefuses(CancellationToken cancellationToken)
     {
@@ -208,7 +201,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
     }
 
     /// <summary>A retry of an operation whose entry is in the log but unresolved stays unknown on a deposed leader, never a stale marker.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnresolvedRetryOnDeposedIsUnknown(CancellationToken cancellationToken)
     {

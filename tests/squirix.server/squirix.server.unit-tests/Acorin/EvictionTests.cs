@@ -57,7 +57,6 @@ public sealed class EvictionTests : ServerUnitTestBase
     }
 
     /// <summary>Equal keys, cache names and owners each retain independent capacity scopes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CapacityIsLocalToCacheAndOwner(CancellationToken cancellationToken)
     {
@@ -81,7 +80,6 @@ public sealed class EvictionTests : ServerUnitTestBase
     /// the oldest inserted entry is evicted once capacity is exceeded,
     /// regardless of subsequent accesses.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FifoPolicyEvictsOldestInserted(CancellationToken cancellationToken)
     {
@@ -105,7 +103,6 @@ public sealed class EvictionTests : ServerUnitTestBase
     /// Ensures that re-Set of an existing key in FIFO mode does not change eviction order;
     /// the oldest inserted entry is still evicted regardless of re-Set.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FifoResSetDoesNotRefreshPosition(CancellationToken cancellationToken)
     {
@@ -129,7 +126,6 @@ public sealed class EvictionTests : ServerUnitTestBase
     /// Ensures that when <see cref="ReplacementPolicy.Lfu" /> is active, the least frequently used entry is evicted once capacity is
     /// exceeded.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LfuPolicyEvictsLeastFrequentlyUsed(CancellationToken cancellationToken)
     {
@@ -178,7 +174,6 @@ public sealed class EvictionTests : ServerUnitTestBase
     }
 
     /// <summary>A removed and reinserted key becomes an eviction candidate again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LfuReinsertStartsWithOneAccess(CancellationToken cancellationToken)
     {
@@ -204,7 +199,6 @@ public sealed class EvictionTests : ServerUnitTestBase
     /// Ensures that when <see cref="ReplacementPolicy.Lru" /> is active (default),
     /// the least recently used entry is evicted once capacity is exceeded.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LruPolicyEvictsLeastRecentlyUsed(CancellationToken cancellationToken)
     {
@@ -228,7 +222,6 @@ public sealed class EvictionTests : ServerUnitTestBase
     /// Ensures that repeated LRU hits move each entry to the front of the eviction order, so the order they leave still evicts the least
     /// recently used entry.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LruRepeatedHitsKeepRecencyOrder(CancellationToken cancellationToken)
     {
@@ -252,7 +245,6 @@ public sealed class EvictionTests : ServerUnitTestBase
     /// Ensures that re-Set of an existing key refreshes its LRU position so it is not evicted
     /// as the least recently used entry immediately after the write.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LruResSetRefreshesPosition(CancellationToken cancellationToken)
     {
@@ -275,7 +267,6 @@ public sealed class EvictionTests : ServerUnitTestBase
     }
 
     /// <summary>Removing the last entry from a retired allocation does not discard the receiving group's capacity tracking.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RetiredKeyRemovalKeepsTargetCapacity(CancellationToken token)
     {

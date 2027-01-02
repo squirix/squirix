@@ -19,7 +19,6 @@ public sealed class ReplicaReadinessProbeTests
 {
     /// <summary>A budget below one answer is refused, as it would give up every probe at once.</summary>
     /// <returns>An asynchronous operation.</returns>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BudgetBelowOneAnswerIsRefused(CancellationToken cancellationToken)
     {
@@ -37,7 +36,6 @@ public sealed class ReplicaReadinessProbeTests
 
     /// <summary>Cancellation of the caller propagates and leaves no probe running.</summary>
     /// <returns>An asynchronous operation.</returns>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerCancellationPropagates(CancellationToken cancellationToken)
     {
@@ -55,7 +53,6 @@ public sealed class ReplicaReadinessProbeTests
 
     /// <summary>A probe that faults cancels the others and rethrows.</summary>
     /// <returns>An asynchronous operation.</returns>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FaultedProbeCancelsOthersAndRethrows(CancellationToken cancellationToken)
     {

@@ -21,7 +21,6 @@ public sealed class StoreTests : IsolatedStorageTestBase
     protected override string TempDirectoryName => "manifest";
 
     /// <summary>Verifies sequential roll publishes advance the current manifest while a persistent handle stays open.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EnqueueRollAdvancesManifestSequentially(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class StoreTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies that after a slot write fails, every later publish is refused with the first failure and nothing reaches the manifest file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedWriteRefusesLaterPublishes(CancellationToken cancellationToken)
     {
@@ -99,7 +97,6 @@ public sealed class StoreTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies that an open failure before any write does not latch: once the obstacle is gone the next publish succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OpenFailureKeepsLedgerUsable(CancellationToken cancellationToken)
     {
@@ -121,7 +118,6 @@ public sealed class StoreTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies CURRENT is written in place: a reader without delete sharing keeps it open across publishes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishSucceedsWhileReaderHoldsFile(CancellationToken cancellationToken)
     {
@@ -138,7 +134,6 @@ public sealed class StoreTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies that a manifest the encoder rejects fails before any write and leaves the ledger usable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RejectedManifestKeepsLedgerUsable(CancellationToken cancellationToken)
     {
@@ -156,7 +151,6 @@ public sealed class StoreTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies a roll on a ledger that has not read the manifest yet keeps the snapshot the manifest on disk names.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RollBeforeFirstReadKeepsSnapshot(CancellationToken cancellationToken)
     {
@@ -177,7 +171,6 @@ public sealed class StoreTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies the first write creates the two-slot manifest file holding the written manifest.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteCreatesManifestFile(CancellationToken cancellationToken)
     {

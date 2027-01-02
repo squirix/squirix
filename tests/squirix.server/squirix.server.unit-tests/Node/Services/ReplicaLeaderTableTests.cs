@@ -30,7 +30,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(2);
 
     /// <summary>A canceled wait for a leader throws, an infinite one included.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledWaitThrows(CancellationToken cancellationToken)
     {
@@ -48,7 +47,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     }
 
     /// <summary>A deposed leader reads as led without authority, with the higher term it observed and no leader to route to.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DeposedLeaderReadsWithoutAuthority(CancellationToken cancellationToken)
     {
@@ -69,7 +67,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     /// A leader hint is kept only for a group this node does not serve and only when it names a member of that group; the newest term wins, a
     /// refutation of the kept leader forgets it, and the election state of the group is untouched.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LearnKeepsNewestMemberHint(CancellationToken cancellationToken)
     {
@@ -97,7 +94,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     }
 
     /// <summary>Own authority is never refuted; only the election state revokes it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnAuthorityIsNeverRefuted(CancellationToken cancellationToken)
     {
@@ -118,7 +114,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     /// A refutation of a newer route does not spend an older one: the older route the state still reports stays hidden until a leader of a
     /// higher term than every refutation is known.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefutationKeepsHighestTerm(CancellationToken cancellationToken)
     {
@@ -142,7 +137,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     }
 
     /// <summary>The same leader in a newer term is a different route, so a refutation of its older term no longer hides it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefutedRouteReturnsAfterNewTerm(CancellationToken cancellationToken)
     {
@@ -164,7 +158,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     /// A leader has local authority only once its leader-term entry is committed, and loses it at once to a higher term; a follower routes to
     /// the leader it accepted contact from; a group this node does not serve has no route.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TableFollowsElectionState(CancellationToken cancellationToken)
     {
@@ -190,7 +183,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     }
 
     /// <summary>A member learned in term zero after it served a fallback gives way to a hint of any higher term, even a stale one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TermZeroGivesWayToHint(CancellationToken cancellationToken)
     {
@@ -240,7 +232,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     }
 
     /// <summary>A group this node does not serve has an unserved view, ignores refutations, and its wait ends at once without a leader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnservedGroupHasNoRoute(CancellationToken cancellationToken)
     {
@@ -272,7 +263,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     }
 
     /// <summary>A wait for a leader ends as soon as a follower accepts a leader contact, long before its timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitEndsOnLeaderContact(CancellationToken cancellationToken)
     {
@@ -290,7 +280,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     }
 
     /// <summary>A wait for a leader ends when this node gains authority, and names this node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitEndsOnLocalAuthority(CancellationToken cancellationToken)
     {
@@ -311,7 +300,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     }
 
     /// <summary>A refuted route is not a leader: the wait skips it and ends only when the state reports another route.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitSkipsRefutedRoute(CancellationToken cancellationToken)
     {
@@ -332,7 +320,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     }
 
     /// <summary>A wait without any leader ends as a timeout on the election clock, not earlier.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitTimesOutOnFakeClock(CancellationToken cancellationToken)
     {
@@ -351,7 +338,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     }
 
     /// <summary>A candidate that falls back to follower while it still knows the leader wakes the waiter with that leader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitWakesOnCandidateFollower(CancellationToken cancellationToken)
     {
@@ -374,7 +360,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     }
 
     /// <summary>A stopped driver leaves the group a follower of the leader it knows, which wakes the waiter.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitWakesWhenDriverStops(CancellationToken cancellationToken)
     {
@@ -395,7 +380,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     }
 
     /// <summary>A zero timeout checks the table once and never waits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ZeroTimeoutChecksOnce(CancellationToken cancellationToken)
     {

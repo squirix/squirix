@@ -39,7 +39,6 @@ public sealed class LegacyVolumeTests : ServerUnitTestBase
     }
 
     /// <summary>Only journal segment files count as durable cache journal state; the stamp and other files do not.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JournalStateDetectsSegmentFiles(CancellationToken cancellationToken)
     {
@@ -64,7 +63,6 @@ public sealed class LegacyVolumeTests : ServerUnitTestBase
     }
 
     /// <summary>Matching file extensions do not bypass positive numeric segment validation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JournalStateRejectsInvalidNames(CancellationToken cancellationToken)
     {

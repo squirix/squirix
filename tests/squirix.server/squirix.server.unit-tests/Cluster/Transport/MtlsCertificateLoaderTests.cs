@@ -22,7 +22,6 @@ namespace Squirix.Server.UnitTests.Cluster.Transport;
 public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
 {
     /// <summary>Ensures a node certificate that names its key usage without both TLS roles is rejected at startup.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadRejectsCertificateWithoutBothRoles(CancellationToken cancellationToken)
     {
@@ -47,7 +46,6 @@ public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures untrusted node certificates are rejected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadRejectsUntrustedNodeCertificate(CancellationToken cancellationToken)
     {
@@ -97,7 +95,6 @@ public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures PFX loading works for trusted test certificates.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadsPfxNodeCertificateAndTrustAnchor(CancellationToken cancellationToken)
     {
@@ -118,7 +115,6 @@ public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures a PEM node key cannot be exported once loaded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="SkipTestException">Thrown when the platform ignores the key export flag.</exception>
     [Test]
     public async Task PemNodeKeyIsNotExportable(CancellationToken cancellationToken)
@@ -142,7 +138,6 @@ public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures a PFX node key cannot be exported once loaded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="SkipTestException">Thrown when the platform ignores the key export flag.</exception>
     [Test]
     public async Task PfxNodeKeyIsNotExportable(CancellationToken cancellationToken)

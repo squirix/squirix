@@ -15,7 +15,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class ReplicaReadIndexRoundTests
 {
     /// <summary>A late higher term still revokes the tenure. It fails both the active reader and the next waiting reader.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task HigherTermFencesAllReaders(CancellationToken token)
     {
@@ -109,7 +108,6 @@ public sealed partial class ReplicaReadIndexRoundTests
     }
 
     /// <summary>A fresh majority belongs to the exact round and request envelope, even on a reused connection.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task RejectsMismatchedRoundIdentity(CancellationToken token)
     {

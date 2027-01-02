@@ -41,7 +41,6 @@ public sealed class SnapshotRetentionCrashTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test");
 
     /// <summary>A crash after the manifest names the snapshot and before retention ran leaves the covered segment on disk, and recovery ignores it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CoveredSegmentLeftByCrashIsIgnored(CancellationToken cancellationToken)
     {
@@ -58,7 +57,6 @@ public sealed class SnapshotRetentionCrashTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A crash before retention plus a damaged snapshot recovers by full replay, and the covered segment stays: it is the only copy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DamagedSnapshotKeepsCoveredSegment(CancellationToken cancellationToken)
     {
@@ -109,7 +107,6 @@ public sealed class SnapshotRetentionCrashTests : DisposableServerUnitTestBase
     }
 
     /// <summary>After retention deleted the covered segment, recovery restores the same state from the snapshot and the tail.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveryAfterRetentionMatchesLeftover(CancellationToken cancellationToken)
     {
@@ -127,7 +124,6 @@ public sealed class SnapshotRetentionCrashTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A crash after the snapshot file was published and before the manifest names it recovers from the whole journal and ignores the snapshot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotFileWithoutManifestIsIgnored(CancellationToken cancellationToken)
     {
@@ -143,7 +139,6 @@ public sealed class SnapshotRetentionCrashTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A crash before retention plus a good snapshot: once recovery loaded it, the startup pass deletes the covered segment and hands it to the journal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StartupPassFreesCoveredSegment(CancellationToken cancellationToken)
     {

@@ -18,7 +18,6 @@ public sealed class RangeVolumeTests
     private static readonly Guid Cluster = new(0x00112233, 0x4455, 0x6677, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff);
 
     /// <summary>An intent cannot legitimize pre-existing data or an ambiguous committed descriptor.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task PendingInitializationNeverAdoptsData(CancellationToken token)
     {
@@ -59,7 +58,6 @@ public sealed class RangeVolumeTests
     }
 
     /// <summary>Every identity or version mismatch is rejected without creating even the lock file.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RejectsDamagedDescriptorsBeforeLock(CancellationToken token)
     {
@@ -80,7 +78,6 @@ public sealed class RangeVolumeTests
     }
 
     /// <summary>A compatible restart preserves the exact UUID, marker and data.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ReopensOnlyTheSameAgreement(CancellationToken token)
     {

@@ -24,7 +24,6 @@ public sealed class JournalLatchReadinessTests : NodeIntegrationTestBase
     private const string JournalMaintenanceCheck = "journal_maintenance";
 
     /// <summary>An ephemeral node has no journal, so it registers no journal readiness check and stays ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EphemeralNodeStaysReady(CancellationToken cancellationToken)
     {
@@ -41,7 +40,6 @@ public sealed class JournalLatchReadinessTests : NodeIntegrationTestBase
     }
 
     /// <summary>A persistent node turns <c language="csharp">/health/ready</c> unhealthy once its journal pipeline latches a failure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LatchedJournalFailsReadiness(CancellationToken cancellationToken)
     {
@@ -68,7 +66,6 @@ public sealed class JournalLatchReadinessTests : NodeIntegrationTestBase
     /// threshold and ready again once it returns. Degraded readiness answers HTTP 200
     /// like healthy and only the body (<c language="text">Degraded</c>) tells them apart.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The host journal does not expose its stall probe.</exception>
     [Test]
     public async Task StalledJournalIoDegradesReady(CancellationToken cancellationToken)

@@ -16,7 +16,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class RespRemovalDurabilityTests : IsolatedStorageTestBase
 {
     /// <summary>A deletion decided for a live key returns one even when its old deadline crosses during the flush.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task LiveRemovalKeepsResultAcrossExpiry(CancellationToken cancellationToken)

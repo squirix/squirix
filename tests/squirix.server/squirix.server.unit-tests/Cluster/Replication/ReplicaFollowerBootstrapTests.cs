@@ -31,7 +31,6 @@ public sealed class ReplicaFollowerBootstrapTests : ServerUnitTestBase
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
     /// <summary>An append of a member leader to a copy that holds an offer completes it and is accepted in the same call.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendCompletesOfferedCopy(CancellationToken cancellationToken)
     {
@@ -48,7 +47,6 @@ public sealed class ReplicaFollowerBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A batch is stored as the leader sent it: the bytes read back from the log equal the bytes of the batch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendStoresLeaderBytesAsReceived(CancellationToken cancellationToken)
     {
@@ -71,7 +69,6 @@ public sealed class ReplicaFollowerBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>An append to an unseeded copy without an offer is refused with term zero, changes nothing and records no leader contact.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendWithoutOfferIsRefused(CancellationToken cancellationToken)
     {
@@ -115,7 +112,6 @@ public sealed class ReplicaFollowerBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A vote and a pre-vote from a node outside the group are refused as not a member and do not complete an offered copy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NonMemberBallotsDoNotComplete(CancellationToken cancellationToken)
     {
@@ -135,7 +131,6 @@ public sealed class ReplicaFollowerBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A call whose leader is not a member of the group is refused as not a member and does not complete an offered copy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NonMemberLeaderDoesNotComplete(CancellationToken cancellationToken)
     {
@@ -152,7 +147,6 @@ public sealed class ReplicaFollowerBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>An append, a pre-vote and a vote to a log that is not ready are refused by the log, with its durable term and last index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotReadyLogKeepsTermAndLastIndex(CancellationToken cancellationToken)
     {
@@ -191,7 +185,6 @@ public sealed class ReplicaFollowerBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A pre-vote from a member completes an offered copy, and the pre-vote is answered by the completed log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreVoteCompletesOfferedCopy(CancellationToken cancellationToken)
     {
@@ -206,7 +199,6 @@ public sealed class ReplicaFollowerBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>An append, a pre-vote and a vote under another topology are refused with the code, term and last index the topology check gives a complete copy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TopologyMismatchKeepsTermAndLastIndex(CancellationToken cancellationToken)
     {
@@ -228,7 +220,6 @@ public sealed class ReplicaFollowerBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A vote request from a member completes an offered copy, and the completed log grants and records the vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteCompletesOfferedCopy(CancellationToken cancellationToken)
     {
@@ -244,7 +235,6 @@ public sealed class ReplicaFollowerBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A pre-vote and a vote request to an unseeded copy are refused with term zero and post nothing to the election state.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VotesToUnseededCopyPostNothing(CancellationToken cancellationToken)
     {

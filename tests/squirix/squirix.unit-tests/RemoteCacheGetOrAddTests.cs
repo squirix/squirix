@@ -37,7 +37,6 @@ public sealed class RemoteCacheGetOrAddTests
     }
 
     /// <summary>Ensures a caller that cancels stops waiting while the caller that joined it gets the reply of the one request.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledOwnerDoesNotCancelJoiner(CancellationToken cancellationToken)
     {
@@ -64,7 +63,6 @@ public sealed class RemoteCacheGetOrAddTests
     }
 
     /// <summary>Ensures a caller that arrives after the request was sent sends its own request with the produced value instead of sharing the reply.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateCallerSendsOwnRequest(CancellationToken cancellationToken)
     {
@@ -108,7 +106,6 @@ public sealed class RemoteCacheGetOrAddTests
     }
 
     /// <summary>Ensures a value factory that throws synchronously does not block a later get-or-add on the same key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SyncFactoryFailureDoesNotBlockNext(CancellationToken cancellationToken)
     {

@@ -117,7 +117,6 @@ public sealed class ReplicaExpiryQuorumTests : ServerUnitTestBase
     }
 
     /// <summary>The confirming reply supplies clock evidence before the reader can resume, including the first read in a new term.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ReadConfirmationIncludesTimeVote(CancellationToken token)
     {

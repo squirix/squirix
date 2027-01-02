@@ -31,7 +31,6 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
     /// <summary>Past the retention limit, leaving every follower behind would cost the write majority, so the advice refuses and names no slot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdviceKeepsWriteMajority(CancellationToken cancellationToken)
     {
@@ -53,7 +52,6 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
     /// A committer of node n2 leading group n1 starts with its own slot 1 ready, commits a write with slot 2 while slot 0 is down, never
     /// sends to itself, and keeps verifying slot 0 as the one slot not ready.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommitterLeadsFromSlotOne(CancellationToken cancellationToken)
     {
@@ -96,7 +94,6 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
     }
 
     /// <summary>The compaction check asks every follower slot but the leader's, which is not a follower of itself.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactionIgnoresLeaderSlot(CancellationToken cancellationToken)
     {
@@ -118,7 +115,6 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
     }
 
     /// <summary>A finalized replacement no longer retains the old log for the departed member.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task CompactionSkipsRetiredSlot(CancellationToken token)
     {
@@ -155,7 +151,6 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
     }
 
     /// <summary>Compaction may leave followers behind only when the retained slots cover both majorities.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task JointRetentionRequiresBothMajorities(CancellationToken token)
     {
@@ -180,7 +175,6 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
     }
 
     /// <summary>A node leading a group it does not own takes its own slot and names itself, not the group, as leader and sender.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProbeHeaderNamesThisNode(CancellationToken cancellationToken)
     {
@@ -239,7 +233,6 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
     }
 
     /// <summary>A reused slot must not inherit readiness from the preceding voter set during publication.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ReusedSlotRequiresCurrentEligibility(CancellationToken token)
     {
@@ -279,7 +272,6 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
     }
 
     /// <summary>Periodic verification renews quorum contact before admitting any follower to the write quorum.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VerificationRenewsQuorumContact(CancellationToken cancellationToken)
     {

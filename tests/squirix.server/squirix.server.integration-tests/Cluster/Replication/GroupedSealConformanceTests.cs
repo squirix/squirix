@@ -29,7 +29,6 @@ public sealed class GroupedSealConformanceTests
     private static readonly RangeTransferRecord Prior = Seal(5, 7) with { Position = new HandoffLogPosition(1, 1), Seal = new HandoffLogPosition(1, 1) };
 
     /// <summary>Prior seals, retry receipts and conflicting decisions remain independent in one append.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ActivationRunKeepsSeparateDecisions(CancellationToken token)
     {
@@ -64,7 +63,6 @@ public sealed class GroupedSealConformanceTests
     }
 
     /// <summary>Local bytes are reusable only with the exact generation, role, digest and complete payload.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task LocalReadChecksGenerationAndDigest(CancellationToken token)
     {
@@ -89,7 +87,6 @@ public sealed class GroupedSealConformanceTests
     }
 
     /// <summary>Delayed messages for a retired generation cannot invalidate the returned image.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task OldControlsKeepReturnedGeneration(CancellationToken token)
     {

@@ -41,7 +41,6 @@ public sealed class RangeGroupLogTests
     }
 
     /// <summary>A range WAL retains its committed history until the complete participant image is available.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task CompactionRequiresExactParticipantPrefix(CancellationToken token)
     {
@@ -83,7 +82,6 @@ public sealed class RangeGroupLogTests
     }
 
     /// <summary>Distinct terms at the same index survive repeated assignment and reverse-order recovery.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task FourGroupsKeepIndependentHistories(CancellationToken token)
     {
@@ -130,7 +128,6 @@ public sealed class RangeGroupLogTests
     }
 
     /// <summary>A retained initial configuration cannot be adopted under different voters.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ReopenRefusesForeignInitialVoters(CancellationToken token)
     {

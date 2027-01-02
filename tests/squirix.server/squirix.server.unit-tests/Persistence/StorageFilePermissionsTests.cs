@@ -58,7 +58,6 @@ public sealed class StorageFilePermissionsTests : ServerUnitTestBase
     }
 
     /// <summary>The snapshot final file, the group metadata store and the group snapshot store create owner-only files.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StoresCreateOwnerOnlyFiles(CancellationToken cancellationToken)
     {

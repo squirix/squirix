@@ -116,7 +116,6 @@ public sealed partial class RangePlacementIntentTests
     }
 
     /// <summary>Checks that retry stays bound to one term and stops when paused.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task RetryStopsOnPauseOrTermChange(CancellationToken token)
@@ -153,7 +152,6 @@ public sealed partial class RangePlacementIntentTests
     }
 
     /// <summary>Checks that election timeout requires A quorum confirmed winner.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task TimeoutRequiresQuorumConfirmedWinner(CancellationToken token)

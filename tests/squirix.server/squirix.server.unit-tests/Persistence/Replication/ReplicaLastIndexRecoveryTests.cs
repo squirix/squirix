@@ -22,7 +22,6 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
     private const string GroupId = "grp-last-index";
 
     /// <summary>An append publishes no metadata, also when it announces a commit index; making the announced commit index durable publishes once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendPublishesNoMetadata(CancellationToken cancellationToken)
     {
@@ -74,7 +73,6 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>An empty log file is covered by the snapshot, so applied rises to the boundary.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EmptyLogRaisesApplied(CancellationToken cancellationToken)
     {
@@ -83,7 +81,6 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A header-only log file is covered by the snapshot, so applied rises to the boundary.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HeaderOnlyLogRaisesApplied(CancellationToken cancellationToken)
     {
@@ -92,7 +89,6 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A leader that restarts after appends no publish followed uses the walked last index for status, vote freshness, and the next append.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaderRestartUsesWalkedLastIndex(CancellationToken cancellationToken)
     {
@@ -132,7 +128,6 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A crash between a snapshot publish and its metadata publish never raises applied past frames the log holds above the boundary.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LogAboveBoundaryKeepsEntriesUnapplied(CancellationToken cancellationToken)
     {
@@ -152,7 +147,6 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A log that ends below the snapshot boundary is covered by the snapshot, so applied rises to the boundary and is published.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LogBelowBoundaryRaisesApplied(CancellationToken cancellationToken)
     {
@@ -172,7 +166,6 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A log that ends exactly at the snapshot boundary still holds the entries up to it, so applied is not raised.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LogEndingAtBoundaryKeepsEntriesUnapplied(CancellationToken cancellationToken)
     {
@@ -191,7 +184,6 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A group without a log file is covered by the snapshot, so applied rises to the boundary.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MissingLogRaisesApplied(CancellationToken cancellationToken)
     {

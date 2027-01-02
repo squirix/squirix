@@ -51,7 +51,6 @@ public sealed class PlacementScheduleTests
     }
 
     /// <summary>A Windows lane can rearm after a signal and cancel an outstanding wait.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(5000)]
     public async Task RearmAndCancelLaneTimer(CancellationToken token)

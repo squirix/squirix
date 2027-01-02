@@ -38,7 +38,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     private readonly Meter _testMeter = new("test");
 
     /// <summary>A fence that refuses fails the write with the refusal and writes nothing to the inner pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FenceRefusalWritesNothing(CancellationToken cancellationToken)
     {
@@ -64,7 +63,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     }
 
     /// <summary>An add whose stored read finds the key present is admitted when the fenced read finds it absent, and refused under critical pressure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FencedReadThatFindsKeyAbsentAdmitsAdd(CancellationToken cancellationToken)
     {
@@ -91,7 +89,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     }
 
     /// <summary>An update whose stored read finds the key missing is admitted when the fenced read finds it present.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FencedReadThatFindsKeyAdmitsUpdate(CancellationToken cancellationToken)
     {
@@ -115,7 +112,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     /// The recorded-outcome lookup is asked with the written key, so it reaches the replica group that owns the key: under critical memory
     /// pressure the operation replays for the key whose group recorded it and is refused for a key whose group did not.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OutcomeLookupUsesKeyGroup(CancellationToken cancellationToken)
     {
@@ -146,7 +142,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     }
 
     /// <summary>A retry whose outcome is recorded goes to the inner pipeline without a fenced read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecordedRetrySkipsFence(CancellationToken cancellationToken)
     {
@@ -169,7 +164,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     }
 
     /// <summary>Under critical memory pressure a retried set whose outcome is recorded replays it instead of being refused and counts no rejection.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecordedSetReplaysUnderPressure(CancellationToken cancellationToken)
     {
@@ -188,7 +182,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     }
 
     /// <summary>Under critical memory pressure retried updates and adds whose outcomes are recorded replay them instead of being refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecordedUpdateAndAddReplayUnderPressure(CancellationToken cancellationToken)
     {
@@ -217,7 +210,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     }
 
     /// <summary>A retried add over the key it added replays the recorded <see langword="true" />.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetriedAddReplaysRecordedOutcome(CancellationToken cancellationToken)
     {
@@ -235,7 +227,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     }
 
     /// <summary>A retried update of a key removed since replays the recorded <see langword="true" />.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetriedUpdateReplaysRecordedOutcome(CancellationToken cancellationToken)
     {
@@ -251,7 +242,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     }
 
     /// <summary>Without a recording inner pipeline an add over a present key is answered here, without calling the inner pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SingleCopyAddAnsweredHere(CancellationToken cancellationToken)
     {
@@ -268,7 +258,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     }
 
     /// <summary>Without pressure a set over a present key writes it once and does not read it: admission cannot refuse it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SingleCopySetSkipsRead(CancellationToken cancellationToken)
     {
@@ -289,7 +278,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     }
 
     /// <summary>An add over a present key whose operation has no recorded outcome is refused here, without a log record.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnrecordedAddAnsweredHere(CancellationToken cancellationToken)
     {
@@ -306,7 +294,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     }
 
     /// <summary>Under critical memory pressure a set without a recorded outcome is refused before the inner pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnrecordedSetRefusedUnderPressure(CancellationToken cancellationToken)
     {

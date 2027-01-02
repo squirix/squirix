@@ -24,7 +24,6 @@ public sealed class ReplicaFollowerTests : NodeIntegrationTestBase
     private static readonly ReplicaMembership Members = new(new ReplicaGroupLocator(new ReplicaAssignments([GroupId, "node-b", "node-c"]), 3), [GroupId]);
 
     /// <summary>Accepted appends advance the durable log and are visible in status.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendAcceptedAdvancesLog(CancellationToken cancellationToken)
     {
@@ -43,7 +42,6 @@ public sealed class ReplicaFollowerTests : NodeIntegrationTestBase
     }
 
     /// <summary>An append from a deposed leader term is refused without touching the log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendStaleTermRefused(CancellationToken cancellationToken)
     {
@@ -63,7 +61,6 @@ public sealed class ReplicaFollowerTests : NodeIntegrationTestBase
     }
 
     /// <summary>Appending to an unserved group is refused without touching storage.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendToUnknownGroupRefused(CancellationToken cancellationToken)
     {
@@ -78,7 +75,6 @@ public sealed class ReplicaFollowerTests : NodeIntegrationTestBase
     }
 
     /// <summary>Conflicting fingerprints and older generations are refused as topology mismatches.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendTopologyMismatchRefused(CancellationToken cancellationToken)
     {
@@ -114,7 +110,6 @@ public sealed class ReplicaFollowerTests : NodeIntegrationTestBase
     }
 
     /// <summary>A pre-vote probe answers from the log and leaves the durable term and metadata unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreVoteLeavesTermUnchanged(CancellationToken cancellationToken)
     {
@@ -137,7 +132,6 @@ public sealed class ReplicaFollowerTests : NodeIntegrationTestBase
     }
 
     /// <summary>A higher-term vote from a candidate whose log trails is refused, yet reports the stepped durable term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleLogVoteStepsTermWithoutGrant(CancellationToken cancellationToken)
     {
@@ -157,7 +151,6 @@ public sealed class ReplicaFollowerTests : NodeIntegrationTestBase
     }
 
     /// <summary>Status of an unserved group is null.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StatusUnknownGroupIsNull(CancellationToken cancellationToken)
     {
@@ -169,7 +162,6 @@ public sealed class ReplicaFollowerTests : NodeIntegrationTestBase
     }
 
     /// <summary>One candidate wins a term: a rival in the same term is refused, and a retry by the winner is granted without a rewrite.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteGrantIsExclusivePerTerm(CancellationToken cancellationToken)
     {
@@ -201,7 +193,6 @@ public sealed class ReplicaFollowerTests : NodeIntegrationTestBase
     }
 
     /// <summary>A granted vote is durable: the stepped term and the candidate survive a registry restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteGrantPersistsTermAndCandidate(CancellationToken cancellationToken)
     {
@@ -224,7 +215,6 @@ public sealed class ReplicaFollowerTests : NodeIntegrationTestBase
     }
 
     /// <summary>A vote from a candidate with another topology is refused before the log is reached and changes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteTopologyMismatchIsRefused(CancellationToken cancellationToken)
     {

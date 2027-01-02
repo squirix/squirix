@@ -29,7 +29,6 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
     /// Appends issued after disposal fail explicitly instead of hanging or vanishing: the stopped WAL refuses them with the
     /// <see cref="ObjectDisposedException" /> as the cause, and the durability wait throws it directly.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendAfterDisposeReportsDisposalCause(CancellationToken cancellationToken)
     {
@@ -58,7 +57,6 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
     }
 
     /// <summary>Cancelling a fence before admission must not hold an apply slot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledFenceLeavesNoApplySlot(CancellationToken cancellationToken)
     {
@@ -84,7 +82,6 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
     }
 
     /// <summary>Zero budget reports a live producer. A second stop joins after that producer exits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StopPendingProducer(CancellationToken cancellationToken)
     {
@@ -108,12 +105,10 @@ public sealed class JournalShutdownQuiescenceTests : IsolatedStorageTestBase
     }
 
     /// <summary>Appends racing disposal on the group-commit path settle explicitly without loss.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task ShutdownRaceSettlesAppendsGroupCommit(CancellationToken cancellationToken) => RaceAppendsAgainstShutdownAsync(Dir, TimeSpan.FromMilliseconds(2), cancellationToken);
 
     /// <summary>Appends racing disposal on the strict fsync path settle explicitly without loss.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task ShutdownRaceSettlesAppendsStrict(CancellationToken cancellationToken) => RaceAppendsAgainstShutdownAsync(Dir, TimeSpan.Zero, cancellationToken);
 

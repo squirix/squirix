@@ -42,7 +42,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     private const string PoolDisposalsTotalInstrumentName = "squirix_peer_pool_disposals_total";
 
     /// <summary>A socket admitted after abort is closed before TLS starts and releases its gate entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbortBeforeHandshakeLeavesGate(CancellationToken cancellationToken)
     {
@@ -57,7 +56,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Aborting closes the socket immediately while its owning stream retains the gate entry until disposal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbortKeepsSocketGateUntilDisposed(CancellationToken cancellationToken)
     {
@@ -77,7 +75,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A call drain that uses up the whole shutdown budget still leaves the aborted connections a short grace to dispose: no leak is reported and the hold is released.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbortedConnectionsGetGrace(CancellationToken cancellationToken)
     {
@@ -131,7 +128,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A default native dial registers its socket and releases it after a failed handshake.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DefaultDialIsTracked(CancellationToken cancellationToken)
     {
@@ -148,7 +144,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Disposal refuses new channel leases and cancels the leased calls, then waits for the leases to end before it disposes the channels.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeAwaitsLeasedCalls(CancellationToken cancellationToken)
     {
@@ -191,7 +186,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     /// A peer whose drain never ends does not hold disposal past the shutdown budget: the timeout is logged and every channel is still
     /// disposed.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeBoundedByShutdownBudget(CancellationToken cancellationToken)
     {
@@ -289,7 +283,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Pool disposal aborts a registered socket during the TLS handshake and releases its certificate hold.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeDrainsRedirectedConnections(CancellationToken cancellationToken)
     {
@@ -310,7 +303,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Clients supplied to the pool stay owned by the factory's caller.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeKeepsExternallyOwnedClients(CancellationToken cancellationToken)
     {
@@ -341,7 +333,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A connection that outlives the shutdown budget keeps the material loaded: disposal returns, logs the leak and never frees the certificates.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeKeepsMaterialPastBudget(CancellationToken cancellationToken)
     {
@@ -396,7 +387,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Disposing the pool must dispose every mTLS client the pool created from the node certificate.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeReleasesOwnedMtlsClients(CancellationToken cancellationToken)
     {
@@ -412,7 +402,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A callback registered on a lease token that throws does not stop disposal: the channels are disposed and the material hold is released.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeSurvivesThrowingLeaseCallback(CancellationToken cancellationToken)
     {
@@ -444,7 +433,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>The resolver sends the dial to its loopback peer, where socket tracking lasts through the TLS handshake.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EndpointResolverRedirectsTrackedDial(CancellationToken cancellationToken)
     {
@@ -484,7 +472,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Once the connections that outlived the budget are gone, the pool releases its hold late and the material is freed with the loader's release.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeakedMaterialReleasedOnDrain(CancellationToken cancellationToken)
     {
@@ -531,7 +518,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A lease for a caller token that cannot cancel still cancels when the pool disposes, and the caller token's own cancellation reaches a lease that links it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaseTokenFollowsCallerAndDispose(CancellationToken cancellationToken)
     {
@@ -578,7 +564,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Two pools using the same endpoint resolver own separate sockets and drain independently.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PoolsKeepIndependentConnectionGates(CancellationToken cancellationToken)
     {
@@ -602,7 +587,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A caller cancellation reaches the configured resolver before a socket is acquired.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RedirectedDialHonorsCallerCancellation(CancellationToken cancellationToken)
     {
@@ -626,7 +610,6 @@ public sealed class ClientPoolDisposalTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A registration failure releases the material hold and disposes the channels created before it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RegistrationFailureReleasesHolds(CancellationToken cancellationToken)
     {

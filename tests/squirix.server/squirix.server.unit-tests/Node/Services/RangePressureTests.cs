@@ -160,7 +160,6 @@ public sealed class RangePressureTests
     }
 
     /// <summary>Two independently throttled gates must eventually record a durable reservation, even across a lost first turn.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task SustainedPressureRecordsReservation(CancellationToken token)
     {

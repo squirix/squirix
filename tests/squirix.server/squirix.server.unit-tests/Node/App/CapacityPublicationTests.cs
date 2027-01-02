@@ -23,7 +23,6 @@ public sealed class CapacityPublicationTests : IsolatedStorageTestBase
     private static readonly CacheKey Second = CacheKey.Default("second");
 
     /// <summary>Free slots can be reserved independently before either insert is visible.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ParallelSlots(CancellationToken token)
     {
@@ -118,7 +117,6 @@ public sealed class CapacityPublicationTests : IsolatedStorageTestBase
     }
 
     /// <summary>LFU can choose the incoming key itself. Recovery must leave the resident untouched.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task SelfVictim(CancellationToken token)
     {

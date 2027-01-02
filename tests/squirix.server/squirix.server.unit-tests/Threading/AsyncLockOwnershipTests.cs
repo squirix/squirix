@@ -16,7 +16,6 @@ public sealed class AsyncLockOwnershipTests : ServerUnitTestBase
     private const string RefusalMessage = "the guarded surface must hold the lock.";
 
     /// <summary>A canceled queued waiter leaves the holder's ownership holding, and the next queued waiter gets a holding ownership on the hand-off.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledWaiterKeepsHolderOwnership(CancellationToken cancellationToken)
     {
@@ -40,7 +39,6 @@ public sealed class AsyncLockOwnershipTests : ServerUnitTestBase
     }
 
     /// <summary>A default ownership, and the one a default holder yields, never holds the lock, whether it is free or held.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DefaultOwnershipNeverHolds(CancellationToken cancellationToken)
     {
@@ -57,7 +55,6 @@ public sealed class AsyncLockOwnershipTests : ServerUnitTestBase
     }
 
     /// <summary>A FIFO hand-off moves the ownership at once: the released holder's ownership stops holding before the waiter resumes, and the waiter's holds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HandOffMovesOwnershipToWaiter(CancellationToken cancellationToken)
     {
@@ -80,7 +77,6 @@ public sealed class AsyncLockOwnershipTests : ServerUnitTestBase
     }
 
     /// <summary>An ownership holds its lock from the acquisition until the holder releases, and never again once another acquisition takes the lock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnershipHoldsUntilRelease(CancellationToken cancellationToken)
     {
@@ -101,7 +97,6 @@ public sealed class AsyncLockOwnershipTests : ServerUnitTestBase
     }
 
     /// <summary>An ownership of one lock never holds another lock, even one held by an acquisition of the same generation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnershipOfAnotherLockDoesNotHold(CancellationToken cancellationToken)
     {
@@ -120,7 +115,6 @@ public sealed class AsyncLockOwnershipTests : ServerUnitTestBase
     }
 
     /// <summary>Disposing the lock does not revoke the holder: its ownership keeps holding until the holder releases.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnershipSurvivesLockDispose(CancellationToken cancellationToken)
     {
@@ -136,7 +130,6 @@ public sealed class AsyncLockOwnershipTests : ServerUnitTestBase
     }
 
     /// <summary>The guard passes the holder's ownership and refuses a released or default one with the caller's message while another flow holds the lock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ThrowIfNotHeldRefusesNonHolder(CancellationToken cancellationToken)
     {

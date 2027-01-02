@@ -66,7 +66,6 @@ public sealed class GroupMetadataFileShapeTests : ServerUnitTestBase
     }
 
     /// <summary>A temp file left beside a missing metadata file, as after a crash during the first creation, does not break creation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleTempFileDoesNotBreakCreation(CancellationToken cancellationToken)
     {

@@ -17,7 +17,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class ExpiryAuthorityWiringTests : NodeIntegrationTestBase
 {
     /// <summary>A foundation-only host keeps expiring on its local clock with the optional local worker.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FoundationKeepsLocalClock(CancellationToken cancellationToken)
     {

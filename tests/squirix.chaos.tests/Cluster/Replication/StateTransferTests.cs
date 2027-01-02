@@ -89,7 +89,6 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     /// The follower stops in the middle of a transfer, after its keys were wiped: it restarts marked incomplete, the leader does not admit it,
     /// and a new transfer ends with the right data.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -122,7 +121,6 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     /// The survivor leads and repairs the returned follower, which then holds every key with its value and an accounting that matches its entries;
     /// after the survivor stops, the repaired follower wins the election, because the third node lacks what it holds, and serves every key.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -150,7 +148,6 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     /// The follower journal cannot be freed because its snapshots fail: after the stall budget the leader gives the transfer up, counts it as refused as
     /// journal-full, and the journal of the follower never passes its quota.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -190,7 +187,6 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     /// The follower stops in the middle of a transfer after a snapshot freed its journal: it restarts marked incomplete, and a new transfer ends with the
     /// right data.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -222,7 +218,6 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     /// The returning follower runs with a journal quota smaller than its group: the transfer pauses at the high-water mark of the journal, snapshots free
     /// the space meanwhile, the journal never passes its quota, and the copy is complete with every key after a restart.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

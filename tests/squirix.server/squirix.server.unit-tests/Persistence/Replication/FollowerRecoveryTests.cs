@@ -26,7 +26,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     private const string GroupId = "grp-1";
 
     /// <summary>With no snapshot, recovery refuses a committed first frame with an intact header and a bad checksum.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BadFirstCommittedChecksumFailsRecovery(CancellationToken cancellationToken)
     {
@@ -48,7 +47,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>Corruption inside the committed prefix closes readiness and startup fails.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedPrefixConflictFailsReadiness(CancellationToken cancellationToken)
     {
@@ -72,7 +70,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>An entry committed durably but not yet applied to memory is replayed after restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CrashBeforeMemoryApplyReplaysEntry(CancellationToken cancellationToken)
     {
@@ -101,7 +98,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A corrupt or torn divergent tail is safely truncated on restart without touching the committed prefix.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DivergentTailIsTruncatedOrQuarantined(CancellationToken cancellationToken)
     {
@@ -130,7 +126,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>An empty log file with a nonzero committed index fails readiness to restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EmptyLogWithCommittedIndexFailsReadiness(CancellationToken cancellationToken)
     {
@@ -156,7 +151,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     /// A failed append that already wrote frames latches the log, so a shorter retry is refused and writes nothing; the frames of the
     /// failed append are an uncommitted tail after recovery.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedBatchRefusesRetryAndRecoversAsTail(CancellationToken cancellationToken)
     {
@@ -206,7 +200,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A missing log file with a nonzero committed index fails readiness to restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MissingLogFailsReadinessAtCommit(CancellationToken cancellationToken)
     {
@@ -229,7 +222,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A missing metadata file with an existing log fails readiness instead of truncating the durable log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MissingMetaWithExistingLogFailsReadiness(CancellationToken cancellationToken)
     {
@@ -252,7 +244,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>After restart only the committed prefix is exposed; uncommitted entries are not applied.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartAppliesCommittedPrefixOnly(CancellationToken cancellationToken)
     {
@@ -275,7 +266,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>Pending operations are rebuilt from the uncommitted tail after restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartRebuildsPendingOperationsFromTail(CancellationToken cancellationToken)
     {
@@ -302,7 +292,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     /// A run appended as one request and torn inside a frame by a crash recovers the whole frames before it as an uncommitted tail, and a
     /// later entry of a higher term replaces the torn rest and commits that prefix.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TornRunRecoversPrefixAsTail(CancellationToken cancellationToken)
     {
@@ -335,7 +324,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A truncate that modifies the file and then faults must not leave the in-memory index ahead of durable storage.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TruncateFailureReconcilesMemory(CancellationToken cancellationToken)
     {
@@ -376,7 +364,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A conflicting uncommitted tail truncated during appending is absent after restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TruncatedConflictIsAbsentAfterRestart(CancellationToken cancellationToken)
     {
@@ -401,7 +388,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>Truncating a corrupt divergent tail at a startup releases the pending tail entries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TruncatedTailReleasesPendingReservation(CancellationToken cancellationToken)
     {
@@ -428,7 +414,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>Uncommitted entries are never surfaced as committed, in memory or after restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UncommittedTailIsNotApplied(CancellationToken cancellationToken)
     {

@@ -15,7 +15,6 @@ namespace Squirix.UnitTests;
 public sealed class KeyedSingleFlightTests
 {
     /// <summary>Ensures a caller that arrives after the last caller left a producing flight starts a new flight instead of joining the canceled one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerAfterLastLeftStartsNewFlight(CancellationToken cancellationToken)
     {
@@ -43,7 +42,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures a canceled flight stays canceled and does not leave a stale flight for the key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledFlightDoesNotPoisonKey(CancellationToken cancellationToken)
     {
@@ -69,7 +67,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures a joiner whose token is canceled stops waiting with its own token while the caller that started the flight gets the result.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledJoinerLeavesOwnerWaiting(CancellationToken cancellationToken)
     {
@@ -90,7 +87,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures a caller whose token is canceled stops waiting while a caller that joined it gets the result.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledOwnerLeavesJoinerWaiting(CancellationToken cancellationToken)
     {
@@ -112,7 +108,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures a continuation of a completed flight starts a new flight rather than joining the finished one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ContinuationStartsNewFlight(CancellationToken cancellationToken)
     {
@@ -149,7 +144,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures a joiner sharing a canceled flight observes cancellation rather than a fault.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JoinerObservesCanceledFlightAsCanceled(CancellationToken cancellationToken)
     {
@@ -187,7 +181,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures the shared work is canceled once the last waiting caller has canceled, and sends no request.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LastCallerToLeaveCancelsSharedWork(CancellationToken cancellationToken)
     {
@@ -210,7 +203,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures a late caller observes a synchronous send failure through its returned task.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateCallerGetsFaultedTaskOnSendThrow(CancellationToken cancellationToken)
     {
@@ -258,7 +250,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures a caller that arrives after the flight sent its request reuses the produced value and sends its own request.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateCallerReusesValueAndSendsOwnRequest(CancellationToken cancellationToken)
     {
@@ -298,7 +289,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures the last caller to leave gets the cancel of its own token when a callback of the shared work throws.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaverKeepsOwnCancelOnCallbackFailure(CancellationToken cancellationToken)
     {
@@ -326,7 +316,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures concurrent callers observe the same factory exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PropagatesSameFailureToConcurrentCallers(CancellationToken cancellationToken)
     {
@@ -379,7 +368,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures concurrent callers for one key share one execution.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RunAsyncSharesOneExecutionForSameKey(CancellationToken cancellationToken)
     {
@@ -412,7 +400,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures a call after a synchronously completed flight runs the action again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SequentialCallRerunsAfterSyncCompletion(CancellationToken cancellationToken)
     {
@@ -446,7 +433,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures a synchronous action failure does not leave a stale flight for the key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SynchronousFailureDoesNotPoisonKey(CancellationToken cancellationToken)
     {
@@ -462,7 +448,6 @@ public sealed class KeyedSingleFlightTests
     }
 
     /// <summary>Ensures a joiner whose token cannot be canceled keeps the shared work running after the caller that started it left.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UncancelableJoinerKeepsSharedWorkRunning(CancellationToken cancellationToken)
     {

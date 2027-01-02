@@ -16,7 +16,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class ConnectionFlushTests
 {
     /// <summary>The alarm left by a completed write gives the next flush its full time budget.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompletedFlushCannotExpireItsSuccessor(CancellationToken cancellationToken)
     {

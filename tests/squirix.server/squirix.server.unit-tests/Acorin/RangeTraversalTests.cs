@@ -62,7 +62,6 @@ public sealed class RangeTraversalTests
     }
 
     /// <summary>Checks bounded pages across table growth and removal during traversal.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task PagesResumePastRemovedCursor(CancellationToken token)
     {

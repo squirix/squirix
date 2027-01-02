@@ -34,7 +34,6 @@ public sealed class JournalAbandonedAppendDrainTests : IsolatedStorageTestBase
     /// A failed segment roll fails the pipeline: durable appends parked behind the
     /// roll-deferred frame fault instead of hanging, and the counter returns to baseline.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedRollFailsPendingDurableAppends(CancellationToken cancellationToken)
     {

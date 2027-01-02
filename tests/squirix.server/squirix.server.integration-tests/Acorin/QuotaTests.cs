@@ -18,7 +18,6 @@ namespace Squirix.Server.IntegrationTests.Acorin;
 public sealed class QuotaTests : NodeIntegrationTestBase
 {
     /// <summary>A full SSD tier still applies committed writes and allows later journal operations.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JournalAcceptsWritesAtBackingLimit(CancellationToken cancellationToken)
     {

@@ -30,7 +30,6 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>Disposal over a failed final flush does not throw, and logs the failure as its cause.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeLogsFailedFinalFlush(CancellationToken cancellationToken)
     {
@@ -49,7 +48,6 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
     }
 
     /// <summary>A disposal that stops a journal which lost accepted frames does not throw, and logs the loss.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeLogsLostFrames(CancellationToken cancellationToken)
     {
@@ -63,7 +61,6 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
     }
 
     /// <summary>A final flush that fails is reported by the stop, and logged as a data failure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedFinalFlushSurfacesOnStop(CancellationToken cancellationToken)
     {
@@ -84,7 +81,6 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
     }
 
     /// <summary>A latched ObjectDisposedException from any other source is a data failure: the stop rethrows it and logs it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForeignDisposedFailureIsRethrown(CancellationToken cancellationToken)
     {
@@ -100,7 +96,6 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
     }
 
     /// <summary>Accepted frames that were abandoned without being written fail the stop, and every later stop reports the same loss.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LostFramesFailStopForGood(CancellationToken cancellationToken)
     {
@@ -116,7 +111,6 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
     }
 
     /// <summary>Closing admission rejects new reservations without faulting the orderly stop.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClosedAdmissionDoesNotFaultStop(CancellationToken cancellationToken)
     {
@@ -142,7 +136,6 @@ public sealed class JournalStopFailureTests : IsolatedStorageTestBase
     }
 
     /// <summary>A journal thread that already exited on a failure is not sent a marker, and the failure is reported by the stop.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StopAfterThreadFailureSkipsMarker(CancellationToken cancellationToken)
     {

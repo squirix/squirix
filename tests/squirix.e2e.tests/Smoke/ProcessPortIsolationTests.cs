@@ -24,7 +24,6 @@ public sealed class ProcessPortIsolationTests
     private const string ServerPrefix = "SQUIRIX_HOST_PID=";
 
     /// <summary>Cancellation waits for every started worker to exit before removing its temporary directory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task CancellationWaitsForWorkersAndCleansTemp(CancellationToken cancellationToken)
@@ -75,7 +74,6 @@ public sealed class ProcessPortIsolationTests
     }
 
     /// <summary>An exhausted outer coordination directory cannot prevent an isolated group from claiming its own slices.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task OccupiedSharedSlicesDoNotBlockIsolation(CancellationToken cancellationToken)
@@ -101,7 +99,6 @@ public sealed class ProcessPortIsolationTests
     }
 
     /// <summary>Three live processes reserve disjoint slices even after releasing their listening sockets.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task ProcessesReserveDisjointSmokeSlices(CancellationToken cancellationToken)
@@ -121,7 +118,6 @@ public sealed class ProcessPortIsolationTests
     }
 
     /// <summary>Killing only the runner must release both server assemblies without a call to DisposeAsync.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task ServerExitsWithKilledRunner(CancellationToken cancellationToken)

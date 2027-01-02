@@ -17,7 +17,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class RangeParticipantMutationTests
 {
     /// <summary>A compacted range snapshot can reseed an independent WAL, including the operation outcome, before and after restart.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task CompactedRangeTransferRestoresReceipt(CancellationToken token)
     {

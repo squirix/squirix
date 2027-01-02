@@ -22,7 +22,6 @@ public sealed class ReplicaFollowerSenderHeartbeatTests : ServerUnitTestBase
     /// A slot with a request in flight takes no heartbeat; an entry enqueued behind a heartbeat goes out after it, and both replies are
     /// observed.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BusySlotSkipsHeartbeat(CancellationToken cancellationToken)
     {
@@ -53,7 +52,6 @@ public sealed class ReplicaFollowerSenderHeartbeatTests : ServerUnitTestBase
     }
 
     /// <summary>A read round during a local flush cannot lower a pending catalog commit notification.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task DeferredHeartbeatKeepsHighestCommit(CancellationToken token)
     {
@@ -79,7 +77,6 @@ public sealed class ReplicaFollowerSenderHeartbeatTests : ServerUnitTestBase
     }
 
     /// <summary>An idle slot sends an empty append at its last entry with the leader commit, and the reply reaches the observer with the slot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IdleSlotHeartbeatsAtLastEntry(CancellationToken cancellationToken)
     {
@@ -105,7 +102,6 @@ public sealed class ReplicaFollowerSenderHeartbeatTests : ServerUnitTestBase
     }
 
     /// <summary>A catch-up lease, a drain, and a close each keep the heartbeat from going out.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoHeartbeatWhileLeasedDrainedOrClosed(CancellationToken cancellationToken)
     {
@@ -125,7 +121,6 @@ public sealed class ReplicaFollowerSenderHeartbeatTests : ServerUnitTestBase
     }
 
     /// <summary>A send that fails in transport reports no reply, and an observer that throws never fails an entry the follower accepted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ObserverSeesOnlyAnswers(CancellationToken cancellationToken)
     {

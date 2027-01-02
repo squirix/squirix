@@ -56,7 +56,6 @@ public sealed class LoadCorruptionTests : IsolatedStorageTestBase
     }
 
     /// <summary>A wrong file checksum fails identically.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FileChecksumMismatchFailsLikeOracle(CancellationToken cancellationToken)
     {
@@ -73,7 +72,6 @@ public sealed class LoadCorruptionTests : IsolatedStorageTestBase
     }
 
     /// <summary>A declared body length above the maximum is rejected before the body is read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OversizedDeclaredLengthIsRejected(CancellationToken cancellationToken)
     {
@@ -91,7 +89,6 @@ public sealed class LoadCorruptionTests : IsolatedStorageTestBase
     }
 
     /// <summary>A record whose declared length crosses the footer is rejected before the body is read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecordPastFooterIsRejected(CancellationToken cancellationToken)
     {
@@ -109,7 +106,6 @@ public sealed class LoadCorruptionTests : IsolatedStorageTestBase
     }
 
     /// <summary>A record with a valid checksum but an unreadable entry body fails identically.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnreadableEntryBodyFailsLikeOracle(CancellationToken cancellationToken)
     {
@@ -125,7 +121,6 @@ public sealed class LoadCorruptionTests : IsolatedStorageTestBase
     }
 
     /// <summary>A record with an unknown kind fails identically.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnsupportedKindFailsLikeOracle(CancellationToken cancellationToken)
     {

@@ -29,7 +29,6 @@ public sealed class GroupLogCompactionTests : GroupLogCompactionFixture
     private static readonly TimeSpan MaintenancePollInterval = TimeSpan.FromMilliseconds(50);
 
     /// <summary>After many overwrites the owner's group log holds a published snapshot and a bounded number of entries, compacted by the production maintenance timer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GroupLogStaysBoundedUnderOverwrites(CancellationToken cancellationToken)
     {
@@ -69,7 +68,6 @@ public sealed class GroupLogCompactionTests : GroupLogCompactionFixture
     /// so how many entries pile up between two steps follows the follower's delay on the host, not the compaction.
     /// </para>
     /// </remarks>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="TimeoutException">The writes or the compactions did not reach their counts within twice the bound.</exception>
     [Test]
     [NotInParallel]

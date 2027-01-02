@@ -35,7 +35,6 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
     /// <summary>A committed entry whose memory apply has not returned yet is not counted as applied, so the flush does not persist it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppliedIndexWaitsForApply(CancellationToken cancellationToken)
     {
@@ -67,7 +66,6 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
     }
 
     /// <summary>The applied cache value owns its bytes after the canonical input is released.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppliedValueOwnsItsBytes(CancellationToken cancellationToken)
     {
@@ -88,7 +86,6 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
     }
 
     /// <summary>An entry that is not the next one is refused before it reaches memory, and an applied entry is never applied again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyRefusesEntryOutOfOrder(CancellationToken cancellationToken)
     {
@@ -118,7 +115,6 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
     }
 
     /// <summary>A failed durability barrier leaves the durable applied index and the retained payloads unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedBarrierKeepsApplied(CancellationToken cancellationToken)
     {
@@ -140,7 +136,6 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
     }
 
     /// <summary>The flush persists the applied index only after the cache journal durability barrier returned, and releases the payloads.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FlushAwaitsBarrierFirst(CancellationToken cancellationToken)
     {
@@ -163,7 +158,6 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
     /// An entry whose apply fails after its majority is not counted as applied; once the apply recovers, the coordinator applies it
     /// ahead of the next write, and the applied index advances through both in index order.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingApplyAdvancesInOrder(CancellationToken cancellationToken)
     {
@@ -205,7 +199,6 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
     /// A restarted owner applies again, in log order, exactly the committed entries above the persisted applied index, before the first new
     /// write; nothing at or below the persisted index is applied again, and a recovered tail entry applies the effect its record carries.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartReappliesAboveApplied(CancellationToken cancellationToken)
     {
@@ -238,7 +231,6 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
     }
 
     /// <summary>A resync after a write refused before its append keeps the applied index, so it applies no entry of this process again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ResyncKeepsAppliedIndex(CancellationToken cancellationToken)
     {

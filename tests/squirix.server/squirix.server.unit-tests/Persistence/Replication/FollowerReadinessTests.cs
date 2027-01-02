@@ -20,7 +20,6 @@ public sealed class FollowerReadinessTests : ServerUnitTestBase
     private const string GroupId = "grp-1";
 
     /// <summary>Concurrent readiness polls racing startup observe only defined readiness states and settle on ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentPollsObserveDefinedReadiness(CancellationToken cancellationToken)
     {

@@ -21,7 +21,6 @@ public sealed class TcpListenerHostTests
     private const byte Reply = 42;
 
     /// <summary>Stopping admission preserves the encrypted reply from a handler already running.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task StopAcceptingDrainsAdmittedTlsReply(CancellationToken cancellationToken)

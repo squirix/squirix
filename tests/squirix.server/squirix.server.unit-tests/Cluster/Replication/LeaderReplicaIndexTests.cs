@@ -45,7 +45,6 @@ public sealed class LeaderReplicaIndexTests : ServerUnitTestBase
     }
 
     /// <summary>A leader at slot 2 commits with slot 0 alone, and the fan-out never sends the entry to the leader slot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaderAtSlotTwoReachesMajority(CancellationToken cancellationToken)
     {

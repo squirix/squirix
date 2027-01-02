@@ -17,7 +17,6 @@ namespace Squirix.ChaosTests;
 public sealed class BootstrapFailoverTests
 {
     /// <summary>Verifies an existing client session fails over to a second live bootstrap URL when the active peer stops.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ContinuesOnAlternateEndpointAfterLoss(CancellationToken cancellationToken)
     {

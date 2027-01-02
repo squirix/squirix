@@ -21,7 +21,6 @@ public sealed class FailoverRetryTests
     private static readonly string[] BootstrapEndpoints = ["endpoint-0", "endpoint-1"];
 
     /// <summary>Switching bootstrap endpoints reuses the same operation id for idempotent recovery.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BootstrapSwitchPreservesOperationId(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class FailoverRetryTests
     }
 
     /// <summary>An expired shared deadline rejects the operation before the first attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredDeadlineRejectsBeforeFirstAttempt(CancellationToken cancellationToken)
     {
@@ -76,7 +74,6 @@ public sealed class FailoverRetryTests
     }
 
     /// <summary>A second stale term propagates instead of bouncing between endpoints.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SecondStaleTermPropagatesWithoutBouncing(CancellationToken cancellationToken)
     {
@@ -101,7 +98,6 @@ public sealed class FailoverRetryTests
     }
 
     /// <summary>A stale term reroutes once to the next endpoint under the shared deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleTermReroutesOnceWithOperationId(CancellationToken cancellationToken)
     {

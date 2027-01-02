@@ -31,7 +31,6 @@ public sealed class ReplicaCommitApplyStallTests : IsolatedStorageTestBase
     /// A majority-acknowledged commit whose local apply is stuck in fsync past the budget completes once the disk recovers, with memory
     /// applied, instead of reporting an unknown outcome: no step after the majority observes the budget.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StallAfterMajorityCompletesWithLatency(CancellationToken cancellationToken)
     {

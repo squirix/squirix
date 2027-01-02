@@ -69,7 +69,6 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>Caller cancellation ends a recovery wait without sending another request.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationEndsRecoveryWait(CancellationToken cancellationToken)
     {
@@ -88,7 +87,6 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A failure at the refusal boundary leaves no time for a recovery wait.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredRerouteBudgetDoesNotWait(CancellationToken cancellationToken)
     {
@@ -140,7 +138,6 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A leader published before the wait is entered is observed without losing its notification.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NewLeaderBeforeWaitIsObserved(CancellationToken cancellationToken)
     {
@@ -177,7 +174,6 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A parked recovery does not block routing a request of another group.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveryWaitDoesNotHoldOtherGroup(CancellationToken cancellationToken)
     {
@@ -202,7 +198,6 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>The first forward's elapsed time and the refusal margin reduce the recovery wait.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveryWaitSharesOriginalBudget(CancellationToken cancellationToken)
     {
@@ -224,7 +219,6 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A stale reply cannot add a third send after a recovery reroute.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleReplyAfterRecoveryDoesNotSendAgain(CancellationToken cancellationToken)
     {
@@ -241,7 +235,6 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A timed-out recovery leaves the old leader usable by a later call.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitExpiresWithoutRefutingLeader(CancellationToken cancellationToken)
     {

@@ -74,7 +74,6 @@ public sealed class ReplicaIncompleteFollowerTests : ServerUnitTestBase
     }
 
     /// <summary>A write commits on the leader and the healthy follower while the other follower answers incomplete, and the incomplete slot stays out of the quorum.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteCommitsWithoutIncompleteFollower(CancellationToken cancellationToken)
     {

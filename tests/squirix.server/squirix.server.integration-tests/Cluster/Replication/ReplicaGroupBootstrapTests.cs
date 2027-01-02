@@ -24,7 +24,6 @@ public sealed class ReplicaGroupBootstrapTests : NodeIntegrationTestBase
     private static readonly string[] Nodes = [OwnerId, "node-b", "node-c"];
 
     /// <summary>Three fresh nodes with failover seed their groups; the owner then leads term one, serves a write and a quorum read, and its followers complete.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FreshClusterServesWithFailover(CancellationToken cancellationToken)
     {
@@ -43,7 +42,6 @@ public sealed class ReplicaGroupBootstrapTests : NodeIntegrationTestBase
     }
 
     /// <summary>Three fresh nodes without failover seed their groups; the owner then serves a write and a read, and its followers complete.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FreshClusterServesWithoutFailover(CancellationToken cancellationToken)
     {
@@ -58,7 +56,6 @@ public sealed class ReplicaGroupBootstrapTests : NodeIntegrationTestBase
     }
 
     /// <summary>The status and the offer calls travel the internal mTLS listener to a member whose copy is unseeded, and only the owner of a group may offer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GatewayStatusAndOfferRoundTrip(CancellationToken cancellationToken)
     {

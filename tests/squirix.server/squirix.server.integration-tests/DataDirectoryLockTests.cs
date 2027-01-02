@@ -24,7 +24,6 @@ public sealed class DataDirectoryLockTests : NodeIntegrationTestBase
     private const string SecondScope = "data-dir-lock-second";
 
     /// <summary>A replicated host refused on a held directory creates nothing in it: no stamp, no temp file, no group storage.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedReplicatedHostLeavesNoFiles(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class DataDirectoryLockTests : NodeIntegrationTestBase
     }
 
     /// <summary>A start refused after the lock was taken releases it, so a correct start on the same directory succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedStartReleasesLock(CancellationToken cancellationToken)
     {
@@ -77,7 +75,6 @@ public sealed class DataDirectoryLockTests : NodeIntegrationTestBase
     }
 
     /// <summary>A second host on the data directory of a running host fails to start while the first keeps serving, and the directory is free after the first stops.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SecondHostOnHeldDirectoryFails(CancellationToken cancellationToken)
     {

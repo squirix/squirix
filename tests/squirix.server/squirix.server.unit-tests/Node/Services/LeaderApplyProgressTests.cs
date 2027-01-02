@@ -32,7 +32,6 @@ public sealed class LeaderApplyProgressTests : ServerUnitTestBase
     /// A committed entry whose apply failed is reported as behind the majority without the commit gate, and once the apply recovers and a
     /// later write is applied, the applied index equals the majority index.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyProgressReportsCommittedUnapplied(CancellationToken cancellationToken)
     {
@@ -64,7 +63,6 @@ public sealed class LeaderApplyProgressTests : ServerUnitTestBase
     }
 
     /// <summary>A write that lost its majority after the local append leaves nothing a majority backs: the leader is not behind.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoMajorityIsNotBehind(CancellationToken cancellationToken)
     {
@@ -91,7 +89,6 @@ public sealed class LeaderApplyProgressTests : ServerUnitTestBase
     }
 
     /// <summary>The same fault type at the same applied index is logged once, and a fault of another type at that index is logged again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OtherFaultTypeIsLoggedAgain(CancellationToken cancellationToken)
     {
@@ -126,7 +123,6 @@ public sealed class LeaderApplyProgressTests : ServerUnitTestBase
     /// The fault that keeps a committed entry from being applied is logged once while it repeats at the same applied index, and again when
     /// it returns after an apply that completed.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingApplyFaultIsLoggedOnce(CancellationToken cancellationToken)
     {
@@ -168,7 +164,6 @@ public sealed class LeaderApplyProgressTests : ServerUnitTestBase
     }
 
     /// <summary>The progress is read at once while a stalled apply holds the commit gate and the commit gate of the coordinator.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProgressIsReadWhileApplyIsStalled(CancellationToken cancellationToken)
     {
@@ -198,7 +193,6 @@ public sealed class LeaderApplyProgressTests : ServerUnitTestBase
     }
 
     /// <summary>A readiness pass applies the committed entry a failed apply left behind, so a leader nobody writes to catches its memory up.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VerificationRetriesCommittedApply(CancellationToken cancellationToken)
     {

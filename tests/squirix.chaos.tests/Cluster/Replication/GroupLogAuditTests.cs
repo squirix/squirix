@@ -24,7 +24,6 @@ public sealed class GroupLogAuditTests : GroupLogAuditFixture
     /// Writes before and after the leader stops, and a retry of an earlier write through the new leader, appear once each and identically on
     /// the two remaining members.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -49,7 +48,6 @@ public sealed class GroupLogAuditTests : GroupLogAuditFixture
     }
 
     /// <summary>Concurrent inserts evict once on all three copies. A promoted follower chooses subsequent victims and a restarted member catches up.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

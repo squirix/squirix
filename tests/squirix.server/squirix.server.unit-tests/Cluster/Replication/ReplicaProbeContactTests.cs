@@ -62,7 +62,6 @@ public sealed class ReplicaProbeContactTests
     }
 
     /// <summary>A retired voter gets no RPC even when a live follower still needs verification.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task FinalizedProbeSkipsDepartedMember(CancellationToken token)
     {
@@ -111,7 +110,6 @@ public sealed class ReplicaProbeContactTests
     }
 
     /// <summary>A joint readiness probe waits for both voting sets and cancels an unneeded request.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JointProbeRequiresBothMajorities(CancellationToken cancellationToken)
     {

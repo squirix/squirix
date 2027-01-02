@@ -22,7 +22,6 @@ public sealed class PeerHandshakeEndpointTests : ServerUnitTestBase
     private static readonly TimeSpan RelogInterval = TimeSpan.FromMinutes(30);
 
     /// <summary>Verifies the inbound refusal names the remote endpoint of the connection, and says it is unknown when none is given.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InboundRefusalNamesRemoteEndpoint(CancellationToken cancellationToken)
     {
@@ -40,7 +39,6 @@ public sealed class PeerHandshakeEndpointTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies control characters and excess length of the remote endpoint text are neutralized before logging.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoteEndpointIsSanitized(CancellationToken cancellationToken)
     {
@@ -60,7 +58,6 @@ public sealed class PeerHandshakeEndpointTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a retried refusal builds one chain and a not yet valid certificate is accepted once it is valid.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetriedRefusalBuildsOneChain(CancellationToken cancellationToken)
     {
@@ -84,7 +81,6 @@ public sealed class PeerHandshakeEndpointTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies the remote endpoint is not part of the refusal identity, so a retry from another port is not logged again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetryFromAnotherPortIsLoggedOnce(CancellationToken cancellationToken)
     {

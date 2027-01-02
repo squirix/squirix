@@ -22,7 +22,6 @@ public sealed class UnseededStartTests : NodeIntegrationTestBase
     private static readonly string[] Nodes = WipedCluster.Nodes;
 
     /// <summary>A node whose metadata of a group was written by an earlier build does not start, and its failure names the earlier build.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlierBuildMetadataRefusesStart(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class UnseededStartTests : NodeIntegrationTestBase
     }
 
     /// <summary>Two of three nodes up serve nothing and report not ready; the third node starts the groups, and then every node serves its own keys.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PartialStartServesNothing(CancellationToken cancellationToken)
     {

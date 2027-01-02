@@ -13,7 +13,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class ConcurrentMutationOrderingTests : NodeIntegrationTestBase
 {
     /// <summary>Concurrent mutations retain distinct increasing group indexes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentMutationsUseIncreasingIndexes(CancellationToken cancellationToken)
     {

@@ -25,7 +25,6 @@ public sealed class UnseededLogTests : ServerUnitTestBase
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
     /// <summary>An unseeded log refuses a heartbeat, a probe and an append with entries, reporting term and last index zero.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendsAreRefused(CancellationToken cancellationToken)
     {
@@ -45,7 +44,6 @@ public sealed class UnseededLogTests : ServerUnitTestBase
     }
 
     /// <summary>An unseeded log refuses the commit advance and the applied advance.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommitAndAppliedAreRefused(CancellationToken cancellationToken)
     {
@@ -61,7 +59,6 @@ public sealed class UnseededLogTests : ServerUnitTestBase
     }
 
     /// <summary>A fresh log holds the unseeded record in both metadata slots, so each slot alone reads it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FreshStateIsInBothSlots(CancellationToken cancellationToken)
     {
@@ -85,7 +82,6 @@ public sealed class UnseededLogTests : ServerUnitTestBase
     }
 
     /// <summary>A reopen reads the fresh record back: still unseeded, not offered, and ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FreshStateSurvivesReopen(CancellationToken cancellationToken)
     {
@@ -124,7 +120,6 @@ public sealed class UnseededLogTests : ServerUnitTestBase
     }
 
     /// <summary>Every refusal persists nothing: the metadata file keeps its bytes, and the log keeps term zero and no vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusalsLeaveMetadataUntouched(CancellationToken cancellationToken)
     {
@@ -151,7 +146,6 @@ public sealed class UnseededLogTests : ServerUnitTestBase
     }
 
     /// <summary>A published snapshot without metadata or log fails readiness: the vote memory of the group is gone.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotWithoutMetadataFailsReadiness(CancellationToken cancellationToken)
     {
@@ -169,7 +163,6 @@ public sealed class UnseededLogTests : ServerUnitTestBase
     }
 
     /// <summary>An unseeded log refuses a state transfer from a leader that did not check the term ceiling, a snapshot capture and a compaction.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StateInstallCompactionRefused(CancellationToken cancellationToken)
     {
@@ -190,7 +183,6 @@ public sealed class UnseededLogTests : ServerUnitTestBase
     }
 
     /// <summary>An unseeded log answers neither a pre-vote nor a vote request, and adopts no term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VotesAndTermsAreRefused(CancellationToken cancellationToken)
     {

@@ -33,7 +33,6 @@ public sealed class SquirixServiceAdapterRoutingTests : DisposableServerUnitTest
     private readonly Meter _testMeter = new("test-adapter-routing");
 
     /// <summary>With the static table a stale answer of the owner reaches the client unchanged after one forward, without any wait.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FlagOffForwardsOnceToOwner(CancellationToken cancellationToken)
     {
@@ -71,7 +70,6 @@ public sealed class SquirixServiceAdapterRoutingTests : DisposableServerUnitTest
     }
 
     /// <summary>A trusted internal owner RPC that reaches a node which does not own the key is refused before idempotency or the cache, reads included.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InternalCallToNonOwnerIsStaleOwner(CancellationToken cancellationToken)
     {

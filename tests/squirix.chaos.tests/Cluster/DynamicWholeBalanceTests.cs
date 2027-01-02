@@ -8,14 +8,12 @@ namespace Squirix.ChaosTests.Cluster;
 public sealed class DynamicWholeBalanceTests
 {
     /// <summary>Balances an empty RF5 cluster before exercising every group and cold recovery.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(9_600_000)]
     public Task EmptyRfFiveExpansionBalancesAllRanges(CancellationToken token) => DynamicProcessScenario.RunWholeBalanceAsync(5, false, token);
 
     /// <summary>Balances an empty RF3 cluster before exercising every group and cold recovery.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(9_600_000)]
@@ -34,14 +32,12 @@ public sealed class DynamicWholeBalanceTests
         DynamicProcessScenario.RunAsync(replicas, DynamicProcessScenario.Scenario.OperatorExpansion, token);
 
     /// <summary>Transfers confirmed data across the entire RF5 hash space and reads it again after a cold restart.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(9_600_000)]
     public Task PopulatedRfFiveBalancesAllRanges(CancellationToken token) => DynamicProcessScenario.RunWholeBalanceAsync(5, true, token);
 
     /// <summary>Transfers confirmed data across the entire RF3 hash space and reads it again after a cold restart.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(9_600_000)]

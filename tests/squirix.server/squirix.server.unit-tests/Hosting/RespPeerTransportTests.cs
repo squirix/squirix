@@ -27,7 +27,6 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
     private static readonly Guid Cluster = Guid.NewGuid();
 
     /// <summary>Checks that disconnect while authorizing cancels before admission.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     [Timeout(10_000)]
@@ -45,7 +44,6 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
     }
 
     /// <summary>Checks that expired or cancelled command cannot enter dispatcher.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task ExpiredOrCancelledCallsSkipDispatch(CancellationToken token)
@@ -70,7 +68,6 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
     }
 
     /// <summary>Checks that lost mutation reply is unknown without another attempt.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     [Timeout(10_000)]
@@ -140,7 +137,6 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
     }
 
     /// <summary>Checks that peer carries remaining budget and original identity.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     [Timeout(10_000)]
@@ -173,7 +169,6 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
     }
 
     /// <summary>Checks that forward watcher stops before same tls stream is reused.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     [Timeout(10_000)]

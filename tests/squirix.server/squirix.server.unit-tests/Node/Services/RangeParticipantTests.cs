@@ -25,7 +25,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class RangeParticipantTests
 {
     /// <summary>A frozen source resumes only after an exact committed abort. A durable release survives compaction.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task AbortedSourceRestoresOnlyExactGeneration(CancellationToken token)
     {
@@ -80,7 +79,6 @@ public sealed partial class RangeParticipantTests
     }
 
     /// <summary>An exact empty freeze transfers no chunks but still requires a durable seal and publication.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task EmptyIntervalRequiresPublishedSeal(CancellationToken token)
     {
@@ -134,7 +132,6 @@ public sealed partial class RangeParticipantTests
     }
 
     /// <summary>A late initial map is consulted before admitting and applying the first freeze after an election.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task InitialMapAfterVotingPrecedesFirstFreeze(CancellationToken token)
     {

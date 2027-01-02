@@ -46,7 +46,6 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
     private static readonly TimeSpan StopGrace = TimeSpan.FromMilliseconds(200);
 
     /// <summary>Every follower group applies its committed entries and nothing above its commit index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppliesCommittedFollowerEntries(CancellationToken cancellationToken)
     {
@@ -84,7 +83,6 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
     }
 
     /// <summary>The loop rebuilds the outcomes of a follower group before its first catch-up and records the outcome of every entry it applies.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyLoopKeepsFollowerOutcomes(CancellationToken cancellationToken)
     {
@@ -131,7 +129,6 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
     /// While a leadership drives a group applier, the apply loop of the group skips its passes and says so once, so nothing is applied
     /// twice; once the leadership ends, the next pass applies the committed entries.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyLoopSkipsPassWhileLeaseHeld(CancellationToken cancellationToken)
     {
@@ -179,7 +176,6 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
     /// A group this node leads gets no apply loop: its committer is the one driver of its applier, so a committed entry of it stays for
     /// the committer while the other groups apply theirs.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyServiceSkipsLedGroups(CancellationToken cancellationToken)
     {
@@ -222,7 +218,6 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
     }
 
     /// <summary>An entry the follower path appends and commits wakes the apply loop of its group, with no fallback pass.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerAppendWakesApplyLoop(CancellationToken cancellationToken)
     {
@@ -261,7 +256,6 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
     }
 
     /// <summary>A full journal leaves the group pending instead of ending the service, and the next pass applies the entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FullJournalIsRetried(CancellationToken cancellationToken)
     {
@@ -311,7 +305,6 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
     }
 
     /// <summary>An inconsistent committed record stops only its group: it and every later entry stay unapplied, and the other group goes on.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InconsistentRecordStopsOnlyItsGroup(CancellationToken cancellationToken)
     {
@@ -353,7 +346,6 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
     }
 
     /// <summary>The stop waits for the loop of every group, including one still applying an entry after the others ended with the host.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StopWaitsForEveryGroupLoop(CancellationToken cancellationToken)
     {
@@ -410,7 +402,6 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
     }
 
     /// <summary>A fault outside the retried storage and journal faults ends the service with that fault.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnexpectedFaultFaultsTheService(CancellationToken cancellationToken)
     {

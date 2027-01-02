@@ -26,7 +26,6 @@ namespace Squirix.Server.IntegrationTests.Cluster;
 public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
 {
     /// <summary>Matching peer certificate and sender_node_id is accepted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CertificateNodeIdMatchIsAccepted(CancellationToken cancellationToken)
     {
@@ -42,7 +41,6 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
     }
 
     /// <summary>Claimed sender_node_id must match the peer certificate NodeId.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CertificateNodeIdMismatchIsRejected(CancellationToken cancellationToken)
     {
@@ -65,7 +63,6 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
     }
 
     /// <summary>Every peer method is mapped once and retains internal-listener and authorization metadata.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EveryMethodKeepsInternalMetadata(CancellationToken cancellationToken)
     {
@@ -83,7 +80,6 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
     }
 
     /// <summary>External listener does not expose the closed replication service.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExternalListenerRefusesReplicationRpc(CancellationToken cancellationToken)
     {
@@ -101,7 +97,6 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
     }
 
     /// <summary>External listener does not expose the vote RPCs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExternalListenerRefusesVoteRpc(CancellationToken cancellationToken)
     {
@@ -126,7 +121,6 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
     }
 
     /// <summary>Leader-authorized RPCs reject a trusted peer claiming a foreign LeaderNodeId.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForeignLeaderNodeIdIsRejected(CancellationToken cancellationToken)
     {
@@ -150,7 +144,6 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
     }
 
     /// <summary>Forged Host headers cannot bind closed replication RPCs onto the external listener.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForgedInternalHostHeaderIsRejected(CancellationToken cancellationToken)
     {
@@ -175,7 +168,6 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
     }
 
     /// <summary>Append accepts a matching peer identity and continues the caller trace.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MatchingLeaderNodeIdIsAccepted(CancellationToken cancellationToken)
     {
@@ -220,7 +212,6 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
     }
 
     /// <summary>Vote RPCs require the claimed sender_node_id to match the peer certificate NodeId.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteCertificateNodeIdMismatchIsRejected(CancellationToken cancellationToken)
     {
@@ -249,7 +240,6 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
     }
 
     /// <summary>Vote RPCs are not leader-authorized: a foreign LeaderNodeId is ignored and the vote is answered.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteWithForeignLeaderNodeIdIsAnswered(CancellationToken cancellationToken)
     {

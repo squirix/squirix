@@ -20,7 +20,6 @@ namespace Squirix.Server.UnitTests.Acorin;
 public sealed class NodeCacheGrowthTests : ServerUnitTestBase
 {
     /// <summary>The insertion that crosses a growth threshold allocates only the first pages it needs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GrowthAllocatesBucketsOnDemand(CancellationToken cancellationToken)
     {
@@ -41,7 +40,6 @@ public sealed class NodeCacheGrowthTests : ServerUnitTestBase
     }
 
     /// <summary>Eviction unlinks the original node even when its bucket is still in the previous generation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GrowthKeepsFifoVictimOrder(CancellationToken cancellationToken)
     {
@@ -57,7 +55,6 @@ public sealed class NodeCacheGrowthTests : ServerUnitTestBase
     }
 
     /// <summary>Old deadlines cannot list a replacement twice when it occupies a recycled slot with the same expiry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReclaimedSlotsListOnlyCurrentDeadlines(CancellationToken cancellationToken)
     {
@@ -100,7 +97,6 @@ public sealed class NodeCacheGrowthTests : ServerUnitTestBase
     }
 
     /// <summary>Renewing one colliding key preserves it while the deadline index removes due nodes in either table.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RenewalAndExpiryDuringGrowth(CancellationToken cancellationToken)
     {
@@ -122,7 +118,6 @@ public sealed class NodeCacheGrowthTests : ServerUnitTestBase
     }
 
     /// <summary>Only the latest occupant may expire after partially reused pages promote their lifetime metadata.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReuseKeepsOtherSlotLifetimes(CancellationToken cancellationToken)
     {
@@ -146,7 +141,6 @@ public sealed class NodeCacheGrowthTests : ServerUnitTestBase
     }
 
     /// <summary>Deletes across a wrapped probe cluster preserve its survivors through shrink and refill.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ShrinkAndRefillPreserveCollidingKeys(CancellationToken cancellationToken)
     {

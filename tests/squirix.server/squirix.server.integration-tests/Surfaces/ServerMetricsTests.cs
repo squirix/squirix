@@ -17,7 +17,6 @@ namespace Squirix.Server.IntegrationTests.Surfaces;
 public sealed class ServerMetricsTests : ServerSurfaceTestBase
 {
     /// <summary>Verifies that an external listener only receives measurements from the host that enables collection.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MeterListenerRespectsHostOptIn(CancellationToken cancellationToken)
     {
@@ -59,7 +58,6 @@ public sealed class ServerMetricsTests : ServerSurfaceTestBase
     }
 
     /// <summary>Verifies that the server host exposes <c language="csharp">/metrics</c> and that basic cache operations appear in the scrape output.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MetricsExposeCountersAfterOperations(CancellationToken cancellationToken)
     {

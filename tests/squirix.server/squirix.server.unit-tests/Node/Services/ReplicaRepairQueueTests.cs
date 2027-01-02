@@ -19,7 +19,6 @@ public sealed class ReplicaRepairQueueTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>Canceling the token ends the wait with the canceled result, without an exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationEndsTheWaitWithoutThrowing(CancellationToken cancellationToken)
     {
@@ -33,7 +32,6 @@ public sealed class ReplicaRepairQueueTests : ServerUnitTestBase
     }
 
     /// <summary>With nothing queued the wait ends when the delay elapses on the given clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DelayEndsAnEmptyWait(CancellationToken cancellationToken)
     {
@@ -48,7 +46,6 @@ public sealed class ReplicaRepairQueueTests : ServerUnitTestBase
     }
 
     /// <summary>A slot queued while the service waits ends the wait at once, long before the delay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedSlotEndsTheWait(CancellationToken cancellationToken)
     {
@@ -62,7 +59,6 @@ public sealed class ReplicaRepairQueueTests : ServerUnitTestBase
     }
 
     /// <summary>A slot already queued is taken even when the token is already canceled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedSlotWinsOverCancellation(CancellationToken cancellationToken)
     {
@@ -76,7 +72,6 @@ public sealed class ReplicaRepairQueueTests : ServerUnitTestBase
     }
 
     /// <summary>A slot queued twice before it is taken is taken once, and can be queued again afterwards.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SlotIsQueuedOnceUntilTaken(CancellationToken cancellationToken)
     {

@@ -22,7 +22,6 @@ public sealed class ReplicaFollowerSenderCommitIndexTests : ServerUnitTestBase
     private static readonly TimeSpan ClockStep = TimeSpan.FromMilliseconds(5);
 
     /// <summary>A batch of a busy slot that carries the index makes the empty append needless.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchCarryingIndexNeedsNoHeartbeat(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class ReplicaFollowerSenderCommitIndexTests : ServerUnitTestBase
     }
 
     /// <summary>An accepted catch-up request ends the backoff of refused live batches, so the tail still goes out within the quiet period.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CatchUpEndsBackoff(CancellationToken cancellationToken)
     {
@@ -146,7 +144,6 @@ public sealed class ReplicaFollowerSenderCommitIndexTests : ServerUnitTestBase
     }
 
     /// <summary>A drain inside the quiet period sends the index at once and waits for it, so the sender that replaces this one loses nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DrainFlushesUndeliveredIndex(CancellationToken cancellationToken)
     {
@@ -173,7 +170,6 @@ public sealed class ReplicaFollowerSenderCommitIndexTests : ServerUnitTestBase
     }
 
     /// <summary>A heartbeat the follower did not answer delivered nothing, so it is sent again after the quiet period.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedHeartbeatIsSentAgain(CancellationToken cancellationToken)
     {
@@ -206,7 +202,6 @@ public sealed class ReplicaFollowerSenderCommitIndexTests : ServerUnitTestBase
     }
 
     /// <summary>A writer that commits faster than the quiet period sends no empty append while it writes; the last index follows after the quiet period.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FastSerialWriterSendsNoHeartbeat(CancellationToken cancellationToken)
     {
@@ -240,7 +235,6 @@ public sealed class ReplicaFollowerSenderCommitIndexTests : ServerUnitTestBase
     }
 
     /// <summary>The empty append goes out once the quiet period passed, and nothing more for an index the follower accepted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HeartbeatGoesOutAfterQuietPeriod(CancellationToken cancellationToken)
     {
@@ -268,7 +262,6 @@ public sealed class ReplicaFollowerSenderCommitIndexTests : ServerUnitTestBase
     }
 
     /// <summary>A quiet period that passes under a catch-up lease does not lose the index: the end of the lease sends it even with nothing left to send.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaseEndSendsUndeliveredIndex(CancellationToken cancellationToken)
     {
@@ -300,7 +293,6 @@ public sealed class ReplicaFollowerSenderCommitIndexTests : ServerUnitTestBase
     }
 
     /// <summary>A batch that carries a lower commit index than the target does not count as delivering the target.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LowerBatchLeavesTargetUndelivered(CancellationToken cancellationToken)
     {
@@ -332,7 +324,6 @@ public sealed class ReplicaFollowerSenderCommitIndexTests : ServerUnitTestBase
     }
 
     /// <summary>Retries after refusals wait 50, 100, 200 ms and so on up to the cap, and one accepted request starts over at the quiet period.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedHeartbeatBacksOff(CancellationToken cancellationToken)
     {

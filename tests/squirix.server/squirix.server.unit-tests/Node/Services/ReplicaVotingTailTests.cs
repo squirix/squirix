@@ -21,7 +21,6 @@ public sealed class ReplicaVotingTailTests
     private const string GroupId = "n1";
 
     /// <summary>A valid recovered control can commit through the new term without reserving a client outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveredVotersWaitForCurrentTerm(CancellationToken cancellationToken)
     {

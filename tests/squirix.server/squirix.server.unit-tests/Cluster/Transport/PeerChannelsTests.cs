@@ -18,7 +18,6 @@ public sealed class PeerChannelsTests
     private const string Peer = "node-b";
 
     /// <summary>The default forward and replication channels establish separate authenticated streams.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChannelsAuthenticateSeparateSessions(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class PeerChannelsTests
     }
 
     /// <summary>Both channels honor the supplied TLS protocol and certificate validator.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SuppliedTlsPolicyIsPreserved(CancellationToken cancellationToken)
     {

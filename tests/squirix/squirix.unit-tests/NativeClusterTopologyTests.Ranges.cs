@@ -72,7 +72,6 @@ public sealed partial class NativeClusterTopologyTests
     }
 
     /// <summary>A completed handoff removes a cached overlay refusal without resending any mutation.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task CachedOverlayEndsBeforeAtomicAdmission(CancellationToken token)
     {
@@ -134,7 +133,6 @@ public sealed partial class NativeClusterTopologyTests
     }
 
     /// <summary>A page can advance across expired keys. A later map cannot continue it or extend a clear.</summary>
-    /// <param name="token">Test cancellation.</param>
     /// <exception cref="InvalidOperationException">The test transport received an unexpected request.</exception>
     [Test]
     public async Task ResumedScanAndClearFenceEachRevision(CancellationToken token)
@@ -250,7 +248,6 @@ public sealed partial class NativeClusterTopologyTests
     }
 
     /// <summary>Exercise the public typed methods and the distributed provider's RPCs against a warmed map.</summary>
-    /// <param name="token">Test cancellation.</param>
     /// <exception cref="InvalidOperationException">The test transport received an unexpected request.</exception>
     [Test]
     public async Task WarmPointCallsUseOneAttempt(CancellationToken token)
@@ -306,7 +303,6 @@ public sealed partial class NativeClusterTopologyTests
     }
 
     /// <summary>Range discovery is shared by warm calls and each call has one direct data attempt.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task WarmRangeUsesOneDataRequest(CancellationToken token)
     {

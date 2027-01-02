@@ -23,7 +23,6 @@ public sealed class ReplicaBoundaryRecoveryTests : ServerUnitTestBase
     private const string GroupId = "grp-boundary";
 
     /// <summary>A compacted log that ends below a newer snapshot boundary is covered by the snapshot, so applied rises to the boundary.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactedLogBelowBoundaryRaisesApplied(CancellationToken cancellationToken)
     {
@@ -40,7 +39,6 @@ public sealed class ReplicaBoundaryRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A compacted log that reaches a newer snapshot boundary keeps applied where it is, and the entries above it are pending.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactedLogPastBoundaryKeepsApplied(CancellationToken cancellationToken)
     {
@@ -59,7 +57,6 @@ public sealed class ReplicaBoundaryRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A fault at the publish of the applied raise fails readiness, and a fresh open without the fault raises applied and is ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedRaiseIsRetriedOnNextOpen(CancellationToken cancellationToken)
     {
@@ -106,7 +103,6 @@ public sealed class ReplicaBoundaryRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>Truncating a conflicting tail and appending in the already observed term publishes nothing, and a restart recovers the post-truncation log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TruncationWithoutPublishSurvivesRestart(CancellationToken cancellationToken)
     {

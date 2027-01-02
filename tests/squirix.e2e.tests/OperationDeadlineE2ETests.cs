@@ -21,7 +21,6 @@ public sealed class OperationDeadlineE2ETests
     /// timeout: the gRPC client rounds the timeout it sends up to three significant figures of milliseconds (14963 ms is sent as 15 s).
     /// The forwarding node still cancels the call at its own deadline.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedCallSharesClientDeadline(CancellationToken cancellationToken)
     {
@@ -43,7 +42,6 @@ public sealed class OperationDeadlineE2ETests
     }
 
     /// <summary>The server observes a positive remaining budget bounded by the client operation deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ServerReceivesClientDeadline(CancellationToken cancellationToken)
     {

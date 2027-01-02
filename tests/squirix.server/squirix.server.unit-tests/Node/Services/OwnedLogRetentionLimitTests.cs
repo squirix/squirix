@@ -22,7 +22,6 @@ public sealed class OwnedLogRetentionLimitTests : ServerUnitTestBase
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
     /// <summary>A follower the advisory check named that holds the commit index under the gate is not demoted, and the compaction is an ordinary one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdvisedFollowerThatCaughtUpIsKept(CancellationToken cancellationToken)
     {
@@ -38,7 +37,6 @@ public sealed class OwnedLogRetentionLimitTests : ServerUnitTestBase
     }
 
     /// <summary>A compaction that fails after the demotion leaves the follower out of the write quorum for the normal repair.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedCompactionLeavesFollowerToRepair(CancellationToken cancellationToken)
     {
@@ -61,7 +59,6 @@ public sealed class OwnedLogRetentionLimitTests : ServerUnitTestBase
     /// Past the retention limit a ready follower that stays behind the commit index is taken out of the write quorum and left behind, while
     /// the leader and the other follower keep a write majority; the compaction then goes on and the follower is queued for repair.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerBehindPastLimitIsLeftBehind(CancellationToken cancellationToken)
     {
@@ -84,7 +81,6 @@ public sealed class OwnedLogRetentionLimitTests : ServerUnitTestBase
     }
 
     /// <summary>Past the retention limit a lagging follower is kept when leaving it behind would cost the write majority.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerBehindPastLimitKeepsMajority(CancellationToken cancellationToken)
     {
@@ -104,7 +100,6 @@ public sealed class OwnedLogRetentionLimitTests : ServerUnitTestBase
     }
 
     /// <summary>A follower left behind by the compaction becomes ready again only through verification, once its log matches the leader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeftBehindFollowerReturnsByVerification(CancellationToken cancellationToken)
     {
@@ -132,7 +127,6 @@ public sealed class OwnedLogRetentionLimitTests : ServerUnitTestBase
     }
 
     /// <summary>A follower that is behind only under the gate, and was not named by the advisory check, is not demoted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnadvisedFollowerBehindIsNotDemoted(CancellationToken cancellationToken)
     {

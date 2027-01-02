@@ -22,7 +22,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class ReplicaReadLookupTests : ServerUnitTestBase
 {
     /// <summary>A demotion cancels a confirmed lookup even without an ownership change.</summary>
-    /// <param name="token">Test cancellation token.</param>
     [Test]
     public async Task DemotionInvalidatesLookup(CancellationToken token)
     {

@@ -27,7 +27,6 @@ public sealed class ReplicaControlAppendTests
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
     /// <summary>The reserved dynamic group accepts cluster-bound catalog entries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CatalogAcceptsLocalGenesis(CancellationToken cancellationToken)
     {
@@ -41,7 +40,6 @@ public sealed class ReplicaControlAppendTests
     }
 
     /// <summary>Repair sends durable membership entries only when the group uses the dynamic record format.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DynamicRepairSendsVotingRecord(CancellationToken cancellationToken)
     {
@@ -65,7 +63,6 @@ public sealed class ReplicaControlAppendTests
     }
 
     /// <summary>A dynamic data group persists the valid voter record and exposes it as its effective configuration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DynamicVotersBecomeEffective(CancellationToken cancellationToken)
     {
@@ -118,7 +115,6 @@ public sealed class ReplicaControlAppendTests
     }
 
     /// <summary>A local replica removed by the catalog refuses a late append before the retained log changes term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetiredRecipientRefusesLateAppend(CancellationToken cancellationToken)
     {

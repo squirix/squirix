@@ -19,7 +19,6 @@ public sealed class JsonValueOwnershipTests : IsolatedStorageTestBase
     private const string ObjectText = """{"__v":"shared","n":12345678901234567890}""";
 
     /// <summary>An entry read answers the same bytes, and they equal the bytes that were stored.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EntryReadAnswersTheStoredBytes(CancellationToken cancellationToken)
     {
@@ -38,7 +37,6 @@ public sealed class JsonValueOwnershipTests : IsolatedStorageTestBase
     }
 
     /// <summary>A get-or-add that adds answers without the value, and one over a present key answers the stored bytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetOrAddAnswersValueOnlyIfStored(CancellationToken cancellationToken)
     {
@@ -60,7 +58,6 @@ public sealed class JsonValueOwnershipTests : IsolatedStorageTestBase
     }
 
     /// <summary>The stored value holds the bytes of the request, and a read answers with those same bytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadAnswersTheBytesTheRequestCarried(CancellationToken cancellationToken)
     {

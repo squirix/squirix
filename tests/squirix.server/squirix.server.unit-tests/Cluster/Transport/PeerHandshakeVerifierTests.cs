@@ -27,7 +27,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     private static readonly TimeSpan RelogInterval = TimeSpan.FromMinutes(30);
 
     /// <summary>Verifies accepted certificates log nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AcceptedCertificateLogsNothing(CancellationToken cancellationToken)
     {
@@ -44,7 +43,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a refusal for another expected peer is logged again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChangedExpectedPeerIsLoggedAgain(CancellationToken cancellationToken)
     {
@@ -62,7 +60,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a refusal of the same certificate and direction whose reason changed is logged again before the relog interval.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChangedReasonIsLoggedAgain(CancellationToken cancellationToken)
     {
@@ -84,7 +81,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies the refusal of a clientAuth-only certificate names the usage hint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClientAuthOnlyCertificateLogsUsageHint(CancellationToken cancellationToken)
     {
@@ -101,7 +97,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a refusal is logged again when the clock steps back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClockStepBackLogsAgain(CancellationToken cancellationToken)
     {
@@ -119,7 +114,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies concurrent refusals of one certificate log once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentRefusalsLogOnce(CancellationToken cancellationToken)
     {
@@ -142,7 +136,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a full table starts over, so an evicted refusal is logged again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FullTableStartsOver(CancellationToken cancellationToken)
     {
@@ -168,7 +161,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a long subject is cut and marked.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LongSubjectIsTruncated(CancellationToken cancellationToken)
     {
@@ -186,7 +178,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies the message names the reason and the thumbprint and the entry is a warning.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MessageNamesReasonAndThumbprint(CancellationToken cancellationToken)
     {
@@ -207,7 +198,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a refusal is logged again exactly when the relog interval has passed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusalIsLoggedAgainAtInterval(CancellationToken cancellationToken)
     {
@@ -229,7 +219,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies refusals beyond the per-interval cap are not logged and the next interval reports their count once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusalsBeyondCapAreSummarized(CancellationToken cancellationToken)
     {
@@ -269,7 +258,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a refused certificate is logged once across retries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedCertificateIsLoggedOnce(CancellationToken cancellationToken)
     {
@@ -286,7 +274,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies the refusal of a serverAuth-only certificate names the usage hint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ServerAuthOnlyCertificateLogsUsageHint(CancellationToken cancellationToken)
     {
@@ -303,7 +290,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies control characters of a subject are replaced before logging.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SubjectControlCharactersAreReplaced(CancellationToken cancellationToken)
     {
@@ -321,7 +307,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a trusted certificate that names an unconfigured node is logged with the presented NodeId.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnconfiguredNodeIdIsLogged(CancellationToken cancellationToken)
     {
@@ -338,7 +323,6 @@ public sealed class PeerHandshakeVerifierTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies an outbound certificate of the wrong node logs the outbound event naming the expected peer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnexpectedPeerIsLoggedWithPeerName(CancellationToken cancellationToken)
     {

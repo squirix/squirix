@@ -25,7 +25,6 @@ namespace Squirix.Server.IntegrationTests.Security;
 public sealed class PeerRequestCompressionTests : NodeIntegrationTestBase
 {
     /// <summary>Compressed peer requests are refused before cache dispatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompressedRequestIsRefused(CancellationToken cancellationToken)
     {

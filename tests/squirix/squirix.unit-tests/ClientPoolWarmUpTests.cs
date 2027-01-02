@@ -24,7 +24,6 @@ public sealed class ClientPoolWarmUpTests
     private static readonly BootstrapConnectOptions FakeOnlyConnectOptions = new(TimeSpan.FromHours(1), TimeSpan.FromHours(4));
 
     /// <summary>Verifies warm-up fails when no bootstrap endpoint can be reached.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WarmUpFailsFastOnUnreachableEndpoint(CancellationToken cancellationToken)
     {

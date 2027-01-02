@@ -24,7 +24,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class JournalDisposeDrainTests : IsolatedStorageTestBase
 {
     /// <summary>Appends enqueued right before disposal are all present in the journal after reopen.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposePersistsEnqueuedAppends(CancellationToken cancellationToken)
     {

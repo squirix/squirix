@@ -36,7 +36,6 @@ public sealed class SquirixReplicationVoteAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that PreVote without a group registry refuses with term zero.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreVoteReturnsNotReadyAsync(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class SquirixReplicationVoteAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that RequestVote without a group registry refuses with term zero.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RequestVoteReturnsNotReadyAsync(CancellationToken cancellationToken)
     {
@@ -66,7 +64,6 @@ public sealed class SquirixReplicationVoteAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a vote request answers without binding the claimed leader to the peer certificate.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteIgnoresLeaderNodeIdAsync(CancellationToken cancellationToken)
     {
@@ -82,7 +79,6 @@ public sealed class SquirixReplicationVoteAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that vote requests without an envelope header are rejected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteMissingHeaderIsRejectedAsync(CancellationToken cancellationToken)
     {
@@ -104,7 +100,6 @@ public sealed class SquirixReplicationVoteAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that vote requests whose sender differs from the peer certificate are unauthenticated.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteSenderMismatchIsRejectedAsync(CancellationToken cancellationToken)
     {

@@ -32,7 +32,6 @@ public sealed class ReplicaCommitBatchRefusalTests : IsolatedStorageTestBase
     /// A budget that ends while the batch is formed refuses the write being prepared, commits the writes prepared before it, and leaves the writes behind
     /// it queued for the next batch.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BudgetEndWhileFormingKeepsPrefix(CancellationToken cancellationToken)
     {
@@ -58,7 +57,6 @@ public sealed class ReplicaCommitBatchRefusalTests : IsolatedStorageTestBase
     }
 
     /// <summary>A dispose that finds the leader stuck on the commit gate refuses every queued write as without a leader, except one a retained entry answers.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeRefusesQueuedWrites(CancellationToken cancellationToken)
     {
@@ -98,7 +96,6 @@ public sealed class ReplicaCommitBatchRefusalTests : IsolatedStorageTestBase
     /// A dispose that refuses the queue while the leader prepares a write it took leaves that write to the leader: the leader commits it once, and the
     /// writes the dispose took are refused once.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeWhilePreparingDecidesOnce(CancellationToken cancellationToken)
     {
@@ -125,7 +122,6 @@ public sealed class ReplicaCommitBatchRefusalTests : IsolatedStorageTestBase
     }
 
     /// <summary>A refusal before the append that finds the log holding the first entry is counted as an unknown outcome only when the caller asks for it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreAppendUnknownIsCountedOnlyOnRequest(CancellationToken cancellationToken)
     {
@@ -159,7 +155,6 @@ public sealed class ReplicaCommitBatchRefusalTests : IsolatedStorageTestBase
     /// A higher term that reaches the log while a batch is formed makes the append of the batch refuse: every write of it fails with its own stale-term
     /// refusal, and nothing is applied.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TermChangeRefusesTheWholeBatch(CancellationToken cancellationToken)
     {
@@ -195,7 +190,6 @@ public sealed class ReplicaCommitBatchRefusalTests : IsolatedStorageTestBase
     /// A local append of a batch that fails with its frames possibly on disk drops the started state, reports the fault of the log, and decides each write
     /// on its own from its idempotency record; the unknown outcome is counted once per write.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnconfirmedAppendCountsEachWrite(CancellationToken cancellationToken)
     {

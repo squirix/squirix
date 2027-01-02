@@ -33,7 +33,6 @@ public sealed class GroupSnapshotFileTests : IsolatedStorageTestBase
     }
 
     /// <summary>A negative length is rejected before the slot is changed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NegativeLengthLeavesSlotUnchanged(CancellationToken cancellationToken)
     {

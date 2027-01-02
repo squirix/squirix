@@ -22,7 +22,6 @@ namespace Squirix.ChaosTests;
 public sealed class DistributedRenewalQuorumTests : DistributedRenewalQuorumFixture
 {
     /// <summary>A duplicate in the lost response window and a later retry after election share one renewal.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

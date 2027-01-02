@@ -21,7 +21,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class ReplicatedExpirationFlowTests : NodeIntegrationTestBase
 {
     /// <summary>The expiry callers of one key share one tombstone commit, applied before any of them sees the miss.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredFlowCommitsBeforeMiss(CancellationToken cancellationToken)
     {

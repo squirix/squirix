@@ -22,7 +22,6 @@ public sealed class IncompleteCopyBallotTests : ServerUnitTestBase
     private const string GroupId = StateInstallScenario.GroupId;
 
     /// <summary>An incomplete copy grants a pre-vote and a vote to a candidate with an up-to-date log and records the vote in both slots.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IncompleteCopyGrantsUpToDateCandidate(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class IncompleteCopyBallotTests : ServerUnitTestBase
     }
 
     /// <summary>An incomplete copy refuses a candidate whose log is older than its own.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IncompleteCopyRefusesOlderLog(CancellationToken cancellationToken)
     {
@@ -70,7 +68,6 @@ public sealed class IncompleteCopyBallotTests : ServerUnitTestBase
     }
 
     /// <summary>An unseeded copy refuses a pre-vote and a vote, and an incomplete copy still blocks its own campaign.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnseededRefusesIncompleteNeverCampaigns(CancellationToken cancellationToken)
     {
@@ -93,7 +90,6 @@ public sealed class IncompleteCopyBallotTests : ServerUnitTestBase
     }
 
     /// <summary>A copy under transfer votes in every phase: with the old log, and after a crash with the snapshot published, the log replaced and the mark still set.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VotesWorkInEachPhaseOfTheTransfer(CancellationToken cancellationToken)
     {

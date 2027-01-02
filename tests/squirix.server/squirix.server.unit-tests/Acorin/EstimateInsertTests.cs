@@ -16,7 +16,6 @@ namespace Squirix.Server.UnitTests.Acorin;
 public sealed class EstimateInsertTests
 {
     /// <summary>Set, add and recovery insert with a known encoded length account exactly that length, replacing any previous accounting for the key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task KnownLengthReachesEstimator(CancellationToken cancellationToken)
     {
@@ -35,7 +34,6 @@ public sealed class EstimateInsertTests
     }
 
     /// <summary>With a known encoded length and no relative expiration, the estimator is asked for the encoded length and never measures the entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task KnownLengthSkipsMeasuring(CancellationToken cancellationToken)
     {
@@ -51,7 +49,6 @@ public sealed class EstimateInsertTests
     }
 
     /// <summary>A relative expiration is resolved to a deadline the known length does not cover, so the entry is measured even when a length is known.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RelativeExpirationIsMeasured(CancellationToken cancellationToken)
     {
@@ -68,7 +65,6 @@ public sealed class EstimateInsertTests
     }
 
     /// <summary>Without a known encoded length, the entry is measured.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnknownLengthIsMeasured(CancellationToken cancellationToken)
     {

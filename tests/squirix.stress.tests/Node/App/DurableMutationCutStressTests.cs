@@ -36,7 +36,6 @@ public sealed class DurableMutationCutStressTests : IsolatedStorageTestBase
     /// With writers on distinct keys that never pause, every requested cut still captures, and at capture no admitted
     /// writer is left unapplied.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CutsCompleteUnderSustainedGroupedWrites(CancellationToken cancellationToken)
     {

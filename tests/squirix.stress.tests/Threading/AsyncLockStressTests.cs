@@ -19,7 +19,6 @@ public sealed class AsyncLockStressTests : ServerUnitTestBase
     private const int StressWorkers = 8;
 
     /// <summary>Concurrent lock, cancel and dispose interleavings keep exclusion and settle every waiter exactly once, with no lost wakeup.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LockCancelDisposeInterleavingsSettle(CancellationToken cancellationToken)
     {

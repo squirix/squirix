@@ -29,7 +29,6 @@ public sealed class JournalHostLoggingTests : NodeIntegrationTestBase
     private const int ManifestRetentionDeleteFailedEventId = 1008;
 
     /// <summary>A stall warning logged by the host journal reaches the host logger under the journal coordinator category.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The host journal does not expose its stall probe.</exception>
     [Test]
     public async Task JournalEventsReachHostLogger(CancellationToken cancellationToken)
@@ -60,7 +59,6 @@ public sealed class JournalHostLoggingTests : NodeIntegrationTestBase
     }
 
     /// <summary>A manifest retention cleanup failure logged by the host ledger reaches the host logger under the ledger category.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="SkipTestException">Thrown when the platform has no directory ACL to deny listing with, or the account can list despite it.</exception>
     [Test]
     [SupportedOSPlatform("windows")]
@@ -110,7 +108,6 @@ public sealed class JournalHostLoggingTests : NodeIntegrationTestBase
     }
 
     /// <summary>A manifest retention warning logged by the host ledger reaches the host logger under the ledger category.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="SkipTestException">Thrown when the platform lets an open file be deleted.</exception>
     [Test]
     public async Task RetentionWarningReachesHostLogger(CancellationToken cancellationToken)

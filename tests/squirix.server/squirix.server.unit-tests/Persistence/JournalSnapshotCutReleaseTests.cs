@@ -20,7 +20,6 @@ namespace Squirix.Server.UnitTests.Persistence;
 public sealed class JournalSnapshotCutReleaseTests : IsolatedStorageTestBase
 {
     /// <summary>Verifies durable memory applies can proceed while snapshot serialization runs outside the snapshot barrier.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CutBuildDoesNotBlockMutationBarrier(CancellationToken cancellationToken)
     {
@@ -65,7 +64,6 @@ public sealed class JournalSnapshotCutReleaseTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies a journal mutation path is usable after snapshot-cut-build phase throws.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CutFailureStillAllowsJournalAppend(CancellationToken cancellationToken)
     {
@@ -98,7 +96,6 @@ public sealed class JournalSnapshotCutReleaseTests : IsolatedStorageTestBase
     }
 
     /// <summary>Ensures a snapshot cut cannot record a journal sequence while a durable mutation is still pending memory apply.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotCutWaitsForPendingMemoryApply(CancellationToken cancellationToken)
     {

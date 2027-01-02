@@ -17,7 +17,6 @@ namespace Squirix.Server.UnitTests.Cluster.Transport;
 public sealed class MtlsOptionsTests : IsolatedStorageTestBase
 {
     /// <summary>Ensures PFX and PEM inputs cannot be mixed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MixedPfxAndPemPathsRejectedAsync(CancellationToken cancellationToken)
     {
@@ -36,7 +35,6 @@ public sealed class MtlsOptionsTests : IsolatedStorageTestBase
     }
 
     /// <summary>Ensures multi-node topology rejects an internal port that matches the primary listener.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemotePeersExcludePrimaryListenerAsync(CancellationToken cancellationToken)
     {

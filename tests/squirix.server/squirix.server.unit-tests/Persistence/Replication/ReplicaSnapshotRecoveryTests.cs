@@ -25,7 +25,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     private const string GroupId = "grp-snapshot";
 
     /// <summary>Recovery refuses a published snapshot whose commit index falls below its included index, so it never persists an applied watermark above the commit watermark.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommitBelowIncludedSnapshotFails(CancellationToken cancellationToken)
     {
@@ -64,7 +63,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     /// A successfully compacted durable log survives a crash (dispose) and reopens Ready with the snapshot base,
     /// committed boundaries, and exported idempotency outcomes intact — no mixed-state data loss.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactedLogIsDurableAndRecoverable(CancellationToken cancellationToken)
     {
@@ -101,7 +99,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     /// divergent boundary; recovery discards the frames below it and durably moves the watermark to the boundary, so the entries appended
     /// afterward are handed out for application.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DivergentRecoveryRaisesApplied(CancellationToken cancellationToken)
     {
@@ -152,7 +149,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>An outcome resolved exactly at Unix epoch survives the snapshot round-trip and remains resolved.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EpochOutcomeSurvivesSnapshotTrip(CancellationToken cancellationToken)
     {
@@ -185,7 +181,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>Installing a higher-term snapshot clears a vote from the older term and persists the reset.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermSnapshotClearsPreviousVote(CancellationToken cancellationToken)
     {
@@ -232,7 +227,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A snapshot must discard a local suffix when its boundary term diverges.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstalledSnapshotDiscardsDivergentSuffix(CancellationToken cancellationToken)
     {
@@ -272,7 +266,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>Completing a state transfer restores the watermarks and the snapshot outcomes, and drops the local tail and the reservations of the discarded log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstalledSnapshotRestoresState(CancellationToken cancellationToken)
     {
@@ -319,7 +312,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     /// A completed state transfer with committed idempotency outcomes survives a crash (dispose) and reopen,
     /// restoring watermarks, the complete copy, and the resolved outcome.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstalledSnapshotSurvivesCrashAndReopen(CancellationToken cancellationToken)
     {
@@ -361,7 +353,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>An oversized snapshot file is rejected before allocating memory for its contents.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OldSnapshotFormatRejectedOnOpen(CancellationToken cancellationToken)
     {
@@ -389,7 +380,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A torn newer snapshot falls back to the preceding snapshot and replays the entire committed WAL suffix.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OlderSnapshotRecoversLaterCommits(CancellationToken cancellationToken)
     {
@@ -439,7 +429,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>Publish refuses a snapshot whose invariants the on-disk decoder would later reject.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishRejectsCommitBelowIncluded(CancellationToken cancellationToken)
     {
@@ -464,7 +453,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     /// configuration generation with stale durable metadata after a crash between snapshot publication and
     /// metadata persistence.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveryAdoptsHigherSnapshotTerm(CancellationToken cancellationToken)
     {
@@ -582,7 +570,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     /// Recovery reconciles a newer snapshot commit and applied watermarks with stale durable metadata
     /// that trails the published snapshot after a crash.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveryReconcilesSnapshotWatermarks(CancellationToken cancellationToken)
     {
@@ -633,7 +620,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     /// Publication refuses a zero included term in line with the recovery guard, and a hand-crafted zero-term
     /// snapshot file still fails recovery readiness instead of installing an unverifiable baseline.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveryRejectsZeroIncludedTerm(CancellationToken cancellationToken)
     {
@@ -688,7 +674,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     /// Recovery after a crash between snapshot publication and the installation log rewrite treats the walked,
     /// shorter journal as covered by the published snapshot instead of failing readiness on every start.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotCoversShortJournalPostCrash(CancellationToken cancellationToken)
     {
@@ -726,7 +711,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>Snapshot encoding rejects a null committed-outcomes list with the documented argument exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotEncodingRejectsNullOutcomes(CancellationToken cancellationToken)
     {
@@ -790,7 +774,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A snapshot containing an unresolved outcome is rejected before publication.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotWithUnresolvedOutcomeIsRejected(CancellationToken cancellationToken)
     {
@@ -822,7 +805,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>Snapshot-only startup validates the published snapshot instead of treating the directory as fresh state.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StartupRejectsForeignGroupSnapshot(CancellationToken cancellationToken)
     {
@@ -850,7 +832,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>The store rejects a published snapshot whose embedded group id differs from its own.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StoreRejectsSnapshotFromAnotherGroup(CancellationToken cancellationToken)
     {
@@ -881,7 +862,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     /// Recovery refuses a published snapshot whose topology fingerprint conflicts with the durable metadata,
     /// failing readiness without restoring outcomes or watermarks from the incompatible snapshot.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TopologyConflictFailsReadiness(CancellationToken cancellationToken)
     {
@@ -927,7 +907,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A torn first suffix frame after a compacted prefix can be truncated rather than crashing recovery.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TornFirstSuffixFrameCanBeTruncated(CancellationToken cancellationToken)
     {
@@ -974,7 +953,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     /// A torn first suffix frame above a commit watermark that exceeds the snapshot base fails readiness
     /// without truncating the journal, so the committed frames stay on disk for repair.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TornSuffixAboveCommitMarkFails(CancellationToken cancellationToken)
     {
@@ -1026,7 +1004,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>Unspecified snapshot timestamps round-trip as UTC because the encoder relabels rather than converts them.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnspecifiedTimestampsRoundTripAsUtc(CancellationToken cancellationToken)
     {
@@ -1096,7 +1073,6 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A snapshot belonging to a different group fails readiness on recovery.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WrongGroupSnapshotFailsReadiness(CancellationToken cancellationToken)
     {

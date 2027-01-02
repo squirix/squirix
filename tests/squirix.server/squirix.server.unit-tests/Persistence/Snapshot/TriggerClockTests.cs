@@ -30,7 +30,6 @@ public sealed class TriggerClockTests : IsolatedStorageTestBase
     private static readonly TimeSpan MinGap = TimeSpan.FromMinutes(1);
 
     /// <summary>A backward wall-clock step after a snapshot does not hold back the next one once the gap passed on monotonic time.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BackwardWallStepKeepsOpsTrigger(CancellationToken cancellationToken)
     {
@@ -49,7 +48,6 @@ public sealed class TriggerClockTests : IsolatedStorageTestBase
     }
 
     /// <summary>At the journal high-water mark a snapshot is taken inside the min gap once a closed segment is left to free.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FillTriggerFiresInsideMinGap(CancellationToken cancellationToken)
     {
@@ -65,7 +63,6 @@ public sealed class TriggerClockTests : IsolatedStorageTestBase
     }
 
     /// <summary>The fill trigger ignores the latency throttle that holds back every other trigger.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FillTriggerIgnoresLatencyThrottle(CancellationToken cancellationToken)
     {
@@ -84,7 +81,6 @@ public sealed class TriggerClockTests : IsolatedStorageTestBase
     }
 
     /// <summary>The fill trigger waits while the last snapshot already covers every closed segment.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FillTriggerNeedsNewClosedSegment(CancellationToken cancellationToken)
     {
@@ -99,7 +95,6 @@ public sealed class TriggerClockTests : IsolatedStorageTestBase
     }
 
     /// <summary>The fill trigger waits for a snapshot that is still in flight instead of starting a second one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FillTriggerWaitsForSnapshotInFlight(CancellationToken cancellationToken)
     {
@@ -121,7 +116,6 @@ public sealed class TriggerClockTests : IsolatedStorageTestBase
     }
 
     /// <summary>An ops threshold reached within the min gap waits, and a snapshot is taken once the server clock passes the gap.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MinGapElapsesOnServerClock(CancellationToken cancellationToken)
     {
@@ -140,7 +134,6 @@ public sealed class TriggerClockTests : IsolatedStorageTestBase
     }
 
     /// <summary>Below the high-water mark the min gap still holds a snapshot back although a segment rolled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoFillTriggerBelowHighWater(CancellationToken cancellationToken)
     {

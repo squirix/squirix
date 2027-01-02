@@ -19,7 +19,6 @@ namespace Squirix.Server.IntegrationTests.Surfaces;
 public sealed class PeerProtocolTests : ServerSurfaceTestBase
 {
     /// <summary>The internal listener refuses an unknown version and an invalid timeout before dispatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RejectsUnknownVersionAndInvalidBudget(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class PeerProtocolTests : ServerSurfaceTestBase
     }
 
     /// <summary>A verified node reads a versioned response from the internal listener.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VerifiedPeerReceivesVersionedResponse(CancellationToken cancellationToken)
     {

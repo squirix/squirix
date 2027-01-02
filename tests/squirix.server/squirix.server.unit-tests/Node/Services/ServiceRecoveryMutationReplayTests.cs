@@ -24,7 +24,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTestBase
 {
     /// <summary>Replay must skip Put entries whose absolute expiration has already passed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredPutIsSkippedDuringReplay(CancellationToken cancellationToken)
     {
@@ -39,7 +38,6 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
     }
 
     /// <summary>Replays the eviction even after the replacement entry's deadline has passed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredReplacementStillRemovesEvictedKey(CancellationToken cancellationToken)
     {
@@ -57,7 +55,6 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
     }
 
     /// <summary>A put of a live entry, followed by a put whose deadline passed for the same key, replays as an absent key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FuturePutThenPastPutDropsKey(CancellationToken cancellationToken)
     {
@@ -123,7 +120,6 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
     }
 
     /// <summary>A put whose deadline passed, followed by a put of a live entry for the same key, replays as the live entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PastPutThenFuturePutKeepsFutureEntry(CancellationToken cancellationToken)
     {
@@ -142,7 +138,6 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
     }
 
     /// <summary>Replay must apply Put and Remove in order, leaving only the keys the last frame of which is a live put.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplayAppliesMutationOpsInOrder(CancellationToken cancellationToken)
     {
@@ -164,7 +159,6 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
     }
 
     /// <summary>Startup preparation of the active segment rejects the previous file format version instead of truncating the file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StartupScanKeepsOldFormatSegment(CancellationToken cancellationToken)
     {
@@ -185,7 +179,6 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
     }
 
     /// <summary>An unassigned frame followed by a valid frame fails recovery instead of being skipped.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnassignedOpcodeBeforeValidFrameFails(CancellationToken cancellationToken)
     {
@@ -228,7 +221,6 @@ public sealed class ServiceRecoveryMutationReplayTests : DisposableServerUnitTes
     }
 
     /// <summary>An unassigned frame in a segment that is not the last one fails recovery.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnassignedOpcodeInEarlierSegmentFails(CancellationToken cancellationToken)
     {

@@ -17,7 +17,6 @@ namespace Squirix.Server.UnitTests.ApiSnapshots;
 public sealed class BinaryOperationGoldenSnapshotTests : ServerUnitTestBase
 {
     /// <summary>Checks that operation names and wire IDs match the committed protocol snapshot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task MatchesPublicBinaryOperations(CancellationToken cancellationToken)
     {

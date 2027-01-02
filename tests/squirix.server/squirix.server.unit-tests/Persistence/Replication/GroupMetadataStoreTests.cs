@@ -24,7 +24,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     private const string GroupId = "meta-store";
 
     /// <summary>With both slots corrupt no record is trusted and the file is left untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BothSlotsCorruptIsRefused(CancellationToken cancellationToken)
     {
@@ -43,7 +42,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A flipped byte in the newest slot makes the previous record the one that is read, and the next publish overwrites the corrupt slot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CorruptNewestSlotFallsBack(CancellationToken cancellationToken)
     {
@@ -62,7 +60,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A file in the single-record layout of an earlier build is refused and not modified.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlierLayoutIsRefused(CancellationToken cancellationToken)
     {
@@ -83,7 +80,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     }
 
     /// <summary>Two valid slots with one sequence but different bytes cannot be told apart, so the metadata is corrupt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EqualSequencesWithDifferentBytes(CancellationToken cancellationToken)
     {
@@ -98,7 +94,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     }
 
     /// <summary>Two valid slots with one sequence are accepted when they are byte-identical.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EqualSequencesWithIdenticalBytes(CancellationToken cancellationToken)
     {
@@ -138,7 +133,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A publish that fails before the write leaves the previous record current, and the next publish reuses the same slot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedPublishKeepsPreviousRecord(CancellationToken cancellationToken)
     {
@@ -167,7 +161,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     }
 
     /// <summary>The first publish leaves a complete two-slot file holding one record, and no file exists before it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FirstPublishCreatesFullFile(CancellationToken cancellationToken)
     {
@@ -187,7 +180,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A record that does not fit a slot is refused before any byte is written, on an existing file and on creation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OversizedRecordIsRefused(CancellationToken cancellationToken)
     {
@@ -211,7 +203,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     }
 
     /// <summary>Each publish goes to the slot that does not hold the newest record, the sequence grows, and the file never changes size.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishAlternatesSlots(CancellationToken cancellationToken)
     {
@@ -234,7 +225,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A store that did not open an existing file never replaces it on publish.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishNeverReplacesUnopenedFile(CancellationToken cancellationToken)
     {
@@ -250,7 +240,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     }
 
     /// <summary>The static read opens a file the writer holds open and applies the slot rule to it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadWorksWhileWriterIsOpen(CancellationToken cancellationToken)
     {
@@ -269,7 +258,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A reopened store reads the newest record and continues with the other slot and the next sequence.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReopenContinuesFromNewestSlot(CancellationToken cancellationToken)
     {
@@ -288,7 +276,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A newest slot whose second half never reached the medium is skipped like a corrupt one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TornNewestSlotFallsBack(CancellationToken cancellationToken)
     {
@@ -310,7 +297,6 @@ public sealed class GroupMetadataStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A file of any size other than two slots is corrupt, not from an earlier build, and is not modified, even when its first bytes look like a slot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WrongSizeIsRefused(CancellationToken cancellationToken)
     {

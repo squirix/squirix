@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Node.App.Decorators;
 public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
 {
     /// <summary>A missing key reports a failed condition without being admitted or recorded as a write.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MissingReplacementSkipsJournal(CancellationToken cancellationToken)
     {
@@ -36,7 +35,6 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
     }
 
     /// <summary>A pending replacement counts against admission for another key before its journal flush finishes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task PendingReplacementReservesJournalBudget(CancellationToken cancellationToken)
@@ -85,7 +83,6 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
     }
 
     /// <summary>A queued replacement uses the size left by the preceding durable replacement.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task QueuedReplacementChecksGrowthAfterShrink(CancellationToken cancellationToken)

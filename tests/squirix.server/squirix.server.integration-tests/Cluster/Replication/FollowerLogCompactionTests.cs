@@ -45,7 +45,6 @@ public sealed class FollowerLogCompactionTests : NodeIntegrationTestBase
     /// While the owner keeps writing, a follower's production maintenance timer compacts its copy of the group log repeatedly through the
     /// applied index it persisted, so the follower log stays bounded.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="TimeoutException">The follower did not compact the required number of times within the bound.</exception>
     [Test]
     [Timeout(180_000)]
@@ -91,7 +90,6 @@ public sealed class FollowerLogCompactionTests : NodeIntegrationTestBase
     /// A follower compacts through the applied index it persisted while its commit index is higher, and a restart recovers the snapshot,
     /// the committed entries above it, and the memory they produce; the owner then keeps appending to it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerRecoversCompactedCommittedTail(CancellationToken cancellationToken)
     {

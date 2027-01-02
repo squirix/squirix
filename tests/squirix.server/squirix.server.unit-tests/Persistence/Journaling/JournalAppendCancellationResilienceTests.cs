@@ -30,7 +30,6 @@ public sealed class JournalAppendCancellationResilienceTests : IsolatedStorageTe
     /// coordinator healthy: a subsequent clean durable mutation still commits and the pipeline disposes
     /// without hanging.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledGroupCommitKeepsPipelineHealthy(CancellationToken cancellationToken)
     {
@@ -63,7 +62,6 @@ public sealed class JournalAppendCancellationResilienceTests : IsolatedStorageTe
     /// A durable group commit issued across a forced segment roll completes (it is not starved for the
     /// whole roll), and the journal rolls to the next segment.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GroupCommitCompletesAcrossRoll(CancellationToken cancellationToken)
     {

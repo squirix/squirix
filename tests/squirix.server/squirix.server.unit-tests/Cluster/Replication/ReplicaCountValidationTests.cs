@@ -154,7 +154,6 @@ public sealed class ReplicaCountValidationTests : IsolatedStorageTestBase
     }
 
     /// <summary>Settings with an obsolete generation cannot silently become standalone.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task SettingsRejectGeneration(CancellationToken cancellationToken)
     {

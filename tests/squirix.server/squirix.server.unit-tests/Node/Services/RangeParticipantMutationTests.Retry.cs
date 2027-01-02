@@ -22,7 +22,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class RangeParticipantMutationTests
 {
     /// <summary>The collected identity and its neighbors survive compaction, installation and restart.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task CollectedFloorSurvivesInstallation(CancellationToken token)
     {
@@ -314,7 +313,6 @@ public sealed partial class RangeParticipantMutationTests
     }
 
     /// <summary>The committed cutoff survives a cold restart without consulting the recovery clock.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task ReceiptCollectionReplaysFromDurableLog(CancellationToken token)
     {

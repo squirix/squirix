@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 public sealed class QuorumIdempotencyTests : ServerUnitTestBase
 {
     /// <summary>Full idempotency capacity rejects before the local append boundary.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CapacityRejectsBeforeAppend(CancellationToken cancellationToken)
     {
@@ -53,7 +52,6 @@ public sealed class QuorumIdempotencyTests : ServerUnitTestBase
     /// A full group refuses a new write while its outcomes are younger than the minimum retention, replays a retry inside it, and admits
     /// the write once the oldest outcome is older.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FullGroupAdmitsWriteAfterMinRetention(CancellationToken cancellationToken)
     {

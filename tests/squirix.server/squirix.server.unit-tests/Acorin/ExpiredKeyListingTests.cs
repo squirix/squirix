@@ -25,7 +25,6 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
     private static readonly DateTimeOffset Start = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     /// <summary>A key whose deadline moved, lost its deadline, or left the cache is not listed under its old deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChangedEntriesAreNotListed(CancellationToken cancellationToken)
     {
@@ -45,7 +44,6 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
     }
 
     /// <summary>Listing merges both deadline queues in order while bulk deletion and slot reuse compact the index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DueOrderSurvivesBulkDeletion(CancellationToken cancellationToken)
     {
@@ -70,7 +68,6 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
     /// A listed key stays due, and a key the filter skips stays due too, behind the keys due before it was skipped: only a committed record
     /// removes an expired entry.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ListingLeavesKeysDue(CancellationToken cancellationToken)
     {
@@ -88,7 +85,6 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
     }
 
     /// <summary>Only the keys past their deadline are listed, earliest deadline first, at most the number asked for.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ListsDueKeysEarliestFirst(CancellationToken cancellationToken)
     {
@@ -107,7 +103,6 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
     }
 
     /// <summary>A cache whose local clock decides expiry keeps no expired entry, so it lists none.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LocalClockCacheListsNone(CancellationToken cancellationToken)
     {
@@ -122,7 +117,6 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
     /// Keys the caller keeps skipping, such as those of a group whose leader is away, cannot hold back a key it can expire: a call examines
     /// at most four due keys per key asked for, and a skipped key goes behind the keys due before that call.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SkippedKeysDoNotStarveOthers(CancellationToken cancellationToken)
     {

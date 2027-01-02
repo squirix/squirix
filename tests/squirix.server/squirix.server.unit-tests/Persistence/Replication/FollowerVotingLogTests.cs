@@ -20,7 +20,6 @@ public sealed class FollowerVotingLogTests
     private const string Group = "voter-change";
 
     /// <summary>A leader may advertise a joint identity that the follower is learning in this append.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendCarriesNewJointConfiguration(CancellationToken cancellationToken)
     {
@@ -39,7 +38,6 @@ public sealed class FollowerVotingLogTests
     }
 
     /// <summary>An authenticated append carrying a different membership for a known committed identity cannot change the follower term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConflictingAppendLeavesTermUnchanged(CancellationToken cancellationToken)
     {
@@ -58,7 +56,6 @@ public sealed class FollowerVotingLogTests
     }
 
     /// <summary>A conflicting configuration at a committed ballot position cannot raise the receiver term or count toward a quorum.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConflictingBallotLeavesTermUnchanged(CancellationToken cancellationToken)
     {
@@ -76,7 +73,6 @@ public sealed class FollowerVotingLogTests
     }
 
     /// <summary>A stale effective configuration cannot mark a matching snapshot or its receiving replica incomplete.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConflictingInstallLeavesReplicaComplete(CancellationToken cancellationToken)
     {
@@ -98,7 +94,6 @@ public sealed class FollowerVotingLogTests
     }
 
     /// <summary>Final configuration must follow a committed joint entry and excludes removed candidates while uncommitted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FinalRequiresCommittedJointEntry(CancellationToken cancellationToken)
     {
@@ -124,7 +119,6 @@ public sealed class FollowerVotingLogTests
     }
 
     /// <summary>A caught-up learner cannot grant pre-votes or durable votes to another node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LocalLearnerCannotVote(CancellationToken cancellationToken)
     {
@@ -143,7 +137,6 @@ public sealed class FollowerVotingLogTests
     }
 
     /// <summary>A voter with the preceding configuration can still respond to an up-to-date candidate carrying the joint entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OlderVoterCanGrantJointBallot(CancellationToken cancellationToken)
     {

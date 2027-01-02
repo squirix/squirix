@@ -18,7 +18,6 @@ public sealed class JournalSnapshotCutStallTests : IsolatedStorageTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A frame appended while the cut waits for its checkpoint ack gets a sequence above the cut's watermark.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateFrameSequenceAboveCutWatermark(CancellationToken cancellationToken)
     {
@@ -43,7 +42,6 @@ public sealed class JournalSnapshotCutStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>A producer waiting for a cut can cancel before admission.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotCutAllowsAdmissionCancellation(CancellationToken cancellationToken)
     {

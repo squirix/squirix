@@ -27,7 +27,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
 {
     /// <summary>A leader that loses its authority in the same term while its read waits for the read index to be applied refuses the read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AuthorityLostDuringApplyRefusesRead(CancellationToken cancellationToken)
     {
@@ -63,7 +62,6 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
     }
 
     /// <summary>A leader that sees a higher term while its read waits for the read index to be applied refuses it as stale-term once memory applied it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermDuringApplyRefusesRead(CancellationToken cancellationToken)
     {
@@ -139,7 +137,6 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
     }
 
     /// <summary>A leader that lost its authority in the led term, asked to fence a read directly, sends no read-index request and refuses the read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreRoundAuthorityLossSendsNothing(CancellationToken cancellationToken)
     {
@@ -159,7 +156,6 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
     }
 
     /// <summary>Without quorum reads a read stays local even where no leader has authority; with them the same read is refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QuorumReadsOffReadsLocally(CancellationToken cancellationToken)
     {
@@ -184,7 +180,6 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
     /// An entry committed but not applied yet holds a confirmed read back: the read is served only after memory applied the read index,
     /// which the next write does first.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadWaitsForAppliedIndex(CancellationToken cancellationToken)
     {
@@ -216,7 +211,6 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
     }
 
     /// <summary>A read waiting for its round fails at once, as unconfirmed, when the leadership retires and closes the pipeline of the round.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetiredLeaderFailsPendingRead(CancellationToken cancellationToken)
     {
@@ -242,7 +236,6 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
     /// A leader whose authority is held in another term than its pipeline runs sends no read-index request and refuses the read. The state is
     /// built directly on the election state.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleAuthorityTermSendsNothing(CancellationToken cancellationToken)
     {
@@ -267,7 +260,6 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
     }
 
     /// <summary>A confirmed read whose index stays unapplied is refused as unapplied once the election timeout passes, and not before.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnappliedReadIndexTimesOut(CancellationToken cancellationToken)
     {
@@ -295,7 +287,6 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
     }
 
     /// <summary>A leader whose followers stop answering refuses a read once the election timeout passed without a majority confirming its read index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnconfirmedRoundRefusesRead(CancellationToken cancellationToken)
     {
@@ -319,7 +310,6 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
     }
 
     /// <summary>A value read fences as an entry read does: local without quorum reads, refused with them where no leader has authority.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ValueReadRefusedWithoutAuthority(CancellationToken cancellationToken)
     {
@@ -343,7 +333,6 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
     }
 
     /// <summary>A value read of an entry committed but not applied yet is served only after memory applied the read index, which the next write does first.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ValueReadWaitsForAppliedIndex(CancellationToken cancellationToken)
     {

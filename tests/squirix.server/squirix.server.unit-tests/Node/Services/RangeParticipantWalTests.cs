@@ -28,7 +28,6 @@ public sealed class RangeParticipantWalTests
     private static readonly RangeTransferRecord Freeze = new(Identity, FreezeStamp, RangeTransferStep.Freeze, FreezeStamp, 0, ReplicaTargetStageDigest.Empty);
 
     /// <summary>Only a fully restored effect advances the applier. A retry of that position remains possible.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task FailedApplyBlocksServiceAndAdvance(CancellationToken token)
     {

@@ -28,7 +28,6 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>A durable applied index below the in-memory one never lowers it, and nothing is applied twice.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CatchUpNeverSeedsDownward(CancellationToken cancellationToken)
     {
@@ -47,7 +46,6 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     /// <summary>A backlog larger than one batch is applied in log order, starting right above the seeded applied index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CatchUpReadsInBatchesAboveAppliedIndex(CancellationToken cancellationToken)
     {
@@ -69,7 +67,6 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     /// <summary>A commit index the log does not reach densely is refused after applying what is retained, and the applied index stays there.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CatchUpRefusesGapAndKeepsAppliedIndex(CancellationToken cancellationToken)
     {
@@ -89,7 +86,6 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     /// <summary>A durable applied index above the in-memory one raises the applied index and logs the gap, without applying anything.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CatchUpReseedsUpwardWhenDurableMoves(CancellationToken cancellationToken)
     {
@@ -112,7 +108,6 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     /// <summary>Readers registering from several threads while the applied index advances concurrently all complete, none lost.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentWaitersAllWake(CancellationToken cancellationToken)
     {
@@ -125,7 +120,6 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     /// <summary>Applying a voting configuration advances the applied index without mutating the cache.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VotingEntryHasNoCacheEffect(CancellationToken cancellationToken)
     {
@@ -143,7 +137,6 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     /// <summary>A canceled wait ends with the cancellation and leaves the applier usable for later waiters.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitAppliedEndsOnCancellation(CancellationToken cancellationToken)
     {
@@ -159,7 +152,6 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     /// <summary>A reader waiting for an unapplied index completes as soon as the applied index reaches it, and not on a smaller advance.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitAppliedWakesOnAdvance(CancellationToken cancellationToken)
     {

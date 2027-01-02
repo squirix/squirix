@@ -23,7 +23,6 @@ public sealed class FollowerLogScheduleTests : IsolatedStorageTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(15);
 
     /// <summary>Four stalled group journals must leave a fifth group able to persist and recover a frame.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FourStallsAllowIndependentWrite(CancellationToken cancellationToken)
     {
@@ -41,7 +40,6 @@ public sealed class FollowerLogScheduleTests : IsolatedStorageTestBase
     }
 
     /// <summary>A blocked frame flush must not prevent another group from persisting and recovering its own entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IndependentLogSurvivesBlockedFlush(CancellationToken cancellationToken)
     {
@@ -79,7 +77,6 @@ public sealed class FollowerLogScheduleTests : IsolatedStorageTestBase
     }
 
     /// <summary>A canceled admission does not notify or append.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledAppendNeverNotifies(CancellationToken cancellationToken)
     {
@@ -95,7 +92,6 @@ public sealed class FollowerLogScheduleTests : IsolatedStorageTestBase
     }
 
     /// <summary>A notification failure still drains the scheduled write, latches ambiguity, and recovers its durable tail.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotificationFailureRecoversTail(CancellationToken cancellationToken)
     {
@@ -122,7 +118,6 @@ public sealed class FollowerLogScheduleTests : IsolatedStorageTestBase
     }
 
     /// <summary>Replication cannot start while a higher term is still being persisted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotificationWaitsForDurableTerm(CancellationToken cancellationToken)
     {
@@ -172,7 +167,6 @@ public sealed class FollowerLogScheduleTests : IsolatedStorageTestBase
     }
 
     /// <summary>A failure before the durability worker is scheduled never notifies and leaves the next append usable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SchedulingRefusalNeverNotifies(CancellationToken cancellationToken)
     {

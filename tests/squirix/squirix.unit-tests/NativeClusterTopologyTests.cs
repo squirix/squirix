@@ -32,7 +32,6 @@ public sealed partial class NativeClusterTopologyTests
     private const string Target = "00000000000000000000000000000003";
 
     /// <summary>A blocked position fences its own group while a different group reports its own error.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task BatchKeepsOwnerOrderAndIndependentErrors(CancellationToken token)
     {
@@ -150,7 +149,6 @@ public sealed partial class NativeClusterTopologyTests
     }
 
     /// <summary>An invalid final key fails before resolving the topology or running any mutation.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task BatchValidatesAllKeysBeforeSending(CancellationToken token)
     {
@@ -180,7 +178,6 @@ public sealed partial class NativeClusterTopologyTests
     }
 
     /// <summary>Discovery expiration and caller cancellation remain distinguishable even for queued refreshes.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task DiscoveryDeadlineIsNotCallerCancellation(CancellationToken token)
     {
@@ -231,7 +228,6 @@ public sealed partial class NativeClusterTopologyTests
     }
 
     /// <summary>A temporary fence can reject either hop without consuming a mutation or promoting an ASK route.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task FrozenTargetRestartsAtPublishedAttempt(CancellationToken token)
     {
@@ -283,7 +279,6 @@ public sealed partial class NativeClusterTopologyTests
     }
 
     /// <summary>A leaderless owner must wait for a committed overlay before calling another group.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task LeaderlessOwnerRequiresPublishedAttempt(CancellationToken token)
     {
@@ -363,7 +358,6 @@ public sealed partial class NativeClusterTopologyTests
     }
 
     /// <summary>A read refused during an election rechecks the new leader instead of returning an old value.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ReadRetriesAtNewLeader(CancellationToken token)
     {
@@ -496,7 +490,6 @@ public sealed partial class NativeClusterTopologyTests
     }
 
     /// <summary>A stale leader repeatedly fencing a write cannot prevent discovery of a published target.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task StaleOwnerRequiresPublishedAttempt(CancellationToken token)
     {

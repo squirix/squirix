@@ -30,7 +30,6 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(60);
 
     /// <summary>Concurrent writes on distinct keys over gRPC share journal flushes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DistinctKeyWritesShareFlushes(CancellationToken cancellationToken)
     {
@@ -107,7 +106,6 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
     }
 
     /// <summary>A lone write waits out the group commit window, so the journal really holds writes back for grouping.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoneWriteWaitsForTheWindow(CancellationToken cancellationToken)
     {
@@ -129,7 +127,6 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
     }
 
     /// <summary>Concurrent mutations of one key all complete, and a restart on the same directory recovers the state they left.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [ExecutionPriority(Priority.High)]
     public async Task SameKeyMutationsSurviveRestart(CancellationToken cancellationToken)

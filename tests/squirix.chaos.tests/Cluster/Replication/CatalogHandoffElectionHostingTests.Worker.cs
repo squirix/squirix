@@ -8,7 +8,6 @@ namespace Squirix.ChaosTests.Cluster.Replication;
 public sealed partial class CatalogHandoffElectionHostingTests
 {
     /// <summary>Recovers two in-flight slots with a single worker permit and a stalled activation.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Category("ParallelHandoff")]
     [Explicit]

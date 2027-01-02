@@ -25,7 +25,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     private const string GroupId = "grp-1";
 
     /// <summary>Replaying an identical entry acknowledges idempotently without a second journal effect.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AcknowledgesIdenticalDuplicateOnce(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A stale batch replaying already-durable entries within the local tail is still acknowledged idempotently.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AcknowledgesStaleBatchWithinLocalTail(CancellationToken cancellationToken)
     {
@@ -69,7 +67,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>The applied index advances monotonically and never beyond the committed index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdvanceAppliedBoundedByCommitIndex(CancellationToken cancellationToken)
     {
@@ -96,7 +93,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>Advancing the applied index releases applied entry payloads from memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdvanceAppliedPrunesMemoryEntries(CancellationToken cancellationToken)
     {
@@ -125,7 +121,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>The applied watermark survives a restart and suppresses re-application of the applied prefix.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdvanceAppliedSurvivesRestart(CancellationToken cancellationToken)
     {
@@ -153,7 +148,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>The internal append retains the immutable entry payload without allocating another copy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendRetainsImmutablePayload(CancellationToken cancellationToken)
     {
@@ -173,7 +167,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>Consecutive entries become durably visible after each appending is acknowledged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendsConsecutiveEntryAfterDurableFlush(CancellationToken cancellationToken)
     {
@@ -201,7 +194,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     /// acknowledged through the retained-frame term check alone: Leader Completeness forbids a conflicting
     /// term at an applied index.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppliedBaseDuplicateAcceptedByTerm(CancellationToken cancellationToken)
     {
@@ -234,7 +226,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A batch entry claiming a conflicting term at an applied index fails readiness instead of being silently accepted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppliedConflictInBatchFailsReadiness(CancellationToken cancellationToken)
     {
@@ -261,7 +252,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A previous-log term conflict at an applied index fails readiness instead of being silently accepted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppliedPreviousLogConflictFailsReadiness(CancellationToken cancellationToken)
     {
@@ -286,7 +276,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A batch whose first entry does not follow the declared predecessor is rejected as malformed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchMustFollowDeclaredPredecessor(CancellationToken cancellationToken)
     {
@@ -310,7 +299,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A bounded read skips the damaged body beyond its exact payload budget until that entry is requested.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ByteBudgetDefersCorruptFrame(CancellationToken cancellationToken)
     {
@@ -335,7 +323,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>The commit index never moves backward even when a lower request arrives.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommitIndexNeverMovesBackward(CancellationToken cancellationToken)
     {
@@ -354,7 +341,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>The readiness predicate uses only the uncommitted tail and stays paired with its status.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommitReadinessTracksTailAndTerm(CancellationToken cancellationToken)
     {
@@ -377,7 +363,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A term conflict at the committed boundary also fails readiness.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedBoundaryConflictFailsReadiness(CancellationToken cancellationToken)
     {
@@ -400,7 +385,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A conflict at or below the committed index fails readiness without truncating anything.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedConflictFailsReadiness(CancellationToken cancellationToken)
     {
@@ -422,7 +406,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>An acknowledged append flushes the log file once and a commit advance flushes the metadata file once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CountsTheFlushesOfAppendAndCommit(CancellationToken cancellationToken)
     {
@@ -448,7 +431,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     /// A heartbeat whose commit index covers a divergent uncommitted entry is refused as a log mismatch and leaves the commit index unchanged;
     /// once the leader append replaced the entry, the commit index advances.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DivergentEntryCommitsAfterReplacement(CancellationToken cancellationToken)
     {
@@ -480,7 +462,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A commit index beyond the durable last index is refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoesNotCommitBeyondDurableLastIndex(CancellationToken cancellationToken)
     {
@@ -502,7 +483,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     /// A leader retransmission of the committed base frame passes the exact payload comparison while the frame
     /// is still retained in memory; the log then stays ready and keeps its last index through application and compaction.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DuplicateAppendAtSnapshotBaseAccepted(CancellationToken cancellationToken)
     {
@@ -525,7 +505,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A duplicate-prefix request cannot commit entries beyond the prefix it validates.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DuplicatePrefixBlocksUnvalidatedTail(CancellationToken cancellationToken)
     {
@@ -552,7 +531,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>An append whose frames reached the disk completes although its cancellation fires before the metadata write behind them.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DurableFramesOutliveLateCancellation(CancellationToken cancellationToken)
     {
@@ -571,7 +549,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>An entry of a term above the request's is refused with its whole batch: a leader never sends one, and the copy keeps its last log term at or below its current term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EntryAboveRequestTermIsRefused(CancellationToken cancellationToken)
     {
@@ -677,7 +654,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(static () => GroupLogCodec.ComputeFrameEncodedLength(int.MaxValue));
 
     /// <summary>A heartbeat with a high commit index does not commit a retained divergent suffix beyond the verified predecessor.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HeartbeatIgnoresDivergentSuffix(CancellationToken cancellationToken)
     {
@@ -735,7 +711,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     /// compacted away and its term is unverifiable, so the below-boundary rule (not a payload comparison) produces
     /// the LogMismatch refusal while Readiness stays Ready.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProbeBelowCompactedBoundaryRejected(CancellationToken cancellationToken)
     {
@@ -760,7 +735,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>After a restart, recovery keeps only the frame offsets of applied entries, and a range read still returns their payloads from disk.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadAfterRestartReadsReleasedFrames(CancellationToken cancellationToken)
     {
@@ -778,7 +752,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A read whose preceding position lies beyond the last index cannot be verified and is reported as not retained.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadAheadOfLogIsNotRetained(CancellationToken cancellationToken)
     {
@@ -792,7 +765,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A read starting right after the last index verifies the last entry and returns nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadAtTailIsEmptyAndRetained(CancellationToken cancellationToken)
     {
@@ -806,7 +778,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A range read refuses a log that is not open yet or already disposed instead of reading stale offsets.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadRefusesWhenNotReady(CancellationToken cancellationToken)
     {
@@ -830,7 +801,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>The newest committed entries read back from disk, applied or not and newest first, up to the requested count.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadsRecentCommittedFromDisk(CancellationToken cancellationToken)
     {
@@ -863,7 +833,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A range read returns applied entries whose payloads were released from memory, read back from their frames, with the position before them and the log bounds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadsReleasedPayloadsFromDisk(CancellationToken cancellationToken)
     {
@@ -879,7 +848,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A range read runs through the last log index, uncommitted tail included, and stops there when the count exceeds it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadsThroughUncommittedTail(CancellationToken cancellationToken)
     {
@@ -895,7 +863,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>Re-appending an already-applied entry is acknowledged idempotently without failing readiness.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReappliedEntryAcknowledgedOnce(CancellationToken cancellationToken)
     {
@@ -916,7 +883,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>The read of the newest committed entries stops as soon as the visitor declines the next one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecentCommittedReadStopsEarly(CancellationToken cancellationToken)
     {
@@ -935,7 +901,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A gap in the batch is rejected without any appending.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RejectsGapWithoutAppend(CancellationToken cancellationToken)
     {
@@ -953,7 +918,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>An oversized frame body length in the committed group log is rejected during recovery instead of renting a multi-GB buffer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RejectsOversizedFrameBodyLength(CancellationToken cancellationToken)
     {
@@ -985,7 +949,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>An appending carrying a lower term than the durable term is rejected before any mutation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RejectsStaleTermBeforeAppend(CancellationToken cancellationToken)
     {
@@ -1006,7 +969,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     /// A re-sent snapshot base entry with a conflicting payload is rejected while the base entry is still
     /// retained in memory, even though the index and term match the snapshot baseline.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ResidentBasePayloadConflictRejected(CancellationToken cancellationToken)
     {
@@ -1054,7 +1016,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>Status exposes the durable group identity and metadata along with the journal watermarks.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StatusExposesDurableGroupMetadata(CancellationToken cancellationToken)
     {
@@ -1079,7 +1040,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>The term at an index is read from the retained entry, zero at the log origin; an index the log does not retain fails.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TermAtReadsRetainedEntries(CancellationToken cancellationToken)
     {
@@ -1100,7 +1060,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>An uncommitted entry conflicting with the leader's batch is truncated and rewritten.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TruncatesConflictingUncommittedTail(CancellationToken cancellationToken)
     {
@@ -1123,7 +1082,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>A conflict in the middle of the log truncates the divergent tail and rewrites it with the leader's entries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TruncatesMidLogConflictAndRewritesTail(CancellationToken cancellationToken)
     {
@@ -1154,7 +1112,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     }
 
     /// <summary>Opening a group outside the local static composition does not create any storage.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnknownGroupCreatesNoDirectory(CancellationToken cancellationToken)
     {

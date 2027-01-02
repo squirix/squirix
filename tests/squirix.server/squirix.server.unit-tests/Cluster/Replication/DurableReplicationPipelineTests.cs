@@ -27,7 +27,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     private const string TailOperationB = "0000000000000000000000000000000b";
 
     /// <summary>The golden trace proves every durable and memory boundary is ordered.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppliesMemoryAfterMajorityCommit(CancellationToken cancellationToken)
     {
@@ -71,7 +70,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     }
 
     /// <summary>Client cancellation after local durability does not abandon resolution or compensate memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationKeepsResolutionOwned(CancellationToken cancellationToken)
     {
@@ -106,7 +104,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     }
 
     /// <summary>A catching-up follower contributes no quorum copy until a repair session marks it ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CatchingUpFollowerCountsOnlyWhenReady(CancellationToken cancellationToken)
     {
@@ -210,7 +207,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     }
 
     /// <summary>Disposal observes stalled followers within the bound instead of hanging.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeDrainExpiresOnStalledFollowers(CancellationToken cancellationToken)
     {
@@ -244,7 +240,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     }
 
     /// <summary>Disposal closes admission before draining an in-flight operation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeStopsAndDrains(CancellationToken cancellationToken)
     {
@@ -284,7 +279,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     }
 
     /// <summary>Follower work started before an exceptional exit remains owned until disposal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExceptionalFanOutStillOwnsFollowerTasks(CancellationToken cancellationToken)
     {
@@ -313,7 +307,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     }
 
     /// <summary>The next commit retries a memory-apply failure after the commit index advances.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedMemoryApplyIsRetriedByLaterCommit(CancellationToken cancellationToken)
     {
@@ -341,7 +334,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     }
 
     /// <summary>A late acknowledgement advances its replica before that replica's next acknowledgement is released.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateAcknowledgementSupportsNextCommit(CancellationToken cancellationToken)
     {
@@ -386,7 +378,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     }
 
     /// <summary>A follower response completing after the deadline is still recorded, not marked lagging.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateFollowerResponseIsRecorded(CancellationToken cancellationToken)
     {
@@ -425,7 +416,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     }
 
     /// <summary>A later commit applies skipped earlier entries in index order.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LaterCommitAppliesSkippedEntries(CancellationToken cancellationToken)
     {
@@ -457,7 +447,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     }
 
     /// <summary>A lagging follower past the observe bound does not block disposal after majority commit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ObserveBoundExpiresOnLaggingFollower(CancellationToken cancellationToken)
     {
@@ -495,7 +484,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     /// A recovered tail of an older term is not committed by counting replicas, even on a majority; a current-term entry above it
     /// commits it transitively, in log order.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveredOlderTermTailWaits(CancellationToken cancellationToken)
     {
@@ -533,7 +521,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     /// An uncommitted tail recovered at start stays retained while only the leader holds it, commits and applies in log order once a
     /// verified follower is admitted at its last index, and new writes continue after it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveredTailCommitsOnAdmission(CancellationToken cancellationToken)
     {
@@ -584,7 +571,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     /// A recovered entry keeps its idempotency pin: a same-identity retry before the commit reports an unknown outcome without
     /// appending anything, and after the commit it replays the outcome the record carries.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveredTailKeepsPinsUntilCommit(CancellationToken cancellationToken)
     {
@@ -621,7 +607,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     }
 
     /// <summary>One shared task instance cannot count as acknowledgements from multiple replicas.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SharedFollowerTaskCountsOnce(CancellationToken cancellationToken)
     {
@@ -646,7 +631,6 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
     }
 
     /// <summary>The timeout budget includes admission and local durable append work.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimeoutIncludesLocalAppend(CancellationToken cancellationToken)
     {

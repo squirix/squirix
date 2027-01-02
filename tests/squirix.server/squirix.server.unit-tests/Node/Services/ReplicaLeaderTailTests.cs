@@ -25,7 +25,6 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>A follower that accepts the caught-up tail but reports a longer log than the leader is held back instead of counting.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LongerFollowerNotReadyAfterCatchUp(CancellationToken cancellationToken)
     {
@@ -49,7 +48,6 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     }
 
     /// <summary>The tail recovered at the first write after a restart is applied in log order before that write.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TailAppliedInOrderBeforeNewWrite(CancellationToken cancellationToken)
     {
@@ -68,7 +66,6 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     }
 
     /// <summary>A tail the followers already hold commits and is applied at the first verification after the restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TailOnMajorityCommitsAtStart(CancellationToken cancellationToken)
     {
@@ -88,7 +85,6 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     }
 
     /// <summary>Followers that hold the commit position but not the tail are caught up with the tail, admitted, and the tail commits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TailOnNoFollowerIsCaughtUp(CancellationToken cancellationToken)
     {
@@ -113,7 +109,6 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     }
 
     /// <summary>A recovered tail is pinned even when the idempotency store is full, so the group still starts and the tail commits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TailPinnedPastFullStore(CancellationToken cancellationToken)
     {
@@ -138,7 +133,6 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     }
 
     /// <summary>A replayed retry of a committed tail entry leaves the log dense: the next new write commits right after the tail.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TailReplayThenNewWriteSucceeds(CancellationToken cancellationToken)
     {
@@ -162,7 +156,6 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     /// A same-identity retry of a tail entry that is not committed yet reports the unknown outcome on every attempt, never a definite
     /// failure and never a re-execution.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TailRetryBeforeCommitIsUnknown(CancellationToken cancellationToken)
     {
@@ -188,7 +181,6 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     }
 
     /// <summary>A same-identity retry of a tail entry after its commit replays the recorded outcome instead of re-executing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TailRetryReturnsOutcomeAfterCommit(CancellationToken cancellationToken)
     {
@@ -211,7 +203,6 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     /// The identifier of a tail entry that is not committed yet, reused with another request, is reported as a reuse while the write is
     /// refused, not as the unknown outcome of the entry.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TailReuseBeforeCommitIsMismatch(CancellationToken cancellationToken)
     {
@@ -236,7 +227,6 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     /// With every follower down the tail stays uncommitted and unapplied, and writes are refused before any append; once a follower is
     /// back, verification admits it into the running coordinator, the tail commits, and writes continue after it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TailWithFollowersDownStaysPending(CancellationToken cancellationToken)
     {
@@ -274,7 +264,6 @@ public sealed class ReplicaLeaderTailTests : ServerUnitTestBase
     /// A commit that advances the leader log while the coordinator starts, as one a disposed coordinator left running does, does not
     /// fault verification: the start reads the status and the tail as one view, so the tail never falls short of the status.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The owned group log is not open.</exception>
     [Test]
     public async Task VerifyToleratesMovingTail(CancellationToken cancellationToken)

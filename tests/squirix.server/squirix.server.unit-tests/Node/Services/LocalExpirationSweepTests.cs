@@ -31,7 +31,6 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
     private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(60);
 
     /// <summary>A write that memory admission refused at the limit is admitted once the sweep removed the entries that filled the cache.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepMakesRoomForRefusedWrite(CancellationToken cancellationToken)
     {
@@ -61,7 +60,6 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
     }
 
     /// <summary>A pass releases the bytes of the expired entries and keeps those of the live one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepReleasesBytesOfExpiredKeys(CancellationToken cancellationToken)
     {
@@ -83,7 +81,6 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
     }
 
     /// <summary>A sweep stopped by the host ends without a failure and logs one shutdown line.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepStopsCleanly(CancellationToken cancellationToken)
     {

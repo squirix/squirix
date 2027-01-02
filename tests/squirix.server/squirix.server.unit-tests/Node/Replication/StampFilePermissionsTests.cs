@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 public sealed class StampFilePermissionsTests : ServerUnitTestBase
 {
     /// <summary>The activated topology stamp is restricted to its owner.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StampFileIsOwnerOnly(CancellationToken cancellationToken)
     {

@@ -47,7 +47,6 @@ public sealed class RespForwardFrameTests
     }
 
     /// <summary>Checks that canonicalizes only one command and preserves binary data.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task PreservesOneBinaryCommand(CancellationToken token)

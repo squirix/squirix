@@ -77,7 +77,6 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     }
 
     /// <summary>A leader whose clock is ahead takes over a key the earlier leader still read live and expires it through a tombstone.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AheadLeaderCommitsExpiryOnTakeover(CancellationToken cancellationToken)
     {
@@ -113,7 +112,6 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     }
 
     /// <summary>A leader whose clock is behind reads a key the earlier leader expired as absent: the tombstone, not its clock, decides.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BehindLeaderKeepsCommittedExpiry(CancellationToken cancellationToken)
     {
@@ -140,7 +138,6 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     }
 
     /// <summary>The snapshot capture of the leader drops a key only once its tombstone is applied; an expired key without one is captured.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedTombstoneSurvivesSnapshot(CancellationToken cancellationToken)
     {
@@ -161,7 +158,6 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     }
 
     /// <summary>A touch and an expired read of one key run in one order: the touch of an expired key deletes it and reports false, and the read misses.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentTouchFollowsExpiration(CancellationToken cancellationToken)
     {
@@ -182,7 +178,6 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     }
 
     /// <summary>Dispose with an expiry queued behind a commit that never ends completes within one shutdown budget and reports the leak once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeBoundsExpiryOnGate(CancellationToken cancellationToken)
     {
@@ -237,7 +232,6 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     }
 
     /// <summary>A replica applying the committed records keeps the entry past its deadline on its own clock until the tombstone is applied.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerKeepsEntryUntilTombstoneCommit(CancellationToken cancellationToken)
     {
@@ -262,7 +256,6 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     }
 
     /// <summary>An expired read whose tombstone cannot reach a majority is refused retryably, and the entry stays in memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoMajorityExpiredReadIsRefusedRetryably(CancellationToken cancellationToken)
     {
@@ -287,7 +280,6 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     }
 
     /// <summary>An update through memory admission of an expired key whose expiry cannot reach a majority fails instead of answering false, and the entry stays in memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task NoMajorityExpiredUpdateFails(CancellationToken cancellationToken)
@@ -313,7 +305,6 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     }
 
     /// <summary>A restart replays the committed tombstone: the expired value does not come back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartDoesNotRestoreExpiredValue(CancellationToken cancellationToken)
     {
@@ -336,7 +327,6 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     }
 
     /// <summary>A restart rebuilds a client outcome that more expiration tombstones than the idempotency store holds followed: a retry replays it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartReplaysOutcomeBehindTombstones(CancellationToken cancellationToken)
     {
@@ -374,7 +364,6 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     }
 
     /// <summary>A touch of a live key wins over the expiry: a later read past the old deadline finds the entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchBeforeDeadlineWins(CancellationToken cancellationToken)
     {
@@ -396,7 +385,6 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     /// An update through memory admission of an expired key without a tombstone commits one record that deletes the key before it answers
     /// false, a retry replays that answer, and a leader whose clock is behind still reads the key absent.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task UpdateCommitsExpiryBeforeAnswering(CancellationToken cancellationToken)
@@ -441,7 +429,6 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     }
 
     /// <summary>An update through memory admission of an absent key answers false without a record; one of a live key commits the new value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task UpdateOfAbsentOrLiveKeyIsUnchanged(CancellationToken cancellationToken)

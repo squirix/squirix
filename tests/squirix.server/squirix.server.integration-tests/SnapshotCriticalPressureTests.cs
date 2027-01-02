@@ -23,7 +23,6 @@ public sealed class SnapshotCriticalPressureTests : NodeIntegrationTestBase
     private static readonly TimeSpan SnapshotTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>A node held at critical pressure by its stored entries still publishes a snapshot once overwrites pass the operation threshold.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotAdvancesWhileMemoryIsCritical(CancellationToken cancellationToken)
     {

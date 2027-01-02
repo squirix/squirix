@@ -18,7 +18,6 @@ namespace Squirix.E2ETests;
 public sealed class LegacyVolumeE2ETests
 {
     /// <summary>A replacement with a different identity cannot reuse a marked volume.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplacementRejectsLegacyVolume(CancellationToken cancellationToken)
     {

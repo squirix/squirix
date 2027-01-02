@@ -14,7 +14,6 @@ namespace Squirix.Server.UnitTests.Threading;
 public sealed class ReferenceCountTests : ServerUnitTestBase
 {
     /// <summary>Concurrent retains and releases that pair up leave the initial reference as the last one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentRetainsAndReleasesBalance(CancellationToken cancellationToken)
     {

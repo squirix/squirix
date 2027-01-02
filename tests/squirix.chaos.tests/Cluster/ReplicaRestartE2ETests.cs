@@ -21,7 +21,6 @@ public sealed class ReplicaRestartE2ETests
     private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(250);
 
     /// <summary>A restarted group owner with durable RF=3 data commits new writes again without being wiped.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaderRestartRegainsWriteQuorum(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class ReplicaRestartE2ETests
     }
 
     /// <summary>A restarted group owner commits on the remaining majority while one follower is down.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartWithFollowerDownCommits(CancellationToken cancellationToken)
     {
@@ -72,7 +70,6 @@ public sealed class ReplicaRestartE2ETests
     /// A group owner killed after a write reached only its own durable log recovers that write once it restarts next to followers that
     /// never received it: the write is committed and applied before any new one, and the group accepts writes again without a wipe.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UncommittedTailRestartRegainsQuorum(CancellationToken cancellationToken)
     {

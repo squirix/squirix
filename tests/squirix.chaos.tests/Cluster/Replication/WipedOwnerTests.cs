@@ -24,7 +24,6 @@ public sealed class WipedOwnerTests : NodeIntegrationTestBase
     /// With automatic failover the other two members elect a leader and the group keeps working; the owner offers nobody, and the elected leader
     /// repairs its copy, which records the elected term and a vote for that leader (#1126).
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -49,7 +48,6 @@ public sealed class WipedOwnerTests : NodeIntegrationTestBase
     }
 
     /// <summary>Without automatic failover the owner refuses the keys of its group as unavailable, and the groups of the other nodes are not affected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

@@ -17,7 +17,6 @@ namespace Squirix.Server.UnitTests.Adapters.Wire;
 public sealed class InvalidValueRejectionTests : IsolatedStorageTestBase
 {
     /// <summary>A refused set leaves no journal frame, no stored value and no flush, and its retry fails identically.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedSetLeavesNothingBehind(CancellationToken cancellationToken)
     {
@@ -47,7 +46,6 @@ public sealed class InvalidValueRejectionTests : IsolatedStorageTestBase
     }
 
     /// <summary>The other value-carrying writes refuse the value the same way and leave no frame.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedValueOnEveryWriteLeavesNoFrame(CancellationToken cancellationToken)
     {

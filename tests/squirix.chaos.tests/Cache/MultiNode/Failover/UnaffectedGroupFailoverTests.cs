@@ -39,7 +39,6 @@ public sealed class UnaffectedGroupFailoverTests
     /// The leader of one group stops while a register workload runs over the keys of every group whose leader is another node. Not one of
     /// its calls fails, none ends with an unknown outcome, and many start between the loss of the leader and the election of the new one.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">A step other than an assertion failed; the message carries the failover timeline.</exception>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]

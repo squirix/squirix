@@ -16,7 +16,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling.Recovery;
 public sealed class JournalReadPathTests : IsolatedStorageTestBase
 {
     /// <summary>Stopping enumeration early releases the active segment without waiting for another read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlyDisposeReleasesActiveFile(CancellationToken cancellationToken)
     {
@@ -57,7 +56,6 @@ public sealed class JournalReadPathTests : IsolatedStorageTestBase
     }
 
     /// <summary>A segment rejected for an invalid header leaves no open handle behind, so the file can be taken exclusively right away.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadAllReleasesSegmentOnBadHeader(CancellationToken cancellationToken)
     {

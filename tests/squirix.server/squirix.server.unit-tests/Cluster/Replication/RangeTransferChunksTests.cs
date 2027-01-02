@@ -121,7 +121,6 @@ public sealed class RangeTransferChunksTests
     }
 
     /// <summary>A valid prefix cannot be sealed as a complete export even if the target supplies a matching prefix hash.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RejectsTruncatedAndDamagedStages(CancellationToken token)
     {

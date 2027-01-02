@@ -50,7 +50,6 @@ public sealed class CatalogBootstrapProgressTests
     }
 
     /// <summary>A revision alone cannot wake a follower, but a newly declared group must do so.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task OnlyDeclarationsWakeFollowers(CancellationToken token)
     {
@@ -68,7 +67,6 @@ public sealed class CatalogBootstrapProgressTests
     }
 
     /// <summary>Data leader entries wake bootstrap only until the initial map is published.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task LeaderWakeEndsAtPublication(CancellationToken token)
     {

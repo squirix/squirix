@@ -15,7 +15,6 @@ namespace Squirix.Server.IntegrationTests;
 public sealed class MetricsEndpointTests : NodeIntegrationTestBase
 {
     /// <summary>Serves metrics when a client escapes a configured path containing a space.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MetricsEndpointMatchesEscapedPath(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class MetricsEndpointTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies a readiness probe feeds replication gauges visible on the metrics endpoint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MetricsEndpointServesReplicationGauges(CancellationToken cancellationToken)
     {

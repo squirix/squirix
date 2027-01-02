@@ -14,7 +14,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class GroupIdempotencyCapacityTests : NodeIntegrationTestBase
 {
     /// <summary>The owned group log of a started RF=3 node holds as many outcomes as the policy hashed into the topology fingerprint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GroupLogUsesPolicyCapacity(CancellationToken cancellationToken)
     {

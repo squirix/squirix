@@ -29,7 +29,6 @@ public sealed class LeaderStopTests
 
     /// <summary>A graceful stop of the leader, found at run time, under a register workload.</summary>
     /// <remarks>The recovery bound is measured from the start of the stop, so the time the stop takes counts against it.</remarks>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]
@@ -40,7 +39,6 @@ public sealed class LeaderStopTests
     /// node form the majority. Writes and reads continue through both faults, the second without a leader change, and a write commits while
     /// the follower is down.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">A step other than an assertion failed; the message carries the failover timeline.</exception>
     [Test]
     [Timeout(120_000)]
@@ -102,7 +100,6 @@ public sealed class LeaderStopTests
     }
 
     /// <summary>An abrupt shutdown of the leader, found at run time, without a graceful drain, under a register workload.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]

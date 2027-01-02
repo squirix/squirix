@@ -37,7 +37,6 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>Repeated checksum refusals are paced per follower while another follower is repaired and admitted in the same pass.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChecksumRetryDoesNotHoldOtherFollowers(CancellationToken cancellationToken)
     {
@@ -132,7 +131,6 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
     }
 
     /// <summary>Checksum retries back off independently of repair signals but never delay the next attempt beyond a readiness polling window.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChecksumRetryStaysWithinReadinessWindow(CancellationToken cancellationToken)
     {
@@ -170,7 +168,6 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A reply of a higher term ends the transfer, is observed by the election state, and releases the pin.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermReplyIsObserved(CancellationToken cancellationToken)
     {
@@ -196,7 +193,6 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
     /// The only live follower needs a transfer: the leader sends it before it has authority, admits it, commits its leader-term entry and gets
     /// authority, all through the readiness service.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaderTransfersBeforeAuthority(CancellationToken cancellationToken)
     {
@@ -243,7 +239,6 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A node that starts leading a group ends the transfer it receives for it first, which frees the apply driver the transfer holds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeadershipEndsTheReceivedTransfer(CancellationToken cancellationToken)
     {
@@ -265,7 +260,6 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
     }
 
     /// <summary>Nothing is captured while the tenure does not lead the term of the log or the election state does not say leader in it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeadershipMustMatchTheLog(CancellationToken cancellationToken)
     {
@@ -296,7 +290,6 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
     /// A promotion that meets the applier lease held, as by a transfer being received, is a retryable fault and not an exception that ends the
     /// election loop: it reports no authority, holds no tenure, and starts leading once the lease is free.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PromotionRetriesWhileLeaseIsHeld(CancellationToken cancellationToken)
     {
@@ -320,7 +313,6 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
     }
 
     /// <summary>The step that runs before a leadership starts is given the group, and runs before the committer holds a tenure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PromotionRunsTheStepBeforeLeading(CancellationToken cancellationToken)
     {
@@ -341,7 +333,6 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
     }
 
     /// <summary>Every accepted reply of the transfer is a contact of the follower and a progress of the transfer, and a stalled transfer is neither.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TransferRepliesAreContactAndProgress(CancellationToken cancellationToken)
     {
@@ -383,7 +374,6 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
     /// A leader of a group it does not own repairs the owner, back after the failover, by a transfer and names itself, not the owner, in every
     /// batch it sends after the transfer: node n1 leads group n2.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TransferToOwnerNamesLeadingNode(CancellationToken cancellationToken)
     {

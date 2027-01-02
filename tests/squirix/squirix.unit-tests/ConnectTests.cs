@@ -18,7 +18,6 @@ namespace Squirix.UnitTests;
 public sealed class ConnectTests
 {
     /// <summary>Verifies explicit remote mode requires at least one endpoint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConnectAsyncOptionsRejectNoEndpoints(CancellationToken cancellationToken)
     {
@@ -32,7 +31,6 @@ public sealed class ConnectTests
     }
 
     /// <summary>Verifies the Uri overload rejects plaintext HTTP endpoints.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConnectAsyncRejectsPlaintextHttpEndpoint(CancellationToken cancellationToken)
     {
@@ -46,7 +44,6 @@ public sealed class ConnectTests
     }
 
     /// <summary>Verifies plaintext HTTP endpoints are rejected during bootstrap configuration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OptionsRejectPlaintextHttpEndpoint(CancellationToken cancellationToken)
     {
@@ -60,7 +57,6 @@ public sealed class ConnectTests
     }
 
     /// <summary>Verifies relative endpoints are rejected as non-absolute server URIs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OptionsRejectRelativeEndpoint(CancellationToken cancellationToken)
     {
@@ -74,7 +70,6 @@ public sealed class ConnectTests
     }
 
     /// <summary>Both settings entry points honor cancellation before reading the file or invoking overrides.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task SettingsCancellationPrecedesBootstrap(CancellationToken token)
     {

@@ -126,7 +126,6 @@ public sealed class MetricsCacheListenerTests : ServerUnitTestBase
     }
 
     /// <summary>Observation waits for an asynchronous result and does not consume it more than once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingReadRecordsOnlyAfterCompletion(CancellationToken cancellationToken)
     {

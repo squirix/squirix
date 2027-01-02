@@ -54,7 +54,6 @@ public sealed class ReplicaStateTransfersTests : IsolatedStorageTestBase
     }
 
     /// <summary>A follower that stalls on a busy journal does not hold the others: the transfer to the healthy one runs in the same pass and admits it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BusyFollowerYieldsToTheOther(CancellationToken cancellationToken)
     {
@@ -76,7 +75,6 @@ public sealed class ReplicaStateTransfersTests : IsolatedStorageTestBase
     }
 
     /// <summary>A busy answer is a contact of the follower and a sign of progress for the election state of the leader; any other refusal is not.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BusyReplyCountsAsProgress(CancellationToken cancellationToken)
     {
@@ -93,7 +91,6 @@ public sealed class ReplicaStateTransfersTests : IsolatedStorageTestBase
     }
 
     /// <summary>Nothing is captured, no pin is taken and no stream starts when nothing is applied or the pipeline of the follower was replaced.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CaptureRefusalsStartNothing(CancellationToken cancellationToken)
     {
@@ -127,7 +124,6 @@ public sealed class ReplicaStateTransfersTests : IsolatedStorageTestBase
     /// A follower behind the compaction boundary is transferred to, caught up from the transferred index, and admitted: the pass sends the
     /// state once, no entry before it, and the pin is released after the admission.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactedFollowerIsTransferred(CancellationToken cancellationToken)
     {
@@ -157,7 +153,6 @@ public sealed class ReplicaStateTransfersTests : IsolatedStorageTestBase
     /// While the log is pinned compaction is skipped like a follower that is not ready, past the retention limit too, and it runs again once
     /// the pin is released.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactionWaitsForThePin(CancellationToken cancellationToken)
     {

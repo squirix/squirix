@@ -46,7 +46,6 @@ public sealed class MemoryAccountingModeTests : NodeIntegrationTestBase
     }
 
     /// <summary>A RAM node reports each refused growing write once and retains the preceding entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RamQuotaReportsOnlyRefusedGrowth(CancellationToken cancellationToken)
     {

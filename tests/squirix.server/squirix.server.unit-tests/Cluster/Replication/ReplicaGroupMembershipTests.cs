@@ -78,7 +78,6 @@ public sealed class ReplicaGroupMembershipTests : ServerUnitTestBase
     }
 
     /// <summary>The registry opens a log for each member group and none for the other groups.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RegistryOpensOnlyMemberGroups(CancellationToken cancellationToken)
     {

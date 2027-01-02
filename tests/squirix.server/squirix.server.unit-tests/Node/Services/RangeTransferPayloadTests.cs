@@ -27,7 +27,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class RangeTransferPayloadTests
 {
     /// <summary>A late source cleanup cannot remove the target copy or a newer return to the source.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ColocatedTransferKeepsConditionalState(CancellationToken token)
     {
@@ -82,7 +81,6 @@ public sealed partial class RangeTransferPayloadTests
     }
 
     /// <summary>A lost source pin invalidates this spool even if an adjacent apply finishes before cleanup.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ExportRejectsTransientPinLoss(CancellationToken token)
     {

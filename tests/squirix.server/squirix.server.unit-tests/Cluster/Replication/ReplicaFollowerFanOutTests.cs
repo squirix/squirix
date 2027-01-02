@@ -40,7 +40,6 @@ public sealed class ReplicaFollowerFanOutTests : ServerUnitTestBase
     }
 
     /// <summary>The second follower that receives the same task is marked lagging and is not observed again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SharedTaskMarksFollowerLagging(CancellationToken cancellationToken)
     {

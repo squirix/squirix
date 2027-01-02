@@ -29,7 +29,6 @@ public sealed class NativeRangeClientTests
     private const string Target = "00000000000000000000000000000003";
 
     /// <summary>A definite stale-leader refusal changes the endpoint and term, retaining the original identity and deadline.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task FollowsNewLeaderWithinOriginalBudget(CancellationToken token)
     {
@@ -68,7 +67,6 @@ public sealed class NativeRangeClientTests
     }
 
     /// <summary>An ambiguous atomic result cannot be replayed as a new call or decomposed into per-key retries.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task LostAtomicReplyRemainsUnknown(CancellationToken token)
     {

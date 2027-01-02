@@ -32,7 +32,6 @@ public sealed class PeerSessionDeadlineTests
     private static readonly TimeSpan DialTimeout = TimeSpan.FromSeconds(1);
 
     /// <summary>Reply cleanup expires independently even when the listener is still serving other sessions.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BlockedReplyWriteExpires(CancellationToken cancellationToken)
     {
@@ -49,7 +48,6 @@ public sealed class PeerSessionDeadlineTests
     }
 
     /// <summary>EOF before the next request header ends the session normally.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EndOfStreamBetweenHeadersEndsSession(CancellationToken cancellationToken)
     {
@@ -59,7 +57,6 @@ public sealed class PeerSessionDeadlineTests
     }
 
     /// <summary>EOF after part of a request header remains a diagnostic failure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EndOfStreamDuringHeaderReportsTruncation(CancellationToken cancellationToken)
     {
@@ -70,7 +67,6 @@ public sealed class PeerSessionDeadlineTests
     }
 
     /// <summary>A call that already spent its budget fails before its endpoint resolver can start a connection.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredBudgetSkipsPeerDial(CancellationToken cancellationToken)
     {
@@ -96,7 +92,6 @@ public sealed class PeerSessionDeadlineTests
     }
 
     /// <summary>A peer session waiting for a new frame releases the read when its idle time elapses.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IdleHeaderReadExpires(CancellationToken cancellationToken)
     {
@@ -111,7 +106,6 @@ public sealed class PeerSessionDeadlineTests
     }
 
     /// <summary>A reply with an incompatible header reports data loss through the peer-call contract.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InvalidReplyHeaderReportsDataLoss(CancellationToken cancellationToken)
     {

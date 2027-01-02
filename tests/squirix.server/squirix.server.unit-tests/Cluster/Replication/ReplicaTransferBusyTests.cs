@@ -20,7 +20,6 @@ public sealed class ReplicaTransferBusyTests : ServerUnitTestBase
     private const string Transfer = "t";
 
     /// <summary>A leader that stops resending a busy step is dropped by the idle timeout like any silent leader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbandonedBusyTransferExpires(CancellationToken cancellationToken)
     {
@@ -39,7 +38,6 @@ public sealed class ReplicaTransferBusyTests : ServerUnitTestBase
     }
 
     /// <summary>A begin at the high-water mark is refused as busy before the sink is entered: nothing is wiped and the copy stays complete.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BeginRefusedBusyKeepsCopyComplete(CancellationToken cancellationToken)
     {
@@ -61,7 +59,6 @@ public sealed class ReplicaTransferBusyTests : ServerUnitTestBase
     }
 
     /// <summary>A busy step answered while the snapshot service failed for good ends the transfer as journal-full and releases the group.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BusyStepWithFailedSnapshotsEndsTransfer(CancellationToken cancellationToken)
     {
@@ -78,7 +75,6 @@ public sealed class ReplicaTransferBusyTests : ServerUnitTestBase
     }
 
     /// <summary>A busy wipe step keeps the ticket and the expected sequence: the identical step is accepted once the journal has room.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BusyWipeKeepsTicketAndSequence(CancellationToken cancellationToken)
     {
@@ -99,7 +95,6 @@ public sealed class ReplicaTransferBusyTests : ServerUnitTestBase
     }
 
     /// <summary>A batch the journal took in part is refused as busy, and the identical batch sent again continues from the first entry not written.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ResentBatchContinuesAfterWritten(CancellationToken cancellationToken)
     {
@@ -123,7 +118,6 @@ public sealed class ReplicaTransferBusyTests : ServerUnitTestBase
     }
 
     /// <summary>A resent batch shorter than what was already written cannot be the same batch: the transfer ends as a checksum mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ShortResentBatchFailsChecksum(CancellationToken cancellationToken)
     {

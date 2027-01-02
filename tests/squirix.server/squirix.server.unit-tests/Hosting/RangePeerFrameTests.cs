@@ -159,7 +159,6 @@ public sealed class RangePeerFrameTests
     }
 
     /// <summary>A new term may take over one source spill, but must never duplicate it.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ResumedExportReclaimsIdleReservation(CancellationToken token)
     {

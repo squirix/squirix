@@ -16,7 +16,6 @@ namespace Squirix.Server.UnitTests.Persistence.Snapshot;
 public sealed class IndexAllocationTests : IsolatedStorageTestBase
 {
     /// <summary>An orphan snapshot above the published index moves the next index past it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AllocateIndexSkipsOrphanSnapshot(CancellationToken cancellationToken)
     {

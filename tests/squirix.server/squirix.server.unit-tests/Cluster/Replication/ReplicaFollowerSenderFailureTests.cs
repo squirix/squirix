@@ -20,7 +20,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
 {
     /// <summary>An entry beyond the backlog cap fails at once, without waiting for the follower.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BacklogBeyondCapFailsAtOnce(CancellationToken cancellationToken)
     {
@@ -55,7 +54,6 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
     }
 
     /// <summary>A byte backlog beyond its cap fails the entry, while a single entry above the cap is still accepted when nothing waits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ByteBacklogCapFailsAtOnce(CancellationToken cancellationToken)
     {
@@ -84,7 +82,6 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
     }
 
     /// <summary>A gateway that ignores cancellation does not hold dispose past the shutdown budget, dispose does not throw, and the leak is reported.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeBoundedWhenCancelIgnored(CancellationToken cancellationToken)
     {
@@ -116,7 +113,6 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
     }
 
     /// <summary>Disposing a sender with a request in flight cancels it and fails the entries still waiting, and a later enqueue fails too.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeFailsPendingAndCancels(CancellationToken cancellationToken)
     {
@@ -147,7 +143,6 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
     /// The ordering of completions does not hold when the sender is disposed: the entries still waiting fail at once while the request in
     /// flight, which holds the earlier entries, may still run, so a caller that needs every entry awaits them in log order.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeFailsWaitingBeforeInFlight(CancellationToken cancellationToken)
     {
@@ -174,7 +169,6 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
     }
 
     /// <summary>A follower that fails the transport gets each entry once: the failure fails its request and nothing is sent again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailingFollowerIsNotRetried(CancellationToken cancellationToken)
     {
@@ -201,7 +195,6 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
     }
 
     /// <summary>A sender that was given no entry never calls the follower.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IdleSenderSendsNothing(CancellationToken cancellationToken)
     {
@@ -217,7 +210,6 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
     /// The acknowledgement of the last entry of a run implies the earlier entries have completed: a refused prefix is already failed and
     /// the entries before the last one of its own request are already acknowledged, which lets a fan-out await only the last task.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LastAckImpliesEarlierTasksCompleted(CancellationToken cancellationToken)
     {
@@ -247,7 +239,6 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
     }
 
     /// <summary>An entry that does not follow the entries enqueued before it is refused instead of being sent out of order.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OutOfOrderEnqueueFails(CancellationToken cancellationToken)
     {
@@ -272,7 +263,6 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
     }
 
     /// <summary>A refused request fails the entries it carried with the refusal, and the entries behind it are still sent, once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusalFailsItsBatchOnly(CancellationToken cancellationToken)
     {
@@ -303,7 +293,6 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
     }
 
     /// <summary>A request that waits for the follower longer than the append timeout is canceled and failed, and the next entry is then sent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimedOutAppendUnblocksNext(CancellationToken cancellationToken)
     {

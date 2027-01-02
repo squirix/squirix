@@ -23,7 +23,6 @@ public sealed class EntryPayloadLimitIntegrationTests : NodeIntegrationTestBase
     private const string NodeB = "node-b";
 
     /// <summary>Large requests and replies keep their complete value when routed through another node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedUpdatePreservesLargePayload(CancellationToken cancellationToken)
     {
@@ -59,7 +58,6 @@ public sealed class EntryPayloadLimitIntegrationTests : NodeIntegrationTestBase
 
     /// <summary>A payload exactly at the limit survives the journal and recovery with its expiration envelope.</summary>
     /// <remarks>Give the isolated RF3 write priority over this 512 MiB recovery to limit disk contention during forwarding.</remarks>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [NotInParallel]
     [ExecutionPriority(Priority.Low)]
@@ -109,7 +107,6 @@ public sealed class EntryPayloadLimitIntegrationTests : NodeIntegrationTestBase
     }
 
     /// <summary>The ingress server answers an oversized header without waiting for the value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RejectsOversizedHeaderBeforeReadingValue(CancellationToken cancellationToken)
     {

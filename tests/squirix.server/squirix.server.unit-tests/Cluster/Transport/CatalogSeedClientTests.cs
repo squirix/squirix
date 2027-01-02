@@ -14,7 +14,6 @@ namespace Squirix.Server.UnitTests.Cluster.Transport;
 public sealed class CatalogSeedClientTests
 {
     /// <summary>A follower refers an applicant to the replacement voter without changing genesis.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(10_000)]
     public async Task FollowerRefersToReplacementVoter(CancellationToken token)
@@ -43,7 +42,6 @@ public sealed class CatalogSeedClientTests
     }
 
     /// <summary>An invalid reply does not hide the next seed's admission result.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(10_000)]
     public async Task InvalidReplyFallsBackToNextSeed(CancellationToken token)

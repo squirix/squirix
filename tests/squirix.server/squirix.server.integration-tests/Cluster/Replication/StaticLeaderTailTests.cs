@@ -31,7 +31,6 @@ public sealed class StaticLeaderTailTests : NodeIntegrationTestBase
     private static readonly string[] FollowerIds = ["node-b", "node-c"];
 
     /// <summary>After concurrent writes stop, each follower reaches the owner commit index, applies every entry, and holds every key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowersApplyTailAfterWritesStop(CancellationToken cancellationToken)
     {

@@ -29,7 +29,6 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A dispose that cuts the commit-index write of the apply loop faults that write with the disposal and leaves the log ready: no append is behind it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeDuringCommitWriteIsRefused(CancellationToken cancellationToken)
     {
@@ -68,7 +67,6 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>A dispose that cuts the term write ahead of the frames is a definite failure: nothing was written, so the log stays ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeDuringTermWriteIsRefused(CancellationToken cancellationToken)
     {
@@ -116,7 +114,6 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
     /// Disposing the log while a caller's frame flush never returns reports that caller's append as unconfirmed, caused by <see cref="ObjectDisposedException" />, within the
     /// budget.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeReleasesCallerStuckInLogFlush(CancellationToken cancellationToken)
     {
@@ -144,7 +141,6 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>Callers queued on the gate behind the stuck holder, even without a cancelable token, are released by the dispose too.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeReleasesQueuedCallersBehindStall(CancellationToken cancellationToken)
     {
@@ -184,7 +180,6 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
     /// Without a stall the dispose drains without the budget ever expiring (its clock never moves), closes the handle, logs no leak, and
     /// later callers get NotReady.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeWithoutStallClosesHandle(CancellationToken cancellationToken)
     {
@@ -212,7 +207,6 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
     /// A flush that lands after the dispose faulted its caller changes no in-memory state, and a restart recovers the late frame as an
     /// uncommitted tail, as after a crash between the frame flush and the metadata publication.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateFlushAfterDisposeIsNoOp(CancellationToken cancellationToken)
     {
@@ -256,7 +250,6 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>A flush that fails after the dispose cut the append short keeps the shutdown fault and leaves memory untouched; the log stays latched failed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateFlushFailureKeepsDisposeFault(CancellationToken cancellationToken)
     {
@@ -287,7 +280,6 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>A caller queued behind a stuck holder, and a later caller, are refused as shutdown before any frame is scheduled; the holder stays unconfirmed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedAppendRefusedOnShutdown(CancellationToken cancellationToken)
     {
@@ -332,7 +324,6 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
     /// The timed-out dispose logs the leak once and leaves the handle open under the stuck flush: once released, the flush completes on
     /// the same handle instead of failing on a closed one.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StuckFlushDisposeLeaksHandleLoudly(CancellationToken cancellationToken)
     {
@@ -366,7 +357,6 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
     /// A commit-index advance stuck in its metadata write is faulted by the dispose, and the shutdown fault neither fails readiness nor
     /// advances the in-memory commit index.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StuckMetaFlushFaultsCommitAdvance(CancellationToken cancellationToken)
     {

@@ -29,7 +29,6 @@ public sealed class CatalogLogReplayTests
     private static readonly Guid Cluster = Id(21);
 
     /// <summary>A metadata snapshot anchors replay of the committed suffix when no earlier projection survives.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task CompactedCatalogRestoresSuffix(CancellationToken token)
     {
@@ -62,7 +61,6 @@ public sealed class CatalogLogReplayTests
     }
 
     /// <summary>A new term and delayed abort cannot erase a committed geometry barrier or publish it prematurely.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task DecisionSurvivesNewTermAndReplay(CancellationToken token)
     {
@@ -134,7 +132,6 @@ public sealed class CatalogLogReplayTests
     }
 
     /// <summary>Projects only the committed metadata voters through replay and a durable checkpoint round trip.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task MetadataRoutingUsesCommittedVoting(CancellationToken token)
     {
@@ -179,7 +176,6 @@ public sealed class CatalogLogReplayTests
     }
 
     /// <summary>A published catalog revision survives restart without flushing a second copy of its applied marker.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task LiveCheckpointCarriesAppliedIndex(CancellationToken token)
     {
@@ -220,7 +216,6 @@ public sealed class CatalogLogReplayTests
     }
 
     /// <summary>Recovery repairs the applied marker when the checkpoint was already published before interruption.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishedCheckpointRepairsApplyMarker(CancellationToken cancellationToken)
     {
@@ -246,7 +241,6 @@ public sealed class CatalogLogReplayTests
     }
 
     /// <summary>A retry after losing the reply and compacting the removal log observes the original retirement.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task CompactionRetainsRemovalIdentity(CancellationToken token)
     {
@@ -291,7 +285,6 @@ public sealed class CatalogLogReplayTests
     }
 
     /// <summary>A join never implies group creation and a rejected layout leaves no genesis behind.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RangeProvisioningIsAdmissionIndependent(CancellationToken token)
     {
@@ -328,7 +321,6 @@ public sealed class CatalogLogReplayTests
     }
 
     /// <summary>A restart before genesis keeps the leader term but cannot invent an admission or map.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RangeRestartBeforeGenesis(CancellationToken token)
     {
@@ -356,7 +348,6 @@ public sealed class CatalogLogReplayTests
     }
 
     /// <summary>Genesis remains unavailable until committed and a restart applies only the committed admission suffix.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplayAppliesOnlyCommittedSuffix(CancellationToken cancellationToken)
     {
@@ -391,7 +382,6 @@ public sealed class CatalogLogReplayTests
     }
 
     /// <summary>Replay fails closed when a committed genesis differs from the disk-bound manifest.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplayRefusesConflictingGenesis(CancellationToken cancellationToken)
     {
@@ -413,7 +403,6 @@ public sealed class CatalogLogReplayTests
     }
 
     /// <summary>A conflicting committed join preserves the admitted identity and allows subsequent joins to apply.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplayRejectsConflictingJoinAndContinues(CancellationToken cancellationToken)
     {

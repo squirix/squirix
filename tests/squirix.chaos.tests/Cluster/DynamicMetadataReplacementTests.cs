@@ -12,7 +12,6 @@ namespace Squirix.ChaosTests.Cluster;
 public sealed class DynamicMetadataReplacementTests
 {
     /// <summary>With only one original metadata voter alive the replacement admits peers before and after their abrupt restart.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(155_000)]
     public Task ReplacedMetadataVoterKeepsAdmission(CancellationToken token) =>

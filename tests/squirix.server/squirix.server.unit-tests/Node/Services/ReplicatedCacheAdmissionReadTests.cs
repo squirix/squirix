@@ -82,7 +82,6 @@ public sealed class ReplicatedCacheAdmissionReadTests : ServerUnitTestBase
     }
 
     /// <summary>A leader cut off from its followers does not answer an update of a key it lacks from its own memory: the refusal is the read quorum failing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PartitionedLeaderRefusesMissingKeyUpdate(CancellationToken cancellationToken)
     {

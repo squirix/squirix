@@ -59,7 +59,6 @@ public sealed class ReplicaFollowerNotCompleteTests : ServerUnitTestBase
     }
 
     /// <summary>A heartbeat of the current leader that an incomplete copy refuses as incomplete is a leader contact: the copy then refuses a pre-vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HeartbeatKeepsIncompleteCopyFromPreVote(CancellationToken cancellationToken)
     {
@@ -106,7 +105,6 @@ public sealed class ReplicaFollowerNotCompleteTests : ServerUnitTestBase
     /// An incomplete copy that voted in a higher term answers an append of the older term with the incomplete code and its own term, which the
     /// leader's election state observes like any reply.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IncompleteCopyReportsItsHigherTerm(CancellationToken cancellationToken)
     {
@@ -125,7 +123,6 @@ public sealed class ReplicaFollowerNotCompleteTests : ServerUnitTestBase
     }
 
     /// <summary>An offer to an incomplete copy is refused, reports the incomplete state, and changes nothing on disk.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OfferToIncompleteCopyIsRefused(CancellationToken cancellationToken)
     {

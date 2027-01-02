@@ -48,7 +48,6 @@ public sealed class PromotionLatencyTests : NodeIntegrationTestBase
     /// out the vote timeout for the voter that is gone. The vote timeout is long here so that a round waiting for the silent voter is
     /// caught; the probe and vote mechanisms themselves are covered by ReplicaReadinessProbeTests and ReplicaVoteRoundTests.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

@@ -14,7 +14,6 @@ namespace Squirix.E2ETests.Cache.SingleNode;
 public sealed class ExpirationAddSetTests : ClockTestBase
 {
     /// <summary>Verifies value-based TryAddAsync applies absolute expiration options to the stored entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddAppliesAbsoluteExpiry(CancellationToken cancellationToken)
     {
@@ -42,7 +41,6 @@ public sealed class ExpirationAddSetTests : ClockTestBase
     }
 
     /// <summary>Verifies AddAsync and TryAddAsync replace expired values.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddOperationsReplaceExpiredValues(CancellationToken cancellationToken)
     {
@@ -59,7 +57,6 @@ public sealed class ExpirationAddSetTests : ClockTestBase
     }
 
     /// <summary>Verifies GetExpirationAsync returns remaining expiration for expiring entries and null for persistent or missing ones.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetExpirationAsyncReturnsRemainingOrNull(CancellationToken cancellationToken)
     {
@@ -87,7 +84,6 @@ public sealed class ExpirationAddSetTests : ClockTestBase
     }
 
     /// <summary>Verifies GetValueAsync reflects presence and expiration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetValueAsyncReflectsPresenceAndExpiry(CancellationToken cancellationToken)
     {
@@ -105,7 +101,6 @@ public sealed class ExpirationAddSetTests : ClockTestBase
     }
 
     /// <summary>Verifies AddAsync and TryAddAsync succeed with immediate expiration and leave no live keys.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ImmediateExpiryLeavesNoLiveKeys(CancellationToken cancellationToken)
     {
@@ -123,7 +118,6 @@ public sealed class ExpirationAddSetTests : ClockTestBase
     }
 
     /// <summary>Verifies value-based SetAsync applies relative expiration options to the stored entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetAsyncOptionsApplyRelativeExpiry(CancellationToken cancellationToken)
     {
@@ -139,7 +133,6 @@ public sealed class ExpirationAddSetTests : ClockTestBase
     }
 
     /// <summary>Verifies value-based SetAsync without expiration clears the TTL when overwriting an existing expiring entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetAsyncWithoutExpiryClearsTtl(CancellationToken cancellationToken)
     {

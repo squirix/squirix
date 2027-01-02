@@ -55,7 +55,6 @@ public sealed class ReplicaJsonValueTests : IsolatedStorageTestBase
     }
 
     /// <summary>An object with more properties than a 16-bit count holds keeps its bytes on every path.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WideObjectKeepsBytesOnEveryPath(CancellationToken cancellationToken)
     {

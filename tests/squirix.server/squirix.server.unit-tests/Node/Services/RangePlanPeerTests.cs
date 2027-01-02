@@ -73,7 +73,6 @@ public sealed class RangePlanPeerTests
     }
 
     /// <summary>A receipt without a physical key must sort before the neighboring cache entry with the same hash.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RoundTripAndContinueAfterReceipt(CancellationToken token)
     {

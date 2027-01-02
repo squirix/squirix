@@ -36,7 +36,6 @@ public sealed class JournalRetentionQuotaTests : IsolatedStorageTestBase
     protected override string TempDirectoryName => "squirix-retention-quota";
 
     /// <summary>After retention deleted the covered segments a restart recovers the snapshot and the tail that follows it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartAfterRetentionRecoversTail(CancellationToken cancellationToken)
     {
@@ -67,7 +66,6 @@ public sealed class JournalRetentionQuotaTests : IsolatedStorageTestBase
     /// A node at its journal quota is admitted again once a snapshot lets retention delete the covered segments, with no append in between to
     /// trigger the counter read, and the counters never fall below what is on disk.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetentionFreesQuotaWithoutAppend(CancellationToken cancellationToken)
     {

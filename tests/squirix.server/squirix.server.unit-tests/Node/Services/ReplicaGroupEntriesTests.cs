@@ -27,7 +27,6 @@ public sealed class ReplicaGroupEntriesTests : ServerUnitTestBase
     private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(60);
 
     /// <summary>The walk of one group yields exactly the entries that group owns, with their deadlines and values.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GroupWalkYieldsOnlyItsEntries(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class ReplicaGroupEntriesTests : ServerUnitTestBase
     }
 
     /// <summary>An entry past its deadline is not yielded when the local clock decides expiry, because the cache already hides it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PastDeadlineEntryHiddenWithLocalExpiry(CancellationToken cancellationToken)
     {
@@ -66,7 +64,6 @@ public sealed class ReplicaGroupEntriesTests : ServerUnitTestBase
     /// An entry past its deadline is yielded when expiry is decided by committed records, because the cache keeps it until a record removes it;
     /// the sweep relies on this to find it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PastDeadlineEntryKeptWithCommittedExpiry(CancellationToken cancellationToken)
     {
@@ -83,7 +80,6 @@ public sealed class ReplicaGroupEntriesTests : ServerUnitTestBase
     }
 
     /// <summary>The walk of every group names the owner of each entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WalkOfAllGroupsNamesOwners(CancellationToken cancellationToken)
     {

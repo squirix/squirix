@@ -17,7 +17,6 @@ public sealed class StructuredValueFidelityE2ETests : TestBase
     private const string SpacedObject = """{"id": 1,"id": 2, "n":1.2345678901234567890123,"nested":{"a":[1, 2 ,3]}}""";
 
     /// <summary>A get-or-add that adds returns the instance the factory created, and one over a present key returns the stored value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetOrAddReturnsCreatedInstanceWhenAdded(CancellationToken cancellationToken)
     {
@@ -35,7 +34,6 @@ public sealed class StructuredValueFidelityE2ETests : TestBase
     }
 
     /// <summary>A remove answers whether it removed, and the value is gone.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveAnswersWithoutTheValue(CancellationToken cancellationToken)
     {
@@ -51,7 +49,6 @@ public sealed class StructuredValueFidelityE2ETests : TestBase
     }
 
     /// <summary>An untyped cache reads an int as a long and a number element as an element, and every other scalar as itself.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UntypedCacheReadsDocumentedKinds(CancellationToken cancellationToken)
     {

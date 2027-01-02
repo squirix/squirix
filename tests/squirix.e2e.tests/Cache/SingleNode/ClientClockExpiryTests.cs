@@ -21,7 +21,6 @@ public sealed class ClientClockExpiryTests : ClockTestBase
     private static readonly TimeSpan Lifetime = TimeSpan.FromHours(1);
 
     /// <summary>A read reports the entry deadline on the client clock, not on the server clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EntryDeadlineReadsOnClientClock(CancellationToken cancellationToken)
     {
@@ -38,7 +37,6 @@ public sealed class ClientClockExpiryTests : ClockTestBase
     }
 
     /// <summary>Verifies Set, Touch, and GetOrAdd reject an absolute expiration in the past.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OperationsRejectPastAbsoluteExpiry(CancellationToken cancellationToken)
     {
@@ -78,7 +76,6 @@ public sealed class ClientClockExpiryTests : ClockTestBase
     }
 
     /// <summary>The same absolute instant passed to <c language="csharp">SetAsync</c> and to <c language="csharp">TouchAsync</c> gives the same lifetime.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetAndTouchShareAbsoluteLifetime(CancellationToken cancellationToken)
     {
@@ -101,7 +98,6 @@ public sealed class ClientClockExpiryTests : ClockTestBase
     }
 
     /// <summary>An entry that never expires reads back with the largest deadline instead of overflowing on the client clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnboundedDeadlineReadsAsMaxValue(CancellationToken cancellationToken)
     {

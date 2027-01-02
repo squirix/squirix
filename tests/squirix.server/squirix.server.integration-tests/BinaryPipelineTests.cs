@@ -141,7 +141,6 @@ public sealed class BinaryPipelineTests : NodeIntegrationTestBase
     }
 
     /// <summary>Both sets are prepared before admission resumes. Each retains its own record in a single flush.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task DistinctSetsShareSync(CancellationToken token)
     {
@@ -182,7 +181,6 @@ public sealed class BinaryPipelineTests : NodeIntegrationTestBase
     }
 
     /// <summary>Closing a TLS connection after handoff cannot revoke either queued set.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task DisconnectAfterHandoff(CancellationToken token)
     {
@@ -247,7 +245,6 @@ public sealed class BinaryPipelineTests : NodeIntegrationTestBase
     }
 
     /// <summary>A repeated key and a read split consecutive sets without hiding the intermediate value.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RepeatedKeyAndRead(CancellationToken token)
     {
@@ -271,7 +268,6 @@ public sealed class BinaryPipelineTests : NodeIntegrationTestBase
     }
 
     /// <summary>Opposing key orders drain across multiple full connection windows.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task OppositeOrdersDrain(CancellationToken token)
     {

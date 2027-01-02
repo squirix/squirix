@@ -36,7 +36,6 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
     /// A node whose memory the copies of followed groups fill refuses a write that grows memory in a group it leads, still applies the entries
     /// that group committed since, and still admits a remove.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FilledNodeRefusesGrowthStillApplies(CancellationToken cancellationToken)
     {
@@ -81,7 +80,6 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
     }
 
     /// <summary>Each follower that applied the committed entries of the group accounts exactly the entries it holds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerAccountsTheEntriesItApplied(CancellationToken cancellationToken)
     {

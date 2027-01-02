@@ -51,7 +51,6 @@ public sealed class ServerPhaseBudgetTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Caller cancellation during a budget-limited backoff remains caller cancellation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerCancelDuringBackoff(CancellationToken cancellationToken)
     {
@@ -68,7 +67,6 @@ public sealed class ServerPhaseBudgetTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Independent clocks retain separate operation and attempt timers.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IndependentClocksRetainBothLimits(CancellationToken cancellationToken)
     {
@@ -88,7 +86,6 @@ public sealed class ServerPhaseBudgetTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Retrying a timed-out attempt retains the time spent before the next attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetryKeepsRemainingBudget(CancellationToken cancellationToken)
     {
@@ -139,7 +136,6 @@ public sealed class ServerPhaseBudgetTests : DisposableServerUnitTestBase
     }
 
     /// <summary>An operation whose budget is already spent never enters the action or creates a timer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SpentBudgetDoesNotStartAttempt(CancellationToken cancellationToken)
     {

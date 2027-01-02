@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Architecture;
 public sealed class ServerProjectArchitectureTests : ServerUnitTestBase
 {
     /// <summary>Ensures standalone server bootstrap starts through the public native lifecycle.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BootstrapSourcesUsePackageHostStartup(CancellationToken cancellationToken)
     {
@@ -78,7 +77,6 @@ public sealed class ServerProjectArchitectureTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures InternalsVisibleTo grants match the approved server allowlist.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InternalsVisibleToMatchesAllowlist(CancellationToken cancellationToken)
     {
@@ -133,7 +131,6 @@ public sealed class ServerProjectArchitectureTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures product code does not use access-check bypass attributes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SourcesMustNotUseIgnoresAccessChecksTo(CancellationToken cancellationToken)
     {

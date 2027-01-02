@@ -48,7 +48,6 @@ public sealed class ClusterIdentityTlsOptionsTests
     }
 
     /// <summary>Releasing a node ends its options lifetime and releases its material hold. The next startup can issue fresh options.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReleaseDisposesNodePeerOptions(CancellationToken cancellationToken)
     {
@@ -81,7 +80,6 @@ public sealed class ClusterIdentityTlsOptionsTests
     }
 
     /// <summary>A second startup or material lookup leaves the running startup's options and material usable until its own release.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SecondStartupLeavesRunningPeerOptions(CancellationToken cancellationToken)
     {

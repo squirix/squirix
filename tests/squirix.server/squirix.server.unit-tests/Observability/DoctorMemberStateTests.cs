@@ -21,7 +21,6 @@ public sealed class DoctorMemberStateTests : ServerUnitTestBase
     private const string FingerprintHex = "0A0B";
 
     /// <summary>The line names a complete copy, an incomplete copy, and an unseeded copy with or without an offer; none of them is a mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReportsMemberStateOfCopies(CancellationToken cancellationToken)
     {

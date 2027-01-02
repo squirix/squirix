@@ -17,7 +17,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class GroupLogAuditTests : GroupLogAuditFixture
 {
     /// <summary>Writes committed through the leader, one of them retried, appear once each and identically on every member.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedWritesPassTheAudit(CancellationToken cancellationToken)
     {
@@ -40,7 +39,6 @@ public sealed class GroupLogAuditTests : GroupLogAuditFixture
     }
 
     /// <summary>A committed pressure removal is applied to all three replicas.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MemoryEvictionAgreesOnAllCopies(CancellationToken cancellationToken)
     {

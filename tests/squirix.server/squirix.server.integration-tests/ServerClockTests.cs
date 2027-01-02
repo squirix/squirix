@@ -36,7 +36,6 @@ public sealed class ServerClockTests : NodeIntegrationTestBase
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
     /// <summary>The node rate limiter rejects once its burst is spent and admits again after the server clock advances one second.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NodeRateLimitRefillsOnServerClock(CancellationToken cancellationToken)
     {
@@ -70,7 +69,6 @@ public sealed class ServerClockTests : NodeIntegrationTestBase
     }
 
     /// <summary>The forwarding call policy the node builds makes one attempt and runs its attempt timeout on the server clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PeerAttemptTimeoutRunsOnServerClock(CancellationToken cancellationToken)
     {
@@ -106,7 +104,6 @@ public sealed class ServerClockTests : NodeIntegrationTestBase
     }
 
     /// <summary>The snapshot age in the readiness details grows with the server clock the snapshot was stamped with.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotAgeFollowsServerClock(CancellationToken cancellationToken)
     {
@@ -130,7 +127,6 @@ public sealed class ServerClockTests : NodeIntegrationTestBase
     }
 
     /// <summary>A journal I/O call in progress degrades readiness once the server clock passes the stall threshold, with no real stall.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The host journal does not expose its stall probe.</exception>
     [Test]
     public async Task StallDegradesReadinessOnServerClock(CancellationToken cancellationToken)

@@ -45,12 +45,10 @@ public sealed class ReplicaPublishBudgetTests : IsolatedStorageTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>N serial writes on a healthy RF=3 group publish metadata exactly the budgeted number of times on the leader and on each follower.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task SerialWritesStayWithinPublishBudget(CancellationToken cancellationToken) => AssertBudgetAsync(Dir, ["n2", "n3"], cancellationToken);
 
     /// <summary>N serial writes on a healthy two-copy group, whose majority is both copies, stay within the same per-node budget.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task TwoCopiesStayWithinPublishBudget(CancellationToken cancellationToken) => AssertBudgetAsync(Dir, ["n2"], cancellationToken);
 

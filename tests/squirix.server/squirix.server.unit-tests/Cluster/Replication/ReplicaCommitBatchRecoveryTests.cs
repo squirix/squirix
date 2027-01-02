@@ -30,7 +30,6 @@ public sealed class ReplicaCommitBatchRecoveryTests : ServerUnitTestBase
     /// A run of four entries appended as one request and torn inside the third frame recovers the first two as an uncommitted tail; a
     /// coordinator started on that tail commits and applies them with the first entry of the new term, in log order.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TornRunPrefixIsCommittedByNextTerm(CancellationToken cancellationToken)
     {

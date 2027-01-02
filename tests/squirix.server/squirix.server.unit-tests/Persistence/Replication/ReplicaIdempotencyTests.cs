@@ -369,7 +369,6 @@ public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
     }
 
     /// <summary>Durable tail truncation releases reservations carried by the removed indexes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TruncationReleasesPendingOnUpdate(CancellationToken cancellationToken)
     {

@@ -22,7 +22,6 @@ public sealed class StateInstallBeginTests : ServerUnitTestBase
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
     /// <summary>A higher leader term is adopted with the vote cleared; the same term keeps the term and the vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BeginAdoptsHigherTermAndClearsVote(CancellationToken cancellationToken)
     {
@@ -79,7 +78,6 @@ public sealed class StateInstallBeginTests : ServerUnitTestBase
     }
 
     /// <summary>An accepted begin holds the incomplete record in both slots, and leaves the log, the commit index and the applied index as they were.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BeginMarksBothSlotsAndKeepsTheLog(CancellationToken cancellationToken)
     {
@@ -106,7 +104,6 @@ public sealed class StateInstallBeginTests : ServerUnitTestBase
     }
 
     /// <summary>An index below the durable commit index is refused as not ready: durable watermarks never move back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BeginRefusesIndexBelowCommit(CancellationToken cancellationToken)
     {
@@ -123,7 +120,6 @@ public sealed class StateInstallBeginTests : ServerUnitTestBase
     }
 
     /// <summary>A log that is not open refuses the begin as not ready and writes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BeginRefusesLogThatIsNotOpen(CancellationToken cancellationToken)
     {
@@ -137,7 +133,6 @@ public sealed class StateInstallBeginTests : ServerUnitTestBase
     }
 
     /// <summary>A leader term below the durable term is refused, and the metadata keeps its bytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BeginRefusesStaleTerm(CancellationToken cancellationToken)
     {
@@ -154,7 +149,6 @@ public sealed class StateInstallBeginTests : ServerUnitTestBase
     }
 
     /// <summary>A leader of another topology or an older generation is refused, and the metadata keeps its bytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BeginRefusesTopologyMismatch(CancellationToken cancellationToken)
     {
@@ -173,7 +167,6 @@ public sealed class StateInstallBeginTests : ServerUnitTestBase
     }
 
     /// <summary>An unseeded copy is not repaired by this path: the begin is refused as unseeded and the metadata keeps its bytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BeginRefusesUnseededCopy(CancellationToken cancellationToken)
     {
@@ -190,7 +183,6 @@ public sealed class StateInstallBeginTests : ServerUnitTestBase
     }
 
     /// <summary>The complete flag read without the gate follows the transfer: set while complete, clear from the begin, set again by the completion.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompleteFlagFollowsTheTransfer(CancellationToken cancellationToken)
     {
@@ -209,7 +201,6 @@ public sealed class StateInstallBeginTests : ServerUnitTestBase
     }
 
     /// <summary>A copy that is incomplete already accepts the begin again, which publishes the record to both slots once more.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RepeatedBeginIsAccepted(CancellationToken cancellationToken)
     {

@@ -67,7 +67,6 @@ public sealed class RangeTransferReplayTests
     }
 
     /// <summary>A restored cursor cannot accept an old suffix, missing chunk or unconfirmed activation.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task PartialStageReplaysUntilPublication(CancellationToken token)
     {

@@ -131,7 +131,6 @@ public sealed class GroupOutcomeEvictionTests : ServerUnitTestBase
     }
 
     /// <summary>The minimum retention defaults to the retention through the options, so a full table refuses until the outcome expires.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OptionsDefaultFloorToRetention(CancellationToken cancellationToken)
     {
@@ -153,7 +152,6 @@ public sealed class GroupOutcomeEvictionTests : ServerUnitTestBase
     }
 
     /// <summary>A minimum retention set in the options reaches the table of the follower log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OptionsFloorReachesTable(CancellationToken cancellationToken)
     {

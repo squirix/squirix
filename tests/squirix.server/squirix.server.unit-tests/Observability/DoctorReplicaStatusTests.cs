@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Observability;
 public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
 {
     /// <summary>A joined node checks only groups assigned to it by the current catalog.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task JoinedNodeUsesCurrentAssignments(CancellationToken token)
     {
@@ -149,7 +148,6 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>A root-level catalog is never a range volume, even with compatible genesis bytes.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RejectsUnmarkedCatalogWithoutWrites(CancellationToken token)
     {
@@ -163,7 +161,6 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>A standalone directory has no implicit replica group.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task StandaloneDoesNotActivate(CancellationToken token)
     {

@@ -25,7 +25,6 @@ namespace Squirix.Server.UnitTests.Node.App.Decorators;
 public sealed class StringWriteSizingTests : ServerUnitTestBase
 {
     /// <summary>A growing write refused by admission leaves the resident of a full cache available.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedInsertKeepsEvictionCandidate(CancellationToken cancellationToken)
     {

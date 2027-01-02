@@ -42,7 +42,6 @@ public sealed class DeposedLeaderTests : IsolatedStorageTestBase
     /// The owner's append to n2 is held past the commit budget while n3 is down. Meanwhile a newer leader reaches n2, which refuses the
     /// late append of the old term: no majority forms, and the owner commits nothing.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateAppendAfterNewerTermCommitsNothing(CancellationToken cancellationToken)
     {
@@ -99,7 +98,6 @@ public sealed class DeposedLeaderTests : IsolatedStorageTestBase
     /// The leader of term 2 appends an entry no follower takes; a leader of term 3 replaces it in this node's log. The retirement then
     /// applies what the old term committed, and the replaced entry is neither committed nor applied.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetireAfterRewriteAppliesNothing(CancellationToken cancellationToken)
     {

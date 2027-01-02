@@ -29,7 +29,6 @@ public sealed class ReplicaCompactionTests : ServerUnitTestBase
     /// A store already past its idempotency capacity compacts, and an outcome applied while the snapshot is published keeps the log ready:
     /// committed outcomes are never refused for the capacity, before or after the snapshot is published.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactPastCapacityStaysReady(CancellationToken cancellationToken)
     {
@@ -71,7 +70,6 @@ public sealed class ReplicaCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>Only the applied index compacts: an index below it, a committed index above it, and an uncommitted index are refused, and nothing changes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactRefusesIndexOtherThanApplied(CancellationToken cancellationToken)
     {
@@ -92,7 +90,6 @@ public sealed class ReplicaCompactionTests : ServerUnitTestBase
     /// A log whose commit index runs ahead of its applied index compacts through the applied index and keeps every frame above it: the
     /// committed entries still to apply and the uncommitted tail.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactThroughAppliedKeepsCommittedTail(CancellationToken cancellationToken)
     {
@@ -111,7 +108,6 @@ public sealed class ReplicaCompactionTests : ServerUnitTestBase
     /// <summary>
     /// Compaction refuses an index below the applied watermark, so committed-and-applied frames are never dropped by a snapshot that does not cover them, and changes nothing.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactionRefusesBelowAppliedMark(CancellationToken cancellationToken)
     {
@@ -150,7 +146,6 @@ public sealed class ReplicaCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>A failed replacement after flushing the compacted file preserves the original durable journal and the readable published snapshot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedReplacementPreservesDurableJournal(CancellationToken cancellationToken)
     {
@@ -193,7 +188,6 @@ public sealed class ReplicaCompactionTests : ServerUnitTestBase
     /// A failure after the snapshot is published and the rewritten log is flushed to its temp file, before it is swapped in, leaves a log
     /// that reopens with the committed tail above the snapshot.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FaultKeepsCommittedTail(CancellationToken cancellationToken)
     {
@@ -238,7 +232,6 @@ public sealed class ReplicaCompactionTests : ServerUnitTestBase
     /// A crash while a state transfer replaces the journal recovers the snapshot boundary as the commit and applied watermark, so no entry the
     /// snapshot covers is handed out for application, and the copy stays incomplete because the complete record was never written.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallCrashKeepsAppliedAtBoundary(CancellationToken cancellationToken)
     {
@@ -290,7 +283,6 @@ public sealed class ReplicaCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>Probing below the snapshot boundary after compaction returns a log mismatch without failing readiness.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProbeBelowBoundaryReturnsMismatch(CancellationToken cancellationToken)
     {
@@ -345,7 +337,6 @@ public sealed class ReplicaCompactionTests : ServerUnitTestBase
     /// between publishing that snapshot and the next compaction leaves valid durable state that must not be
     /// reported as a committed gap.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoversJournalInsideNewerSnapshotPrefix(CancellationToken cancellationToken)
     {
@@ -392,7 +383,6 @@ public sealed class ReplicaCompactionTests : ServerUnitTestBase
     /// A restart after compacting through the applied index recovers the snapshot, the commit index above it, and every retained frame, and
     /// the log compacts again once the retained committed entries are applied.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveryKeepsCommittedTailAboveSnapshot(CancellationToken cancellationToken)
     {
@@ -415,7 +405,6 @@ public sealed class ReplicaCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>Compaction retains the snapshot and recovers the uncommitted tail after restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetainsInstallableStateForLaggingReplica(CancellationToken cancellationToken)
     {

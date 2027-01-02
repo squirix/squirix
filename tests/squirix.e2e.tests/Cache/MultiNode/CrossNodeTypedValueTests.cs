@@ -15,7 +15,6 @@ namespace Squirix.E2ETests.Cache.MultiNode;
 public sealed class CrossNodeTypedValueTests : CrossNodeTestBase
 {
     /// <summary>Verifies CustomRecordRoundTripsAcrossTwoNodes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CustomRecordRoundTripsAcrossTwoNodes(CancellationToken cancellationToken)
     {
@@ -35,7 +34,6 @@ public sealed class CrossNodeTypedValueTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies GetOrAddStoresCustomRecordForRemoteOwner.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetOrAddStoresCustomRecordForRemoteOwner(CancellationToken cancellationToken)
     {
@@ -57,7 +55,6 @@ public sealed class CrossNodeTypedValueTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies MutableClassRoundTripsAcrossTwoNodes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MutableClassRoundTripsAcrossTwoNodes(CancellationToken cancellationToken)
     {
@@ -77,7 +74,6 @@ public sealed class CrossNodeTypedValueTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies RemoteOwnerCustomRecordRoundTripsNodes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoteOwnerCustomRecordRoundTripsNodes(CancellationToken cancellationToken)
     {
@@ -91,7 +87,6 @@ public sealed class CrossNodeTypedValueTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies RemoveDeletesRemoteOwnerCustomRecord.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveDeletesRemoteOwnerCustomRecord(CancellationToken cancellationToken)
     {
@@ -103,7 +98,6 @@ public sealed class CrossNodeTypedValueTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies UpdateKeepsExpiryOfRemoteCustomRecord.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateKeepsExpiryOfRemoteCustomRecord(CancellationToken cancellationToken)
     {

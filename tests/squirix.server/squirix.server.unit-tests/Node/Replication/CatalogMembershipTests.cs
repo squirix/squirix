@@ -20,7 +20,6 @@ public sealed class CatalogMembershipTests
     private static readonly Guid Operation = Id(19);
 
     /// <summary>Admission advances catalog state while the existing route and its epoch remain valid.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdmissionDoesNotAdvanceRangeRevision(CancellationToken cancellationToken)
     {
@@ -42,7 +41,6 @@ public sealed class CatalogMembershipTests
     }
 
     /// <summary>Retrying admission using a reopened catalog returns the original admitted node and operation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdmissionRetryUsesDurableIdentity(CancellationToken cancellationToken)
     {
@@ -162,7 +160,6 @@ public sealed class CatalogMembershipTests
     }
 
     /// <summary>A replacement keeps both RF5 majorities during transition and restores the new voters from disk.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task Rf5RestoresReplacedCatalogVoter(CancellationToken token)
     {

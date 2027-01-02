@@ -21,7 +21,6 @@ public sealed class SnapshotCutMeasurements : IsolatedStorageTestBase
     private const int Keys = 4096;
 
     /// <summary>Compare both capture paths without competing writers, then verify the external merge.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Explicit]
     public async Task PairedCuts(CancellationToken token)

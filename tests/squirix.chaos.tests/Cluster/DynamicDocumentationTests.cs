@@ -11,7 +11,6 @@ namespace Squirix.ChaosTests.Cluster;
 public sealed class DynamicDocumentationTests
 {
     /// <summary>Both protocols retain their confirmed writes across a fourth node joining and a new range leader being elected.</summary>
-    /// <param name="token">The test cancellation token.</param>
     /// <returns>The deployment and verification task.</returns>
     [Test]
     [Timeout(55_000)]

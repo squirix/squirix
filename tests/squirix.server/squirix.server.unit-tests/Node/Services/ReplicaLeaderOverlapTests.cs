@@ -27,12 +27,10 @@ public sealed class ReplicaLeaderOverlapTests : IsolatedStorageTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(5);
 
     /// <summary>A durable follower majority cannot complete the commit while the leader's local flush is held.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task CommitWaitsForLocalFlush(CancellationToken cancellationToken) => VerifyCommitAsync(false, cancellationToken);
 
     /// <summary>A local flush failure after replication produces an unknown outcome, never success or definite refusal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task FailedLocalFlushIsUnknown(CancellationToken cancellationToken) => VerifyCommitAsync(true, cancellationToken);
 
@@ -138,7 +136,6 @@ public sealed class ReplicaLeaderOverlapTests : IsolatedStorageTestBase
     }
 
     /// <summary>The static pipeline does not register a callback that can publish a locally unflushed entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaticPipelineUsesDurableAppend(CancellationToken cancellationToken)
     {

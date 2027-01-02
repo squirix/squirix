@@ -19,7 +19,6 @@ public sealed class GroupSnapshotPublishedImageTests : ServerUnitTestBase
     private const string GroupId = "n2";
 
     /// <summary>The encoded image equals the image in the published slots byte for byte, and the reader decodes it to the snapshot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EncodedImageEqualsPublishedFile(CancellationToken cancellationToken)
     {

@@ -24,7 +24,6 @@ public sealed class ReplicaFollowerOrderingTests : IsolatedStorageTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>Disposing the owner cancels the append a follower never answered and returns, instead of leaving the call parked.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeClosesFollowerSenders(CancellationToken cancellationToken)
     {
@@ -53,7 +52,6 @@ public sealed class ReplicaFollowerOrderingTests : IsolatedStorageTestBase
     /// An in-process restart of the coordinator, after a write failed at its local append, delivers the appends still queued for a slow
     /// follower before the new pipeline sends it anything, so the follower stays in step without a refusal.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedAppendsSurviveRestart(CancellationToken cancellationToken)
     {
@@ -97,7 +95,6 @@ public sealed class ReplicaFollowerOrderingTests : IsolatedStorageTestBase
     }
 
     /// <summary>A follower that does not answer never holds up a commit: the other follower makes the majority.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SlowFollowerDoesNotDelayMajority(CancellationToken cancellationToken)
     {
@@ -127,7 +124,6 @@ public sealed class ReplicaFollowerOrderingTests : IsolatedStorageTestBase
     /// A follower whose append of entry N is slow is not sent entry N+1 before it answers, so it ends holding both without refusing
     /// either, while the group commits both at the majority of the other follower.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SlowFollowerGetsAppendsInOrder(CancellationToken cancellationToken)
     {

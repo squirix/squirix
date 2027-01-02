@@ -24,7 +24,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class RespCacheTests
 {
     /// <summary>Denied writes never reach the cache, even after a client presents a valid token.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task AppliesNativeAuthorizationToCache(CancellationToken cancellationToken)
@@ -43,7 +42,6 @@ public sealed class RespCacheTests
     }
 
     /// <summary>A smaller response must not expose bytes from a previous buffered read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task BufferedRepliesPreserveLengths(CancellationToken cancellationToken)
@@ -111,7 +109,6 @@ public sealed class RespCacheTests
     }
 
     /// <summary>RESP finds a native UTF-16 key after other entries are written.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task ReadsUnicodeKeyAfterOtherWrites(CancellationToken cancellationToken)
@@ -136,7 +133,6 @@ public sealed class RespCacheTests
     }
 
     /// <summary>An overloaded read reports a server error instead of looking like a cache miss.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task ReportsAdmissionErrorsInsteadOfMisses(CancellationToken cancellationToken)
@@ -154,7 +150,6 @@ public sealed class RespCacheTests
     }
 
     /// <summary>A local UTF-8 read reuses the single admission slot already acquired for the request.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task ReusesAdmissionForUtf8Read(CancellationToken cancellationToken)
@@ -175,7 +170,6 @@ public sealed class RespCacheTests
     }
 
     /// <summary>Only the explicit RESP namespace shares bytes with the native cache route.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task StoresBytesInIsolatedNativeNamespace(CancellationToken cancellationToken)
@@ -205,7 +199,6 @@ public sealed class RespCacheTests
     }
 
     /// <summary>Malformed UTF-8 and oversized keys cannot alias valid cache entries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task ValidatesKeysWithoutNormalization(CancellationToken cancellationToken)

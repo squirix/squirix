@@ -20,7 +20,6 @@ public sealed class ReplicaGroupElectionSeedingTests : ServerUnitTestBase
     private static readonly string[] Three = ["n2", "n1", "n3"];
 
     /// <summary>The own group is led at term one as soon as its copy is complete, the way it was before copies could be unseeded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompleteOwnGroupLeadsAtTermOne(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class ReplicaGroupElectionSeedingTests : ServerUnitTestBase
     }
 
     /// <summary>A copy of another group that is not complete does not campaign once the election timeout fires, asks nobody for a vote, and reports the denial.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnseededCopyDoesNotCampaign(CancellationToken cancellationToken)
     {
@@ -70,7 +68,6 @@ public sealed class ReplicaGroupElectionSeedingTests : ServerUnitTestBase
     }
 
     /// <summary>The own group over an unseeded copy is not led at term one, and every step reports the same denial.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnseededOwnGroupIsNotLed(CancellationToken cancellationToken)
     {

@@ -22,7 +22,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class ConnectionAdmissionTests
 {
     /// <summary>A metadata manager can supply the issuer and signing key without inheriting the IdentityModel base class.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AcceptsIssuerAndKeyFromNonBaseManager(CancellationToken cancellationToken)
     {
@@ -44,7 +43,6 @@ public sealed class ConnectionAdmissionTests
     }
 
     /// <summary>A metadata lookup cannot admit a connection that expired while it was suspended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredDuringLookupIsRejected(CancellationToken cancellationToken) => _ = await Assert.That(await AdmitAfterLookupAsync(0, cancellationToken)).IsFalse();
 
@@ -82,12 +80,10 @@ public sealed class ConnectionAdmissionTests
     }
 
     /// <summary>A metadata lookup cannot retain options that were replaced while it was suspended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReloadDuringLookupIsRejected(CancellationToken cancellationToken) => _ = await Assert.That(await AdmitAfterLookupAsync(1, cancellationToken)).IsFalse();
 
     /// <summary>A suspended lookup still admits the same trusted configuration within the lifetime bounds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnchangedLookupWithinBoundsIsAccepted(CancellationToken cancellationToken) =>
         _ = await Assert.That(await AdmitAfterLookupAsync(2, cancellationToken)).IsTrue();

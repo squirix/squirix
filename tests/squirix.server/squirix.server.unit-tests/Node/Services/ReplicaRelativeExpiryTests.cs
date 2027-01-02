@@ -132,7 +132,6 @@ public sealed class ReplicaRelativeExpiryTests : ServerUnitTestBase
     }
 
     /// <summary>Two back-to-back reads agree on the absolute deadline even if the quorum start is still ahead.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task InitialReadsPreserveDeadline(CancellationToken token)
     {
@@ -182,7 +181,6 @@ public sealed class ReplicaRelativeExpiryTests : ServerUnitTestBase
     }
 
     /// <summary>A side-of-deadline vote alone cannot justify a numerical lifetime.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task WideClockIntervalRefusesDuration(CancellationToken token)
     {
@@ -199,7 +197,6 @@ public sealed class ReplicaRelativeExpiryTests : ServerUnitTestBase
     }
 
     /// <summary>A timer completing cannot extend a vote's lifetime.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task FutureStartRechecksFreshness(CancellationToken token)
     {
@@ -243,7 +240,6 @@ public sealed class ReplicaRelativeExpiryTests : ServerUnitTestBase
     }
 
     /// <summary>A future decision cannot reduce the TTL of another key or a version from a different group.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task TtlFloorBelongsToOneVersion(CancellationToken token)
     {

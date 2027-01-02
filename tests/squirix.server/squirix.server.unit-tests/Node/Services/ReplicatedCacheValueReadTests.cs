@@ -38,7 +38,6 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
     private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(60);
 
     /// <summary>A value read with the deadline, which the replicated cache answers from its entry read, carries the value and the deadline of a live entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DeadlineReadCarriesEntryDeadline(CancellationToken cancellationToken)
     {
@@ -63,7 +62,6 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
     }
 
     /// <summary>A value read of an expired entry commits its tombstone on the leader and misses, as an entry read does.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredValueReadCommitsTombstone(CancellationToken cancellationToken)
     {
@@ -89,7 +87,6 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
     /// A value read that finds its entry expired while a write lands before the leader decides the expiry reports the live value the leader
     /// finds, and commits no tombstone.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredValueReadReturnsLeaderLiveValue(CancellationToken cancellationToken)
     {
@@ -133,7 +130,6 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
     /// A read whose expiry the leader answers with an entry the reader's clock already finds past its deadline is refused retryably instead
     /// of returning the stale entry.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LiveAnswerPastDeadlineIsPending(CancellationToken cancellationToken)
     {
@@ -159,7 +155,6 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
     }
 
     /// <summary>A hit on a live entry completes synchronously with the value; its allocations are measured by ReplicatedCacheValueReadBenchmarks.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LiveHitCompletesSynchronously(CancellationToken cancellationToken)
     {
@@ -183,7 +178,6 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
     }
 
     /// <summary>A start the committer refuses fails every queued expired read with the expiration-pending refusal, and the entries stay in memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedStartFailsQueuedReadsRetryably(CancellationToken cancellationToken)
     {

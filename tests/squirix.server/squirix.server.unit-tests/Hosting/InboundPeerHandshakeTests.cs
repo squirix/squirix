@@ -30,7 +30,6 @@ public sealed class InboundPeerHandshakeTests : ServerUnitTestBase
     private static readonly string[] ConfiguredPeers = ["node-b"];
 
     /// <summary>Verifies the client certificate of an accepted connection reaches the request pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AcceptedClientCertificateReachesRequest(CancellationToken cancellationToken)
     {
@@ -59,7 +58,6 @@ public sealed class InboundPeerHandshakeTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a client certificate of another authority is refused and logged with the chain reason.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClientOfOtherAuthorityIsRefused(CancellationToken cancellationToken)
     {
@@ -89,7 +87,6 @@ public sealed class InboundPeerHandshakeTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a client that presents no certificate is refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClientWithoutCertificateIsRefused(CancellationToken cancellationToken)
     {
@@ -114,7 +111,6 @@ public sealed class InboundPeerHandshakeTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a client certificate of a configured peer completes the handshake and nothing is logged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConfiguredPeerCompletesHandshake(CancellationToken cancellationToken)
     {
@@ -142,7 +138,6 @@ public sealed class InboundPeerHandshakeTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies the listener negotiates the versioned peer protocol.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ListenerNegotiatesPeerProtocol(CancellationToken cancellationToken)
     {
@@ -168,7 +163,6 @@ public sealed class InboundPeerHandshakeTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a refused client certificate is logged with the remote endpoint of the connection.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedClientIsLoggedWithRemoteEndpoint(CancellationToken cancellationToken)
     {
@@ -197,7 +191,6 @@ public sealed class InboundPeerHandshakeTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies every connection of a handshake shares one server certificate context, so the server chain is not rebuilt per handshake.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ServerCertificateContextIsShared(CancellationToken cancellationToken)
     {

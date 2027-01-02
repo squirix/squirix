@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 public sealed class ReplicaCommitBatchIdentityTests : ServerUnitTestBase
 {
     /// <summary>The entries of a run are applied without the ambient scope of the caller, while a single entry still is applied in it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchEntriesApplyWithoutCallerScope(CancellationToken cancellationToken)
     {
@@ -37,7 +36,6 @@ public sealed class ReplicaCommitBatchIdentityTests : ServerUnitTestBase
     }
 
     /// <summary>The run is copied: emptying the caller's list after the call returns does not disturb the background observation that still reads the run.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchOutlivesCallerList(CancellationToken cancellationToken)
     {
@@ -69,7 +67,6 @@ public sealed class ReplicaCommitBatchIdentityTests : ServerUnitTestBase
     }
 
     /// <summary>A run that holds one identity twice is refused before anything is reserved.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchRepeatingIdentityIsRefused(CancellationToken cancellationToken)
     {
@@ -93,7 +90,6 @@ public sealed class ReplicaCommitBatchIdentityTests : ServerUnitTestBase
     }
 
     /// <summary>A run with an entry that reuses the identity of a committed operation is refused before anything is reserved, and the committed record stays.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchReusingCommittedIdentityIsRefused(CancellationToken cancellationToken)
     {
@@ -119,7 +115,6 @@ public sealed class ReplicaCommitBatchIdentityTests : ServerUnitTestBase
     }
 
     /// <summary>A run with an entry that reuses an identity still unresolved from a commit in flight is refused and leaves the pin of that commit alone.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchReusingInFlightIdentityIsRefused(CancellationToken cancellationToken)
     {
@@ -159,7 +154,6 @@ public sealed class ReplicaCommitBatchIdentityTests : ServerUnitTestBase
     }
 
     /// <summary>A same-identity retry of an entry of a run in flight replays the outcome of that entry, not the outcome of the last entry the run resolves with.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetryOfRunEntryReplaysItsOwnOutcome(CancellationToken cancellationToken)
     {

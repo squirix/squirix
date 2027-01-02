@@ -22,7 +22,6 @@ namespace Squirix.Server.UnitTests.Architecture;
 public sealed class ReplicationDependencyArchitectureTests : ServerUnitTestBase
 {
     /// <summary>Checks the replication namespace dependency boundaries using the configured patterns.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NsDepCopPolicyMatchesReplicationDag(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class ReplicationDependencyArchitectureTests : ServerUnitTestBase
     }
 
     /// <summary>Replication sources must not declare writable static fields.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplicationHasNoWritableStaticFields(CancellationToken cancellationToken)
     {

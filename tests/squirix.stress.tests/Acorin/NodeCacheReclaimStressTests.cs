@@ -35,7 +35,6 @@ public sealed class NodeCacheReclaimStressTests : ServerUnitTestBase
     };
 
     /// <summary>UpdateAsync must not report success on a key that is concurrently reclaimed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateNoFalseSuccessWhenReclaimed(CancellationToken cancellationToken)
     {

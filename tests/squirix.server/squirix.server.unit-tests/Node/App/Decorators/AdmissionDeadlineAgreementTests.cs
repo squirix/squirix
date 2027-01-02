@@ -30,7 +30,6 @@ public sealed class AdmissionDeadlineAgreementTests : DisposableServerUnitTestBa
     private readonly Meter _testMeter = new("test");
 
     /// <summary>A write with a relative expiration that fits the limit exactly is admitted and records what admission computed; with one byte less it is refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpirationWriteFitsExactlyThenIsRefused(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class AdmissionDeadlineAgreementTests : DisposableServerUnitTestBa
     }
 
     /// <summary>A write of an object value with a relative expiration, sized by the production estimator, fits exactly and records what admission computed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ObjectValueWriteFitsExactlyThenIsRefused(CancellationToken cancellationToken)
     {
@@ -74,7 +72,6 @@ public sealed class AdmissionDeadlineAgreementTests : DisposableServerUnitTestBa
     }
 
     /// <summary>An update of a tagged entry is admitted exactly when the growth the cache records fits; with one byte less it is refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TaggedUpdateFitsExactlyThenIsRefused(CancellationToken cancellationToken)
     {

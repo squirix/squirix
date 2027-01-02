@@ -35,7 +35,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
     /// <summary>A log below both thresholds is left alone without taking the commit gate.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BelowThresholdKeepsLog(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>A follower whose append failed is taken out of the quorum, and its slot keeps the log as not ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DownFollowerKeepsLog(CancellationToken cancellationToken)
     {
@@ -72,7 +70,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     /// Past the retention limit a follower that is down no longer keeps the log: the leader compacts without it and reports it left behind,
     /// for a state transfer to repair it when it returns.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DownFollowerPastLimitIsLeftBehind(CancellationToken cancellationToken)
     {
@@ -92,7 +89,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>The first compaction retains the entire WAL and keeps its last term from the snapshot baseline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FirstCompactionRetainsFullWal(CancellationToken cancellationToken)
     {
@@ -112,7 +108,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>A ready follower that has not acknowledged every committed entry keeps the log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerBehindKeepsLog(CancellationToken cancellationToken)
     {
@@ -130,7 +125,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>A follower slot that is not verified ready keeps the log: the leader cannot tell which entries that follower still needs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerNotReadyKeepsLog(CancellationToken cancellationToken)
     {
@@ -145,7 +139,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>A restarted owner whose commit coordinator has not started yet does not compact.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotStartedIsNotReady(CancellationToken cancellationToken)
     {
@@ -159,7 +152,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>A snapshot past the maximum snapshot size keeps the log, and readiness stays untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OversizedSnapshotKeepsLog(CancellationToken cancellationToken)
     {
@@ -176,7 +168,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>A committed entry whose memory apply failed keeps the log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingApplyKeepsLog(CancellationToken cancellationToken)
     {
@@ -200,7 +191,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>Past the retention limit, with every follower ready and holding the log, the compaction is an ordinary one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadyFollowersPastLimitCompact(CancellationToken cancellationToken)
     {
@@ -213,7 +203,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>Below the retention limit a follower that is not ready keeps the log; one byte later it no longer does.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetentionLimitIsTheLogSize(CancellationToken cancellationToken)
     {
@@ -234,7 +223,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     /// An entry appended locally but not committed keeps the log, even with every follower verified at the commit index: the followers may
     /// still need it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UncommittedTailKeepsLog(CancellationToken cancellationToken)
     {
@@ -252,7 +240,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>A committed entry whose idempotency outcome is still unresolved keeps the log, and readiness stays untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnresolvedOutcomeKeepsLog(CancellationToken cancellationToken)
     {
@@ -267,7 +254,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     }
 
     /// <summary>Writes can reach a quorum while the captured snapshot file is being prepared.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteDuringSnapshotPreparation(CancellationToken cancellationToken)
     {
@@ -320,7 +306,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     /// A write arriving while the step holds the commit gate waits for it, then appends right after the compacted log, with the
     /// snapshot baseline as its predecessor.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteWaitsForCompaction(CancellationToken cancellationToken)
     {

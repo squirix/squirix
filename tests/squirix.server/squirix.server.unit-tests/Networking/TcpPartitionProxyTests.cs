@@ -19,7 +19,6 @@ public sealed class TcpPartitionProxyTests
     private static readonly TimeSpan WaiterGuard = TimeSpan.FromSeconds(10);
 
     /// <summary>Waiters share updates while cancellation affects only its own waiter and later waits still observe new data.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledWaiterDoesNotLoseUpdates(CancellationToken cancellationToken)
     {
@@ -262,7 +261,6 @@ public sealed class TcpPartitionProxyTests
     }
 
     /// <summary>Only matched live and new connections are reset, while a kept socket can still exchange bytes.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task SelectivePartitionKeepsOtherClient(CancellationToken token)
     {

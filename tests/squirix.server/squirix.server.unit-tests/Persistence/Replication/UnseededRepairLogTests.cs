@@ -27,7 +27,6 @@ public sealed class UnseededRepairLogTests : ServerUnitTestBase
     /// The begin writes nothing and the copy stays unseeded at term zero; the end makes it complete at the snapshot, with the leader's term and a
     /// vote for the leader in each metadata slot alone.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CeilingRepairRecordsVote(CancellationToken cancellationToken)
     {
@@ -59,7 +58,6 @@ public sealed class UnseededRepairLogTests : ServerUnitTestBase
     /// A crash after the snapshot is published but before the complete record leaves the copy unseeded after a restart, refusing votes; the next
     /// transfer of a leader that checked the term ceiling completes it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CrashBeforeRecordStaysUnseeded(CancellationToken cancellationToken)
     {
@@ -93,7 +91,6 @@ public sealed class UnseededRepairLogTests : ServerUnitTestBase
     }
 
     /// <summary>A transfer cut short after its begin leaves the copy unseeded after a restart: it still refuses votes and adopts no term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CutRepairLeavesCopyUnseeded(CancellationToken cancellationToken)
     {
@@ -119,7 +116,6 @@ public sealed class UnseededRepairLogTests : ServerUnitTestBase
     /// A copy that voted, lost its disk and was repaired in the same term refuses another candidate in that term; the leader's own request is a
     /// replay, and a later term is open again.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RepairedCopyVotesOnceInTerm(CancellationToken cancellationToken)
     {

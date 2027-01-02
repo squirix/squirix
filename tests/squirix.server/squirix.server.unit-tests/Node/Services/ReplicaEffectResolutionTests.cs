@@ -38,7 +38,6 @@ public sealed class ReplicaEffectResolutionTests : ServerUnitTestBase
     }
 
     /// <summary>An inconsistent record is never applied: memory is left untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InconsistentRecordNeverReachesMemory(CancellationToken cancellationToken)
     {

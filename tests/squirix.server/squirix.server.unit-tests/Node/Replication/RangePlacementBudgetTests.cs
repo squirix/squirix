@@ -294,7 +294,6 @@ public sealed class RangePlacementBudgetTests
     }
 
     /// <summary>Terminal removal survives snapshots and reserves every identity even for a spare without votes.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RetirementFencesOldVolume(CancellationToken token)
     {

@@ -26,7 +26,6 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>Independent frames queued behind a stalled writer are combined into fewer file writes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedFramesShareSegmentWrites(CancellationToken cancellationToken)
     {

@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
 {
     /// <summary>Entries parked under a lease still count against the backlog cap.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BacklogFullWhilePaused(CancellationToken cancellationToken)
     {
@@ -44,7 +43,6 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     }
 
     /// <summary>A lease is granted only once the request in flight is answered, and that request's entry is still acknowledged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BeginCatchUpWaitsForRequestInFlight(CancellationToken cancellationToken)
     {
@@ -71,7 +69,6 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     }
 
     /// <summary>A canceled wait for the request in flight resumes the live sends, and a later lease is still granted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelledBeginCatchUpResumesSender(CancellationToken cancellationToken)
     {
@@ -105,7 +102,6 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     }
 
     /// <summary>A lease keeps one request in flight; a second send before the answer fails without reaching the follower.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CatchUpSendIsOneAtATime(CancellationToken cancellationToken)
     {
@@ -135,7 +131,6 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     }
 
     /// <summary>A lease's request is bounded by the sender's append timeout on the sender's clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CatchUpSendTimesOutOnSenderClock(CancellationToken cancellationToken)
     {
@@ -171,7 +166,6 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     }
 
     /// <summary>A closed sender grants no lease.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClosedSenderRefusesLease(CancellationToken cancellationToken)
     {
@@ -187,7 +181,6 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     }
 
     /// <summary>Disposing the sender cancels the lease's request in flight; the lease can still be disposed afterwards.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeCancelsCatchUpRequest(CancellationToken cancellationToken)
     {
@@ -219,7 +212,6 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     }
 
     /// <summary>A drain cancels the drain token at once, before it waits for the lease, so a lease holder waiting on the drain's gate can give up.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DrainCancelsDrainStarted(CancellationToken cancellationToken)
     {
@@ -245,7 +237,6 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     }
 
     /// <summary>A drain waits for the active lease to end before it waits for the loop that sends the rest.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DrainWaitsForLease(CancellationToken cancellationToken)
     {
@@ -275,7 +266,6 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     }
 
     /// <summary>An entry enqueued while a lease is held waits; the lease's own request goes out, and the entry follows once the lease ends.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LiveEntriesParkWhilePaused(CancellationToken cancellationToken)
     {
@@ -311,7 +301,6 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     /// Ending a lease acknowledges the waiting entries the catch-up delivered, with the acknowledgement the live path would build, and
     /// sends the rest naming the delivered entry as their predecessor.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ResumeAcknowledgesHeldEntries(CancellationToken cancellationToken)
     {
@@ -348,7 +337,6 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     }
 
     /// <summary>Only one lease may be active on a sender.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SecondLeaseIsRefused(CancellationToken cancellationToken)
     {
@@ -371,7 +359,6 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     }
 
     /// <summary>Once a drain started, the lease's next send is refused so the catch-up ends instead of spending the drain budget.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SendAfterDrainIsRefused(CancellationToken cancellationToken)
     {

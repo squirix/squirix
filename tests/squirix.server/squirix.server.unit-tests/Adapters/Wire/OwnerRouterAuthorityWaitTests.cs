@@ -56,7 +56,6 @@ public sealed class OwnerRouterAuthorityWaitTests
     }
 
     /// <summary>A forwarded call whose node does not get authority within the wait is refused as before, without running.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InternalCallWithoutAuthorityIsRefused(CancellationToken cancellationToken)
     {

@@ -98,7 +98,6 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
     }
 
     /// <summary>An append to a learner whose channel is pending registration reports transport unavailability.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendToUnregisteredPeerIsUnavailable(CancellationToken cancellationToken)
     {
@@ -115,7 +114,6 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
     }
 
     /// <summary>A call issued after the pool started to dispose is refused without reaching the transport.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallAfterPoolDisposeIsRefused(CancellationToken cancellationToken)
     {
@@ -141,7 +139,6 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
     }
 
     /// <summary>Disposing the pool cancels a replication call in flight, which fails, and disposes the call's client only after that.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PoolDisposeCancelsInFlightCall(CancellationToken cancellationToken)
     {
@@ -161,7 +158,6 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
     }
 
     /// <summary>Disposing the pool fails a vote in flight instead of reporting an answer, and disposes the client only after that.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PoolDisposeCancelsInFlightVote(CancellationToken cancellationToken)
     {
@@ -220,7 +216,6 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
     }
 
     /// <summary>A socket failure during peer connection is reported to replication as an unavailable peer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SocketFailureIsReportedAsUnavailable(CancellationToken cancellationToken)
     {
@@ -237,7 +232,6 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
     }
 
     /// <summary>Vote and pre-vote calls issued after the pool started to dispose are refused without reaching the transport.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteCallAfterPoolDisposeIsRefused(CancellationToken cancellationToken)
     {
@@ -256,7 +250,6 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
     }
 
     /// <summary>A vote whose header carries no leader identity still reaches the transport, because none is sent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteWithoutLeaderIdReachesTransport(CancellationToken cancellationToken)
     {

@@ -16,7 +16,6 @@ namespace Squirix.E2ETests.Cache.SingleNode;
 public sealed class TypedValueTests : TestBase
 {
     /// <summary>Verifies TryAddReturnsFalseForExistingRecord.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddExistingKeepsOriginal(CancellationToken cancellationToken)
     {
@@ -30,7 +29,6 @@ public sealed class TypedValueTests : TestBase
     }
 
     /// <summary>Verifies AddThrowsForExistingCustomRecord.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddThrowsForExistingCustomRecord(CancellationToken cancellationToken)
     {
@@ -48,7 +46,6 @@ public sealed class TypedValueTests : TestBase
     }
 
     /// <summary>Verifies CustomRecordRoundTripsOnSingleNode.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CustomRecordRoundTripsOnSingleNode(CancellationToken cancellationToken)
     {
@@ -61,7 +58,6 @@ public sealed class TypedValueTests : TestBase
     }
 
     /// <summary>Verifies GetEntryReturnsTypedValueAndMetadata.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetEntryReturnsTypedValueAndMetadata(CancellationToken cancellationToken)
     {
@@ -76,7 +72,6 @@ public sealed class TypedValueTests : TestBase
     }
 
     /// <summary>Verifies GetOrAddUsesFactoryProducedRecord.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetOrAddUsesFactoryProducedRecord(CancellationToken cancellationToken)
     {
@@ -96,7 +91,6 @@ public sealed class TypedValueTests : TestBase
     }
 
     /// <summary>Verifies MutableClassRoundTripsOnSingleNode.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MutableClassRoundTripsOnSingleNode(CancellationToken cancellationToken)
     {
@@ -109,7 +103,6 @@ public sealed class TypedValueTests : TestBase
     }
 
     /// <summary>Verifies RecordRoundTripsEmptyCollections.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecordRoundTripsEmptyCollections(CancellationToken cancellationToken)
     {
@@ -122,7 +115,6 @@ public sealed class TypedValueTests : TestBase
     }
 
     /// <summary>Verifies RecordRoundTripsNullValueProperty.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecordRoundTripsNullValueProperty(CancellationToken cancellationToken)
     {
@@ -135,7 +127,6 @@ public sealed class TypedValueTests : TestBase
     }
 
     /// <summary>Verifies RecordRoundTripsUnicodeText.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecordRoundTripsUnicodeText(CancellationToken cancellationToken)
     {
@@ -148,7 +139,6 @@ public sealed class TypedValueTests : TestBase
     }
 
     /// <summary>Verifies RemoveExpiryClearsRecordOnSingleNode.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpiryClearsRecordOnSingleNode(CancellationToken cancellationToken)
     {
@@ -164,7 +154,6 @@ public sealed class TypedValueTests : TestBase
     }
 
     /// <summary>Verifies TouchUpdatesCustomRecordExpirySingleNode.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchUpdatesCustomRecordExpirySingleNode(CancellationToken cancellationToken)
     {
@@ -182,7 +171,6 @@ public sealed class TypedValueTests : TestBase
     }
 
     /// <summary>Verifies UpdatePreservesCustomRecordExpiry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdatePreservesCustomRecordExpiry(CancellationToken cancellationToken)
     {

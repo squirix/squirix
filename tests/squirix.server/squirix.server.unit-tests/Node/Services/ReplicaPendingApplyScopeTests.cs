@@ -23,7 +23,6 @@ public sealed class ReplicaPendingApplyScopeTests : IsolatedStorageTestBase
     private const string CallerOperationId = "0123456789abcdef0123456789abcdef";
 
     /// <summary>Both the retained entry and its successor apply with replica durability active.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetainedAndNewEntriesUseReplicaContext(CancellationToken cancellationToken)
     {

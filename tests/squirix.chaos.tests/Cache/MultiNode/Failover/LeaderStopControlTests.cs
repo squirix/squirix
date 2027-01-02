@@ -50,7 +50,6 @@ public sealed class LeaderStopControlTests
     /// The owner of the group stops while failover is off: no node takes the group over within the recovery bound, every write and read of
     /// the group through a survivor is refused meanwhile, and the survivors still serve their own groups.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]

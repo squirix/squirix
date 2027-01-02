@@ -15,7 +15,6 @@ namespace Squirix.UnitTests;
 public sealed class AsyncLazyInitializerTests
 {
     /// <summary>Canceled work leaves the shared task canceled rather than faulted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationCancelsSharedTask(CancellationToken cancellationToken)
     {
@@ -44,7 +43,6 @@ public sealed class AsyncLazyInitializerTests
     }
 
     /// <summary>A failure of the single run reaches every caller.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailureReachesEveryCaller(CancellationToken cancellationToken)
     {
@@ -81,7 +79,6 @@ public sealed class AsyncLazyInitializerTests
     }
 
     /// <summary>Work that throws before returning a task faults the shared task instead of leaving it pending.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SynchronousThrowFaultsSharedTask(CancellationToken cancellationToken)
     {

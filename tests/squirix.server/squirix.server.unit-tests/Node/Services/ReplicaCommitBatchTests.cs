@@ -24,7 +24,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class ReplicaCommitBatchTests : IsolatedStorageTestBase
 {
     /// <summary>A batch holds at most the entries one follower acknowledgement buffer takes; the writes beyond it are the next batch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchEndsAtTheEntryLimit(CancellationToken cancellationToken)
     {
@@ -43,7 +42,6 @@ public sealed class ReplicaCommitBatchTests : IsolatedStorageTestBase
     }
 
     /// <summary>A batch is flushed to the log once and its commit index is published once, however many writes it holds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchFlushesTheLogOnce(CancellationToken cancellationToken)
     {
@@ -65,7 +63,6 @@ public sealed class ReplicaCommitBatchTests : IsolatedStorageTestBase
     }
 
     /// <summary>A canceled submission is unlinked before the active commit completes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledSubmissionIsUnlinkedTest(CancellationToken cancellationToken)
     {
@@ -98,7 +95,6 @@ public sealed class ReplicaCommitBatchTests : IsolatedStorageTestBase
     }
 
     /// <summary>A write that arrives while the leader is committing waits for the leadership, and the writes that queue behind it are committed by it as one batch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentWritesCommitAsOneBatch(CancellationToken cancellationToken)
     {
@@ -120,7 +116,6 @@ public sealed class ReplicaCommitBatchTests : IsolatedStorageTestBase
     }
 
     /// <summary>A write alone commits as a round of one entry, as before batching.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoneWriteCommitsAlone(CancellationToken cancellationToken)
     {
@@ -137,7 +132,6 @@ public sealed class ReplicaCommitBatchTests : IsolatedStorageTestBase
     /// A write that repeats the operation identity of another write of the wave, under another key, does not fail the batch: it is committed alone
     /// after it and refused as an identifier reused with another request, while the other writes commit.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RepeatedIdentityDoesNotFailTheBatch(CancellationToken cancellationToken)
     {
@@ -162,7 +156,6 @@ public sealed class ReplicaCommitBatchTests : IsolatedStorageTestBase
     }
 
     /// <summary>A write of a key the batch already holds ends the batch and commits in the next one, so it decides from the effect of the earlier write.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RepeatedKeyEndsTheBatch(CancellationToken cancellationToken)
     {
@@ -187,7 +180,6 @@ public sealed class ReplicaCommitBatchTests : IsolatedStorageTestBase
     }
 
     /// <summary>A retry of an operation the group retains in the wave is answered from its record and appends nothing, and the writes around it commit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetainedOperationReplaysInTheWave(CancellationToken cancellationToken)
     {
@@ -212,7 +204,6 @@ public sealed class ReplicaCommitBatchTests : IsolatedStorageTestBase
     }
 
     /// <summary>Each commit round records the number of writes it carried: a write that commits alone records one, a batch records its size.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RoundsRecordTheirSize(CancellationToken cancellationToken)
     {

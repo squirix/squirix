@@ -56,7 +56,6 @@ public sealed class RespConfigurationTests : IsolatedStorageTestBase
     }
 
     /// <summary>Explicit file validation checks the RESP port in the file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FileValidationRejectsInvalidRespPort(CancellationToken cancellationToken)
     {

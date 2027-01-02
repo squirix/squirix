@@ -14,7 +14,6 @@ namespace Squirix.E2ETests.Cache.SingleNode;
 public sealed class CrudNullValueTests : ClockTestBase
 {
     /// <summary>Verifies GetEntryAsync returns entry or null when missing or expired.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetEntryAsyncReturnsEntryOrNull(CancellationToken cancellationToken)
     {
@@ -32,7 +31,6 @@ public sealed class CrudNullValueTests : ClockTestBase
     }
 
     /// <summary>Verifies RemoveAsync returns the removed entry metadata before deleting the key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveAsyncReturnsRemovedEntryMetadata(CancellationToken cancellationToken)
     {
@@ -47,7 +45,6 @@ public sealed class CrudNullValueTests : ClockTestBase
     }
 
     /// <summary>Verifies RemoveAsync removes a stored null from both untyped and typed caches.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveReportsStoredNullWasRemoved(CancellationToken cancellationToken)
     {

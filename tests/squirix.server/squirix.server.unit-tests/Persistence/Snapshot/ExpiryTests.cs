@@ -78,7 +78,6 @@ public sealed class ExpiryTests : IsolatedStorageTestBase
     }
 
     /// <summary>Expiry does not hide the entry constructor's rejection of version zero.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredInvalidVersionMatchesOracle(CancellationToken cancellationToken)
     {
@@ -97,7 +96,6 @@ public sealed class ExpiryTests : IsolatedStorageTestBase
     }
 
     /// <summary>An expired value of another type is skipped before mapping into the requested cache type.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredTypeMismatchDoesNotBlockLoad(CancellationToken cancellationToken)
     {

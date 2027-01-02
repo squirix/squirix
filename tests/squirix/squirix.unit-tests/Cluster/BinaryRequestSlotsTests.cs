@@ -15,7 +15,6 @@ namespace Squirix.UnitTests.Cluster;
 public sealed class BinaryRequestSlotsTests
 {
     /// <summary>Returns freed IDs in FIFO order, skipping a canceled waiter, and wakes the rest on close.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationPreservesSlotOrder(CancellationToken cancellationToken)
     {

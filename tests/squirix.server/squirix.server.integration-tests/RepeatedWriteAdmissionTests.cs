@@ -62,7 +62,6 @@ public sealed class RepeatedWriteAdmissionTests : NodeIntegrationTestBase
     }
 
     /// <summary>Each request consumes a rate token.</summary>
-    /// <param name="cancellationToken">Test cancellation token.</param>
     [Test]
     public async Task RepeatedWriteObeysRateLimit(CancellationToken cancellationToken)
     {

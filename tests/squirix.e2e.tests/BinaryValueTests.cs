@@ -15,7 +15,6 @@ namespace Squirix.E2ETests;
 public sealed class BinaryValueTests
 {
     /// <summary>Binary reads survive restart, return owned arrays and observe removal on the server.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClientReadsBinaryAfterRestart(CancellationToken cancellationToken)
     {
@@ -54,7 +53,6 @@ public sealed class BinaryValueTests
     }
 
     /// <summary>The SDK sends and reads a typed value that needs extended frames.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TypedSdkUsesExtendedFrames(CancellationToken cancellationToken)
     {

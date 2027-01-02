@@ -24,7 +24,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class ClusterGenesisTests
 {
     /// <summary>Founding hosts agree on JSON and placement regardless of input order.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task CanonicalManifestLoadsThroughStartup(CancellationToken token)
     {

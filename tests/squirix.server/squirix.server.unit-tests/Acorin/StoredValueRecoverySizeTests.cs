@@ -27,7 +27,6 @@ namespace Squirix.Server.UnitTests.Acorin;
 public sealed class StoredValueRecoverySizeTests
 {
     /// <summary>Every payload kind the entry codec writes decodes into an entry the estimator measures, and the cache records that measure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EveryDecodedPayloadKindIsMeasurable(CancellationToken cancellationToken)
     {

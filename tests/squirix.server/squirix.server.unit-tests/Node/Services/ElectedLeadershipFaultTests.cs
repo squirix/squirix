@@ -41,7 +41,6 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
     /// A leader-term entry whose append fails after its frame was written latches the log: the promotion is not authorized, no pipeline
     /// runs, and repeated promotions are refused by the latched log without another latch line.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedNoopAppendLatchesLog(CancellationToken cancellationToken)
     {
@@ -75,7 +74,6 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
     /// A leadership whose leader-term entry append failed leaves a tail of an older term: verification reports it blocked with a warning
     /// once per blocked state, and warns again when the blocked tail grows.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedNoopLeavesOlderTermTail(CancellationToken cancellationToken)
     {
@@ -116,7 +114,6 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
     }
 
     /// <summary>A start that fails after it appended the leader-term entry is retried without a second entry: the promotion keeps its index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedStartKeepsOneNoop(CancellationToken cancellationToken)
     {
@@ -147,7 +144,6 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
     /// authorized without throwing, logs the fault once, keeps the applied index behind the entry that failed, appends no leader-term entry
     /// meanwhile, and once the journal has room applies the rest, never the first entry again, and appends exactly one.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FullJournalPromotionRetries(CancellationToken cancellationToken)
     {
@@ -184,7 +180,6 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
     /// A promotion whose committed backlog is refused by memory admission reports not authorized without throwing, warns once, and
     /// succeeds on a later call once memory accepts the write.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedMemoryPromotionRetries(CancellationToken cancellationToken)
     {
@@ -210,7 +205,6 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
     }
 
     /// <summary>A leader-term entry that a leader of a higher term replaced in the log never authorizes the leadership of the old term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplacedNoopNeverAuthorizes(CancellationToken cancellationToken)
     {
@@ -237,7 +231,6 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
     /// A retirement while the readiness loop of the leadership catches a follower up neither faults the loop nor waits on it: the retirement
     /// returns, and the loop ends normally with the leadership.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetireDuringCatchUpEndsLoop(CancellationToken cancellationToken)
     {
@@ -276,7 +269,6 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
     /// A node that led fruitlessly in several terms, lost its uncommitted tail to a shorter log of another leader, and is elected again with
     /// one follower matching is authorized: the progress its slot retained from the earlier leaderships does not keep it out of the quorum.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ShorterTailAfterEarlierTermsAuthorizes(CancellationToken cancellationToken)
     {
@@ -315,7 +307,6 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
     /// A leadership whose start throws is still published once: the group joins the led set and its readiness loop is queued, so the start
     /// is retried; a later promotion of the same leadership queues nothing more.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ThrowingStartStillPublishesLeadership(CancellationToken cancellationToken)
     {
@@ -351,7 +342,6 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
     /// A verification whose probe was out while the leadership retired admits nothing: it reports blocked and starts no coordinator for the
     /// leadership that is over.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VerifyAfterRetireIsBlocked(CancellationToken cancellationToken)
     {
@@ -377,7 +367,6 @@ public sealed class ElectedLeadershipFaultTests : ServerUnitTestBase
     /// A write that holds the committer of a leadership that retired reaches the next leadership before its leader-term entry is committed:
     /// it is refused as retryable, and nothing is appended.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteIntoUnauthorizedTenureIsRefused(CancellationToken cancellationToken)
     {

@@ -14,7 +14,6 @@ namespace Squirix.ChaosTests;
 public sealed class FailoverDeadlineE2ETests
 {
     /// <summary>Failover to the surviving endpoint completes within one absolute deadline after peer loss.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailoverRespectsOneAbsoluteDeadline(CancellationToken cancellationToken)
     {

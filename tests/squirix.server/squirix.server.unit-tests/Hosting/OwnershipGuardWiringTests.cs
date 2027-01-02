@@ -31,7 +31,6 @@ public sealed class OwnershipGuardWiringTests : ServerUnitTestBase
     private const string Self = "node-a";
 
     /// <summary>With an elected table the stale-owner refusal names the known leader in the hint trailers.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ElectedTableWiresLeaderHints(CancellationToken cancellationToken)
     {
@@ -45,7 +44,6 @@ public sealed class OwnershipGuardWiringTests : ServerUnitTestBase
     }
 
     /// <summary>A sole peer reaches admission without consulting an owner even outside an RPC context.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SolePeerKeepsLocalAdmission(CancellationToken cancellationToken)
     {
@@ -68,7 +66,6 @@ public sealed class OwnershipGuardWiringTests : ServerUnitTestBase
     }
 
     /// <summary>With the static table the stale-owner refusal carries only its error code.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaticTableWiresNoLeaderHints(CancellationToken cancellationToken)
     {

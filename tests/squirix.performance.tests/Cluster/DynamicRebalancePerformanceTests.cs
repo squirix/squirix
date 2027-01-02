@@ -41,7 +41,6 @@ public sealed class DynamicRebalancePerformanceTests
     }
 
     /// <summary>Records foreground requests and handoff phases for a selected workload.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(240_000)]

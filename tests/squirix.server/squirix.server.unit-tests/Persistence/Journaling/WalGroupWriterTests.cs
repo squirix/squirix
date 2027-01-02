@@ -26,7 +26,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class WalGroupWriterTests
 {
     /// <summary>Adaptive delay shrinks on isolated arrivals and grows only up to the configured limit.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task Adaptive(CancellationToken token)
     {
@@ -55,7 +54,6 @@ public sealed class WalGroupWriterTests
     }
 
     /// <summary>Out-of-order apply never closes a gap or releases space for a later wrap.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ApplyGap(CancellationToken token)
     {
@@ -110,7 +108,6 @@ public sealed class WalGroupWriterTests
     }
 
     /// <summary>Apply failure latches before releasing the drain. A durable gap cannot enter a snapshot.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ApplyFailure(CancellationToken token)
     {
@@ -133,7 +130,6 @@ public sealed class WalGroupWriterTests
     }
 
     /// <summary>All refusal paths and stop during a cut return the admission and byte claims.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ApplyDrain(CancellationToken token)
     {
@@ -161,7 +157,6 @@ public sealed class WalGroupWriterTests
     }
 
     /// <summary>During sync the next arrival remains outside the sealed range.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ArrivalDuringSync(CancellationToken token)
     {
@@ -197,7 +192,6 @@ public sealed class WalGroupWriterTests
     }
 
     /// <summary>A slow sync must not turn the next ready groups into one sync per request.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task OverdueBacklog(CancellationToken token)
     {
@@ -226,7 +220,6 @@ public sealed class WalGroupWriterTests
     }
 
     /// <summary>A due deadline wins before the next ready head. Count and byte caps seal early.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task Backlog(CancellationToken token)
     {
@@ -294,7 +287,6 @@ public sealed class WalGroupWriterTests
     }
 
     /// <summary>A count-limited batch rolls without splitting a multi-record block. Oversize writes bypass staging.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task Roll(CancellationToken token)
     {
@@ -316,7 +308,6 @@ public sealed class WalGroupWriterTests
     }
 
     /// <summary>Failure covers the sealed range, its deferred successor and the rest of the ready queue.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task SharedFailure(CancellationToken token)
     {
@@ -342,7 +333,6 @@ public sealed class WalGroupWriterTests
     }
 
     /// <summary>A notification between arm and park is retained. Stop drains a taken producer.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task WakeAndStop(CancellationToken token)
     {

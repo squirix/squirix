@@ -24,7 +24,6 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
     private const string Present = "partition-live-present";
 
     /// <summary>A connection lost before a response cannot establish minority safety.</summary>
-    /// <param name="token">Test cancellation.</param>
     /// <exception cref="InvalidCastException">The TCP listener did not expose an IP endpoint.</exception>
     [Test]
     public async Task DisconnectedClientCannotProveRefusal(CancellationToken token)

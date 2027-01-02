@@ -21,7 +21,6 @@ namespace Squirix.Server.IntegrationTests.Persistence;
 public sealed class Utf8PersistenceTests : NodeIntegrationTestBase
 {
     /// <summary>A routed text update preserves the parsed payload through journaling and storage.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RoutedUpdatePreservesUtf8Payload(CancellationToken cancellationToken)
     {
@@ -60,7 +59,6 @@ public sealed class Utf8PersistenceTests : NodeIntegrationTestBase
     }
 
     /// <summary>Loading text as a string allocates the decoded value without copying its UTF-8 payload.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TypedSnapshotLoadAvoidsPayloadCopy(CancellationToken cancellationToken)
     {
@@ -83,7 +81,6 @@ public sealed class Utf8PersistenceTests : NodeIntegrationTestBase
     }
 
     /// <summary>A well-formed snapshot with an incompatible live value retains its payload error.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TypedSnapshotRejectsIncompatibleValue(CancellationToken cancellationToken)
     {

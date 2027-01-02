@@ -17,7 +17,6 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class StandaloneNodeE2ETests
 {
     /// <summary>A standalone RF=1 node with replication disabled serves cache traffic.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StandaloneNodeServesTraffic(CancellationToken cancellationToken)
     {

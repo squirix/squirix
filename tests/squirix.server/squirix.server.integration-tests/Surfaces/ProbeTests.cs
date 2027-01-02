@@ -13,7 +13,6 @@ namespace Squirix.Server.IntegrationTests.Surfaces;
 public sealed class ProbeTests : ServerSurfaceTestBase
 {
     /// <summary>Ensures documented health probes stay reachable without JWT when auth is enabled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HealthProbesOpenWithJwtAuthEnabled(CancellationToken cancellationToken)
     {

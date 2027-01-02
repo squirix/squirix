@@ -21,7 +21,6 @@ namespace Squirix.E2ETests.Smoke;
 public sealed class ServerProcessTests
 {
     /// <summary>Verifies that the process requires JWT for cache access while its health probes remain public.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task AuthenticatedServerRequiresJwt(CancellationToken cancellationToken)
@@ -98,7 +97,6 @@ public sealed class ServerProcessTests
     }
 
     /// <summary>Verifies that a server started with no Prometheus opt-in does not expose the scrape endpoint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task PrometheusEndpointIsDisabledByDefault(CancellationToken cancellationToken)
@@ -158,7 +156,6 @@ public sealed class ServerProcessTests
     }
 
     /// <summary>Verifies startup, public CRUD operations and health against a separate server process.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task ServerServesCacheAndOperationalEndpoints(CancellationToken cancellationToken)

@@ -17,7 +17,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class TestClusterTests
 {
     /// <summary>Every node still gets a shutdown attempt even when an earlier node's shutdown fails, and the failures are aggregated.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeAggregatesShutdownFailures(CancellationToken cancellationToken)
     {
@@ -34,7 +33,6 @@ public sealed class TestClusterTests
     }
 
     /// <summary>Disposal releases the held listen port of a topology entry that never started.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeReleasesUnstartedHeldPort(CancellationToken cancellationToken)
     {
@@ -78,7 +76,6 @@ public sealed class TestClusterTests
     }
 
     /// <summary>The divergent start overload rejects a node identifier that is already running.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DivergentStartThrowsWhenAlreadyRunning(CancellationToken cancellationToken)
     {
@@ -149,7 +146,6 @@ public sealed class TestClusterTests
     }
 
     /// <summary>A node-start failure rolls the whole cluster back and releases only the topology indices that never started.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StartAllReleasesUnstartedOnFailure(CancellationToken cancellationToken)
     {
@@ -172,7 +168,6 @@ public sealed class TestClusterTests
     }
 
     /// <summary>StartAllAsync rejects a non-empty cluster without tearing down nodes the caller already started.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StartAllThrowsWhenNodesAlreadyRunning(CancellationToken cancellationToken)
     {
@@ -191,7 +186,6 @@ public sealed class TestClusterTests
     }
 
     /// <summary>Starting a node on an already-disposed cluster fails loudly instead of silently resurrecting the cluster.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StartNodeAsyncThrowsAfterDispose(CancellationToken cancellationToken)
     {
@@ -206,7 +200,6 @@ public sealed class TestClusterTests
     }
 
     /// <summary>A rejected start (the node is already running) must not overwrite the options a later restart falls back to.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StartNodeKeepsOptionsAfterRejectedStart(CancellationToken cancellationToken)
     {
@@ -228,7 +221,6 @@ public sealed class TestClusterTests
     }
 
     /// <summary>Stopping an identifier outside the cluster topology fails loudly instead of silently doing nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StopNodeAsyncThrowsForUnknownNodeId(CancellationToken cancellationToken)
     {

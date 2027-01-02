@@ -54,7 +54,6 @@ public sealed class ProtocolModelConformanceTests
     /// A leader whose followers gave no valid acknowledgement, one in an older term and one unavailable, commits nothing, so its trace holds
     /// no commit step and the protocol model accepts it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MinorityCommitTraceMatchesModel(CancellationToken cancellationToken)
     {
@@ -74,7 +73,6 @@ public sealed class ProtocolModelConformanceTests
     /// A candidate whose only counted vote is its own, because one grant reports an older term and the other peer refuses, wins nothing, so
     /// the protocol model sees no leader of the term.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MinorityElectionTraceMatchesModel(CancellationToken cancellationToken)
     {
@@ -88,7 +86,6 @@ public sealed class ProtocolModelConformanceTests
     }
 
     /// <summary>A production commit trace follows a path accepted by the protocol model.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProductionCommitTraceMatchesModel(CancellationToken cancellationToken)
     {
@@ -111,7 +108,6 @@ public sealed class ProtocolModelConformanceTests
     /// A real election round of a group driver wins the next term through the vote path of its own log, and the leader-term entry its
     /// promotion commits in that term follows a path the protocol model accepts.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProductionElectionTraceMatchesModel(CancellationToken cancellationToken)
     {
@@ -133,7 +129,6 @@ public sealed class ProtocolModelConformanceTests
     /// A real read-index round confirmed by the leader and one follower, and an applied-index wait that parks on the parked apply, serve a read the
     /// protocol model accepts.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProductionQuorumReadTraceMatchesModel(CancellationToken cancellationToken)
     {
@@ -182,7 +177,6 @@ public sealed class ProtocolModelConformanceTests
     /// A leader of term two whose log holds an entry of term one, recovered at start and backed by a follower, does not commit it by counting
     /// copies; it commits it together with the entry it appends in its own term, and the protocol model accepts that path.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveredTailTraceMatchesModel(CancellationToken cancellationToken)
     {
@@ -226,7 +220,6 @@ public sealed class ProtocolModelConformanceTests
     /// A follower reply in an older term and a reply to a request sent before the round started confirm nothing, so the round stays open
     /// until it is closed and the read is refused; the protocol model accepts the trace of commit steps alone.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleReplyReadTraceMatchesModel(CancellationToken cancellationToken)
     {

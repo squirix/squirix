@@ -14,7 +14,6 @@ namespace Squirix.E2ETests.Cache.SingleNode;
 public sealed class CrudExpiryTests : ClockTestBase
 {
     /// <summary>Verifies both add operations store the requested relative expiration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddOperationsPreserveRelativeExpiry(CancellationToken cancellationToken)
     {

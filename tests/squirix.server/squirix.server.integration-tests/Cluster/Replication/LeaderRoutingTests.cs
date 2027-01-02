@@ -24,7 +24,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class LeaderRoutingTests : LeaderRoutingFixture
 {
     /// <summary>Without automatic failover a write sent to another node is forwarded to the ring owner, as before leader routing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FlagOffRoutesToStaticOwner(CancellationToken cancellationToken)
     {
@@ -56,7 +55,6 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
     /// An entry node whose table still names a follower as the leader forwards the write there; the follower refuses it as stale-owner naming
     /// the leader, and the entry node reroutes once to that leader, with the same operation id, where the write commits.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleRouteReroutesOnceToLeader(CancellationToken cancellationToken)
     {

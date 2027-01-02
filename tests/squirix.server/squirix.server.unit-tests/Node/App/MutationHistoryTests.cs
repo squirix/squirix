@@ -58,7 +58,6 @@ public sealed class MutationHistoryTests
     }
 
     /// <summary>Concurrent producers repeatedly reclaim the same two lanes without losing a wake or a command.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task ConcurrentArrivalsKeepProducerOrder(CancellationToken cancellationToken)
     {

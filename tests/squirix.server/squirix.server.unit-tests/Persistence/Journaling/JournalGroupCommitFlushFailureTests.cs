@@ -30,7 +30,6 @@ public sealed class JournalGroupCommitFlushFailureTests : IsolatedStorageTestBas
     private static readonly byte[] Payload = [1, 2, 3];
 
     /// <summary>A failed group commit flush latches the pipeline failure before it faults the batch, and is never retried.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedFlushFailsPipelineWithoutRetry(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class JournalGroupCommitFlushFailureTests : IsolatedStorageTestBas
     }
 
     /// <summary>A large block bypasses the write buffer. A failed flush still latches the pipeline before completion.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OversizedAppendFlushFailureLatches(CancellationToken cancellationToken)
     {
