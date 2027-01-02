@@ -24,7 +24,7 @@ internal static class ReplicaOperationFingerprints
     private const int StackBufferBytes = 512;
 
     internal static byte[] AddIfAbsent(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry) =>
-        Compute(operationId, cacheName, key, ReplicaMutationKinds.TryAdd, entry.MapToWire());
+        Compute(operationId, cacheName, key, ReplicaMutationKinds.TryAdd, EntryForHash(entry));
 
     internal static byte[] DistributedAccess(string operationId, string cacheName, string key, bool refresh) => Compute(
         operationId,
@@ -61,13 +61,13 @@ internal static class ReplicaOperationFingerprints
             cacheName,
             key,
             "compare-update/" + EntryVersionWire.ToToken(ServerCacheVersion.Encode(expected.Origin).GetValueOrDefault()),
-            ServerWireMapping.CacheValueToWire(entry.Value))
-        : Compute(operationId, cacheName, key, "replace-entry", entry.MapToWire());
+            ValueForHash(entry.Value))
+        : Compute(operationId, cacheName, key, "replace-entry", EntryForHash(entry));
 
     internal static byte[] Set(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry)
     {
         if (entry.PendingWrite is not { } write)
-            return Compute(operationId, cacheName, key, ReplicaMutationKinds.Set, entry.MapToWire());
+            return Compute(operationId, cacheName, key, ReplicaMutationKinds.Set, EntryForHash(entry));
 
         var kind = write.TtlTicks is { } ttl ? string.Create(CultureInfo.InvariantCulture, $"set-distributed-ttl:{ttl}") : "set-distributed";
         return Compute(operationId, cacheName, key, kind, write.Envelope.Memory.Span);
@@ -85,7 +85,7 @@ internal static class ReplicaOperationFingerprints
         cacheName,
         key,
         ReplicaMutationKinds.Update,
-        ServerWireMapping.CacheValueToWire(value));
+        ValueForHash(in value));
 
     private static void AppendField(IncrementalHashBufferWriter writer, string value)
     {
@@ -188,7 +188,21 @@ internal static class ReplicaOperationFingerprints
     private static byte[] Compute<T>(string operationId, string cacheName, string key, string mutationKind, T mutationPayload)
         where T : IWireBody => Compute(operationId, cacheName, key, mutationKind, [], mutationPayload, true);
 
+    private static CacheEntryWire EntryForHash(NodeCacheEntry<StoredValue> entry) => new()
+    {
+        Value = ValueForHash(entry.Value),
+        ExpiresUtc = entry.ExpiresUtc,
+        Expiration = entry.Expiration,
+    };
+
     private static int FieldBytes(string value) => checked(sizeof(int) + Encoding.UTF8.GetByteCount(value));
+
+    /// <summary>Borrows binary bytes only for the synchronous fingerprint calculation.</summary>
+    /// <param name="value">The value being fingerprinted.</param>
+    /// <returns>A wire value that must not outlive the calculation.</returns>
+    private static CacheValue ValueForHash(in StoredValue value) => value.Kind == StoredValueKind.Binary
+        ? new CacheValue { BinaryValue = value.Memory }
+        : ServerWireMapping.CacheValueToWire(value);
 
     private static int WriteField(Span<byte> buffer, string value)
     {
