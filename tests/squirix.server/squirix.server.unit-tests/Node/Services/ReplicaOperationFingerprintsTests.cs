@@ -66,6 +66,46 @@ public sealed class ReplicaOperationFingerprintsTests : ServerUnitTestBase
             ReplicaOperationFingerprints.Expire(cacheName, key, entry.Version, 987654321L));
     }
 
+    /// <summary>Binary values hash like the owning wire encoder, including entry deadlines.</summary>
+    /// <param name="length">The number of binary payload bytes.</param>
+    /// <param name="slice">Whether unrelated bytes precede the value in its backing array.</param>
+    [Test]
+    [Arguments(0, false)]
+    [Arguments(5, false)]
+    [Arguments(IncrementalHashBufferWriter.ChunkBytes + 1, false)]
+    [Arguments(IncrementalHashBufferWriter.ChunkBytes + 1, true)]
+    public async Task BinaryFingerprintsMatchSerializedBytes(int length, bool slice)
+    {
+        var value = BinaryValue(length, slice);
+        var entry = new NodeCacheEntry<StoredValue>(value, expiresUtc: DateTime.UnixEpoch.AddDays(1), expiration: TimeSpan.FromMinutes(1));
+        var entryBytes = entry.MapToWire().ToByteArray();
+        var valueBytes = ServerWireMapping.CacheValueToWire(value).ToByteArray();
+        await SequenceAssert.EqualAsync(Oracle(ReplicaMutationKinds.Set, entryBytes), ReplicaOperationFingerprints.Set(OperationId, CacheName, Key, entry));
+        await SequenceAssert.EqualAsync(Oracle(ReplicaMutationKinds.TryAdd, entryBytes), ReplicaOperationFingerprints.AddIfAbsent(OperationId, CacheName, Key, entry));
+        await SequenceAssert.EqualAsync(Oracle("replace-entry", entryBytes), ReplicaOperationFingerprints.ReplaceEntry(OperationId, CacheName, Key, entry));
+        await SequenceAssert.EqualAsync(Oracle(ReplicaMutationKinds.Update, valueBytes), ReplicaOperationFingerprints.Update(OperationId, CacheName, Key, in value));
+    }
+
+    /// <summary>Conditional replacements preserve the original mutation-v2 fingerprints across encoder changes.</summary>
+    /// <param name="length">The number of binary payload bytes.</param>
+    /// <param name="slice">Whether to skip the first byte of the backing array.</param>
+    /// <param name="index">The expected replica log index.</param>
+    /// <param name="expected">The fixed fingerprint of the original request.</param>
+    [Test]
+    [Arguments(0, false, 7UL, "3C028CF9C0311CDBD844D3A7D67D16593187076482A2D0CE0EB15D0E9F350CA9")]
+    [Arguments(5, false, 7UL, "F8BB730B68F4740CED38BC0C3DA0942775B7CD4D1D55F9BD4C50BF1DB64F63F6")]
+    [Arguments(5, false, 8UL, "58C70F9B071DF3B0FA55F13541C21AC8A804154D51F5037950AB51FF9DF2C1F5")]
+    [Arguments(16_385, false, 7UL, "F78EB9EC987072F033C9507D8698D03AFAA2457357EFA73B5A4954EEA4E983B3")]
+    [Arguments(16_385, true, 7UL, "F024B742DF6D25255C6DADBC916DEC7E47FC4613DBB1A600268A3409772AFD9D")]
+    public async Task ConditionalReplacementKeepsFingerprint(int length, bool slice, ulong index, string expected)
+    {
+        var origin = new ReplicaEntryOrigin(new Guid(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), index);
+        var entry = new NodeCacheEntry<StoredValue>(BinaryValue(length, slice)) { ExpectedVersion = new ReplicaEntryVersion(origin) };
+        var actual = ReplicaOperationFingerprints.ReplaceEntry(OperationId, CacheName, Key, entry);
+
+        _ = await Assert.That(Convert.ToHexString(actual)).IsEqualTo(expected);
+    }
+
     /// <summary>String mutations hash the same wire bytes around the stack and chunk boundaries.</summary>
     /// <param name="valueLength">The length of the string value.</param>
     [Test]
@@ -135,6 +175,15 @@ public sealed class ReplicaOperationFingerprintsTests : ServerUnitTestBase
             _ = builder.Append("1,");
 
         return builder.Append("0]").ToString();
+    }
+
+    private static StoredValue BinaryValue(int length, bool slice)
+    {
+        var buffer = new byte[slice ? length + 1 : length];
+        for (var i = 0; i < buffer.Length; i++)
+            buffer[i] = byte.CreateTruncating(i + 1);
+
+        return slice ? StoredValue.FromPayloadSuffix(StoredValueKind.Binary, buffer, 1) : StoredValue.FromBinary(buffer);
     }
 
     private static byte[] Oracle(string kind, byte[] payload, string operationId = OperationId, string cacheName = CacheName, string key = Key)
