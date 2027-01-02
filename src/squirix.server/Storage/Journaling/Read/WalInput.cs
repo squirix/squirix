@@ -64,19 +64,40 @@ internal sealed class WalInput : IDisposable
 
         while (!bytes.IsEmpty)
         {
-            if (Position < _start || Position >= _start + _available)
+            var chunk = ReadWindow(bytes.Length);
+            chunk.CopyTo(bytes);
+            bytes = bytes[chunk.Length..];
+        }
+    }
+
+    /// <summary>Consumes bytes from the current input window without copying them.</summary>
+    /// <param name="maximum">Maximum number of bytes to consume.</param>
+    /// <returns>A span valid only until the next read or disposal.</returns>
+    /// <exception cref="EndOfStreamException">No more bytes are available.</exception>
+    internal ReadOnlySpan<byte> ReadWindow(int maximum)
+    {
+        if (Position < _start || Position >= _start + _available)
+        {
+            _start = Position;
+            _buffer ??= ArrayPool<byte>.Shared.Rent(WindowSize);
+            var destination = _buffer.AsSpan(0, Convert.ToInt32(Math.Min(Length - Position, _buffer.Length)));
+            if (_source != null)
             {
-                _start = Position;
-                _available = RandomAccess.Read(_handle!, _buffer.AsSpan(0, Convert.ToInt32(Math.Min(Length - Position, _buffer!.Length))), Position);
-                if (_available == 0)
-                    throw new EndOfStreamException();
+                _source.Position = Position;
+                _available = _source.Read(destination);
+            }
+            else
+            {
+                _available = RandomAccess.Read(_handle!, destination, Position);
             }
 
-            var offset = Convert.ToInt32(Position - _start);
-            var count = Math.Min(bytes.Length, _available - offset);
-            _buffer.AsSpan(offset, count).CopyTo(bytes);
-            Position += count;
-            bytes = bytes[count..];
+            if (_available == 0)
+                throw new EndOfStreamException();
         }
+
+        var offset = Convert.ToInt32(Position - _start);
+        var count = Math.Min(maximum, _available - offset);
+        Position += count;
+        return _buffer.AsSpan(offset, count);
     }
 }

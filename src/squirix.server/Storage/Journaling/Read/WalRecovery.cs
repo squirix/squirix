@@ -47,10 +47,10 @@ internal sealed class WalRecovery
             return new WalRecovery(segments, 1, 0, 1, 1, 0);
 
         var pending = ValidateRange(ref segments, current, floor, directory);
-        Action<JournalRecord[]> check = records =>
+        Action<ulong, ulong> check = (start, end) =>
         {
             token.ThrowIfCancellationRequested();
-            if (records[0].Sequence <= cut && records[^1].Sequence > cut)
+            if (start <= cut && end > cut)
                 throw new InvalidDataException("Snapshot splits a WAL group.");
         };
         var first = floor == 1 ? 1UL : ReadFloor(segments[0], cut);
@@ -233,7 +233,7 @@ internal sealed class WalRecovery
         string path,
         ulong next,
         bool active,
-        Action<JournalRecord[]> check,
+        Action<ulong, ulong> check,
         out bool restore)
     {
         try
@@ -246,7 +246,7 @@ internal sealed class WalRecovery
                 restore = header[^1] == WalBlockHeader.Segment[^1] && !header.SequenceEqual(WalBlockHeader.Segment);
             }
 
-            var result = WalBlockScanner.Scan(stream, next, active, check, restore);
+            var result = WalBlockScanner.Validate(stream, next, active, check, restore);
             return (!active || restore) && result.NextSequence == next
                 ? throw new InvalidDataException("Expected an intact WAL block.")
                 : (result.NextSequence, result.ValidBytes);

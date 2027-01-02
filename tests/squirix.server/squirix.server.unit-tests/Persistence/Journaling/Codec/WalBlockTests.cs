@@ -189,6 +189,43 @@ public sealed class WalBlockTests
         _ = await Assert.That(groups[0][0].PutEntryBytes.Span.EndsWith(data)).IsTrue();
     }
 
+    /// <summary>Validation bounds memory and checks the final payload byte, maximum key lengths and trailer.</summary>
+    [Test]
+    public async Task ValidateLargeBlock()
+    {
+        var key = new string('k', ushort.MaxValue);
+        var record = Put(new byte[PreparedWalBlock.MaxGroupBytes]);
+        record.Key = new CacheKey(key, key);
+        record.EvictedKey = key;
+        var block = PreparedWalBlock.Prepare([record]);
+        var bytes = new byte[WalBlockHeader.Segment.Length + block.TotalLength];
+        await using var stream = new MemoryStream(bytes);
+        stream.Write(WalBlockHeader.Segment);
+        block.WriteTo(stream, 1);
+        var ranges = new List<(ulong First, ulong Last)>();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        using var input = new WalInput(stream);
+        var result = WalBlockScanner.Validate(input, 1, true, (first, last) => ranges.Add((first, last)), false);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        _ = await Assert.That(allocated).IsLessThan(long.CreateChecked(PreparedWalBlock.MaxGroupBytes));
+        _ = await Assert.That(result).IsEqualTo((2UL, stream.Length, false));
+        _ = await Assert.That(ranges.Count).IsEqualTo(1);
+        _ = await Assert.That(ranges[0]).IsEqualTo((1UL, 1UL));
+
+        stream.SetLength(bytes.Length - 1);
+        using var torn = new WalInput(stream);
+        var partial = WalBlockScanner.Validate(torn, 1, true, (first, last) => ranges.Add((first, last)), false);
+        _ = await Assert.That(partial).IsEqualTo((1UL, long.CreateChecked(WalBlockHeader.Segment.Length), true));
+        _ = await Assert.That(ranges.Count).IsEqualTo(1);
+
+        bytes[^(WalBlockHeader.TrailerSize + 1)] ^= 1;
+        RejectLarge(bytes);
+        bytes[^(WalBlockHeader.TrailerSize + 1)] ^= 1;
+        bytes[WalBlockHeader.Segment.Length + WalBlockHeader.Size + BinaryJournalCodec.MaxRecordPrefixSize - 1] = byte.MaxValue;
+        Reseal(bytes);
+        RejectLarge(bytes);
+    }
+
     /// <summary>Reopening a segment never rewrites or repairs incompatible data.</summary>
     /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
@@ -227,6 +264,14 @@ public sealed class WalBlockTests
     {
         using var input = new MemoryStream(bytes, false);
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(input, static file => WalBlockScanner.Scan(file, 1, true, Unexpected));
+    }
+
+    private static void RejectLarge(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes, false);
+        using var input = new WalInput(stream);
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(input, static file =>
+            WalBlockScanner.Validate(file, 1, true, static (_, _) => throw new InvalidOperationException("Accepted a corrupt record."), false));
     }
 
     private static JournalRecord Remove() => new() { Key = new CacheKey("n", "k"), Operation = JournalOperationKind.Remove };

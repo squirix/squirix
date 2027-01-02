@@ -19,6 +19,9 @@ internal static class BinaryJournalCodec
     /// </summary>
     internal const int FixedPrefixSize = PayloadLengthOffset + PayloadLengthPrefixSize;
 
+    /// <summary>Maximum metadata size including three keys with 16-bit byte lengths.</summary>
+    internal const int MaxRecordPrefixSize = FixedPrefixSize + (3 * ushort.MaxValue) + EvictedKeyLengthPrefixSize;
+
     private const int EvictedKeyLengthPrefixSize = sizeof(ushort);
     private const int KeyLengthOffset = NamespaceLengthOffset + NamespaceLengthPrefixSize;
     private const int KeyLengthPrefixSize = sizeof(ushort);
@@ -38,41 +41,9 @@ internal static class BinaryJournalCodec
 
     internal static JournalRecord DecodeBlockRecord(byte[] payload, int start, int length, ulong sequence)
     {
-        var body = payload.AsSpan(start, length);
-        var header = ReadCheckedFrameHeader(body, sequence);
-        var cacheKey = ReadCacheKey(body, in header, out var offset);
-        ThrowIfPayloadTruncated(length, offset, header.PayloadLength);
-        if (header.PayloadLength != length - offset)
-            throw new InvalidDataException("WAL operation length does not match its record.");
-
-        var operation = header.Opcode == JournalOpcode.Remove ? JournalOperationKind.Remove : JournalOperationKind.Put;
-        if (operation == JournalOperationKind.Remove && header.PayloadLength != 0)
-            throw new InvalidDataException("A WAL remove cannot carry a payload.");
-
-        string? victim = null;
-        if (header.Opcode == JournalOpcode.PutWithEviction)
-        {
-            if (header.PayloadLength < EvictedKeyLengthPrefixSize)
-                throw new InvalidDataException("Journal eviction key length is missing.");
-
-            var size = BinaryPrimitives.ReadUInt16LittleEndian(body[offset..]);
-            offset += EvictedKeyLengthPrefixSize;
-            if (size > length - offset)
-                throw new InvalidDataException("Journal eviction key is truncated.");
-
-            victim = DecodeKey(body.Slice(offset, size));
-            offset += size;
-        }
-
-        return new JournalRecord
-        {
-            Sequence = header.Sequence,
-            UnixMs = header.UnixMs,
-            Operation = operation,
-            Key = cacheKey,
-            EvictedKey = victim,
-            PutEntryBytes = payload.AsMemory(start + offset, length - offset),
-        };
+        var record = DecodePrefix(payload.AsSpan(start, length), length, sequence, out var offset);
+        record.PutPayload = new ReadOnlyMemory<byte>(payload, start + offset, length - offset);
+        return record;
     }
 
     internal static int Encode(JournalRecord record, Span<byte> destination, in EncodeContext context)
@@ -89,11 +60,51 @@ internal static class BinaryJournalCodec
 
     internal static EncodeContext PrepareEncode(JournalRecord record) => EncodeContext.From(record);
 
+    internal static void ValidateRecordPrefix(ReadOnlySpan<byte> prefix, int length, ulong sequence) =>
+        _ = DecodePrefix(prefix, length, sequence, out _);
+
     private static NotSupportedException CreateOperationNotEncodableException() => new("Journal operation cannot be encoded.");
 
     private static string DecodeKey(ReadOnlySpan<byte> bytes) => System.Text.Unicode.Utf8.IsValid(bytes)
         ? Encoding.UTF8.GetString(bytes)
         : throw new InvalidDataException("Invalid UTF-8 in WAL key.");
+
+    private static JournalRecord DecodePrefix(ReadOnlySpan<byte> body, int length, ulong sequence, out int offset)
+    {
+        var header = ReadCheckedFrameHeader(body, sequence);
+        var cacheKey = ReadCacheKey(body, in header, out offset);
+        ThrowIfPayloadTruncated(length, offset, header.PayloadLength);
+        if (header.PayloadLength != length - offset)
+            throw new InvalidDataException("WAL operation length does not match its record.");
+
+        var operation = header.Opcode == JournalOpcode.Remove ? JournalOperationKind.Remove : JournalOperationKind.Put;
+        if (operation == JournalOperationKind.Remove && header.PayloadLength != 0)
+            throw new InvalidDataException("A WAL remove cannot carry a payload.");
+
+        string? victim = null;
+        if (header.Opcode == JournalOpcode.PutWithEviction)
+        {
+            if (header.PayloadLength < EvictedKeyLengthPrefixSize || body.Length - offset < EvictedKeyLengthPrefixSize)
+                throw new InvalidDataException("Journal eviction key length is missing.");
+
+            var size = BinaryPrimitives.ReadUInt16LittleEndian(body[offset..]);
+            offset += EvictedKeyLengthPrefixSize;
+            if (size > body.Length - offset)
+                throw new InvalidDataException("Journal eviction key is truncated.");
+
+            victim = DecodeKey(body.Slice(offset, size));
+            offset += size;
+        }
+
+        return new JournalRecord
+        {
+            Sequence = header.Sequence,
+            UnixMs = header.UnixMs,
+            Operation = operation,
+            Key = cacheKey,
+            EvictedKey = victim,
+        };
+    }
 
     private static CacheKey ReadCacheKey(ReadOnlySpan<byte> frameBody, in FrameHeader header, out int offset)
     {
