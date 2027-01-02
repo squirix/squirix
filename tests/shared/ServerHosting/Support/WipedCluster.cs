@@ -134,7 +134,7 @@ internal static class WipedCluster
     /// <param name="wipedId">The node that lost its disk; it is not taken for the leader that repairs its copy.</param>
     /// <param name="groupId">The group.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>The leader of the group, the status of the repaired copy and the status of the leader's copy, taken together.</returns>
+    /// <returns>The leader and its log status from the poll that confirmed the repair.</returns>
     /// <exception cref="TimeoutException">The copy did not take the vote of a leader within <see cref="Bound" />.</exception>
     internal static async Task<RepairedCopy> AwaitRepairedByLeaderAsync(
         TestCluster<IntegrationStartOptions> cluster,
@@ -168,7 +168,7 @@ internal static class WipedCluster
                 if (leader.CurrentTerm != term)
                     return false;
 
-                wait.Observed.Set(leaderId, in copy, in leader);
+                wait.Observed.Set(leaderId, in leader);
                 return true;
             },
             $"the copy of group {groupId} is repaired and holds the vote of the leader of its term",
@@ -250,7 +250,7 @@ internal static class WipedCluster
         _ = await Assert.That((read.Found, StoredValueProbe.Text(read.Value))).IsEqualTo((true, "kept"));
     }
 
-    /// <summary>The repaired copy of a group with the leader that repaired it, as one poll saw them together.</summary>
+    /// <summary>The leader observed when the repaired copy held its vote.</summary>
     internal sealed class RepairedCopy
     {
         /// <summary>Gets the status of the copy of the leader, in the term of the repaired copy.</summary>
@@ -259,17 +259,12 @@ internal static class WipedCluster
         /// <summary>Gets the leader of the group, which the copy holds its vote for.</summary>
         internal string LeaderId { get; private set; } = string.Empty;
 
-        /// <summary>Gets the status of the repaired copy.</summary>
-        internal FollowerLogStatus Repaired { get; private set; }
-
         /// <summary>Records what one poll saw.</summary>
         /// <param name="leaderId">The leader.</param>
-        /// <param name="repaired">The status of the repaired copy.</param>
         /// <param name="leader">The status of the copy of the leader.</param>
-        internal void Set(string leaderId, in FollowerLogStatus repaired, in FollowerLogStatus leader)
+        internal void Set(string leaderId, in FollowerLogStatus leader)
         {
             LeaderId = leaderId;
-            Repaired = repaired;
             Leader = leader;
         }
     }
