@@ -11,7 +11,7 @@ internal sealed class WalApplyWindow
     private readonly ulong[] _completed;
     private readonly TaskCompletionSource<ulong>?[] _waiting;
     private readonly TaskCompletionSource _timeout = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private Exception? _expired;
+    private Func<Exception>? _drainFailure;
     private int _available;
     private ulong _through;
     private TaskCompletionSource? _changed;
@@ -63,8 +63,8 @@ internal sealed class WalApplyWindow
                 await completed.ConfigureAwait(false);
             }
 
-            return Volatile.Read(ref _expired) is { } error
-                ? throw new InvalidOperationException("WAL drain failed.", error)
+            return Volatile.Read(ref _drainFailure) is { } failure
+                ? throw new InvalidOperationException("WAL drain failed.", failure())
                 : new Pause(this);
         }
         catch
@@ -74,16 +74,18 @@ internal sealed class WalApplyWindow
         }
     }
 
-    internal int ReleaseWaiters(Exception error)
+    internal int ReleaseWaiters(Exception error) => ReleaseWaiters(() => error);
+
+    internal int ReleaseWaiters(Func<Exception> failure)
     {
-        if (Interlocked.CompareExchange(ref _expired, error, null) != null)
+        if (Interlocked.CompareExchange(ref _drainFailure, failure, null) != null)
             return 0;
 
         _timeout.SetResult();
         var released = 0;
         for (var i = 0; i < _waiting.Length; i++)
         {
-            if (Volatile.Read(ref _waiting[i])?.TrySetException(error) == true)
+            if (Volatile.Read(ref _waiting[i])?.TrySetException(failure()) == true)
                 released++;
         }
 
@@ -98,8 +100,8 @@ internal sealed class WalApplyWindow
             index = index + 1 == _waiting.Length ? 0 : index + 1;
 
         // A producer can finish encoding after the timeout sweep passed its slot.
-        if (Volatile.Read(ref _expired) is { } error)
-            _ = completion.TrySetException(error);
+        if (Volatile.Read(ref _drainFailure) is { } failure)
+            _ = completion.TrySetException(failure());
 
         return index;
     }
