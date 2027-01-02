@@ -55,9 +55,7 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
 
         await using (var log = OpenLog(dir))
         {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-            _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
+            await SeedTwoEntriesAsync(log, cancellationToken);
             _ = await log.AdvanceCommitAsync(2UL, cancellationToken);
         }
 
@@ -106,9 +104,7 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
 
         await using (var log = OpenLog(dir))
         {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-            _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
+            await SeedTwoEntriesAsync(log, cancellationToken);
             _ = await log.AppendAsync(Append(3UL, 1UL, "c"), cancellationToken);
             _ = await log.AppendAsync(Append(4UL, 1UL, "d"), cancellationToken);
             _ = await log.AdvanceCommitAsync(2UL, cancellationToken);
@@ -132,12 +128,7 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-follower-recovery-empty-log");
         var logPath = GroupLogFile.ActivePath(dir, GroupId);
 
-        await using (var log = OpenLog(dir))
-        {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-            _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
-        }
+        await SeedCommittedEntryAsync(dir, cancellationToken);
 
         await File.WriteAllBytesAsync(logPath, [], cancellationToken);
 
@@ -206,12 +197,7 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-follower-recovery-missing-log");
         var logPath = GroupLogFile.ActivePath(dir, GroupId);
 
-        await using (var log = OpenLog(dir))
-        {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-            _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
-        }
+        await SeedCommittedEntryAsync(dir, cancellationToken);
 
         File.Delete(logPath);
 
@@ -228,12 +214,7 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-follower-recovery-missing-meta");
         var metaPath = GroupStoragePaths.GetMetadataPath(dir, GroupId);
 
-        await using (var log = OpenLog(dir))
-        {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-            _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
-        }
+        await SeedCommittedEntryAsync(dir, cancellationToken);
 
         File.Delete(metaPath);
 
@@ -251,9 +232,7 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
 
         await using (var log = OpenLog(dir))
         {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-            _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
+            await SeedTwoEntriesAsync(log, cancellationToken);
             _ = await log.AppendAsync(Append(3UL, 1UL, "c"), cancellationToken);
             _ = await log.AdvanceCommitAsync(2UL, cancellationToken);
         }
@@ -273,9 +252,7 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
 
         await using (var log = OpenLog(dir))
         {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-            _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
+            await SeedTwoEntriesAsync(log, cancellationToken);
             _ = await log.AppendAsync(Append(3UL, 1UL, "c"), cancellationToken);
             _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
         }
@@ -371,9 +348,7 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
 
         await using (var log = OpenLog(dir))
         {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-            _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
+            await SeedTwoEntriesAsync(log, cancellationToken);
             _ = await log.AppendAsync(Append(1UL, 2UL, "A"), cancellationToken);
         }
 
@@ -396,9 +371,7 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
 
         await using (var log = OpenLog(dir))
         {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-            _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
+            await SeedTwoEntriesAsync(log, cancellationToken);
             _ = await log.AppendAsync(Append(3UL, 1UL, "c"), cancellationToken);
             _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
         }
@@ -421,9 +394,7 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
 
         await using (var log = OpenLog(dir))
         {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-            _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
+            await SeedTwoEntriesAsync(log, cancellationToken);
             _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
 
             _ = await Assert.That(await log.GetCommittedEntriesAsync(cancellationToken)).HasSingleItem();
@@ -488,4 +459,19 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
     }
 
     private static FollowerLog OpenLog(TempDirectory dir) => new(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+
+    private static async Task SeedTwoEntriesAsync(FollowerLog log, CancellationToken cancellationToken)
+    {
+        await log.OpenSeededAsync(cancellationToken);
+        _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
+        _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
+    }
+
+    private static async Task SeedCommittedEntryAsync(TempDirectory dir, CancellationToken cancellationToken)
+    {
+        await using var log = OpenLog(dir);
+        await log.OpenSeededAsync(cancellationToken);
+        _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
+        _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
+    }
 }

@@ -78,7 +78,7 @@ public sealed partial class WalCrashTests
         await using var journal = await WalTestJournal.OpenAsync(kit.Persistence, ledger, TimeProvider.System, token);
         _ = await Assert.That(journal.NextSequence).IsEqualTo(second ? 5UL : 4UL);
         if (!second)
-            await journal.AppendPutAsync(probe, JournalEntryPayloadKit.Encode(new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(4), 1)), token);
+            await journal.AppendPutAsync(probe, JournalEntryPayloadKit.Encode(new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(4))), token);
 
         return replacement.Key;
     }

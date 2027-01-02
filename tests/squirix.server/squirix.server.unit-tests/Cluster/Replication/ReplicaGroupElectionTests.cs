@@ -29,9 +29,7 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     {
         await using var scope = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
         scope.Leadership.DuringNextPromotion = Bind.To<ElectionScope, Action>(scope, static current => () => current.Time.Advance(Options.ElectionTimeout));
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
+        var election = await StartElectionTimeoutAsync(scope, cancellationToken);
 
         var elected = await election.StepAsync(cancellationToken);
         var outcome = await election.StepAsync(cancellationToken);
@@ -89,9 +87,7 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     {
         var votes = new ScriptedVotes(static call => call.PreVote ? Grant(call) : new FollowerLogVoteResult(false, RefusalCodes.StaleTerm, 6UL));
         await using var scope = await OpenAsync("n2", 3, votes);
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
+        var election = await StartElectionTimeoutAsync(scope, cancellationToken);
 
         var outcome = await election.StepAsync(cancellationToken);
 
@@ -154,9 +150,7 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     {
         await using var scope = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
         scope.Leadership.AnswerPromotions(false);
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
+        var election = await StartElectionTimeoutAsync(scope, cancellationToken);
 
         var elected = await election.StepAsync(cancellationToken);
         var authorityBefore = scope.State.HasAuthority;
@@ -192,9 +186,7 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
         _ = expectations.PreVoteAsync(Arg.Any<string>(), Arg.Any<ReplicaRpcHeader>(), Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
                         .ReturnsAsync(Task.FromResult(new FollowerLogVoteResult(false, RefusalCodes.LeaderContact, 0UL)));
         await using var scope = await OpenAsync("n2", 3, new ReplicaVoteGatewayWithDefaults(expectations.Object));
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
+        var election = await StartElectionTimeoutAsync(scope, cancellationToken);
 
         var outcome = await election.StepAsync(cancellationToken);
 
@@ -242,9 +234,7 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
         await using var scope = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
         scope.Leadership.AnswerPromotions(false);
         scope.Leadership.DuringNextPromotion = Bind.To<ElectionScope, Action>(scope, static current => () => current.Time.Advance(Options.ElectionTimeout * 2));
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
+        var election = await StartElectionTimeoutAsync(scope, cancellationToken);
 
         var elected = await election.StepAsync(cancellationToken);
         var retried = await election.StepAsync(cancellationToken);
@@ -323,12 +313,18 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
 
     private static async Task<ReplicaGroupElection> ElectAsync(ElectionScope scope, CancellationToken cancellationToken)
     {
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
+        var election = await StartElectionTimeoutAsync(scope, cancellationToken);
         _ = await election.StepAsync(cancellationToken);
         return election;
     }
 
     private static FollowerLogVoteResult? Grant(VoteCall call) => new(true, string.Empty, call.PreVote ? 0UL : call.Term);
+
+    private static async Task<ReplicaGroupElection> StartElectionTimeoutAsync(ElectionScope scope, CancellationToken cancellationToken)
+    {
+        var election = CreateElection(scope, Three);
+        _ = await election.StepAsync(cancellationToken);
+        scope.Time.Advance(Options.ElectionTimeout);
+        return election;
+    }
 }

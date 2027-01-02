@@ -22,24 +22,18 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     public async Task BacklogFullWhilePaused(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway();
-        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, HangGuard) { TimeProvider = TimeProvider.System, Limits = new ReplicaFollowerSenderLimits { MaxPendingEntries = 1 } };
-        try
-        {
-            using var lease = await sender.BeginCatchUpAsync(cancellationToken);
-            var parked = EnqueueAsync(sender, 1);
+        await using var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, HangGuard) { TimeProvider = TimeProvider.System, Limits = new ReplicaFollowerSenderLimits { MaxPendingEntries = 1 } };
+        using var release = new ParkedCallRelease(gateway);
 
-            var rejected = EnqueueAsync(sender, 2);
+        using var lease = await sender.BeginCatchUpAsync(cancellationToken);
+        var parked = EnqueueAsync(sender, 1);
 
-            _ = await Assert.That(parked.IsCompleted).IsFalse();
-            var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(rejected, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-            _ = await Assert.That(error.Message).IsEqualTo("follower append backlog full");
-            _ = await Assert.That(gateway.CallCount).IsEqualTo(0);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        var rejected = EnqueueAsync(sender, 2);
+
+        _ = await Assert.That(parked.IsCompleted).IsFalse();
+        var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(rejected, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(error.Message).IsEqualTo("follower append backlog full");
+        _ = await Assert.That(gateway.CallCount).IsEqualTo(0);
     }
 
     /// <summary>A lease is granted only once the request in flight is answered, and that request's entry is still acknowledged.</summary>
@@ -47,25 +41,19 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     public async Task BeginCatchUpWaitsForRequestInFlight(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway();
-        var sender = CreateSender(gateway);
-        try
-        {
-            var first = EnqueueAsync(sender, 1);
-            var call = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-            var begin = BeginAsync(sender, cancellationToken);
+        await using var sender = CreateSender(gateway);
+        using var release = new ParkedCallRelease(gateway);
 
-            _ = await Assert.That(begin.IsCompleted).IsFalse();
-            call.Accept();
+        var first = EnqueueAsync(sender, 1);
+        var call = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+        var begin = BeginAsync(sender, cancellationToken);
 
-            using var lease = await BoundedAsync(begin, cancellationToken);
-            _ = await Assert.That((await BoundedAsync(first, cancellationToken)).LogIndex).IsEqualTo(1UL);
-            _ = await Assert.That(lease.NodeId).IsEqualTo("n2");
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        _ = await Assert.That(begin.IsCompleted).IsFalse();
+        call.Accept();
+
+        using var lease = await BoundedAsync(begin, cancellationToken);
+        _ = await Assert.That((await BoundedAsync(first, cancellationToken)).LogIndex).IsEqualTo(1UL);
+        _ = await Assert.That(lease.NodeId).IsEqualTo("n2");
     }
 
     /// <summary>A canceled wait for the request in flight resumes the live sends, and a later lease is still granted.</summary>
@@ -106,28 +94,22 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     public async Task CatchUpSendIsOneAtATime(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway();
-        var sender = CreateSender(gateway);
-        try
-        {
-            using var lease = await sender.BeginCatchUpAsync(cancellationToken);
-            var first = lease.SendAsync(Probe(0), cancellationToken);
-            var call = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+        await using var sender = CreateSender(gateway);
+        using var release = new ParkedCallRelease(gateway);
 
-            _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
-                lease.SendAsync(Probe(0), cancellationToken),
-                TimeSpan.FromSeconds(30),
-                TimeProvider.System,
-                cancellationToken);
+        using var lease = await sender.BeginCatchUpAsync(cancellationToken);
+        var first = lease.SendAsync(Probe(0), cancellationToken);
+        var call = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
 
-            call.Accept();
-            _ = await Assert.That((await BoundedAsync(first, cancellationToken)).Success).IsTrue();
-            _ = await Assert.That(gateway.CallCount).IsEqualTo(1);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            lease.SendAsync(Probe(0), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        call.Accept();
+        _ = await Assert.That((await BoundedAsync(first, cancellationToken)).Success).IsTrue();
+        _ = await Assert.That(gateway.CallCount).IsEqualTo(1);
     }
 
     /// <summary>A lease's request is bounded by the sender's append timeout on the sender's clock.</summary>
@@ -136,23 +118,17 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     {
         var time = new FakeTimeProvider();
         var gateway = new ParkingFollowerGateway { ObservesCancellation = true };
-        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, TimeSpan.FromSeconds(5)) { TimeProvider = time };
-        try
-        {
-            using var lease = await sender.BeginCatchUpAsync(cancellationToken);
-            var send = lease.SendAsync(Probe(0), cancellationToken);
-            _ = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+        await using var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, TimeSpan.FromSeconds(5)) { TimeProvider = time };
+        using var release = new ParkedCallRelease(gateway);
 
-            time.Advance(TimeSpan.FromSeconds(5));
+        using var lease = await sender.BeginCatchUpAsync(cancellationToken);
+        var send = lease.SendAsync(Probe(0), cancellationToken);
+        _ = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
 
-            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(send, HangGuard, TimeProvider.System, cancellationToken);
-            _ = await Assert.That(lease.IsClosed).IsFalse();
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        time.Advance(TimeSpan.FromSeconds(5));
+
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(send, HangGuard, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(lease.IsClosed).IsFalse();
     }
 
     /// <summary>A closed sender hands out an already canceled drain token.</summary>
@@ -241,28 +217,22 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     public async Task DrainWaitsForLease(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway();
-        var sender = CreateSender(gateway);
-        try
-        {
-            var lease = await sender.BeginCatchUpAsync(cancellationToken);
-            var live = EnqueueAsync(sender, 1);
-            var drain = sender.DrainAsync(HangGuard).AsTask();
+        await using var sender = CreateSender(gateway);
+        using var release = new ParkedCallRelease(gateway);
 
-            _ = await Assert.That(drain.IsCompleted).IsFalse();
-            lease.Dispose();
+        var lease = await sender.BeginCatchUpAsync(cancellationToken);
+        var live = EnqueueAsync(sender, 1);
+        var drain = sender.DrainAsync(HangGuard).AsTask();
 
-            var resumed = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-            _ = await Assert.That(drain.IsCompleted).IsFalse();
-            resumed.Accept();
-            await drain.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(drain.IsCompleted).IsFalse();
+        lease.Dispose();
 
-            _ = await Assert.That((await BoundedAsync(live, cancellationToken)).LogIndex).IsEqualTo(1UL);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        var resumed = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+        _ = await Assert.That(drain.IsCompleted).IsFalse();
+        resumed.Accept();
+        await drain.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That((await BoundedAsync(live, cancellationToken)).LogIndex).IsEqualTo(1UL);
     }
 
     /// <summary>An entry enqueued while a lease is held waits; the lease's own request goes out, and the entry follows once the lease ends.</summary>
@@ -270,31 +240,25 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     public async Task LiveEntriesParkWhilePaused(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway();
-        var sender = CreateSender(gateway);
-        try
-        {
-            var lease = await sender.BeginCatchUpAsync(cancellationToken);
-            var live = EnqueueAsync(sender, 1);
+        await using var sender = CreateSender(gateway);
+        using var release = new ParkedCallRelease(gateway);
 
-            _ = await Assert.That(gateway.CallCount).IsEqualTo(0);
-            var send = lease.SendAsync(Probe(0), cancellationToken);
-            var probe = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-            _ = await Assert.That(probe.Count).IsEqualTo(0);
-            _ = await Assert.That(live.IsCompleted).IsFalse();
-            probe.Accept();
-            _ = await BoundedAsync(send, cancellationToken);
-            lease.Dispose();
+        var lease = await sender.BeginCatchUpAsync(cancellationToken);
+        var live = EnqueueAsync(sender, 1);
 
-            var resumed = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
-            resumed.Accept();
-            _ = await Assert.That(resumed.FirstIndex).IsEqualTo(1UL);
-            _ = await Assert.That((await BoundedAsync(live, cancellationToken)).LogIndex).IsEqualTo(1UL);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        _ = await Assert.That(gateway.CallCount).IsEqualTo(0);
+        var send = lease.SendAsync(Probe(0), cancellationToken);
+        var probe = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+        _ = await Assert.That(probe.Count).IsEqualTo(0);
+        _ = await Assert.That(live.IsCompleted).IsFalse();
+        probe.Accept();
+        _ = await BoundedAsync(send, cancellationToken);
+        lease.Dispose();
+
+        var resumed = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
+        resumed.Accept();
+        _ = await Assert.That(resumed.FirstIndex).IsEqualTo(1UL);
+        _ = await Assert.That((await BoundedAsync(live, cancellationToken)).LogIndex).IsEqualTo(1UL);
     }
 
     /// <summary>
@@ -305,35 +269,29 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     public async Task ResumeAcknowledgesHeldEntries(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway();
-        var sender = CreateSender(gateway);
-        try
-        {
-            var lease = await sender.BeginCatchUpAsync(cancellationToken);
-            var first = EnqueueAsync(sender, 1);
-            var second = EnqueueAsync(sender, 2);
-            var third = EnqueueAsync(sender, 3);
-            lease.MarkHeld(2);
-            lease.Dispose();
+        await using var sender = CreateSender(gateway);
+        using var release = new ParkedCallRelease(gateway);
 
-            var held = await BoundedAsync(first, cancellationToken);
-            _ = await Assert.That((await BoundedAsync(second, cancellationToken)).LogIndex).IsEqualTo(2UL);
-            var resumed = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-            resumed.Accept();
-            var live = await BoundedAsync(third, cancellationToken);
+        var lease = await sender.BeginCatchUpAsync(cancellationToken);
+        var first = EnqueueAsync(sender, 1);
+        var second = EnqueueAsync(sender, 2);
+        var third = EnqueueAsync(sender, 3);
+        lease.MarkHeld(2);
+        lease.Dispose();
 
-            _ = await Assert.That(resumed.FirstIndex).IsEqualTo(3UL);
-            _ = await Assert.That(resumed.PrevLogIndex).IsEqualTo(2UL);
-            _ = await Assert.That(resumed.Count).IsEqualTo(1);
-            _ = await Assert.That((held.GroupId, held.Term, held.LogIndex, held.PayloadChecksum, held.IsDurable, held.IsReady))
-                            .IsEqualTo((live.GroupId, live.Term, 1UL, live.PayloadChecksum, live.IsDurable, live.IsReady));
-            _ = await Assert.That(held.OperationFingerprint.Span.SequenceEqual(live.OperationFingerprint.Span)).IsTrue();
-            _ = await Assert.That(gateway.CallCount).IsEqualTo(1);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        var held = await BoundedAsync(first, cancellationToken);
+        _ = await Assert.That((await BoundedAsync(second, cancellationToken)).LogIndex).IsEqualTo(2UL);
+        var resumed = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+        resumed.Accept();
+        var live = await BoundedAsync(third, cancellationToken);
+
+        _ = await Assert.That(resumed.FirstIndex).IsEqualTo(3UL);
+        _ = await Assert.That(resumed.PrevLogIndex).IsEqualTo(2UL);
+        _ = await Assert.That(resumed.Count).IsEqualTo(1);
+        _ = await Assert.That((held.GroupId, held.Term, held.LogIndex, held.PayloadChecksum, held.IsDurable, held.IsReady))
+                        .IsEqualTo((live.GroupId, live.Term, 1UL, live.PayloadChecksum, live.IsDurable, live.IsReady));
+        _ = await Assert.That(held.OperationFingerprint.Span.SequenceEqual(live.OperationFingerprint.Span)).IsTrue();
+        _ = await Assert.That(gateway.CallCount).IsEqualTo(1);
     }
 
     /// <summary>Only one lease may be active on a sender.</summary>
@@ -363,31 +321,25 @@ public sealed class ReplicaFollowerSenderCatchUpTests : ServerUnitTestBase
     public async Task SendAfterDrainIsRefused(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway();
-        var sender = CreateSender(gateway);
-        try
-        {
-            var lease = await sender.BeginCatchUpAsync(cancellationToken);
-            var inFlight = lease.SendAsync(Probe(0), cancellationToken);
-            var call = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-            var drain = sender.DrainAsync(HangGuard).AsTask();
+        await using var sender = CreateSender(gateway);
+        using var release = new ParkedCallRelease(gateway);
 
-            _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
-                lease.SendAsync(Probe(0), cancellationToken),
-                TimeSpan.FromSeconds(30),
-                TimeProvider.System,
-                cancellationToken);
+        var lease = await sender.BeginCatchUpAsync(cancellationToken);
+        var inFlight = lease.SendAsync(Probe(0), cancellationToken);
+        var call = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+        var drain = sender.DrainAsync(HangGuard).AsTask();
 
-            call.Accept();
-            _ = await Assert.That((await BoundedAsync(inFlight, cancellationToken)).Success).IsTrue();
-            lease.Dispose();
-            await drain.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-            _ = await Assert.That(gateway.CallCount).IsEqualTo(1);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
+            lease.SendAsync(Probe(0), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        call.Accept();
+        _ = await Assert.That((await BoundedAsync(inFlight, cancellationToken)).Success).IsTrue();
+        lease.Dispose();
+        await drain.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(gateway.CallCount).IsEqualTo(1);
     }
 
     /// <summary>Starts taking a lease as a task, so the test can observe whether it completed.</summary>

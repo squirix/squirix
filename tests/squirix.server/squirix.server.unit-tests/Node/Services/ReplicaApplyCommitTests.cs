@@ -6,10 +6,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.ClusterRuntime.Replication;
-using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.IO;
-using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -45,13 +43,7 @@ public sealed class ReplicaApplyCommitTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            clock);
+        using var service = CreateApplyService(registry, appliers, clock);
         var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
         var appended = await follower.AppendAsync("n2", Fingerprint, 1, Batch(Prepare("k1", 1UL), 0UL, 1UL), cancellationToken);
         _ = await Assert.That(appended.Success).IsTrue().Because($"refused with '{appended.RefusalCode}'");
@@ -82,13 +74,7 @@ public sealed class ReplicaApplyCommitTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            clock);
+        using var service = CreateApplyService(registry, appliers, clock);
         var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
         var applied = WhenAppliedAsync(cache, 1);
         var firstPasses = clock.WhenTimersAsync(2);
@@ -131,13 +117,7 @@ public sealed class ReplicaApplyCommitTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            clock);
+        using var service = CreateApplyService(registry, appliers, clock);
         var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
 
         // The first append adopts the leader term, which publishes metadata once; only the appends after it are measured.

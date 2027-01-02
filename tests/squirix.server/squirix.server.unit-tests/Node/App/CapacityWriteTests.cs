@@ -47,7 +47,7 @@ public sealed class CapacityWriteTests : IsolatedStorageTestBase
         var accounting = new MemoryUsageAccounting(memory);
         var cache = Writes(journal.Journal, memory, Admission(accounting, 2000));
         var other = new CacheKey("other", "second");
-        var large = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[1200]), 1);
+        var large = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[1200]));
         journal.Writer.Flush.Arm();
         var pending = WriteAsync(cache, First, large, token);
         try
@@ -88,7 +88,7 @@ public sealed class CapacityWriteTests : IsolatedStorageTestBase
         var cache = Writes(journal.Journal, memory, Admission(new MemoryUsageAccounting(memory), 2000));
         await PutAsync(cache, Victim, 1, token);
         await PutAsync(cache, Second, 2, token);
-        var rejected = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[3000]), 1);
+        var rejected = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[3000]));
         _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(WriteAsync(cache, First, rejected, token), Bound, TimeProvider.System, token);
         _ = await Assert.That(journal.Journal.ReadyQueue.Outstanding).IsEqualTo(0);
         _ = await Assert.That(journal.Journal.AppendedOps).IsEqualTo(2);
@@ -180,14 +180,14 @@ public sealed class CapacityWriteTests : IsolatedStorageTestBase
             throw new ScratchCapacityException();
         };
 
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(bytes), 1);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(bytes));
         var waiting = Task.CompletedTask;
         var stalled = cache.SetEntryAsync(string.Empty, First, entry, token).AsTask();
         try
         {
             await entered.Task.WaitAsync(Bound, TimeProvider.System, token);
             _ = await Assert.That(journal.Journal.NextSequence).IsEqualTo(2UL);
-            waiting = WriteAsync(cache, next, new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(bytes[..(1 << 20)]), 1), token);
+            waiting = WriteAsync(cache, next, new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(bytes[..(1 << 20)])), token);
             await CheckIndependentAsync(cache, other, entry, token);
             _ = await Assert.That(waiting.IsCompleted).IsFalse();
             _ = await Assert.That(journal.Journal.ReadyQueue.Outstanding).IsEqualTo(0);
@@ -237,7 +237,7 @@ public sealed class CapacityWriteTests : IsolatedStorageTestBase
     }
 
     internal static Task PutAsync(JournalLoggingCacheDecorator<StoredValue> cache, CacheKey key, int value, CancellationToken token) =>
-        cache.SetEntryAsync(string.Empty, key, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(value), 1), token).AsTask();
+        cache.SetEntryAsync(string.Empty, key, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(value)), token).AsTask();
 
     internal static CacheKey Peer(MemoryStore store, AcorinCacheAdapter<StoredValue> memory, CacheKey key, string scope)
     {

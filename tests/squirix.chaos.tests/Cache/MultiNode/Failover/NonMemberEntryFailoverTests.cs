@@ -1,9 +1,6 @@
-extern alias Sdk;
-
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Sdk::Squirix;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Assertions;
@@ -67,7 +64,7 @@ public sealed class NonMemberEntryFailoverTests
                                 .Because($"{Entries[0]} must be outside the group, or the test proves nothing about non-member entry nodes");
                 _ = await Assert.That(probe.Serves(Entries[1], Group)).IsFalse()
                                 .Because($"{Entries[1]} must be outside the group, or the test proves nothing about non-member entry nodes");
-                _ = await Assert.That(run.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
+                _ = await Assert.That(run.Read).IsEqualTo(new(true, 1L)).Because(dump);
                 _ = await Assert.That(run.StoppedWhileAcked).IsTrue().Because(dump);
                 _ = await Assert.That(survivors).Contains(leader).Because(dump);
                 _ = await Assert.That(term).IsGreaterThan(formerTerm).Because(dump);

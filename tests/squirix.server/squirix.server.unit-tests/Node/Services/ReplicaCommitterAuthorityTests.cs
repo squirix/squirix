@@ -64,11 +64,7 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
         registry.StateFor(Group).ObserveHigherTerm(3UL);
         var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        var refused = await AssertWriteRefusedAsync(committer, cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(last);
@@ -85,11 +81,7 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
         _ = await log.ObserveTermAsync(3UL, cancellationToken);
         var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        var refused = await AssertWriteRefusedAsync(committer, cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
         _ = await Assert.That(refused.FindTrailer("squirix-error-code")).IsEqualTo("stale-term");
@@ -110,11 +102,7 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
         _ = state.BecomeLeader(2UL);
         var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        var refused = await AssertWriteRefusedAsync(committer, cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(last);
@@ -136,11 +124,7 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
             TimeProvider.System,
             cancellationToken);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        var refused = await AssertWriteRefusedAsync(committer, cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
         _ = await Assert.That((committer.IsStarted, (await log.GetStatusAsync(cancellationToken)).LastLogIndex)).IsEqualTo((false, last));
@@ -159,11 +143,7 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
         _ = state.GrantAuthority(4UL);
         var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        var refused = await AssertWriteRefusedAsync(committer, cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(last);
@@ -266,6 +246,15 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
 
         _ = await log.ObserveTermAsync(2UL, cancellationToken);
         return log;
+    }
+
+    private static Task<ServerCallException> AssertWriteRefusedAsync(ReplicaGroupCommitter committer, CancellationToken cancellationToken)
+    {
+        return NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     /// <summary>Followers that hold the leader log, whose probes can be held until the test releases them and whose batches can be held until canceled.</summary>

@@ -157,7 +157,7 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
         var available = window.Available;
         var first = CacheKey.Default("first");
         var later = CacheKey.Default("later");
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(11), 1);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(11));
         var pending = await queue.TakeAsync(0, 512, token);
         pending.PublishPut(first, JournalEntryPayloadKit.Encode(entry));
         _ = await Assert.That(await pending.Completion).IsEqualTo(1UL);

@@ -1,9 +1,6 @@
-extern alias Sdk;
-
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Sdk::Squirix;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Assertions;
@@ -78,7 +75,7 @@ public sealed class LeaderRecoveryRequestTests
 
         var (leader, term) = await probe.WaitForStableLeaderAsync(Group, survivors, FailoverSteps.Bound, cancellationToken);
         for (var i = 0; i < keys.Length; i++)
-            _ = await Assert.That(await cache.GetValueAsync(keys[i], cancellationToken)).IsEqualTo(new CacheValueResult<long>(true, i + 1L));
+            _ = await Assert.That(await cache.GetValueAsync(keys[i], cancellationToken)).IsEqualTo(new(true, i + 1L));
 
         var audit = await GroupLogAudit.RunAsync(cluster.Cluster, Group, survivors, FailoverSteps.Bound, cancellationToken);
         _ = await Assert.That(audit.ClientEntries).IsEqualTo(Writes + 1);

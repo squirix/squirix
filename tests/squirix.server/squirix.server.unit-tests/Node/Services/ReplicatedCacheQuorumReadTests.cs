@@ -36,12 +36,7 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
         var cache = new StubCache();
         await using var committers = Lead(registry, new ScriptedGateway(), cache);
         var committer = await AuthorizeAsync(registry, committers, cancellationToken);
-        cache.OnApplied = static () => throw new IOException("memory refused the apply");
-        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        await FailApplyAsync(committer, cache, cancellationToken);
 
         var reading = new ReplicatedCache(cache, committers, true).GetEntryAsync(new CacheKey(CacheName, "b"), cancellationToken).AsTask();
         var waited = !reading.IsCompleted;
@@ -71,12 +66,7 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
         var cache = new StubCache();
         await using var committers = Lead(registry, new ScriptedGateway(), cache);
         var committer = await AuthorizeAsync(registry, committers, cancellationToken);
-        cache.OnApplied = static () => throw new IOException("memory refused the apply");
-        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        await FailApplyAsync(committer, cache, cancellationToken);
 
         var reading = new ReplicatedCache(cache, committers, true).GetEntryAsync(new CacheKey(CacheName, "b"), cancellationToken).AsTask();
         var waited = !reading.IsCompleted;
@@ -190,12 +180,7 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
         var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, "n2", "n1");
         await using var committers = Lead(registry, new ScriptedGateway(), cache, applier);
         var committer = await AuthorizeAsync(registry, committers, cancellationToken);
-        cache.OnApplied = static () => throw new IOException("memory refused the apply");
-        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        await FailApplyAsync(committer, cache, cancellationToken);
         var appliedBefore = applier.AppliedIndex;
 
         // Memory keeps refusing until the read waits, so no retry of the apply in the background can run ahead of it.
@@ -269,12 +254,7 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
         var cache = new StubCache();
         await using var committers = Lead(registry, new ScriptedGateway(), cache);
         var committer = await AuthorizeAsync(registry, committers, cancellationToken);
-        cache.OnApplied = static () => throw new IOException("memory refused the apply");
-        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        await FailApplyAsync(committer, cache, cancellationToken);
 
         var reading = committer.ConfirmReadAsync(cancellationToken);
         await PollAsync(time, reading);
@@ -343,12 +323,7 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
         var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, "n2", "n1");
         await using var committers = Lead(registry, new ScriptedGateway(), cache, applier);
         var committer = await AuthorizeAsync(registry, committers, cancellationToken);
-        cache.OnApplied = static () => throw new IOException("memory refused the apply");
-        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        await FailApplyAsync(committer, cache, cancellationToken);
         var appliedBefore = applier.AppliedIndex;
 
         // Memory keeps refusing until the read waits, so no retry of the apply in the background can run ahead of it.
@@ -375,5 +350,15 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
             time.Advance(TimeSpan.FromMilliseconds(1));
             await Task.Yield();
         }
+    }
+
+    private static async Task FailApplyAsync(ReplicaGroupCommitter committer, StubCache cache, CancellationToken cancellationToken)
+    {
+        cache.OnApplied = static () => throw new IOException("memory refused the apply");
+        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 }

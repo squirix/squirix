@@ -4,11 +4,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.ClusterRuntime.Replication;
-using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
-using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -42,13 +40,7 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            clock);
+        using var service = CreateApplyService(registry, appliers, clock);
         var firstPasses = clock.WhenTimersAsync(2);
 
         await service.StartAsync(cancellationToken);
@@ -86,13 +78,7 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            clock);
+        using var service = CreateApplyService(registry, appliers, clock);
         var firstPasses = clock.WhenTimersAsync(2);
 
         await service.StartAsync(cancellationToken);
@@ -123,13 +109,7 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, new StubCache(), meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            clock);
+        using var service = CreateApplyService(registry, appliers, clock);
         var firstPasses = clock.WhenTimersAsync(2);
 
         await service.StartAsync(cancellationToken);
@@ -155,13 +135,7 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, new StubCache(), meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            clock);
+        using var service = CreateApplyService(registry, appliers, clock);
         var firstPasses = clock.WhenTimersAsync(2);
 
         await service.StartAsync(cancellationToken);
@@ -188,13 +162,7 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            clock);
+        using var service = CreateApplyService(registry, appliers, clock);
         var firstPasses = clock.WhenTimersAsync(2);
 
         await service.StartAsync(cancellationToken);

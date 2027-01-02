@@ -82,9 +82,7 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
         using var dir = new TempDirectory("transfer-checksum-recovery");
         var clock = new FakeTimeProvider();
         await using var registry = await OpenCompactedAsync(dir, clock, cancellationToken);
-        var gateway = new ScriptedGateway();
-        gateway.Set("n2", FollowerMode.Behind, 2);
-        gateway.Set("n3", FollowerMode.Down);
+        var gateway = CreateGatewayWithLaggingFollower();
         var transfer = new ScriptedTransferGateway
         {
             RefuseAt = step,
@@ -137,9 +135,7 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
         using var dir = new TempDirectory("transfer-checksum-window");
         var clock = new FakeTimeProvider();
         await using var registry = await OpenCompactedAsync(dir, clock, cancellationToken);
-        var gateway = new ScriptedGateway();
-        gateway.Set("n2", FollowerMode.Behind, 2);
-        gateway.Set("n3", FollowerMode.Down);
+        var gateway = CreateGatewayWithLaggingFollower();
         var transfer = new ScriptedTransferGateway { RefuseAt = "end", RefusalCode = RefusalCodes.ChecksumMismatch };
         var transfers = Transfers(transfer, cancellationToken);
         await using var committer = ElectedOnClock(registry, gateway, clock);
@@ -173,9 +169,7 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-transfer-higher-term");
         await using var registry = await OpenCompactedAsync(dir, new FakeTimeProvider(), cancellationToken);
-        var gateway = new ScriptedGateway();
-        gateway.Set("n2", FollowerMode.Behind, 2);
-        gateway.Set("n3", FollowerMode.Down);
+        var gateway = CreateGatewayWithLaggingFollower();
         var transfer = new ScriptedTransferGateway { RefuseAt = "begin", RefusalCode = RefusalCodes.StaleTerm, ReplyTerm = 7UL };
         await using var committer = Elected(registry, GroupId, gateway);
         _ = await committer.PromoteAsync(2UL, cancellationToken);
@@ -199,9 +193,7 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-transfer-before-authority");
         var clock = new FakeTimeProvider();
         await using var registry = await OpenCompactedAsync(dir, clock, cancellationToken);
-        var gateway = new ScriptedGateway();
-        gateway.Set("n2", FollowerMode.Behind, 2);
-        gateway.Set("n3", FollowerMode.Down);
+        var gateway = CreateGatewayWithLaggingFollower();
         var (onEnd, create) = Bind.To<(ReplicaGroupRegistry Registry, ScriptedGateway Gateway), (Action OnEnd, Func<string, ReplicaGroupCommitter> Create)>(
             (registry, gateway),
             static s => (() => s.Gateway.Set("n2", FollowerMode.Behind, 3), group => Elected(s.Registry, group, s.Gateway)));
@@ -341,9 +333,7 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
         await using var registry = await OpenCompactedAsync(dir, clock, cancellationToken);
         var state = registry.StateFor(GroupId);
         var window = state.Options.ElectionTimeout;
-        var gateway = new ScriptedGateway();
-        gateway.Set("n2", FollowerMode.Behind, 2);
-        gateway.Set("n3", FollowerMode.Down);
+        var gateway = CreateGatewayWithLaggingFollower();
         var seen = (Contact: false, Progress: false);
         var transfer = new ScriptedTransferGateway
         {
@@ -379,9 +369,7 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-transfer-owner-leader");
         await using var registry = await OpenLedCompactedAsync(dir, cancellationToken);
-        var gateway = new ScriptedGateway();
-        gateway.Set("n2", FollowerMode.Behind, 2);
-        gateway.Set("n3", FollowerMode.Down);
+        var gateway = CreateGatewayWithLaggingFollower();
         var probe = new EndProbe(registry, gateway);
         var transfer = new ScriptedTransferGateway { OnEnd = probe.OnEnd };
         await using var committers = new ReplicaGroupCommitters(
@@ -542,6 +530,14 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
             new ReplicaTransferOptions(),
             NullLogger<ReplicaStateTransfers>.Instance,
             null);
+    }
+
+    private static ScriptedGateway CreateGatewayWithLaggingFollower()
+    {
+        var gateway = new ScriptedGateway();
+        gateway.Set("n2", FollowerMode.Behind, 2);
+        gateway.Set("n3", FollowerMode.Down);
+        return gateway;
     }
 
     [Mutable]

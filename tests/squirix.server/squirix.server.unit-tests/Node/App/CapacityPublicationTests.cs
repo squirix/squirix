@@ -125,7 +125,7 @@ public sealed class CapacityPublicationTests : IsolatedStorageTestBase
         var cache = CapacityWriteTests.Writes(journal.Journal, memory);
         await CapacityWriteTests.PutAsync(cache, Victim, 1, token);
         _ = await Assert.That((await cache.GetValueAsync(Victim, token)).Found).IsTrue();
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(2), 1);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(2));
         _ = await Assert.That(await cache.TryAddEntryAsync(string.Empty, First, entry, token)).IsTrue();
         _ = await Assert.That(memory.GetEntry(First, token)).IsNull();
         _ = await Assert.That(memory.GetEntry(Victim, token)?.Value.Integer).IsEqualTo(1L);

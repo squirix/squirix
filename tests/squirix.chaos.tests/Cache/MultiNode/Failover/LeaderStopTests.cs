@@ -1,9 +1,6 @@
-extern alias Sdk;
-
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Sdk::Squirix;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Assertions;
@@ -81,9 +78,9 @@ public sealed class LeaderStopTests
                 _ = await GroupLogAudit.RunAsync(cluster.Cluster, Group, FailoverSteps.ThreeNodes, FailoverSteps.Bound, cancellationToken);
 
                 var dump = timeline.Dump();
-                _ = await Assert.That(first.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
+                _ = await Assert.That(first.Read).IsEqualTo(new(true, 1L)).Because(dump);
                 _ = await Assert.That(first.Acked.Term).IsGreaterThan(formerTerm).Because(dump);
-                _ = await Assert.That(second.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
+                _ = await Assert.That(second.Read).IsEqualTo(new(true, 1L)).Because(dump);
                 _ = await Assert.That(second.Acked).IsEqualTo(leader).Because(dump);
                 _ = await Assert.That(second.StoppedWhileAcked).IsTrue().Because(dump);
                 _ = await Assert.That(await first.Workload.History.VerifyAsync(cancellationToken)).IsEmpty().Because(first.Workload.History.Summary());
@@ -145,7 +142,7 @@ public sealed class LeaderStopTests
 
                 var dump = timeline.Dump();
                 var history = run.Workload.History;
-                _ = await Assert.That(run.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
+                _ = await Assert.That(run.Read).IsEqualTo(new(true, 1L)).Because(dump);
                 _ = await Assert.That(run.Acked.Term).IsGreaterThan(formerTerm).Because(dump);
                 _ = await Assert.That(survivors).Contains(run.Acked.NodeId).Because(dump);
                 _ = await Assert.That(await history.VerifyAsync(cancellationToken)).IsEmpty().Because(history.Summary());

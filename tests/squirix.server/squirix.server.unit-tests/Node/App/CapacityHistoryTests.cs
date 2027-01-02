@@ -71,7 +71,7 @@ public sealed class CapacityHistoryTests : IsolatedStorageTestBase
 
         async Task ReplaceAsync(int index)
         {
-            var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(index + 1), 1);
+            var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(index + 1));
             _ = await Assert.That(await cache.TryReplaceEntryAsync(string.Empty, Key(index % 2), entry, token)).IsTrue();
         }
     }
@@ -146,7 +146,7 @@ public sealed class CapacityHistoryTests : IsolatedStorageTestBase
             {
                 var bytes = new byte[128 << 10];
                 bytes[^1] = byte.CreateChecked(i);
-                var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(bytes), 1);
+                var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(bytes));
                 await cache.SetEntryAsync(string.Empty, Key(i % 3), entry, token).AsTask().WaitAsync(Bound, TimeProvider.System, token);
             }
 

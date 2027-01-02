@@ -1,10 +1,7 @@
-extern alias Sdk;
-
 using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Sdk::Squirix;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Assertions;
@@ -108,8 +105,8 @@ public sealed class FiveNodeLeaderStopTests
         string dump)
     {
         var (one, two) = runs;
-        _ = await Assert.That(one.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
-        _ = await Assert.That(two.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
+        _ = await Assert.That(one.Read).IsEqualTo(new(true, 1L)).Because(dump);
+        _ = await Assert.That(two.Read).IsEqualTo(new(true, 1L)).Because(dump);
         _ = await Assert.That(one.StoppedWhileAcked).IsTrue().Because(dump);
         _ = await Assert.That(two.StoppedWhileAcked).IsTrue().Because(dump);
         _ = await Assert.That(scope.Four).Contains(leaders.Second.NodeId).Because(dump);

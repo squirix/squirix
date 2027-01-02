@@ -24,28 +24,22 @@ public sealed class ReplicaFollowerSenderTimeoutSourceTests : ServerUnitTestBase
     public async Task CloseCancelsAppendOnReusedSource(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway { ObservesCancellation = true };
-        var sender = CreateSender(gateway, HangGuard);
-        try
-        {
-            var first = EnqueueAsync(sender, 1);
-            var firstCall = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-            firstCall.Accept();
-            _ = await BoundedAsync(first, cancellationToken);
+        await using var sender = CreateSender(gateway, HangGuard);
+        using var release = new ParkedCallRelease(gateway);
 
-            var second = EnqueueAsync(sender, 2);
-            var secondCall = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
-            _ = await Assert.That(secondCall.Token.Equals(firstCall.Token)).IsTrue();
+        var first = EnqueueAsync(sender, 1);
+        var firstCall = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+        firstCall.Accept();
+        _ = await BoundedAsync(first, cancellationToken);
 
-            await sender.DisposeAsync().AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        var second = EnqueueAsync(sender, 2);
+        var secondCall = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
+        _ = await Assert.That(secondCall.Token.Equals(firstCall.Token)).IsTrue();
 
-            _ = await Assert.That(secondCall.Token.IsCancellationRequested).IsTrue();
-            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(second, HangGuard, TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        await sender.DisposeAsync().AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(secondCall.Token.IsCancellationRequested).IsTrue();
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(second, HangGuard, TimeProvider.System, cancellationToken);
     }
 
     /// <summary>Consecutive appends that did not time out share one source.</summary>
@@ -54,29 +48,23 @@ public sealed class ReplicaFollowerSenderTimeoutSourceTests : ServerUnitTestBase
     public async Task ConsecutiveAppendsReuseTheSource(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway { ObservesCancellation = true };
-        var sender = CreateSender(gateway, HangGuard);
-        try
-        {
-            var first = EnqueueAsync(sender, 1);
-            var firstCall = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-            firstCall.Accept();
-            _ = await BoundedAsync(first, cancellationToken);
+        await using var sender = CreateSender(gateway, HangGuard);
+        using var release = new ParkedCallRelease(gateway);
 
-            var second = EnqueueAsync(sender, 2);
-            var secondCall = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
+        var first = EnqueueAsync(sender, 1);
+        var firstCall = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+        firstCall.Accept();
+        _ = await BoundedAsync(first, cancellationToken);
 
-            _ = await Assert.That(secondCall.Token.Equals(firstCall.Token)).IsTrue();
-            _ = await Assert.That(sender.AppendSourcesCreated).IsEqualTo(1);
-            _ = await Assert.That(secondCall.Token.IsCancellationRequested).IsFalse();
+        var second = EnqueueAsync(sender, 2);
+        var secondCall = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
 
-            secondCall.Accept();
-            _ = await BoundedAsync(second, cancellationToken);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        _ = await Assert.That(secondCall.Token.Equals(firstCall.Token)).IsTrue();
+        _ = await Assert.That(sender.AppendSourcesCreated).IsEqualTo(1);
+        _ = await Assert.That(secondCall.Token.IsCancellationRequested).IsFalse();
+
+        secondCall.Accept();
+        _ = await BoundedAsync(second, cancellationToken);
     }
 
     /// <summary>An append that timed out leaves a canceled source behind, so the next append gets a fresh one that is not canceled.</summary>
@@ -85,28 +73,22 @@ public sealed class ReplicaFollowerSenderTimeoutSourceTests : ServerUnitTestBase
     {
         var time = new FakeTimeProvider();
         var gateway = new ParkingFollowerGateway { ObservesCancellation = true };
-        var sender = CreateTimedSender(gateway, time, AppendTimeout);
-        try
-        {
-            var first = EnqueueAsync(sender, 1);
-            var second = EnqueueAsync(sender, 2);
-            var firstCall = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+        await using var sender = CreateTimedSender(gateway, time, AppendTimeout);
+        using var release = new ParkedCallRelease(gateway);
 
-            time.Advance(AppendTimeout);
-            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(first, HangGuard, TimeProvider.System, cancellationToken);
-            var secondCall = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
+        var first = EnqueueAsync(sender, 1);
+        var second = EnqueueAsync(sender, 2);
+        var firstCall = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
 
-            _ = await Assert.That(secondCall.Token.Equals(firstCall.Token)).IsFalse();
-            _ = await Assert.That(secondCall.Token.IsCancellationRequested).IsFalse();
-            _ = await Assert.That(sender.AppendSourcesCreated).IsEqualTo(2);
+        time.Advance(AppendTimeout);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(first, HangGuard, TimeProvider.System, cancellationToken);
+        var secondCall = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
 
-            secondCall.Accept();
-            _ = await BoundedAsync(second, cancellationToken);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        _ = await Assert.That(secondCall.Token.Equals(firstCall.Token)).IsFalse();
+        _ = await Assert.That(secondCall.Token.IsCancellationRequested).IsFalse();
+        _ = await Assert.That(sender.AppendSourcesCreated).IsEqualTo(2);
+
+        secondCall.Accept();
+        _ = await BoundedAsync(second, cancellationToken);
     }
 }

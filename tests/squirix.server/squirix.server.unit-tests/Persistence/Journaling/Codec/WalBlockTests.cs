@@ -178,7 +178,7 @@ public sealed class WalBlockTests
         var data = new byte[PreparedWalBlock.MaxGroupBytes + 1];
         data[^1] = 42;
         var value = StoredValue.FromBinary(data);
-        var entry = new NodeCacheEntry<StoredValue>(value, 1);
+        var entry = new NodeCacheEntry<StoredValue>(value);
         var prepared = PreparedJournalEntryBase.From(entry);
         var record = new JournalRecord { Operation = JournalOperationKind.Put, Key = CacheKey.Default("large"), PutPayload = new JournalPutPayload(prepared) };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(record, static item => PreparedWalBlock.Prepare([item, Remove()]));

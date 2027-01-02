@@ -112,4 +112,12 @@ internal static class ReplicaApplySetup
 
         return reached.Task;
     }
+
+    internal static ReplicaApplyService CreateApplyService(ReplicaGroupRegistry registry, ReplicaGroupAppliers appliers, TimeProvider clock) => new(
+        registry,
+        appliers,
+        LeadOwnGroup(registry, appliers),
+        ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
+        NullLogger<ReplicaApplyService>.Instance,
+        clock);
 }

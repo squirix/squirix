@@ -56,13 +56,7 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
         var cache = new StubCache();
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            new FakeTimeProvider());
+        using var service = CreateApplyService(registry, appliers, new FakeTimeProvider());
         var applied = WhenAppliedAsync(cache, 3);
 
         await service.StartAsync(cancellationToken);
@@ -94,13 +88,7 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
         var cache = new StubCache();
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            new FakeTimeProvider());
+        using var service = CreateApplyService(registry, appliers, new FakeTimeProvider());
         var first = WhenAppliedAsync(cache, 1);
 
         await service.StartAsync(cancellationToken);
@@ -227,13 +215,7 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
         var cache = new StubCache();
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            new FakeTimeProvider());
+        using var service = CreateApplyService(registry, appliers, new FakeTimeProvider());
         var first = WhenAppliedAsync(cache, 1);
 
         await service.StartAsync(cancellationToken);
@@ -363,13 +345,7 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
                   });
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache.Object, meter);
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            new FakeTimeProvider());
+        using var service = CreateApplyService(registry, appliers, new FakeTimeProvider());
 
         await service.StartAsync(cancellationToken);
         Task? stopped = null;
@@ -413,13 +389,7 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
                  .ReturnsAsync(static (_, _, _, _, _) => ValueTask.FromException(new NotSupportedException("unexpected cache failure")));
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache.Object, meter);
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            new FakeTimeProvider());
+        using var service = CreateApplyService(registry, appliers, new FakeTimeProvider());
 
         await service.StartAsync(cancellationToken);
         try

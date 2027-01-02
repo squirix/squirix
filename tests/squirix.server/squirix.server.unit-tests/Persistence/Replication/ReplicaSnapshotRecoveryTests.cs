@@ -106,26 +106,7 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
         using var dir2 = new TempDirectory("squirix-replica-snapshot-divergent-applied-target");
         var composition = GroupComposition.Create(GroupId);
 
-        await using (var source = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
-        {
-            await source.OpenSeededAsync(cancellationToken);
-            _ = await source.AppendAsync(Append(1UL, "source-1"), cancellationToken);
-            _ = await source.AppendAsync(
-                new FollowerLogAppendRequest("leader", 2UL, 1UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, 2UL, Encoding.UTF8.GetBytes("source-2")))),
-                cancellationToken);
-            _ = await source.AdvanceCommitAsync(2UL, cancellationToken);
-            _ = await FollowerSnapshotScenario.CompactThroughAsync(source, dir, 2UL, cancellationToken);
-        }
-
-        await using (var target = new FollowerLog(dir2, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
-        {
-            await target.OpenSeededAsync(cancellationToken);
-            _ = await target.AppendAsync(Append(1UL, "target-1"), cancellationToken);
-            _ = await target.AppendAsync(Append(2UL, "target-2"), cancellationToken);
-            _ = await target.AppendAsync(Append(3UL, "target-tail"), cancellationToken);
-        }
-
-        GroupSnapshotFile.Copy(dir, GroupId, dir2, GroupId);
+        await CopyDivergentSnapshotAsync(dir, dir2, composition, cancellationToken);
         await WriteMetadataAsync(
             dir2,
             new GroupLogMetadata(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, string.Empty, 1UL, 0UL, GroupMemberState.Complete, false),
@@ -513,26 +494,7 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
         using var dir2 = new TempDirectory("squirix-replica-snapshot-divergent-crash-target");
         var composition = GroupComposition.Create(GroupId);
 
-        await using (var source = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
-        {
-            await source.OpenSeededAsync(cancellationToken);
-            _ = await source.AppendAsync(Append(1UL, "source-1"), cancellationToken);
-            _ = await source.AppendAsync(
-                new FollowerLogAppendRequest("leader", 2UL, 1UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, 2UL, Encoding.UTF8.GetBytes("source-2")))),
-                cancellationToken);
-            _ = await source.AdvanceCommitAsync(2UL, cancellationToken);
-            _ = await FollowerSnapshotScenario.CompactThroughAsync(source, dir, 2UL, cancellationToken);
-        }
-
-        await using (var target = new FollowerLog(dir2, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
-        {
-            await target.OpenSeededAsync(cancellationToken);
-            _ = await target.AppendAsync(Append(1UL, "target-1"), cancellationToken);
-            _ = await target.AppendAsync(Append(2UL, "target-2"), cancellationToken);
-            _ = await target.AppendAsync(Append(3UL, "target-tail"), cancellationToken);
-        }
-
-        GroupSnapshotFile.Copy(dir, GroupId, dir2, GroupId);
+        await CopyDivergentSnapshotAsync(dir, dir2, composition, cancellationToken);
 
         var commit = committedSuffix ? 3UL : 2UL;
         await WriteMetadataAsync(
@@ -1135,4 +1097,28 @@ public sealed class ReplicaSnapshotRecoveryTests : ServerUnitTestBase
         GroupStoragePaths.GetMetadataPath(dir, metadata.GroupId),
         in metadata,
         cancellationToken);
+
+    private static async Task CopyDivergentSnapshotAsync(TempDirectory dir, TempDirectory dir2, GroupComposition composition, CancellationToken cancellationToken)
+    {
+        await using (var source = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
+        {
+            await source.OpenSeededAsync(cancellationToken);
+            _ = await source.AppendAsync(Append(1UL, "source-1"), cancellationToken);
+            _ = await source.AppendAsync(
+                new FollowerLogAppendRequest("leader", 2UL, 1UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, 2UL, Encoding.UTF8.GetBytes("source-2")))),
+                cancellationToken);
+            _ = await source.AdvanceCommitAsync(2UL, cancellationToken);
+            _ = await FollowerSnapshotScenario.CompactThroughAsync(source, dir, 2UL, cancellationToken);
+        }
+
+        await using (var target = new FollowerLog(dir2, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
+        {
+            await target.OpenSeededAsync(cancellationToken);
+            _ = await target.AppendAsync(Append(1UL, "target-1"), cancellationToken);
+            _ = await target.AppendAsync(Append(2UL, "target-2"), cancellationToken);
+            _ = await target.AppendAsync(Append(3UL, "target-tail"), cancellationToken);
+        }
+
+        GroupSnapshotFile.Copy(dir, GroupId, dir2, GroupId);
+    }
 }

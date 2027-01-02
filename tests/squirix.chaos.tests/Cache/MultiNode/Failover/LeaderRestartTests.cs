@@ -1,9 +1,6 @@
-extern alias Sdk;
-
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Sdk::Squirix;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Assertions;
@@ -79,7 +76,7 @@ public sealed class LeaderRestartTests
         _ = await Assert.That(formerAuthority).IsEqualTo(0UL);
         _ = await Assert.That(roundsDuringWatch).IsEqualTo(0);
         _ = await Assert.That(report.ClientEntries).IsGreaterThanOrEqualTo(2);
-        _ = await Assert.That(read).IsEqualTo(new CacheValueResult<long>(true, 2L)).Because(Eventually.Dump(attempts));
+        _ = await Assert.That(read).IsEqualTo(new(true, 2L)).Because(Eventually.Dump(attempts));
     }
 
     /// <summary>Counts the pre-vote rounds every node of the cluster ran in the group so far.</summary>

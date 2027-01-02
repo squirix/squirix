@@ -59,7 +59,7 @@ public sealed class AcorinMutationTests
         using var owner = new WalGroupWriter(queue, device, _ => path, new WalFlushWindow(8, 512));
         await using var writer = ThreadRace.Start((owner, queue), static s => s.owner.Run(), static s => s.queue.Close(), token);
         var stalled = await queue.TakeAsync(group, 64, token);
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(7), 1);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(7));
         var pending = StartWriteAsync(cacheLayer, key, entry, token);
         try
         {

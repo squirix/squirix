@@ -1,10 +1,7 @@
-extern alias Sdk;
-
 using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Sdk::Squirix;
 using Squirix.RegisterTestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Testing.ClusterHosting.Fixtures;
@@ -83,7 +80,7 @@ public sealed class UnaffectedGroupFailoverTests
                 _ = await Assert.That(writesSinceLoss).IsGreaterThan(writesSinceElection).Because($"no write of an unaffected group ran while the group had no leader; {history.Summary()}{dump}");
                 _ = await Assert.That(readsSinceLoss).IsGreaterThan(readsSinceElection).Because($"no read of an unaffected group ran while the group had no leader; {history.Summary()}{dump}");
                 _ = await Assert.That(run.Elapsed).IsLessThanOrEqualTo(FailoverSteps.RecoveryBound).Because(dump + Eventually.Dump(run.Attempts));
-                _ = await Assert.That(run.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
+                _ = await Assert.That(run.Read).IsEqualTo(new(true, 1L)).Because(dump);
                 _ = await Assert.That(run.StoppedWhileAcked).IsTrue().Because(dump);
                 _ = await Assert.That(term).IsGreaterThan(leaders[Group].Term).Because(dump);
                 _ = await Assert.That(leader).IsNotEqualTo(victim).Because(dump);

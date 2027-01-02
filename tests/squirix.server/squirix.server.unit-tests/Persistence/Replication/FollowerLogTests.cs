@@ -29,9 +29,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task AcknowledgesIdenticalDuplicateOnce(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-duplicate");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
 
         var first = await log.AppendAsync(Append(1UL, 1UL, "dup"), cancellationToken);
@@ -49,9 +47,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task AcknowledgesStaleBatchWithinLocalTail(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-stale-repeat");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
@@ -71,9 +67,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task AdvanceAppliedBoundedByCommitIndex(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-applied-monotonic");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
@@ -97,9 +91,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task AdvanceAppliedPrunesMemoryEntries(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-applied-prune");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
@@ -152,9 +144,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task AppendRetainsImmutablePayload(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-owned-payload");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
 
         var payload = Encoding.UTF8.GetBytes("abcd");
@@ -171,9 +161,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task AppendsConsecutiveEntryAfterDurableFlush(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-append");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
 
         var first = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
@@ -230,9 +218,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task AppliedConflictInBatchFailsReadiness(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-applied-conflict-batch");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
@@ -256,9 +242,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task AppliedPreviousLogConflictFailsReadiness(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-applied-prev-conflict");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
@@ -280,9 +264,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task BatchMustFollowDeclaredPredecessor(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-predecessor");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
@@ -327,9 +309,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task CommitIndexNeverMovesBackward(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-commit-backward");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
@@ -345,7 +325,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task CommitReadinessTracksTailAndTerm(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-commit-readiness");
-        await using var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await Assert.That((await log.GetCommitReadinessAsync(1UL, cancellationToken)).CanCommit).IsTrue();
         _ = await log.AppendAsync(Append(1UL, 1UL, "old"), cancellationToken);
@@ -367,9 +347,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task CommittedBoundaryConflictFailsReadiness(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-committed-boundary");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
@@ -389,9 +367,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task CommittedConflictFailsReadiness(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-committed-conflict");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
@@ -410,9 +386,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task CountsTheFlushesOfAppendAndCommit(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-flush-count");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
 
         // The first append raises the term, which publishes the metadata as well; the second one flushes the frame alone.
@@ -435,9 +409,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task DivergentEntryCommitsAfterReplacement(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-heartbeat-replaced");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await Assert.That((await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken)).Success).IsTrue();
         _ = await Assert.That((await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken)).Success).IsTrue();
@@ -466,9 +438,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task DoesNotCommitBeyondDurableLastIndex(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-commit-beyond");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
 
@@ -487,9 +457,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task DuplicateAppendAtSnapshotBaseAccepted(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-base-duplicate");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await Assert.That((await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken)).Success).IsTrue();
         _ = await Assert.That((await log.AdvanceCommitAsync(1UL, cancellationToken)).Success).IsTrue();
@@ -509,9 +477,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task DuplicatePrefixBlocksUnvalidatedTail(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-duplicate-prefix");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await Assert.That((await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken)).Success).IsTrue();
         _ = await Assert.That((await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken)).Success).IsTrue();
@@ -553,9 +519,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task EntryAboveRequestTermIsRefused(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-entry-term");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
 
@@ -658,9 +622,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task HeartbeatIgnoresDivergentSuffix(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-heartbeat-divergent");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await Assert.That((await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken)).Success).IsTrue();
         _ = await Assert.That((await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken)).Success).IsTrue();
@@ -715,9 +677,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task ProbeBelowCompactedBoundaryRejected(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-compacted-snapshot-base-conflict");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await Assert.That((await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken)).Success).IsTrue();
         _ = await Assert.That((await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken)).Success).IsTrue();
@@ -782,7 +742,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task ReadRefusesWhenNotReady(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-read-not-ready");
-        var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        var log = CreateLog(dir);
         await using (log)
         {
             _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
@@ -805,9 +765,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task ReadsRecentCommittedFromDisk(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-recent-committed");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
@@ -867,9 +825,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task ReappliedEntryAcknowledgedOnce(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-applied-reapply");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
@@ -887,9 +843,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task RecentCommittedReadStopsEarly(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-recent-stop");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
@@ -905,9 +859,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task RejectsGapWithoutAppend(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-reject");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "one"), cancellationToken);
 
@@ -953,9 +905,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task RejectsStaleTermBeforeAppend(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-stale-term");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 5UL, "x"), cancellationToken);
 
@@ -1020,9 +970,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task StatusExposesDurableGroupMetadata(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-status");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
 
@@ -1044,7 +992,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task TermAtReadsRetainedEntries(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-term-at");
-        await using var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AppendAsync(Append(2UL, 2UL, "b", 1UL), cancellationToken);
@@ -1064,9 +1012,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task TruncatesConflictingUncommittedTail(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-truncate-conflict");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         var first = await log.AppendAsync(Append(1UL, 1UL, "old"), cancellationToken);
         _ = await Assert.That(first.Success).IsTrue();
@@ -1086,9 +1032,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     public async Task TruncatesMidLogConflictAndRewritesTail(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-follower-log-truncate-mid");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using var log = CreateLog(dir);
         await log.OpenSeededAsync(cancellationToken);
         _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
         _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
@@ -1125,6 +1069,8 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         _ = await Assert.That(Directory.Exists(root)).IsFalse();
     }
 
+    private static FollowerLog CreateLog(string dir) => new(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+
     private static FollowerLogAppendRequest Append(ulong index, ulong term, string payload, ulong? prevLogTerm = null)
     {
         var memory = ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(index, term, Encoding.UTF8.GetBytes(payload)));
@@ -1137,7 +1083,7 @@ public sealed class FollowerLogTests : ServerUnitTestBase
     /// <returns>The open log.</returns>
     private static async Task<FollowerLog> SeedReadLogAsync(string dir, CancellationToken cancellationToken)
     {
-        var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        var log = CreateLog(dir);
         try
         {
             await log.OpenSeededAsync(cancellationToken);

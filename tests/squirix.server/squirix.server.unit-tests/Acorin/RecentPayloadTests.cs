@@ -32,7 +32,7 @@ public sealed class RecentPayloadTests
         var cache = new NodeCache<SlotValue>(TimeProvider.System, null, payloads: storage);
         var key = SlotKey.Default("large");
         var first = LargeSuffix(17);
-        await cache.InsertRecoveryAsync(key, new SlotEntry<SlotValue>(first, 1), token);
+        await cache.InsertRecoveryAsync(key, new SlotEntry<SlotValue>(first), token);
         using var resume = new ManualResetEventSlim();
         var started = new TaskCompletionSource<ReadOnlyMemory<byte>>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var reader = ThreadRace.Start(
@@ -106,7 +106,7 @@ public sealed class RecentPayloadTests
         var cache = new NodeCache<SlotValue>(clock, null, payloads: storage);
         var key = SlotKey.Default("compact");
         var original = LargeSuffix(17);
-        cache.Set(key, new SlotEntry<SlotValue>(original, 1), token);
+        cache.Set(key, new SlotEntry<SlotValue>(original), token);
         var bytes = new byte[original.Memory.Length];
         bytes.AsSpan().Fill(33);
         var expiry = clock.GetUtcNow().UtcDateTime.AddMinutes(1);
