@@ -226,7 +226,7 @@ internal sealed class WalReservation
             _replica.Synced(0);
         }
 
-        _ = _completion.TrySetException(error);
+        _owner.Failures.FailWrite(_completion, error);
         if (_replica != null)
             _ = _completion.Task.Exception;
     }

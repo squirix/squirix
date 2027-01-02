@@ -29,7 +29,6 @@ internal sealed class WalReadyQueue : IJournalDurabilityCoordinator
     private WalWriterWake? _armed;
     private int _state;
     private int _cursor;
-    private Exception? _failure;
 
     internal WalReadyQueue(int lanes, int depth, long memoryLimit, long diskLimit, long segmentSize, TimeProvider clock, WalApplyWindow? applyWindow = null)
     {
@@ -74,7 +73,9 @@ internal sealed class WalReadyQueue : IJournalDurabilityCoordinator
 
     internal bool Drained => Outstanding == 0;
 
-    internal Exception? Failure => Volatile.Read(ref _failure);
+    internal Exception? Failure => Failures.Error;
+
+    internal FailureLatch Failures { get; } = new();
 
     internal long MemoryBytes => Volatile.Read(ref _memory);
 
@@ -145,7 +146,7 @@ internal sealed class WalReadyQueue : IJournalDurabilityCoordinator
 
     internal void Latch(Exception error)
     {
-        _ = Interlocked.CompareExchange(ref _failure, error, null);
+        Failures.Record(error);
         Close();
     }
 
@@ -352,5 +353,27 @@ internal sealed class WalReadyQueue : IJournalDurabilityCoordinator
             throw new JournalCapacityExceededException("WAL request exceeds the configured segment size.");
         if (bytes > MaxDiskBytes)
             throw new JournalCapacityExceededException();
+    }
+
+    internal sealed class FailureLatch
+    {
+        private Exception? _error;
+        private Task<ulong>? _firstFault;
+
+        internal Exception? Error => Volatile.Read(ref _error);
+
+        internal void Record(Exception error) => _ = Interlocked.CompareExchange(ref _error, error, null);
+
+        internal void FailWrite(TaskCompletionSource<ulong> completion, Exception error)
+        {
+            // Only the writer drains reservations. Reuse the first fault's dispatch state so later
+            // completions do not capture stack frames added by callers rethrowing the same exception.
+            if (!ReferenceEquals(error, Error))
+                _ = completion.TrySetException(error);
+            else if (_firstFault != null)
+                _ = completion.TrySetFromTask(_firstFault);
+            else if (completion.TrySetException(error))
+                _firstFault = completion.Task;
+        }
     }
 }
