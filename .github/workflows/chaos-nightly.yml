@@ -2,7 +2,9 @@ name: Nightly chaos
 
 on:
     schedule:
-        - cron: '0 20 * * *'
+        # Keep one campaign per day. Monday also covers the other CI platforms.
+        - cron: '0 20 * * 0,2-6'
+        - cron: '0 20 * * 1'
     workflow_dispatch:
 
 permissions:
@@ -101,6 +103,49 @@ jobs:
                   retention-days: 30
                   if-no-files-found: warn
                   path: ${{ runner.temp }}/squirix-chaos-controls/**
+
+    # Windows runs these suites below with history capture. Ubuntu .NET 10 collects coverage in CI.
+    platform-chaos:
+        name: Chaos (${{ matrix.os }} / ${{ matrix.framework }})
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 20 * * 1'
+        needs: checker-controls
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: ${{ matrix.os == 'macos-latest' && 90 || 75 }}
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - os: macos-latest
+                      framework: net10.0
+                    - os: ubuntu-26.04-arm
+                      framework: net10.0
+                    - os: ubuntu-latest
+                      framework: net11.0
+        env:
+            DOTNET_ENVIRONMENT: Production
+            DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
+            SquirixTargetFramework: ${{ matrix.framework }}
+        steps:
+            - name: Check out code
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.checker-controls.outputs.commit }}
+                  persist-credentials: false
+
+            - name: Run platform scenarios
+              uses: ./.github/actions/run-test-suite
+              with:
+                  os: ${{ matrix.os }}
+                  framework: ${{ matrix.framework }}
+                  suite: platform-chaos
+                  build: 'true'
+
+            - name: Check required scenarios
+              shell: bash
+              run: |
+                  for suite in dynamic-process dynamic-metadata client-chaos dynamic-chaos; do
+                    dotnet run --file tools/ci/verify-chaos-tests.cs -- "TestResults/$suite" "$suite"
+                  done
 
     dynamic-cluster-correctness:
         name: Cluster lifecycle

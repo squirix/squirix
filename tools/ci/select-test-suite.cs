@@ -15,13 +15,12 @@ var suite = args.Length == 0 ? string.Empty : args[0];
 const string multiNode = "/*/(*)&(!Squirix.E2ETests.Cache.SingleNode*)&(!Squirix.E2ETests.Cache.MultiNode.Failover*)&(!Squirix.E2ETests.Smoke*)/*/*";
 var multiNodeFilter = string.Equals(suite, "ubuntu", StringComparison.Ordinal) ? multiNode + "[Suite!=Smoke]" : multiNode;
 
-// Keep scheduled, manual and dedicated nightly suites complete.
+// Only Ubuntu .NET 10 contributes Chaos coverage to the manual and weekly Cobertura and Sonar reports.
 var eventName = Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME");
-var ordinaryCi = (string.Equals(eventName, "push", StringComparison.Ordinal)
-    || string.Equals(eventName, "pull_request", StringComparison.Ordinal))
-    && (string.Equals(suite, "ubuntu", StringComparison.Ordinal)
-        || string.Equals(suite, "arm", StringComparison.Ordinal)
-        || string.Equals(suite, "desktop", StringComparison.Ordinal));
+var chaosCoverage = string.Equals(suite, "ubuntu", StringComparison.Ordinal)
+    && (args.Length < 2 || string.Equals(args[1], "net10.0", StringComparison.Ordinal))
+    && (string.Equals(eventName, "schedule", StringComparison.Ordinal)
+        || string.Equals(eventName, "workflow_dispatch", StringComparison.Ordinal));
 var suites = new Dictionary<string, (string Project, string Filter, bool Https)>(StringComparer.Ordinal)
 {
     ["unit"] = ("tests/squirix/squirix.unit-tests/Squirix.UnitTests.csproj", string.Empty, false),
@@ -50,16 +49,15 @@ var suites = new Dictionary<string, (string Project, string Filter, bool Https)>
 
 // Explicit tests require a separate host even when all suites share a runner.
 string[] client = ["unit", "caching-unit", "client-integration"];
-string[] cluster = ordinaryCi
-    ? ["e2e-multi-node", "e2e-failover"]
-    : ["e2e-multi-node", "dynamic-process", "dynamic-metadata", "e2e-failover", "client-chaos"];
-string[] server = ordinaryCi
-    ? ["server-unit", "server-integration"]
-    : ["server-unit", "server-integration", "dynamic-chaos"];
+string[] cluster = ["e2e-multi-node", "e2e-failover"];
+string[] server = ["server-unit", "server-integration"];
+string[] platformChaos = ["dynamic-process", "dynamic-metadata", "client-chaos", "dynamic-chaos"];
+var coverage = chaosCoverage ? platformChaos : [];
 string[] correctness = ["dynamic-process", "dynamic-metadata", "deployment", "client-chaos"];
 var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
 {
-    ["ubuntu"] = [.. client, "protocol-model", "smoke", "e2e-single-node", .. cluster, .. server],
+    ["ubuntu"] = [.. client, "protocol-model", "smoke", "e2e-single-node", .. cluster, .. server, .. coverage],
+    ["platform-chaos"] = platformChaos,
     ["arm"] = [.. client, "protocol-model", "e2e-single-node", .. cluster, .. server],
     ["desktop"] = [.. client, "e2e-single-node", .. cluster, .. server],
     ["dynamic-correctness"] = correctness,
