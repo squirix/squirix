@@ -2,23 +2,14 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace Squirix.Server.Acorin.Staging;
 
-/// <summary>File helpers for durable publication, discovery, and best-effort deletion.</summary>
+/// <summary>Opens private files and flushes directory entries for Acorin.</summary>
 internal static class ScratchFile
 {
-    /// <summary>Gets the Unix mode of every file created for persistence: owner read and write only (0600).</summary>
-    internal const UnixFileMode PrivateFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-
-    /// <summary>Maximum number of attempts <see cref="PublishFile" /> makes under a transient Windows sharing failure.</summary>
-    internal const int PublishAttempts = 5;
-
-    /// <summary>Text used in place of the holders when none could be determined.</summary>
-    internal const string UnknownHolders = "unknown";
-
+    private const UnixFileMode PrivateFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private const int DarwinCloseOnExec = 0x1000000;
 
     private const int FreeBsdCloseOnExec = 0x00100000;
@@ -26,36 +17,12 @@ internal static class ScratchFile
     /// <summary>O_CLOEXEC flag values per supported Unix ABI (stable kernel constants from fcntl.h), OR'd with O_RDONLY (0).</summary>
     private const int LinuxCloseOnExec = 0x80000;
 
-    /// <summary>Gets the delay between <see cref="PublishFile" /> attempts under a transient Windows sharing failure.</summary>
-    internal static TimeSpan PublishRetryDelay { get; } = TimeSpan.FromMilliseconds(50);
-
     internal static byte[] EncodeUnixPath(string path)
     {
         var bytes = GC.AllocateUninitializedArray<byte>(checked(Encoding.UTF8.GetByteCount(path) + 1));
         var written = Encoding.UTF8.GetBytes(path, bytes);
         bytes[written] = 0;
         return bytes;
-    }
-
-    internal static string? FindFile(ReadOnlySpan<string> paths)
-    {
-        var cwd = Directory.GetCurrentDirectory();
-        foreach (var name in paths)
-        {
-            var p = ScratchPath.Combine(cwd, name);
-            if (File.Exists(p))
-                return p;
-        }
-
-        var baseDir = AppContext.BaseDirectory;
-        foreach (var name in paths)
-        {
-            var p = ScratchPath.Combine(baseDir, name);
-            if (File.Exists(p))
-                return p;
-        }
-
-        return null;
     }
 
     /// <summary>
@@ -125,91 +92,6 @@ internal static class ScratchFile
         }
     }
 
-    /// <summary>Publishes a fully written temp file under a final name that must not exist.</summary>
-    /// <param name="tempPath">Path to the fully written temp file.</param>
-    /// <param name="finalPath">Destination path that must not exist.</param>
-    /// <param name="timeProvider">Clock used to wait between attempts.</param>
-    /// <returns>The attempts made and, when a sharing failure was observed, the holders of <paramref name="tempPath" />; failures throw.</returns>
-    /// <remarks>
-    /// An existing destination fails with an <see cref="IOException" /> and is left unchanged; it is never replaced.
-    /// On Windows the move is atomic and refuses an existing destination. On Unix .NET checks the destination and then renames,
-    /// so the move is not atomic against a concurrent creator of the same name; this relies on the data directory being exclusive to one node.
-    /// On Windows, a temp file that is transiently held open (for example by an on-close scanner or a lingering handle)
-    /// makes the move fail with an <see cref="IOException" /> whose HResult is <c language="csharp">0x80070020</c> (sharing violation).
-    /// Only that failure is retried, up to <see cref="PublishAttempts" /> attempts spaced by <see cref="PublishRetryDelay" />;
-    /// the last attempt's failure propagates as an <see cref="IOException" /> with the same HResult whose message names the holders of the temp file.
-    /// Every other failure surfaces on the first attempt.
-    /// The temp file is never deleted by this method, so the caller keeps ownership of it on failure.
-    /// </remarks>
-    internal static ScratchPublishResult PublishFile(string tempPath, string finalPath, TimeProvider timeProvider)
-    {
-        var validatedTemp = ScratchFilePathValidator.ResolveValidatedFilePath(tempPath);
-        var validatedFinal = ScratchFilePathValidator.ResolveValidatedFilePath(finalPath);
-
-        var attempt = 1;
-        string? holders = null;
-        var queried = false;
-        while (true)
-        {
-            try
-            {
-                File.Move(validatedTemp, validatedFinal);
-                break;
-            }
-            catch (IOException ex) when (IsTransientWindowsSharingFailure(ex))
-            {
-                // The holder is most likely still present at the first failure and may be gone once the retries are exhausted.
-                if (!queried)
-                {
-                    holders = ScratchFileHolderDiagnostics.DescribeHolders(validatedTemp);
-                    queried = true;
-                }
-
-                if (attempt >= PublishAttempts)
-                    throw BuildExhaustedException(ex, validatedTemp, ScratchFileHolderDiagnostics.DescribeHolders(validatedTemp) ?? holders);
-
-                attempt++;
-                WaitBeforeRetry(timeProvider, PublishRetryDelay);
-            }
-        }
-
-        // Temp and final always share a directory; flushing the destination's parent directory is enough to make the rename's directory entry durable.
-        FlushDirectoryEntry(validatedFinal);
-        return new ScratchPublishResult(attempt, holders);
-    }
-
-    /// <summary>Attempts to delete a file at the given <paramref name="path" />.</summary>
-    /// <param name="path">
-    /// Absolute or relative path to the file to delete. If <see langword="null" />, empty, or whitespace-only,
-    /// the method succeeds without performing any action. If the string contains any character from
-    /// <see cref="Path.GetInvalidPathChars" />, the method succeeds without calling file APIs.
-    /// </param>
-    /// <returns>
-    /// <see langword="true" /> when the path is skipped as invalid, the file did not exist, or deletion completed;
-    /// <see langword="false" /> when deletion was attempted but failed.
-    /// </returns>
-    /// <remarks>
-    /// Best-effort cleanup helper for teardown paths where callers ignore failures.
-    /// For strict deletion semantics, use <see cref="File.Delete(string)" /> directly.
-    /// </remarks>
-    internal static bool TryDeleteFile(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path) || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
-            return true;
-
-        try
-        {
-            return TryDeleteExistingFile(ScratchFilePathValidator.ResolveValidatedFilePath(path));
-        }
-        catch (ArgumentException)
-        {
-            return true;
-        }
-    }
-
-    private static IOException BuildExhaustedException(IOException last, string tempPath, string? holders) =>
-        new($"{last.Message} Holders of '{tempPath}': {holders ?? UnknownHolders}.", last) { HResult = last.HResult };
-
     /// <summary>Returns the platform-specific <c language="csharp">O_CLOEXEC</c> flag so the directory descriptor is closed on exec.</summary>
     /// <remarks>
     /// Unknown Unix platforms return <c language="csharp">0</c> (no close-on-exec), preserving the previous behavior rather than
@@ -225,14 +107,6 @@ internal static class ScratchFile
             _ when OperatingSystem.IsFreeBSD() => FreeBsdCloseOnExec,
             _ => 0,
         };
-    }
-
-    private static bool IsTransientWindowsSharingFailure(IOException exception)
-    {
-        // 0x80070020 as a signed HResult.
-        const int sharingViolation = -2147024864;
-
-        return OperatingSystem.IsWindows() && exception.HResult == sharingViolation;
     }
 
     private static SafeFileHandle OpenDirectoryForFlush(string directory)
@@ -254,41 +128,5 @@ internal static class ScratchFile
         }
 
         throw new IOException($"Failed to open directory '{directory}' for flushing; errno={Marshal.GetLastPInvokeError()}.");
-    }
-
-    private static void SignalGate(object? state)
-    {
-        if (state is ManualResetEventSlim gate)
-            gate.Set();
-    }
-
-    private static bool TryDeleteExistingFile(string validatedPath)
-    {
-        try
-        {
-            if (!File.Exists(validatedPath))
-                return true;
-
-            File.Delete(validatedPath);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
-
-    private static void WaitBeforeRetry(TimeProvider timeProvider, TimeSpan delay)
-    {
-        using var fired = new ManualResetEventSlim(false);
-        var timer = timeProvider.CreateTimer(SignalGate, fired, delay, Timeout.InfiniteTimeSpan);
-        try
-        {
-            fired.Wait(CancellationToken.None);
-        }
-        finally
-        {
-            timer.Dispose();
-        }
     }
 }

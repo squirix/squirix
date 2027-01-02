@@ -41,7 +41,7 @@ internal sealed class ScratchDirectory : IDisposable
     internal static ScratchDirectory Create(IDiagnosticSink logger, string root, Func<string, SafeFileHandle> createLease)
     {
         root = ResolveRoot(System.IO.Path.GetFullPath(root), MaxRootLinks);
-        ScratchDirectorySymlinkGuard.EnsureNoSymlinksInChain(root, null);
+        ScratchDirectorySymlinkGuard.EnsureNoSymlinksInChain(root);
         Reclaim(logger, root);
 
         while (true)
@@ -68,7 +68,7 @@ internal sealed class ScratchDirectory : IDisposable
 
             try
             {
-                _ = SafeDirectory.CreateDirectory(path);
+                SafeDirectory.CreateDirectory(path);
                 return new ScratchDirectory(path, lease, logger);
             }
             catch
@@ -83,7 +83,7 @@ internal sealed class ScratchDirectory : IDisposable
     {
         if (!Directory.Exists(path))
             return;
-        ScratchDirectorySymlinkGuard.EnsureRegularDirectory(path, false, true);
+        ScratchDirectorySymlinkGuard.EnsureRegularDirectory(path, false);
         foreach (var file in Directory.EnumerateFiles(path))
             File.Delete(file);
         Directory.Delete(path);

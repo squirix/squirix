@@ -4,7 +4,7 @@ using System.IO;
 
 namespace Squirix.Server.Acorin.Staging;
 
-/// <summary>Shared path character and Windows reserved-name checks for file/directory validators.</summary>
+/// <summary>Checks path characters and Windows reserved names.</summary>
 internal static class ScratchPathValidation
 {
     private static readonly char[] InvalidFileNameChars = Path.GetInvalidFileNameChars();
@@ -28,25 +28,10 @@ internal static class ScratchPathValidation
             throw new ArgumentException("Path must not contain wildcards (* or ?).", paramName);
     }
 
-    /// <summary>Validates a single path segment for emptiness, optional <c language="csharp">.</c>/<c language="csharp">..</c>, Windows rules, and file-name characters.</summary>
-    /// <param name="segment">Path segment.</param>
-    /// <param name="paramName">Argument name for exceptions.</param>
-    /// <param name="rejectDotOrDotDot">When <see langword="true" />, rejects <c language="csharp">.</c> and <c language="csharp">..</c> segments.</param>
-    /// <param name="applyWindowsRules">
-    /// When set, forces Windows reserved-name and trailing space/dot checks on or off;
-    /// when <see langword="null" />, uses <see cref="OperatingSystem.IsWindows()" />.
-    /// </param>
-    /// <exception cref="ArgumentException">
-    /// Thrown when the segment is empty, is <c language="csharp">.</c>/<c language="csharp">..</c> when rejected, violates Windows naming rules, or
-    /// contains invalid file-name characters.
-    /// </exception>
-    internal static void ValidateSegment(ReadOnlySpan<char> segment, string paramName, bool rejectDotOrDotDot, bool? applyWindowsRules = null)
+    internal static void ValidateSegment(ReadOnlySpan<char> segment, string paramName)
     {
         ThrowIfEmpty(segment, paramName);
-        if (rejectDotOrDotDot)
-            ThrowIfDotOrDotDot(segment, paramName);
-
-        if (applyWindowsRules ?? OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows())
             ValidateWindowsSegmentRules(segment, paramName);
 
         ThrowIfInvalidFileNameChar(segment, paramName);
@@ -69,12 +54,6 @@ internal static class ScratchPathValidation
         var prefix = name[..3];
         return (prefix.Equals("COM", StringComparison.OrdinalIgnoreCase) || prefix.Equals("LPT", StringComparison.OrdinalIgnoreCase)) &&
                int.TryParse(name[3..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var num) && num is >= 0 and <= 9;
-    }
-
-    private static void ThrowIfDotOrDotDot(ReadOnlySpan<char> segment, string paramName)
-    {
-        if (IsDotOrDotDot(segment))
-            throw new ArgumentException("Path must not contain '.' or '..' segments.", paramName);
     }
 
     private static void ThrowIfEmpty(ReadOnlySpan<char> segment, string paramName)

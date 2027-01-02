@@ -16,43 +16,6 @@ internal static class ScratchPath
 {
     private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    /// <summary>Resolves two relative path segments under a trusted root directory.</summary>
-    /// <param name="rootDirectory">Trusted absolute root directory.</param>
-    /// <param name="segment1">First relative segment.</param>
-    /// <param name="segment2">Second relative segment.</param>
-    /// <returns>Absolute normalized path under the root.</returns>
-    internal static string Combine(string rootDirectory, string segment1, string segment2)
-    {
-        ArgumentNullException.ThrowIfNull(rootDirectory);
-        ArgumentNullException.ThrowIfNull(segment1);
-        ArgumentNullException.ThrowIfNull(segment2);
-
-        ValidateSegment(segment1);
-        ValidateSegment(segment2);
-
-        return Combine(rootDirectory, Path.Join(segment1, segment2));
-    }
-
-    /// <summary>Resolves three relative path segments under a trusted root directory.</summary>
-    /// <param name="rootDirectory">Trusted absolute root directory.</param>
-    /// <param name="segment1">First relative segment.</param>
-    /// <param name="segment2">Second relative segment.</param>
-    /// <param name="segment3">Third relative segment.</param>
-    /// <returns>Absolute normalized path under the root.</returns>
-    internal static string Combine(string rootDirectory, string segment1, string segment2, string segment3)
-    {
-        ArgumentNullException.ThrowIfNull(rootDirectory);
-        ArgumentNullException.ThrowIfNull(segment1);
-        ArgumentNullException.ThrowIfNull(segment2);
-        ArgumentNullException.ThrowIfNull(segment3);
-
-        ValidateSegment(segment1);
-        ValidateSegment(segment2);
-        ValidateSegment(segment3);
-
-        return Combine(rootDirectory, Path.Join(segment1, segment2, segment3));
-    }
-
     /// <summary>Resolves a relative path under a trusted root directory and rejects paths that escape the root.</summary>
     /// <param name="rootDirectory">Trusted absolute root directory.</param>
     /// <param name="relativePath">Relative path under <paramref name="rootDirectory" />.</param>
