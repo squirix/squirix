@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Journaling.Codec;
@@ -33,6 +34,17 @@ internal sealed class WalRecovery
     internal ulong NextSequence { get; }
 
     internal long Used { get; }
+
+    internal static byte[]? DedicatedFrame(ReadOnlyMemory<byte> entry)
+    {
+        // The scanner gives each block an immutable, non-pooled array. Above the group limit
+        // the entry is the only one in that array, so retaining it cannot pin unrelated records.
+        if (entry.Length <= PreparedWalBlock.MaxGroupBytes || !MemoryMarshal.TryGetArray(entry, out var segment))
+            return null;
+
+        var frame = segment.Array;
+        return segment.Offset + segment.Count == frame?.Length ? frame : null;
+    }
 
     internal static WalRecovery Prepare(string directory, State manifest, List<JournalRepair> repairs, CancellationToken token)
     {

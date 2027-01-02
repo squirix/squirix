@@ -201,7 +201,8 @@ internal sealed class SnapshotMerge : IDisposable
                 return;
         }
 
-        Add(SnapshotRow.Create(key, record.PutEntryBytes.Span));
+        var bytes = record.PutEntryBytes;
+        Add(SnapshotRow.Create(key, bytes.Span, WalRecovery.DedicatedFrame(bytes)));
     }
 
     private void Add(SnapshotRow row)
@@ -209,11 +210,11 @@ internal sealed class SnapshotMerge : IDisposable
         if (_batch.TryGetValue(row, out var old))
         {
             _ = _batch.Remove(old);
-            _bytes -= old.Body.Length + 128L;
+            _bytes -= old.Length + 128L;
         }
 
         _ = _batch.Add(row);
-        _bytes += row.Body.Length + 128L;
+        _bytes += row.Length + 128L;
         PeakBatchBytes = Math.Max(PeakBatchBytes, _bytes);
         if (_bytes < _budget)
             return;

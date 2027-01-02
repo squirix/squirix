@@ -70,10 +70,17 @@ internal static class SnapshotRun
                 earliest = Math.Min(earliest, expiry);
             }
 
-            BinaryPrimitives.WriteInt32LittleEndian(header, row.Body.Length);
+            BinaryPrimitives.WriteInt32LittleEndian(header, row.Length);
             writer.Append(header);
-            writer.Append(row.Body);
-            crc = Crc32C.Append(Crc32C.Append(crc, header), row.Body);
+            writer.Append(row.Head);
+            crc = Crc32C.Append(Crc32C.Append(crc, header), row.Head);
+            var tail = row.Tail;
+            if (!tail.IsEmpty)
+            {
+                writer.Append(tail);
+                crc = Crc32C.Append(crc, tail);
+            }
+
             count = checked(count + 1);
         }
 

@@ -182,7 +182,11 @@ internal sealed class WalReservation
             if (records.Length > _recordBound)
                 throw new InvalidDataException("WAL group exceeds reserved count.");
 
-            var block = PreparedWalBlock.Prepare(records, _payloadBound, true, tailOwner != null);
+            // A large segmented entry owns immutable, non-pooled bytes. The block keeps them
+            // alive until Release, even if the caller stops waiting for durability.
+            var largeTail = records.Length == 1 && records[0].PutPayload.Length > PreparedWalBlock.MaxGroupBytes &&
+                records[0].PutPayload.Segmented is { ImmutableTail.Length: > PreparedWalBlock.MaxGroupBytes };
+            var block = PreparedWalBlock.Prepare(records, _payloadBound, true, tailOwner != null || largeTail);
             _block = block;
             _owner.ApplyWindow?.Refund(_recordBound - records.Length);
             _recordBound = records.Length;

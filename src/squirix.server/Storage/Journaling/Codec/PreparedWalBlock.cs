@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.IO;
+using System.Runtime.InteropServices;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Utils;
 
@@ -17,11 +18,11 @@ internal sealed class PreparedWalBlock
     private ReadOnlyMemory<byte> _prefix;
     private byte[]? _rented;
 
-    private PreparedWalBlock(byte[] prefix, int used, ReadOnlyMemory<byte> tail, int count, bool pooled)
+    private PreparedWalBlock(byte[] prefix, int used, ReadOnlyMemory<byte> tail, int retainedTail, int count, bool pooled)
     {
         _prefix = prefix.AsMemory(0, used);
         _rented = pooled ? prefix : null;
-        RetainedBytes = prefix.Length + tail.Length;
+        RetainedBytes = prefix.Length + retainedTail;
         _tail = tail;
         Count = count;
         var crc = Crc32C.Append(Crc32C.InitialValue, _prefix.Span);
@@ -53,7 +54,7 @@ internal sealed class PreparedWalBlock
             var writer = borrowTail && records.Length == 1 && records[0].Operation == JournalOperationKind.Put
                 ? records[0].PutPayload.Segmented
                 : null;
-            var tail = writer?.ImmutableTail ?? default;
+            var tail = RetainTail(writer, out var retainedTail);
             var used = length - tail.Length;
             var prefix = pooled ? PayloadBuffer.Rent(used) : GC.AllocateUninitializedArray<byte>(used);
             if (pooled)
@@ -66,7 +67,7 @@ internal sealed class PreparedWalBlock
                 offset += body.Length;
             }
 
-            var block = new PreparedWalBlock(prefix, used, tail, records.Length, pooled);
+            var block = new PreparedWalBlock(prefix, used, tail, retainedTail, records.Length, pooled);
             rented = null;
             return block;
         }
@@ -130,6 +131,22 @@ internal sealed class PreparedWalBlock
         if (!_tail.IsEmpty)
             stream.Write(_tail.Span);
         stream.Write(trailer);
+    }
+
+    private static ReadOnlyMemory<byte> RetainTail(ISegmentedJournalEntryWriter? writer, out int retained)
+    {
+        var tail = writer?.ImmutableTail ?? default;
+        retained = tail.Length;
+        if (tail.Length <= MaxGroupBytes || !MemoryMarshal.TryGetArray(tail, out var segment) || segment.Array == null)
+            return tail;
+
+        // Charge the entire backing array. Copy if the slice would exceed the twofold reservation.
+        retained = segment.Array.Length;
+        if (retained <= 2L * tail.Length)
+            return tail;
+
+        retained = 0;
+        return default;
     }
 
     private static void EncodeRecord(JournalRecord record, Span<byte> body, in EncodeContext context, ISegmentedJournalEntryWriter? writer)

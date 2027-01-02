@@ -11,31 +11,50 @@ namespace Squirix.Server.Storage.Snapshot.Binary;
 /// <summary>Sorted snapshot body. A key without an entry is a scratch-only tombstone.</summary>
 internal sealed class SnapshotRow
 {
+    private readonly byte[]? _frame;
     private readonly int _keyLength;
 
     internal SnapshotRow(byte[] body)
+        : this(body, null, body.Length)
     {
-        Body = body;
-        var first = FieldLength(body);
-        _keyLength = first + FieldLength(body.AsSpan(first));
-        Number = int.CreateChecked(Crc32C.Compute(body.AsSpan(0, _keyLength)) % SnapshotGeneration.Width);
     }
 
-    internal byte[] Body { get; }
+    private SnapshotRow(byte[] head, byte[]? frame, int length)
+    {
+        Head = head;
+        _frame = frame;
+        Length = length;
+        var first = FieldLength(head);
+        _keyLength = first + FieldLength(head.AsSpan(first));
+        Number = int.CreateChecked(Crc32C.Compute(head.AsSpan(0, _keyLength)) % SnapshotGeneration.Width);
+    }
 
-    internal bool Deleted => Body.Length == _keyLength;
+    internal byte[] Body => _frame == null ? Head : throw new InvalidOperationException("Expected a contiguous snapshot row.");
+
+    internal bool Deleted => Length == _keyLength;
+
+    internal byte[] Head { get; }
+
+    internal int Length { get; }
 
     internal int Number { get; }
 
-    internal static SnapshotRow Create(CacheKey key, ReadOnlySpan<byte> payload)
+    internal ReadOnlySpan<byte> Tail => _frame == null ? default : _frame.AsSpan(_frame.Length - (Length - _keyLength));
+
+    internal static SnapshotRow Create(CacheKey key, ReadOnlySpan<byte> payload, byte[]? ownedFrame = null)
     {
-        var length = checked(4 + Encoding.UTF8.GetByteCount(key.Namespace) + Encoding.UTF8.GetByteCount(key.Key) + payload.Length);
+        var keyLength = checked(4 + Encoding.UTF8.GetByteCount(key.Namespace) + Encoding.UTF8.GetByteCount(key.Key));
+        var length = checked(keyLength + payload.Length);
         if (length > SnapshotCodec.MaxRecordBodyLength)
             throw new InvalidDataException("Snapshot entry exceeds the record limit.");
 
-        var body = GC.AllocateUninitializedArray<byte>(length);
+        var split = ownedFrame != null && payload.Length <= ownedFrame.Length && payload == ownedFrame.AsSpan(ownedFrame.Length - payload.Length);
+        var body = GC.AllocateUninitializedArray<byte>(split ? keyLength : length);
         var offset = SnapshotCodec.WriteUtf8Prefixed(key.Namespace, body);
         offset += SnapshotCodec.WriteUtf8Prefixed(key.Key, body.AsSpan(offset));
+        if (split)
+            return new SnapshotRow(body, ownedFrame, length);
+
         payload.CopyTo(body.AsSpan(offset));
         return new SnapshotRow(body);
     }
@@ -46,13 +65,13 @@ internal sealed class SnapshotRow
             return 1;
 
         var order = Number.CompareTo(other.Number);
-        return order != 0 ? order : Body.AsSpan(0, _keyLength).SequenceCompareTo(other.Body.AsSpan(0, other._keyLength));
+        return order != 0 ? order : Head.AsSpan(0, _keyLength).SequenceCompareTo(other.Head.AsSpan(0, other._keyLength));
     }
 
     internal long Expiry()
     {
-        var payload = Body.AsSpan(_keyLength);
-        var invalid = !JournalEntryPayload.TryDecode<StoredValue>(payload, out var entry, out var consumed) ||
+        var payload = _frame == null ? Head.AsSpan(_keyLength) : Tail;
+        var invalid = !JournalEntryPayload.TryDecode<StoredValue>(payload, out var entry, out var consumed, _frame ?? Head) ||
             entry == null || entry.Expiration != null || consumed != payload.Length;
         return invalid
             ? throw new InvalidDataException("Invalid incremental snapshot entry.")

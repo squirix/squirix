@@ -132,16 +132,21 @@ public sealed class WalReadyQueueTests
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
     }
 
-    /// <summary>A large immutable tail stays charged and pinned until the writer finishes.</summary>
+    /// <summary>A large immutable tail stays charged and reaches the writer without a copy.</summary>
+    /// <param name="leased">Whether the producer supplies a separate lifetime lease.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task LargeSegmentedBlock(CancellationToken token)
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task LargeSegmentedBlock(bool leased, CancellationToken token)
     {
         const int bound = PreparedWalBlock.MaxGroupBytes + 512;
         var queue = new WalReadyQueue(1, 1, WalReservation.MemoryBound(bound, 1), bound + 41, bound + 41, TimeProvider.System);
-        var data = new byte[PreparedWalBlock.MaxGroupBytes + 1];
+        var offset = leased ? 0 : DistributedCachePolicy.HeaderLength;
+        var data = new byte[offset + PreparedWalBlock.MaxGroupBytes + 1];
         data[^1] = 42;
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(data), 1);
+        var value = leased ? StoredValue.FromBinary(data) : StoredValue.FromPayloadSuffix(StoredValueKind.Binary, data, offset);
+        var entry = new NodeCacheEntry<StoredValue>(value);
         var record = new JournalRecord
         {
             Operation = JournalOperationKind.Put,
@@ -150,17 +155,42 @@ public sealed class WalReadyQueueTests
         };
         using var pin = new Pin();
         _ = await Assert.That(queue.TryTake(0, bound, 1, token, out var taken)).IsTrue();
-        taken!.Publish([record], tailOwner: pin);
+        if (leased)
+            taken!.Publish([record], tailOwner: pin);
+        else
+            taken!.PublishPut(record.Key, record.PutPayload);
+
         var selected = Select(queue);
         _ = await Assert.That(queue.MemoryBytes).IsGreaterThan(data.Length);
         _ = await Assert.That(queue.MemoryBytes).IsLessThan(bound);
         _ = await Assert.That(pin.Returns).IsEqualTo(0);
-        await using var file = new MemoryStream();
+        await using var file = new TailStream(value.Memory, selected.Block.TotalLength);
         selected.Block.WriteTo(file, 1);
+        _ = await Assert.That(file.SawOriginal).IsTrue();
         _ = await Assert.That(file.GetBuffer()[Convert.ToInt32(file.Length) - 9]).IsEqualTo(byte.CreateChecked(42));
         selected.Complete(1, true);
-        _ = await Assert.That(pin.Returns).IsEqualTo(1);
+        _ = await Assert.That(pin.Returns).IsEqualTo(leased ? 1 : 0);
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+    }
+
+    /// <summary>An encoded buffer may be reused by its caller as soon as publication returns.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ReusedEncodedBuffer(CancellationToken token)
+    {
+        var queue = Create();
+        var bytes = JournalEntryPayloadKit.EncodePut(42);
+        _ = await Assert.That(queue.TryTake(0, 512, 1, token, out var taken)).IsTrue();
+        taken!.PublishPut(CacheKey.Default("k"), bytes);
+        bytes.AsSpan().Clear();
+        var selected = Select(queue);
+        await using var file = new MemoryStream();
+        file.Write(WalBlockHeader.Segment);
+        selected.Block.WriteTo(file, 1);
+        selected.Complete(1, true);
+        var groups = new List<JournalRecord[]>();
+        _ = WalBlockScanner.Scan(file, 1, false, groups.Add);
+        _ = await Assert.That(groups[0][0].PutEntryBytes.Span.SequenceEqual(JournalEntryPayloadKit.EncodePut(42))).IsTrue();
     }
 
     /// <summary>Credits include scratch space, rounded buffers, roll headers and durable bytes.</summary>
@@ -294,6 +324,25 @@ public sealed class WalReadyQueueTests
             _resume.Wait(_token);
             destination[0] = 1;
             return 1;
+        }
+    }
+
+    private sealed class TailStream : MemoryStream
+    {
+        private readonly ReadOnlyMemory<byte> _original;
+
+        internal TailStream(ReadOnlyMemory<byte> original, int capacity)
+            : base(capacity)
+        {
+            _original = original;
+        }
+
+        internal bool SawOriginal { get; private set; }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            SawOriginal |= buffer == _original.Span;
+            base.Write(buffer);
         }
     }
 
