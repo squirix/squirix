@@ -326,11 +326,11 @@ internal sealed class DiskStore : IDisposable
     internal void Set(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long expiresAt = 0, bool populateReadCache = true)
     {
         var hash = KeyHasher.Compute(key, _hashSeed);
-        RecordWriter.Append(this, hash, key, value, expiresAt, false, populateReadCache);
+        Set(hash, key, value, expiresAt, populateReadCache);
     }
 
-    internal void Set(ulong hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long expiresAt, bool populateReadCache = true) =>
-        RecordWriter.Append(this, hash, key, value, expiresAt, false, populateReadCache);
+    internal void Set(ulong hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long expiresAt, bool populateReadCache = true, ReadOnlySpan<byte> prefix = default) =>
+        RecordWriter.Append(this, hash, key, new RecordValue(prefix, value), expiresAt, false, populateReadCache);
 
     internal void Sync()
     {
@@ -453,6 +453,23 @@ internal sealed class DiskStore : IDisposable
         internal long Now { get; }
 
         internal bool PrefixOnly { get; }
+    }
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly ref struct RecordValue
+    {
+        internal RecordValue(ReadOnlySpan<byte> prefix, ReadOnlySpan<byte> data)
+        {
+            Prefix = prefix;
+            Data = data;
+            Length = checked(prefix.Length + data.Length);
+        }
+
+        internal ReadOnlySpan<byte> Data { get; }
+
+        internal int Length { get; }
+
+        internal ReadOnlySpan<byte> Prefix { get; }
     }
 
     [StructLayout(LayoutKind.Auto)]
@@ -1456,12 +1473,14 @@ internal sealed class DiskStore : IDisposable
 
     private static class RecordWriter
     {
-        internal static void Append(DiskStore owner, ulong hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long expiresAt, bool removed, bool populateReadCache = true)
+        internal static void Append(DiskStore owner, ulong hash, ReadOnlySpan<byte> key, in RecordValue value, long expiresAt, bool removed, bool populateReadCache = true)
         {
             if (owner._scratch != null)
-                AppendScratch(owner, hash, key, value, expiresAt, removed, populateReadCache);
+                AppendScratch(owner, hash, key, in value, expiresAt, removed, populateReadCache);
+            else if (!value.Prefix.IsEmpty)
+                throw new InvalidOperationException("Split records require a scratch store.");
             else
-                AppendDurable(owner, hash, key, value, expiresAt, removed, populateReadCache);
+                AppendDurable(owner, hash, key, value.Data, expiresAt, removed, populateReadCache);
         }
 
         private static void AppendDurable(DiskStore owner, ulong hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long expiresAt, bool removed, bool populateReadCache)
@@ -1522,7 +1541,7 @@ internal sealed class DiskStore : IDisposable
             }
         }
 
-        private static void AppendScratch(DiskStore owner, ulong hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long expiresAt, bool removed, bool populateReadCache)
+        private static void AppendScratch(DiskStore owner, ulong hash, ReadOnlySpan<byte> key, in RecordValue value, long expiresAt, bool removed, bool populateReadCache)
         {
             var scratch = owner._scratch!;
             var bucket = int.CreateTruncating(hash & uint.CreateTruncating(owner._directory.Mask));
@@ -1531,7 +1550,7 @@ internal sealed class DiskStore : IDisposable
                 lock (owner._stripes[bucket % owner._stripes.Length])
                 {
                     owner._generation.Extents!.CheckWriteFailure();
-                    var inline = !removed && key.Length <= InlineKeyLimit && value.Length <= InlineWriteLimit;
+                    var inline = !removed && value.Prefix.IsEmpty && key.Length <= InlineKeyLimit && value.Length <= InlineWriteLimit;
                     var requested = HeaderBytes + long.CreateTruncating(key.Length) + value.Length;
                     scratch.Reserve(requested, removed);
                     var unused = requested;
@@ -1539,14 +1558,14 @@ internal sealed class DiskStore : IDisposable
                     try
                     {
                         Span<byte> header = stackalloc byte[HeaderBytes];
-                        var valueOffset = value.IsEmpty ? 0 : owner._generation.ValueTail;
+                        var valueOffset = value.Length == 0 ? 0 : owner._generation.ValueTail;
                         BinaryPrimitives.WriteInt64LittleEndian(header, HeadTable.ReadHead(owner, bucket));
                         BinaryPrimitives.WriteUInt64LittleEndian(header[8..], hash);
                         BinaryPrimitives.WriteInt64LittleEndian(header[16..], expiresAt);
                         BinaryPrimitives.WriteInt32LittleEndian(header[24..], key.Length);
                         BinaryPrimitives.WriteInt32LittleEndian(header[28..], removed ? -1 : value.Length);
                         BinaryPrimitives.WriteInt64LittleEndian(header[32..], inline ? -1 : valueOffset);
-                        var position = WriteScratchRecord(owner, header, key, value, inline, populateReadCache, ref unused);
+                        var position = WriteScratchRecord(owner, header, key, in value, inline, populateReadCache, ref unused);
 
                         owner.BeforeHeadPublication?.Invoke();
                         if (owner._directory.Signatures is { } masks)
@@ -1604,7 +1623,7 @@ internal sealed class DiskStore : IDisposable
             DiskStore owner,
             ReadOnlySpan<byte> header,
             ReadOnlySpan<byte> key,
-            ReadOnlySpan<byte> value,
+            in RecordValue value,
             bool inline,
             bool populateReadCache,
             ref long unused)
@@ -1615,14 +1634,14 @@ internal sealed class DiskStore : IDisposable
             var position = Interlocked.Add(ref owner._generation.Tail, bytes) - bytes;
             if (inline)
             {
-                WriteInlineRecord(owner, position, header, key, value, populateReadCache);
+                WriteInlineRecord(owner, position, header, key, value.Data, populateReadCache);
                 return position;
             }
 
             RandomAccess.Write(owner.Handle, header, position);
             if (!key.IsEmpty)
                 RandomAccess.Write(owner.Handle, key, position + HeaderBytes);
-            if (value.IsEmpty)
+            if (value.Length == 0)
                 return position;
 
             // A failed append can leave physical bytes. Keep their reservation until retirement.
@@ -1631,7 +1650,7 @@ internal sealed class DiskStore : IDisposable
             var valueOffset = owner._generation.ValueTail;
             try
             {
-                owner._generation.Extents!.Write(valueOffset, value);
+                owner._generation.Extents!.Write(valueOffset, value.Data, value.Prefix);
             }
             catch (ScratchCapacityException)
             {

@@ -11,7 +11,7 @@ namespace Squirix.Server.Acorin.Disk;
 
 internal sealed class ExtentLog : IDisposable
 {
-    private const int ExtentBytes = 4 << 20;
+    internal const int ExtentBytes = 4 << 20;
     private readonly Lock _append = new();
     private readonly long _baseOffset;
     private readonly Action? _beforeFlush;
@@ -165,7 +165,7 @@ internal sealed class ExtentLog : IDisposable
         }
     }
 
-    internal void Write(long logicalOffset, ReadOnlySpan<byte> value)
+    internal void Write(long logicalOffset, ReadOnlySpan<byte> value, ReadOnlySpan<byte> prefix = default)
     {
         lock (_append)
         {
@@ -174,22 +174,13 @@ internal sealed class ExtentLog : IDisposable
             if (logicalOffset != _end)
                 throw new InvalidOperationException("Extent appends must be contiguous and ordered.");
 
-            var end = checked(logicalOffset + value.Length);
+            var end = checked(logicalOffset + prefix.Length + value.Length);
             var original = (Active: _active, Length: _active?.Length ?? 0, _extents.Count);
             try
             {
-                while (!value.IsEmpty)
-                {
-                    var extent = _active ??= OpenExtent();
-                    var length = Math.Min(value.Length, ExtentBytes - extent.Length);
-                    extent.Append(value[..length], AfterExtentWrite);
-                    value = value[length..];
-                    if (extent.Length != ExtentBytes)
-                        continue;
-                    _lastTicket = _writer.Enqueue(this, extent);
-                    _active = null;
-                }
-
+                // Both parts share one rollback point and become visible together.
+                Append(prefix);
+                Append(value);
                 Volatile.Write(ref _end, end);
             }
             catch (IOException error) when (!HasFailure && ScratchCapacityException.IsSpaceExhausted(error))
@@ -214,6 +205,21 @@ internal sealed class ExtentLog : IDisposable
         catch (ThreadInterruptedException)
         {
             interrupted = true;
+        }
+    }
+
+    private void Append(ReadOnlySpan<byte> bytes)
+    {
+        while (!bytes.IsEmpty)
+        {
+            var extent = _active ??= OpenExtent();
+            var length = Math.Min(bytes.Length, ExtentBytes - extent.Length);
+            extent.Append(bytes[..length], AfterExtentWrite);
+            bytes = bytes[length..];
+            if (extent.Length != ExtentBytes)
+                continue;
+            _lastTicket = _writer.Enqueue(this, extent);
+            _active = null;
         }
     }
 

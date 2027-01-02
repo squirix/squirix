@@ -172,6 +172,32 @@ public sealed class SegmentedScratchTests
         _ = await Assert.That(previous.AsSpan().SequenceEqual("before"u8)).IsTrue();
     }
 
+    /// <summary>A large keyed write stores the entire record without allocating a contiguous copy.</summary>
+    [Test]
+    public async Task LargeKeyedWriteAvoidsPayloadCopy()
+    {
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
+        var store = payloads.BackingStore!;
+        const byte marker = 42;
+        byte[] prefix = [0x00, 0x7f, 0xff];
+        var buffer = new byte[prefix.Length + OffloadedBytes];
+        buffer.AsSpan(0, OffloadedBytes).Fill(marker);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        MemoryStore.OwnedRecords.Set(store, "large"u8, prefix, buffer.AsSpan(0, OffloadedBytes));
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        store.Flush();
+        Array.Clear(buffer);
+        var size = store.Get("large"u8, buffer, 0, out var resident);
+        var validPrefix = buffer.AsSpan().StartsWith(prefix);
+        var validPayload = !buffer.AsSpan(prefix.Length).ContainsAnyExcept(marker);
+
+        _ = await Assert.That(allocated).IsLessThan(long.CreateChecked(OffloadedBytes));
+        _ = await Assert.That(resident).IsFalse();
+        _ = await Assert.That(size).IsEqualTo(buffer.Length);
+        _ = await Assert.That(validPrefix).IsTrue();
+        _ = await Assert.That(validPayload).IsTrue();
+    }
+
     /// <summary>One segment can spill, read and sync while another segment's flush is blocked.</summary>
     [Test]
     public async Task StalledSegmentDoesNotBlockAnotherSegment()
