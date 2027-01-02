@@ -26,7 +26,6 @@ public sealed class LostForwardResponseE2ETests
     private const string CacheName = "default";
 
     /// <summary>TryAdd reports an unknown outcome without executing again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConditionalAddReportsLostResponse(CancellationToken cancellationToken)
     {
@@ -43,7 +42,6 @@ public sealed class LostForwardResponseE2ETests
     }
 
     /// <summary>GetOrAdd reports an unknown outcome without executing again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetOrAddReportsLostResponse(CancellationToken cancellationToken)
     {
@@ -89,7 +87,6 @@ public sealed class LostForwardResponseE2ETests
     }
 
     /// <summary>Set reports an unknown outcome and leaves a later write intact.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetReportsLostResponse(CancellationToken cancellationToken)
     {

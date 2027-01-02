@@ -37,7 +37,6 @@ public sealed partial class CatalogGroupBootstrapTests
     private static readonly HandoffLogPosition Ready = new(33, 7);
 
     /// <summary>Only the committed promotion changes effective voters, preserving the founding plan and serving range epoch.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task LearnerPromotionReplaysExactly(CancellationToken token)
     {
@@ -89,7 +88,6 @@ public sealed partial class CatalogGroupBootstrapTests
     }
 
     /// <summary>Only final publication changes the geometry. Partial progress survives a cold restart.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RangeMovesOnlyAfterFinalActivation(CancellationToken token)
     {
@@ -139,7 +137,6 @@ public sealed partial class CatalogGroupBootstrapTests
     }
 
     /// <summary>Another ready founder may advance while the first is waiting, but publication needs both committed proofs.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ReadyFounderCanPassWaitingFounder(CancellationToken token)
     {
@@ -193,7 +190,6 @@ public sealed partial class CatalogGroupBootstrapTests
     }
 
     /// <summary>A committed retry cannot change a group's initial voters, and a foreign proof cannot enable it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReusesStablePlanAndRejectsForeignProof(CancellationToken cancellationToken)
     {
@@ -220,7 +216,6 @@ public sealed partial class CatalogGroupBootstrapTests
     }
 
     /// <summary>Checks that stale abort cannot clear new attempt.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task StaleAbortCannotClearNewAttempt(CancellationToken token)
@@ -257,7 +252,6 @@ public sealed partial class CatalogGroupBootstrapTests
     }
 
     /// <summary>A group with an elected term and an uncommitted no-op cannot receive ranges until both logs record their decisions.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitsForBothCommittedBoundaries(CancellationToken cancellationToken)
     {

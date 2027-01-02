@@ -34,7 +34,6 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test");
 
     /// <summary>An update whose fenced read finds the key absent, with no outcome recorded, answers false without calling the inner pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbsentUpdateAnswersFalse(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
     }
 
     /// <summary>An add of an absent key is admitted and written without a fenced read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdmittedAddSkipsFence(CancellationToken cancellationToken)
     {
@@ -67,7 +65,6 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
     }
 
     /// <summary>An update of a present key is admitted and written without a fenced read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdmittedUpdateSkipsFence(CancellationToken cancellationToken)
     {
@@ -84,7 +81,6 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A fenced read that confirms the refusal, with no outcome recorded, answers false without calling the inner pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConfirmedRefusalAnswersFalse(CancellationToken cancellationToken)
     {
@@ -100,7 +96,6 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
     }
 
     /// <summary>An add refused by the fenced read replays the outcome the fence recorded for the same operation instead of answering false.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OutcomeRecordedByFenceReplaysAdd(CancellationToken cancellationToken)
     {
@@ -125,7 +120,6 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
     }
 
     /// <summary>An update refused by the fenced read replays the outcome the fence recorded for the same operation instead of answering false.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OutcomeRecordedByFenceReplaysUpdate(CancellationToken cancellationToken)
     {
@@ -150,7 +144,6 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
     }
 
     /// <summary>An update whose fenced read finds an entry past its deadline goes to the inner pipeline, which commits the expiry before it answers.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingExpiryHandsUpdateToInner(CancellationToken cancellationToken)
     {

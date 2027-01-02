@@ -34,7 +34,6 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
     private static readonly TimeSpan Threshold = new PersistenceOptions().JournalStallDegradedThreshold;
 
     /// <summary>A pipeline latched by a caller (memory apply failure after ring entry) reports the latched reason, not a flush-loop message.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedPipelineReportsReason(CancellationToken cancellationToken)
     {
@@ -49,7 +48,6 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
     }
 
     /// <summary>Snapshots that keep failing degrade readiness and name the count and the last failure; the node keeps serving.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailingSnapshotsAreDegraded(CancellationToken cancellationToken)
     {
@@ -65,7 +63,6 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
     }
 
     /// <summary>A snapshot service that latched fatally makes readiness unhealthy, asks for a restart and names the cause.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FatalSnapshotFailureIsUnhealthy(CancellationToken cancellationToken)
     {
@@ -81,7 +78,6 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
     }
 
     /// <summary>A healthy journal that commits durably keeps readiness healthy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HealthyJournalReportsHealthy(CancellationToken cancellationToken)
     {
@@ -96,7 +92,6 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
     }
 
     /// <summary>A latched pipeline stays unhealthy while a flush is also stalled past the threshold: the latch takes precedence over degraded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LatchedFailureStaysUnhealthy(CancellationToken cancellationToken)
     {
@@ -116,7 +111,6 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
     }
 
     /// <summary>A failed checkpoint fsync latches the pipeline; readiness is unhealthy and names the failure without a stack trace.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LatchedFsyncFailureIsUnhealthy(CancellationToken cancellationToken)
     {
@@ -137,7 +131,6 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
     }
 
     /// <summary>Without a stall probe (a journal that does not record its segment I/O) a stalled flush never degrades readiness.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoProbeStaysHealthy(CancellationToken cancellationToken)
     {
@@ -155,7 +148,6 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
     }
 
     /// <summary>A flush in progress for less than the threshold keeps readiness healthy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ShortStallStaysHealthy(CancellationToken cancellationToken)
     {
@@ -175,7 +167,6 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
     }
 
     /// <summary>A flush in progress degrades readiness once the journal clock passes the threshold, with no real stall.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StallDegradesOnFakeClock(CancellationToken cancellationToken)
     {
@@ -198,7 +189,6 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
     }
 
     /// <summary>A flush in progress for the threshold degrades readiness and names the operation; readiness recovers once the flush returns.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StalledFlushIsDegraded(CancellationToken cancellationToken)
     {
@@ -220,7 +210,6 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
     }
 
     /// <summary>A segment write in progress for the threshold degrades readiness and names the operation; readiness recovers once it returns.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StalledWriteIsDegraded(CancellationToken cancellationToken)
     {

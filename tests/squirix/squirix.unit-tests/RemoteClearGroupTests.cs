@@ -14,7 +14,6 @@ namespace Squirix.UnitTests;
 public sealed class RemoteClearGroupTests
 {
     /// <summary>The failing group keeps its acknowledged count and leaves later keys unsent. The other group completes.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task AmbiguousRemovalPreservesPartialOutcome(CancellationToken token)
     {

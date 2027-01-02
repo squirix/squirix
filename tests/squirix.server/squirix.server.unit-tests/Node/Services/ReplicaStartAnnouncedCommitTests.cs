@@ -26,7 +26,6 @@ public sealed class ReplicaStartAnnouncedCommitTests : IsolatedStorageTestBase
     private const int Entries = 3;
 
     /// <summary>The coordinator of the start begins at the announced commit index, with nothing recovered above it, and memory holds the committed entries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StartMakesAnnouncedCommitDurable(CancellationToken cancellationToken)
     {

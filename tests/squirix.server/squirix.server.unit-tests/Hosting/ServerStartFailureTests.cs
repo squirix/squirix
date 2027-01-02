@@ -19,7 +19,6 @@ public sealed class ServerStartFailureTests
     private const int CleanupFailedEventId = 3018;
 
     /// <summary>A start cancelled after a hosted service started stops that service, disposes its dependency and surfaces the cancellation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelAfterStartedServiceStopsIt(CancellationToken cancellationToken)
     {
@@ -39,7 +38,6 @@ public sealed class ServerStartFailureTests
     }
 
     /// <summary>A cancelled start disposes the application and surfaces the cancellation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelledStartDisposesApplication(CancellationToken cancellationToken)
     {
@@ -58,7 +56,6 @@ public sealed class ServerStartFailureTests
     }
 
     /// <summary>A cleanup failure is logged and never replaces the original startup exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CleanupFailureDoesNotReplaceStartFailure(CancellationToken cancellationToken)
     {
@@ -82,7 +79,6 @@ public sealed class ServerStartFailureTests
     }
 
     /// <summary>A failure before startup begins disposes the built application and rethrows the original exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedConfigureDisposesApplication(CancellationToken cancellationToken)
     {
@@ -98,7 +94,6 @@ public sealed class ServerStartFailureTests
     }
 
     /// <summary>A hosted service that fails to start leaves no running service and the original exception reaches the caller.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedStartStopsStartedServices(CancellationToken cancellationToken)
     {
@@ -118,7 +113,6 @@ public sealed class ServerStartFailureTests
     }
 
     /// <summary>A logger that throws while recording the cleanup failure does not replace the original startup exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ThrowingLoggerDoesNotReplaceStartFailure(CancellationToken cancellationToken)
     {

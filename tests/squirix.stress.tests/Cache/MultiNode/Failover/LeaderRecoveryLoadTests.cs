@@ -5,8 +5,8 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.TestKit.Hosting;
-using Squirix.StressTests.Fixtures;
 using Squirix.StressTests.Support;
+using Squirix.Testing.ClusterHosting.Fixtures;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -25,7 +25,6 @@ public sealed class LeaderRecoveryLoadTests
     private const string Group = "nodeA";
 
     /// <summary>Offers 300 requests per second and stops a leader while the workload continues.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
     [NotInParallel]

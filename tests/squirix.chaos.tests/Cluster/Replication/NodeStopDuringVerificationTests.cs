@@ -26,7 +26,6 @@ public sealed class NodeStopDuringVerificationTests : NodeIntegrationTestBase
     private const string SurvivorId = "node-b";
 
     /// <summary>Stopping the owner immediately after each restart, with the replica probes mid-handshake, returns every time and leaves the rest of the cluster writable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

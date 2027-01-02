@@ -20,7 +20,6 @@ public sealed class RespRangeMetadataTests
     private const string WrongPass = "-WRONGPASS invalid username-password pair\r\n";
 
     /// <summary>Refusals require credentials. Failed negotiation cannot switch protocol, principal or client name.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task AuthenticatedSessionRetainsNegotiation(CancellationToken token)
@@ -41,7 +40,6 @@ public sealed class RespRangeMetadataTests
     }
 
     /// <summary>Both protocol versions report only local capabilities and leave later pipeline items intact.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task RejectsDiscoveryInBothRespVersions(CancellationToken token)
@@ -72,7 +70,6 @@ public sealed class RespRangeMetadataTests
     }
 
     /// <summary>Only standalone supports the diagnostic byte calculation. It cannot acquire an ASKING permission.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task StandaloneRetainsOnlyKeySlotDiagnostic(CancellationToken token)

@@ -16,7 +16,6 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class DynamicRespSamplingTests
 {
     /// <summary>Counts a definite refusal before the successful sample.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task DefiniteRefusalIsCountedBeforeSuccess(CancellationToken token)
     {
@@ -27,7 +26,6 @@ public sealed class DynamicRespSamplingTests
     }
 
     /// <summary>A missing node response invalidates the whole sample even if all other counters are present.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task FailedScrapeCannotProducePartialTraffic(CancellationToken token)
     {
@@ -52,7 +50,6 @@ public sealed class DynamicRespSamplingTests
     }
 
     /// <summary>All five live requests start before any reply, and the final reply is required for both totals.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ParallelSampleWaitsForEveryLiveNode(CancellationToken token)
     {
@@ -87,7 +84,6 @@ public sealed class DynamicRespSamplingTests
     }
 
     /// <summary>Reports an ambiguous write without issuing another command.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task UnknownWriteOutcomeIsNeverRepeated(CancellationToken token)
     {

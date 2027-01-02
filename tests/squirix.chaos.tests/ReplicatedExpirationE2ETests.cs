@@ -15,7 +15,6 @@ namespace Squirix.ChaosTests;
 public sealed class ReplicatedExpirationE2ETests
 {
     /// <summary>Expired entry stays missing after peer loss instead of reappearing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredEntryDoesNotReappear(CancellationToken cancellationToken)
     {

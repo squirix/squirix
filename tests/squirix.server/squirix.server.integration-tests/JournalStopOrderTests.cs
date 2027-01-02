@@ -27,7 +27,6 @@ public sealed class JournalStopOrderTests : NodeIntegrationTestBase
     private const string NodeId = "node_journal_stop_order";
 
     /// <summary>Appends made by a hosted service while the host stops reach the journal, are durable after the stop, and the journal refuses appends once the host stopped.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HostedServiceAppendsPrecedeJournalStop(CancellationToken cancellationToken)
     {

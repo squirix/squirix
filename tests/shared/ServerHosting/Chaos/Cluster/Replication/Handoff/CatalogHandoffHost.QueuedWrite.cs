@@ -321,8 +321,8 @@ internal static partial class CatalogHandoffHost
                 },
                 token).AsTask();
             var operation = RpcOperationIdentity.New();
-            Task<TryAddAsyncResponse>? write = null;
-            Task<RangePeerFrame?>? freeze = null;
+            Task<TryAddAsyncResponse>? write;
+            Task<RangePeerFrame?>? freeze;
             ulong index;
             try
             {

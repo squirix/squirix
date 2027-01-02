@@ -21,7 +21,6 @@ public sealed class ReplicaVoteGatewayTests : NodeIntegrationTestBase
     private const string VoterId = "node-b";
 
     /// <summary>With automatic failover off, a voter answers both calls with a refusal at term zero and keeps its durable term and vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GatewayVoteRoundTripReportsRefusal(CancellationToken cancellationToken)
     {
@@ -57,7 +56,6 @@ public sealed class ReplicaVoteGatewayTests : NodeIntegrationTestBase
     }
 
     /// <summary>The vote gateway and the replication gateway are one instance, sharing its pooled channels.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteGatewayIsTheReplicationGateway(CancellationToken cancellationToken)
     {

@@ -31,12 +31,10 @@ public sealed class SynchronousBinaryConnectionTests
         cancellationToken);
 
     /// <summary>Drains a fragmented late reply without consuming the following live reply.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task LateBodyPreservesNextReply(CancellationToken cancellationToken) => WithConnectionAsync(CheckLateBodyAsync, cancellationToken);
 
     /// <summary>Publishes a full batch and its remainder to the callers identified by each reply.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task PublishesBatchAndRemainder(CancellationToken cancellationToken) => WithConnectionAsync(CheckBatchAsync, cancellationToken);
 

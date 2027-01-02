@@ -25,7 +25,6 @@ namespace Squirix.Server.IntegrationTests.Security;
 public sealed class ForgedInternalHostCacheAccessTests : NodeIntegrationTestBase
 {
     /// <summary>A forged Host header does not bypass JWT auth but a valid token still works on the public listener.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BinaryReadAfterForgedHostRejection(CancellationToken cancellationToken)
     {
@@ -57,7 +56,6 @@ public sealed class ForgedInternalHostCacheAccessTests : NodeIntegrationTestBase
     }
 
     /// <summary>A token-less read with the internal port in the Host header is rejected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForgedHostReadWithoutTokenIsRejected(CancellationToken cancellationToken)
     {
@@ -102,7 +100,6 @@ public sealed class ForgedInternalHostCacheAccessTests : NodeIntegrationTestBase
     }
 
     /// <summary>A forged Host header on the public listener never reaches the closed replication service.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForgedHostReplicationCallIsRefused(CancellationToken cancellationToken)
     {
@@ -141,7 +138,6 @@ public sealed class ForgedInternalHostCacheAccessTests : NodeIntegrationTestBase
     }
 
     /// <summary>A token-less write with the internal port in the Host header is rejected and stores nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForgedHostWriteWithoutTokenIsRejected(CancellationToken cancellationToken)
     {

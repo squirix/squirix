@@ -29,7 +29,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class RangeVolumeHostingTests
 {
     /// <summary>Explicit range bootstrap rejects foreign volume contents before creating a descriptor or lock.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task BootstrapPreservesStaticVolume(CancellationToken token)
     {
@@ -55,7 +54,6 @@ public sealed class RangeVolumeHostingTests
     }
 
     /// <summary>Checks that refuses preview identity on fresh and cold paths.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task RejectsPreviewIdentityOnBothPaths(CancellationToken token)
@@ -92,7 +90,6 @@ public sealed class RangeVolumeHostingTests
     }
 
     /// <summary>A cold voter resolves its identity beneath the original volume lock without seeds or a manifest.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ResolvesColdVoterAndRejectsSubtreeMount(CancellationToken token)
     {
@@ -124,7 +121,6 @@ public sealed class RangeVolumeHostingTests
     }
 
     /// <summary>Resolve the production v2 worker graph on a fresh volume without binding sockets or starting election timers.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task SamplingSharesTelemetryAndCatalog(CancellationToken token)
     {

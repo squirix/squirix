@@ -12,7 +12,6 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class FollowerFoundationE2ETests
 {
     /// <summary>Committed entries remain visible after a restart of the persistent node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedEntryRemainsVisibleAfterRestart(CancellationToken cancellationToken)
     {

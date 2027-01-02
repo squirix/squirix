@@ -15,7 +15,6 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class PlacementLoadReportTests
 {
     /// <summary>Rejects summary edits even when the raw samples and digest are intact.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ChecksSummariesAndClock(CancellationToken token)
     {
@@ -35,7 +34,6 @@ public sealed class PlacementLoadReportTests
     }
 
     /// <summary>Late successes contribute latency from their due time but no in-window goodput.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task LateRepliesStayInTheLatencyTail(CancellationToken token)
     {
@@ -60,7 +58,6 @@ public sealed class PlacementLoadReportTests
     }
 
     /// <summary>Refused runs retain raw samples and distinguish missed slots from ambiguous writes.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RejectedRunRetainsDiagnostics(CancellationToken token)
     {
@@ -85,7 +82,6 @@ public sealed class PlacementLoadReportTests
     }
 
     /// <summary>Only the exact accepted trace can substantiate a saved result.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RejectsAlteredTraceRows(CancellationToken token)
     {
@@ -108,7 +104,6 @@ public sealed class PlacementLoadReportTests
     }
 
     /// <summary>Incomplete or impossible measurements cannot pass even with enough other successes.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RejectsMalformedAndShortWindows(CancellationToken token)
     {

@@ -20,7 +20,6 @@ public sealed class DurableMutationPhasesTests : IsolatedStorageTestBase
     private static readonly CacheKey Key = CacheKey.Default("a");
 
     /// <summary>A failed apply never runs the after-apply phase.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedApplySkipsAfterApply(CancellationToken cancellationToken)
     {
@@ -37,7 +36,6 @@ public sealed class DurableMutationPhasesTests : IsolatedStorageTestBase
     }
 
     /// <summary>A successful durable mutation runs after-apply.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SuccessfulMutationRunsAfterApply(CancellationToken cancellationToken)
     {

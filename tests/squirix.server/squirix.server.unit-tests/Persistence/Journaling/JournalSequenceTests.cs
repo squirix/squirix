@@ -26,7 +26,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class JournalSequenceTests : IsolatedStorageTestBase
 {
     /// <summary>A cut right after writes names the last frame as its watermark, and nothing is left above it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CutWatermarkIsLastFrame(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
     }
 
     /// <summary>The first frame of a fresh journal gets sequence one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FreshJournalStartsAtOne(CancellationToken cancellationToken)
     {
@@ -68,7 +66,6 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
     }
 
     /// <summary>A restart after a roll whose new segment is still empty continues above the highest frame on disk.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartAfterRollWithEmptySegment(CancellationToken cancellationToken)
     {
@@ -96,7 +93,6 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
     }
 
     /// <summary>The first frame after a restart gets the highest recovered sequence plus one, leaving no gap.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartLeavesNoGap(CancellationToken cancellationToken)
     {
@@ -118,7 +114,6 @@ public sealed class JournalSequenceTests : IsolatedStorageTestBase
     /// Restoring a snapshot at the cut watermark replays no frame: the snapshot deliberately lacks the key of the watermark frame, so any
     /// replay of that frame would bring the key back.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestoreAtWatermarkReplaysNothing(CancellationToken cancellationToken)
     {

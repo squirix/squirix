@@ -27,7 +27,6 @@ namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 public sealed class SquirixReplicationBootstrapAdapterTests : ServerUnitTestBase
 {
     /// <summary>A member that is not the owner of the group cannot offer: the call is refused as not a member and nothing is recorded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OfferFromMemberThatIsNotOwnerIsRefused(CancellationToken cancellationToken)
     {
@@ -43,7 +42,6 @@ public sealed class SquirixReplicationBootstrapAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>A complete copy refuses the offer, and the reply names its state.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OfferToCompleteCopyIsRefused(CancellationToken cancellationToken)
     {
@@ -56,7 +54,6 @@ public sealed class SquirixReplicationBootstrapAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>An offer under another topology is refused, names the state of the copy, and is not recorded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OfferWithWrongTopologyIsRefused(CancellationToken cancellationToken)
     {
@@ -70,7 +67,6 @@ public sealed class SquirixReplicationBootstrapAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>The offer of the owner is accepted by an unseeded copy and persisted, and the copy stays unseeded and ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnerOfferIsAcceptedAndPersisted(CancellationToken cancellationToken)
     {
@@ -88,7 +84,6 @@ public sealed class SquirixReplicationBootstrapAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>A peer's offer and a peer's status call each wake the first start of the group this node owns, and record the sender as the peer that called.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PeerCallsRaiseTheWakeSignal(CancellationToken cancellationToken)
     {

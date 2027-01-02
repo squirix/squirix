@@ -14,12 +14,10 @@ namespace Squirix.UnitTests.Cluster;
 public sealed class BlockedReplyTests
 {
     /// <summary>Delivers another reply through the same connection before the first caller resumes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task BlockedCallerAllowsAnotherReply(CancellationToken cancellationToken) => BinaryCompletionPeer.WithPeerAsync(CheckDeliveryAsync, cancellationToken);
 
     /// <summary>Completes every registered read before the next pipeline sends any traffic.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task PipelinedReadsDrainBeforeNextBurst(CancellationToken cancellationToken) => BinaryCompletionPeer.WithPeerAsync(DrainReadBurstsAsync, cancellationToken);
 

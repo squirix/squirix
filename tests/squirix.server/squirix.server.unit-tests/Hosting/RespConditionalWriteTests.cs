@@ -44,7 +44,6 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
     }
 
     /// <summary>Condition-specific native authorization hooks are respected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task ConditionalWritesUseNativeAuthorization(CancellationToken cancellationToken)
@@ -92,7 +91,6 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
     }
 
     /// <summary>Replacement acknowledges the value and exact deadline as one recoverable put.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task ReplacementDeadlineSurvivesRestart(CancellationToken cancellationToken)
@@ -153,7 +151,6 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
     }
 
     /// <summary>Conditional replacement can change expiry and requires permission to write the full entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task UpdatePermissionAloneCannotReplaceEntry(CancellationToken cancellationToken)

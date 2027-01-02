@@ -38,7 +38,6 @@ public sealed class FollowerLogTestKitTests : IsolatedStorageTestBase
     }
 
     /// <summary>A negative offset is rejected and leaves the file unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NegativeOffsetIsRejected(CancellationToken cancellationToken)
     {

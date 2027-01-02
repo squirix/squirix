@@ -21,7 +21,6 @@ public sealed class FollowerProtocolOrderingTests
     private const string GroupId = "grp-1";
 
     /// <summary>A duplicate batch produces exactly one journal effect.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DuplicateBatchProducesOneJournalEffect(CancellationToken cancellationToken)
     {
@@ -42,7 +41,6 @@ public sealed class FollowerProtocolOrderingTests
     }
 
     /// <summary>A higher term is persisted durably before the appending is acknowledged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermPersistsBeforeResponse(CancellationToken cancellationToken)
     {
@@ -66,7 +64,6 @@ public sealed class FollowerProtocolOrderingTests
     }
 
     /// <summary>An out-of-order batch is rejected without any partial appending.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OutOfOrderBatchRejectedAtomically(CancellationToken cancellationToken)
     {

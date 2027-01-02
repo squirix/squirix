@@ -30,7 +30,6 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     private const string NodeId = "binary-node";
 
     /// <summary>Reads and refreshes of a missing adapter key leave it absent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbsentAccessRemainsMissing(CancellationToken cancellationToken)
     {
@@ -45,7 +44,6 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     }
 
     /// <summary>Ordinary reads and Refresh without sliding expiration do not write a group log record.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbsoluteAccessDoesNotAppendLog(CancellationToken cancellationToken)
     {
@@ -74,7 +72,6 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     }
 
     /// <summary>Forwarded binary writes replicate and a wiped follower receives the same bytes during state transfer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BinaryReplicatesAndRepairs(CancellationToken cancellationToken)
     {
@@ -104,7 +101,6 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     }
 
     /// <summary>The replicated value limit accepts the exact binary boundary and rejects one extra byte without overwriting.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BinarySizeBoundaryIsAtomic(CancellationToken cancellationToken)
     {
@@ -178,7 +174,6 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     }
 
     /// <summary>A capped sliding entry is a fenced read, not a new replicated outcome on every access.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CappedSlidingAccessKeepsLogIndex(CancellationToken cancellationToken)
     {
@@ -206,7 +201,6 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     }
 
     /// <summary>Concurrent calls through a shared gRPC service keep cache names and payloads isolated.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentNamespacesStayIsolated(CancellationToken cancellationToken)
     {
@@ -422,7 +416,6 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     }
 
     /// <summary>A forwarded Set pins one deadline on every replica and a retry preserves it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DistributedSetReplicatesPinnedDeadline(CancellationToken cancellationToken)
     {
@@ -467,7 +460,6 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     }
 
     /// <summary>Read and mutation handlers retain their respective error order for an invalid cache name and key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InvalidKeyKeepsWireErrorOrder(CancellationToken cancellationToken)
     {
@@ -502,7 +494,6 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     }
 
     /// <summary>A journaled Refresh succeeds both when it extends the deadline and when the deadline cannot move.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JournaledRefreshCanKeepSameDeadline(CancellationToken cancellationToken)
     {
@@ -530,7 +521,6 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     }
 
     /// <summary>Large removals keep only booleans and replay without deleting a replacement.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LargeRemoveKeepsBudgetAndReplay(CancellationToken cancellationToken)
     {
@@ -562,7 +552,6 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     }
 
     /// <summary>Single-copy writes do not require an operation ID and each execution sees current state.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SingleCopyWriteAcceptsMissingId(CancellationToken cancellationToken)
     {

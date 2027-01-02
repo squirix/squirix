@@ -97,7 +97,6 @@ public sealed class RangeAdmissionTests
     }
 
     /// <summary>A range join persists only a matching receipt, then restores the committed range view.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RestartsFromAuthenticatedRangeCheckpoint(CancellationToken token)
     {

@@ -45,7 +45,6 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A checkpoint waiter canceled while its fsync is in flight cannot remove it and observes the fsync outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerCancelDoesNotWinInFlightAck(CancellationToken cancellationToken)
     {
@@ -77,7 +76,6 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     /// Disposal waits for a memory apply still counted in the in-flight apply gate only up to the wait floor, then tears down and
     /// reports the unfinished applies.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeBoundsApplyWait(CancellationToken cancellationToken)
     {
@@ -96,7 +94,6 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     /// Disposal waits for the in-flight apply to finish after its durability acknowledgement,
     /// so the caller of an already durable write gets a definite success.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeWaitsForInFlightApplies(CancellationToken cancellationToken)
     {
@@ -138,7 +135,6 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>A stop with a parked apply times out until the last admitted apply exits.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task StopWaitsForParkedApply(CancellationToken cancellationToken)
     {
@@ -154,7 +150,6 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>A frame whose caller was faulted by disposal over a stuck fsync is still replayed after a restart, while memory never applied it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposedFrameStaysDurableAfterRestart(CancellationToken cancellationToken)
     {
@@ -172,7 +167,6 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>The pipeline failure latch faults a caller whose group commit batch fsync is in flight, without waiting for the fsync.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LatchFaultsInFlightBatch(CancellationToken cancellationToken)
     {

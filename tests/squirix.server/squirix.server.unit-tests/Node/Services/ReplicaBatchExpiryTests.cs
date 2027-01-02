@@ -24,7 +24,6 @@ public sealed class ReplicaBatchExpiryTests : ServerUnitTestBase
     private static int BatchLimit => ReplicaGroupCommitterCommits.MaxExpiriesPerCommit;
 
     /// <summary>The batch limit fits the acknowledgement buffer of a follower slot and the backlog of a sender.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task BatchLimitFitsReplicationBuffers(CancellationToken cancellationToken)
@@ -46,7 +45,6 @@ public sealed class ReplicaBatchExpiryTests : ServerUnitTestBase
     }
 
     /// <summary>A batch that finds nothing to tombstone appends nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task BatchOfLiveAndAbsentKeysAppendsNothing(CancellationToken cancellationToken)
@@ -68,7 +66,6 @@ public sealed class ReplicaBatchExpiryTests : ServerUnitTestBase
     }
 
     /// <summary>A burst of keys passed in chunks of the limit uses one local append and at most one request per follower for each chunk.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task BurstUsesOneAppendPerBatch(CancellationToken cancellationToken)
@@ -98,7 +95,6 @@ public sealed class ReplicaBatchExpiryTests : ServerUnitTestBase
     }
 
     /// <summary>A client write queued on the commit gate between two batches runs between them, in queue order.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task ClientWriteRunsBetweenBatches(CancellationToken cancellationToken)
@@ -143,7 +139,6 @@ public sealed class ReplicaBatchExpiryTests : ServerUnitTestBase
     }
 
     /// <summary>A key given twice is decided and committed once, and both positions get its result; absent keys get no record.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task DuplicateAndAbsentKeysAreSkipped(CancellationToken cancellationToken)
@@ -167,7 +162,6 @@ public sealed class ReplicaBatchExpiryTests : ServerUnitTestBase
     }
 
     /// <summary>A live key given twice gets its stored entry at both positions and no record.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task DuplicateLiveKeyGetsEntryAtBothPositions(CancellationToken cancellationToken)
@@ -189,7 +183,6 @@ public sealed class ReplicaBatchExpiryTests : ServerUnitTestBase
     }
 
     /// <summary>A key rewritten after the caller scanned it is returned live and gets no tombstone, while the other expired key does.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task KeyRewrittenAfterScanIsNotTombstoned(CancellationToken cancellationToken)
@@ -213,7 +206,6 @@ public sealed class ReplicaBatchExpiryTests : ServerUnitTestBase
     }
 
     /// <summary>A live key placed before and between expired keys takes no log index: the tombstones stay consecutive.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task LiveKeysBeforeTombstonesKeepIndexesDense(CancellationToken cancellationToken)
@@ -243,7 +235,6 @@ public sealed class ReplicaBatchExpiryTests : ServerUnitTestBase
     /// result; the same batch asked again is refused retryably while the appended entries are unapplied, before anything is appended and
     /// without consuming a log index.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task UnknownOutcomeKeepsDecidedKeys(CancellationToken cancellationToken)

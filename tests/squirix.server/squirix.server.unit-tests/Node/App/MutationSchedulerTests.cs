@@ -89,7 +89,6 @@ public sealed class MutationSchedulerTests
     }
 
     /// <summary>A stale wake cannot publish into a new lane for the same key.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task RecreatedLaneIgnoresLateCompletion(CancellationToken cancellationToken)
     {
@@ -111,7 +110,6 @@ public sealed class MutationSchedulerTests
     }
 
     /// <summary>Stop bypasses saturated data queues but waits for an active cut and all admitted commands.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task StopDrainsAcrossShards(CancellationToken cancellationToken)
     {
@@ -145,7 +143,6 @@ public sealed class MutationSchedulerTests
     }
 
     /// <summary>Both the admitted set and waiting producers are bounded. A cancelled cut resumes waiting admission.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task CancelledCutAndFullWaitingQueue(CancellationToken cancellationToken)
     {
@@ -171,7 +168,6 @@ public sealed class MutationSchedulerTests
     }
 
     /// <summary>Return the only credit while the producer token is cancelled but its unlink callback has yet to run.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task CreditReturnedInsideCancellation(CancellationToken cancellationToken)
     {

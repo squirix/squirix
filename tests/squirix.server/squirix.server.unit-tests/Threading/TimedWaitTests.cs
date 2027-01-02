@@ -18,7 +18,6 @@ public sealed class TimedWaitTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>Canceling the token ends the wait with the canceled result, without an exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationEndsTheWaitAsCanceled(CancellationToken cancellationToken)
     {
@@ -32,7 +31,6 @@ public sealed class TimedWaitTests : ServerUnitTestBase
     }
 
     /// <summary>A task that already completed ends the wait synchronously as signaled, even with a canceled token and a zero delay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompletedTaskEndsTheWaitSynchronously(CancellationToken cancellationToken)
     {
@@ -46,7 +44,6 @@ public sealed class TimedWaitTests : ServerUnitTestBase
     }
 
     /// <summary>The wait ends with the signaled result when the awaited task completes before the delay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompletionEndsTheWaitAsSignaled(CancellationToken cancellationToken)
     {
@@ -60,7 +57,6 @@ public sealed class TimedWaitTests : ServerUnitTestBase
     }
 
     /// <summary>The wait ends with the timed-out result when the delay elapses first.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DelayEndsTheWaitAsTimedOut(CancellationToken cancellationToken)
     {
@@ -75,7 +71,6 @@ public sealed class TimedWaitTests : ServerUnitTestBase
     }
 
     /// <summary>A condition that already holds wins over a canceled token.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HeldConditionWinsOverCancellation(CancellationToken cancellationToken)
     {
@@ -86,7 +81,6 @@ public sealed class TimedWaitTests : ServerUnitTestBase
     }
 
     /// <summary>An infinite delay waits for the task only.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InfiniteDelayWaitsForTheTask(CancellationToken cancellationToken)
     {
@@ -102,7 +96,6 @@ public sealed class TimedWaitTests : ServerUnitTestBase
     }
 
     /// <summary>A pending task that completes before the delay ends the wait as signaled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingTaskCompletesBeforeTheDelay(CancellationToken cancellationToken)
     {
@@ -116,7 +109,6 @@ public sealed class TimedWaitTests : ServerUnitTestBase
     }
 
     /// <summary>A pending task ends the wait as canceled when the token cancels first.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingTaskIsCanceledByTheToken(CancellationToken cancellationToken)
     {
@@ -131,7 +123,6 @@ public sealed class TimedWaitTests : ServerUnitTestBase
     }
 
     /// <summary>A pending task ends the wait as timed out when the delay elapses first.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingTaskTimesOut(CancellationToken cancellationToken)
     {

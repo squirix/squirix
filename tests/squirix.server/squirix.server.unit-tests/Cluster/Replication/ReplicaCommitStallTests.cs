@@ -22,7 +22,6 @@ public sealed class ReplicaCommitStallTests : ServerUnitTestBase
     /// An entry whose first apply failed after its majority is re-applied by the next commit; a retry of its operation then replays the
     /// committed outcome instead of reporting an unknown outcome, and the entry is not applied again.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReappliedPendingEntryResolvesIdempotency(CancellationToken cancellationToken)
     {

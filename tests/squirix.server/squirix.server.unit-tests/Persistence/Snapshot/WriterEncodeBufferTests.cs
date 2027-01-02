@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests.Persistence.Snapshot;
 public sealed class WriterEncodeBufferTests : IsolatedStorageTestBase
 {
     /// <summary>Verifies an empty snapshot write rents and releases its buffer without producing records.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EmptySnapshotRoundTripsNoRecords(CancellationToken cancellationToken)
     {
@@ -32,7 +31,6 @@ public sealed class WriterEncodeBufferTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies consecutive writes with record sizes above and below the historical initial buffer size round-trip.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VaryingRecordSizesRoundTripAsync(CancellationToken cancellationToken)
     {

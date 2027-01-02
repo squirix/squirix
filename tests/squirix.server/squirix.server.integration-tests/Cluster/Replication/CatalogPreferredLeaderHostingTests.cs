@@ -35,7 +35,6 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
     private static readonly TimeSpan StartupTransferTimeout = TimeSpan.FromSeconds(25);
 
     /// <summary>A late preferred voter takes the first tenure without changing ownership or losing a confirmed value.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(125_000)]
     public async Task AdmittedPreferredVoterTakesFirstTenure(CancellationToken token)

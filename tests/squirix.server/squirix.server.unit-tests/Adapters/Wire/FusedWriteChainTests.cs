@@ -24,7 +24,6 @@ public sealed class FusedWriteChainTests : IsolatedStorageTestBase
     private readonly Meter _testMeter = new("test-fused-write-chain");
 
     /// <summary>A remove of an entry that is live when it is prepared and expires while its flush is parked leaves it absent in memory and after recovery.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpiringWhileParkedRecoversAbsent(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class FusedWriteChainTests : IsolatedStorageTestBase
     }
 
     /// <summary>A set of an absent key through memory admission and payload preparation flushes once and produces a plain mutation frame.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetThroughHostChainFlushesOnce(CancellationToken cancellationToken)
     {

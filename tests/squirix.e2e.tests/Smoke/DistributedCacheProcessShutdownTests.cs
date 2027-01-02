@@ -16,7 +16,6 @@ namespace Squirix.E2ETests.Smoke;
 public sealed class DistributedCacheProcessShutdownTests
 {
     /// <summary>Verifies binary operations, expiration, and failure after the hosted server stops.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task AdapterReportsUnavailableAfterExit(CancellationToken cancellationToken)

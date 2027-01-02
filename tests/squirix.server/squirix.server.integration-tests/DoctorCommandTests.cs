@@ -64,7 +64,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies doctor honors the replication opt-in passed on the command line.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoctorHonorsReplicationOptInFlag(CancellationToken cancellationToken)
     {
@@ -80,7 +79,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>The offline command must not create or overwrite a probe before refusing unknown data.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoctorPreservesUnrecognizedVolume(CancellationToken cancellationToken)
     {
@@ -115,7 +113,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies doctor without a data directory reads catalog metadata in the default data directory hosting uses and exits with code 1.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoctorReportsDefaultDirMismatch(CancellationToken cancellationToken)
     {
@@ -162,7 +159,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies doctor reports an empty RF&gt;1 data directory as not activated and exits with code 0.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoctorReportsEmptyDataDirectory(CancellationToken cancellationToken)
     {
@@ -178,7 +174,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies doctor without a data directory inspects an empty default data directory and exits with code 0.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoctorReportsEmptyDefaultDir(CancellationToken cancellationToken)
     {
@@ -198,7 +193,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies doctor reports a group fingerprint disagreeing with settings and exits with code 1.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoctorReportsFingerprintMismatch(CancellationToken cancellationToken)
     {
@@ -220,7 +214,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies doctor reports durable group term, commit, and apply lag.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoctorReportsGroupCommitLag(CancellationToken cancellationToken)
     {
@@ -241,7 +234,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies doctor reports inactive replication when persistence is disabled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoctorReportsInactiveReplication(CancellationToken cancellationToken)
     {
@@ -256,7 +248,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies doctor reports unstamped RF=1 journal state under an RF&gt;1 configuration and exits with code 1.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoctorReportsRfOneJournalState(CancellationToken cancellationToken)
     {
@@ -274,7 +265,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies doctor reports a stamped data directory under an RF=1 configuration as the startup refusal and exits with code 1.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoctorReportsRfOneOnStampedDir(CancellationToken cancellationToken)
     {
@@ -292,7 +282,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies doctor rejects a cluster with failover and quorum reads disabled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoctorSeesFailoverSwitches(CancellationToken cancellationToken)
     {
@@ -304,7 +293,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies the host help lists the replication opt-in switch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HelpListsReplicationOptInSwitch(CancellationToken cancellationToken)
     {
@@ -314,7 +302,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies run refuses a dynamic cluster without replication enabled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RunRefusesWithoutOptIn(CancellationToken cancellationToken)
     {
@@ -331,7 +318,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies validate-config refuses automatic failover without quorum reads and names the settings keys to set.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ValidateConfigRefusesHalfPair(CancellationToken cancellationToken)
     {

@@ -22,7 +22,6 @@ public sealed class FollowerLogOpenLogTests : ServerUnitTestBase
     private const int OpenedNotCompleteEventId = 4062;
 
     /// <summary>A log on a fresh disk logs one line naming the group and the unseeded state, and a reopened complete copy logs none.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FreshCopyLogsUnseededOnOpen(CancellationToken cancellationToken)
     {

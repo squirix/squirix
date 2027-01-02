@@ -27,7 +27,6 @@ namespace Squirix.Server.IntegrationTests;
 public sealed class HealthReadinessTests : NodeIntegrationTestBase
 {
     /// <summary>A snapshot cut covers every applied frame, so the journal backlog reported afterwards is zero.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BacklogIsZeroAfterSnapshot(CancellationToken cancellationToken)
     {
@@ -94,7 +93,6 @@ public sealed class HealthReadinessTests : NodeIntegrationTestBase
     ///     </item>
     /// </list>
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadyDetailsReportsReadinessSignals(CancellationToken cancellationToken)
     {

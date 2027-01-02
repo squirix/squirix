@@ -23,7 +23,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class WalRecoveryTests : IsolatedStorageTestBase
 {
     /// <summary>A roll, a torn tail and two restarts retain one contiguous prefix.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task Resume(CancellationToken token)
     {
@@ -106,7 +105,6 @@ public sealed class WalRecoveryTests : IsolatedStorageTestBase
     }
 
     /// <summary>Replay begins after the durable snapshot even when the retained file includes older operations.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task SnapshotFloor(CancellationToken token)
     {
@@ -134,7 +132,6 @@ public sealed class WalRecoveryTests : IsolatedStorageTestBase
     }
 
     /// <summary>A crash before publication leaves at most a header charged exactly once on reuse.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task Precreated(CancellationToken token)
     {
@@ -148,7 +145,6 @@ public sealed class WalRecoveryTests : IsolatedStorageTestBase
     }
 
     /// <summary>Retention frees the exact charge once even when no new mutations arrive.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task Reclaim(CancellationToken token)
     {
@@ -176,7 +172,6 @@ public sealed class WalRecoveryTests : IsolatedStorageTestBase
     }
 
     /// <summary>Failure to publish a roll leaves an empty reusable target and no acknowledged suffix.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RollPublicationFailure(CancellationToken token)
     {

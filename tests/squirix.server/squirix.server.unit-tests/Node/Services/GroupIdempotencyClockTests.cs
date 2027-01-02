@@ -32,7 +32,6 @@ public sealed class GroupIdempotencyClockTests : ServerUnitTestBase
     private static readonly TimeSpan Retention = TimeSpan.FromHours(1);
 
     /// <summary>Collection leaves an inclusive exact hash fence even across compaction, installation and a clock rollback.</summary>
-    /// <param name="token">Test cancellation token.</param>
     [Test]
     public async Task CollectedFloorSurvivesInstallation(CancellationToken token)
     {
@@ -98,7 +97,6 @@ public sealed class GroupIdempotencyClockTests : ServerUnitTestBase
     }
 
     /// <summary>A snapshot whose outcome is resolved after the capture time is never published: its age would be negative.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OutcomeAfterCaptureIsRefused(CancellationToken cancellationToken)
     {
@@ -118,7 +116,6 @@ public sealed class GroupIdempotencyClockTests : ServerUnitTestBase
     }
 
     /// <summary>Publication validates and copies each caller-owned outcome exactly once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishReadsEachOutcomeOnce(CancellationToken cancellationToken)
     {
@@ -192,7 +189,6 @@ public sealed class GroupIdempotencyClockTests : ServerUnitTestBase
     /// A follower whose clock is hours ahead installs a leader snapshot, restarts from it, and still keeps the outcome for the rest of
     /// its window.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SkewedFollowerKeepsInstalledOutcome(CancellationToken cancellationToken)
     {

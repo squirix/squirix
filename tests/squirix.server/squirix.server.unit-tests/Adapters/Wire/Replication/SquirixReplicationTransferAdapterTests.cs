@@ -35,7 +35,6 @@ public sealed class SquirixReplicationTransferAdapterTests : ServerUnitTestBase
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(5);
 
     /// <summary>An accepted transfer message counts as a contact of the leader for the election state of the group.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AcceptedMessageIsLeaderContact(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class SquirixReplicationTransferAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>An adapter without a receiver refuses a transfer message as not ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdapterWithoutReceiverRefusesAsNotReady(CancellationToken cancellationToken)
     {
@@ -62,7 +60,6 @@ public sealed class SquirixReplicationTransferAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>A second transfer while one is held is refused as busy and returned, not thrown; an abort frees the group for it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BusyRefusalIsReturnedAbortFrees(CancellationToken cancellationToken)
     {
@@ -81,7 +78,6 @@ public sealed class SquirixReplicationTransferAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>A transfer that completes wakes the apply loop of the group.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompletedTransferRaisesApplySignal(CancellationToken cancellationToken)
     {
@@ -94,7 +90,6 @@ public sealed class SquirixReplicationTransferAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Every step of a transfer reaches the receiver in order with its values, the wipe reports more until the group is empty, and the copy ends complete.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EveryStepReachesReceiver(CancellationToken cancellationToken)
     {
@@ -120,7 +115,6 @@ public sealed class SquirixReplicationTransferAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Values that do not fit the receiver are refused as unusable without reaching it and without throwing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OutOfRangeValuesAreRefused(CancellationToken cancellationToken)
     {
@@ -150,7 +144,6 @@ public sealed class SquirixReplicationTransferAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>A request that carries no step is rejected as malformed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RequestWithoutStepIsRejected(CancellationToken cancellationToken)
     {
@@ -166,7 +159,6 @@ public sealed class SquirixReplicationTransferAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>A sender that does not match the peer certificate is rejected as unauthenticated.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SenderThatDoesNotMatchCertIsRejected(CancellationToken cancellationToken)
     {
@@ -185,7 +177,6 @@ public sealed class SquirixReplicationTransferAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>A sender that names another node as the leader is rejected as forbidden.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SenderThatIsNotLeaderIsRejected(CancellationToken cancellationToken)
     {
@@ -203,7 +194,6 @@ public sealed class SquirixReplicationTransferAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>A group this node does not serve is refused as not a member, and the refusal is a reply with term zero.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnknownGroupIsRefusedAsNotMember(CancellationToken cancellationToken)
     {

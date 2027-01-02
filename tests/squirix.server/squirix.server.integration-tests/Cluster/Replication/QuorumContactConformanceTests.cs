@@ -26,7 +26,6 @@ public sealed class QuorumContactConformanceTests
     private static readonly TimeSpan TickDuration = TimeSpan.FromMilliseconds(250);
 
     /// <summary>Mismatching replicas sustain leadership until their contacts expire while remaining ineligible for writes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProductionProbeExpiryMatchesModel(CancellationToken cancellationToken)
     {

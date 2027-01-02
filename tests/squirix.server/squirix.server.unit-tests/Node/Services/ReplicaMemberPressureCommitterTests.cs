@@ -26,7 +26,6 @@ public sealed class ReplicaMemberPressureCommitterTests : ServerUnitTestBase
     private const string CacheName = "cache";
 
     /// <summary>An elected leader records the flag of the replies of the followers it catches up, as a static leader does of live appends.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ElectedLeaderRecordsFlagOfCatchUpReply(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class ReplicaMemberPressureCommitterTests : ServerUnitTestBase
     }
 
     /// <summary>Every read of the member pressure of a committer returns the same instance.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MemberPressureIsOneInstancePerCommitter(CancellationToken cancellationToken)
     {
@@ -63,7 +61,6 @@ public sealed class ReplicaMemberPressureCommitterTests : ServerUnitTestBase
     }
 
     /// <summary>A refusal that finds an old flag asks the followers for a reply, which clears the flag of a member that recovered.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusalRefreshesOldFlagWithHeartbeat(CancellationToken cancellationToken)
     {
@@ -93,7 +90,6 @@ public sealed class ReplicaMemberPressureCommitterTests : ServerUnitTestBase
     }
 
     /// <summary>The flag of a reply to a live append is recorded and lapses after the election timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaticLeaderRecordsFlagOfAppendReply(CancellationToken cancellationToken)
     {
@@ -116,7 +112,6 @@ public sealed class ReplicaMemberPressureCommitterTests : ServerUnitTestBase
     }
 
     /// <summary>A leader with memory admission disabled commits writes when its followers report critical pressure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UntrackedLeaderIgnoresPressure(CancellationToken cancellationToken)
     {

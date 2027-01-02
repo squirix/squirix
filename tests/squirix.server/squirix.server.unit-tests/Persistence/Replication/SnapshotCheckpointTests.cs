@@ -17,7 +17,6 @@ public sealed class SnapshotCheckpointTests : ServerUnitTestBase
     private const string GroupId = "checkpoint";
 
     /// <summary>A damaged newest image leaves the preceding snapshot selectable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CorruptImageFallsBack(CancellationToken cancellationToken)
     {
@@ -34,7 +33,6 @@ public sealed class SnapshotCheckpointTests : ServerUnitTestBase
     }
 
     /// <summary>A state installation leaves two independently readable copies at the new boundary.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallationMirrorsNewBoundary(CancellationToken cancellationToken)
     {
@@ -53,7 +51,6 @@ public sealed class SnapshotCheckpointTests : ServerUnitTestBase
     }
 
     /// <summary>Repeated publications retain exactly the two generations referenced by the pointer slots.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OldGenerationsAreReclaimed(CancellationToken cancellationToken)
     {
@@ -69,7 +66,6 @@ public sealed class SnapshotCheckpointTests : ServerUnitTestBase
     }
 
     /// <summary>A retry from the same WAL cannot reuse an earlier unsealed rewrite generation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetriedRewriteReservesNewGeneration(CancellationToken cancellationToken)
     {
@@ -86,7 +82,6 @@ public sealed class SnapshotCheckpointTests : ServerUnitTestBase
     }
 
     /// <summary>A retry after a torn initial pointer preserves full-WAL recovery.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetryRestoresFullWalMarker(CancellationToken cancellationToken)
     {
@@ -110,7 +105,6 @@ public sealed class SnapshotCheckpointTests : ServerUnitTestBase
     }
 
     /// <summary>A torn pointer update leaves the preceding pointer intact.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TornPointerFallsBack(CancellationToken cancellationToken)
     {

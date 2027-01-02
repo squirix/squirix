@@ -5,8 +5,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Attributes;
 using Squirix.Server.TestKit;
-using Squirix.StressTests.Fixtures;
 using Squirix.StressTests.Support;
+using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -26,7 +26,6 @@ public sealed class MixedMutationStressTests : LoadTestBase
     /// Races concurrent TryAdd then Insert over a shared key set and asserts a single add winner per key
     /// and a converged final value drawn from the writer set.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     public async Task ConcurrentMixedMutationsStayConsistent(CancellationToken cancellationToken)

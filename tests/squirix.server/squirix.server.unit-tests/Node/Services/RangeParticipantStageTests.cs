@@ -32,7 +32,6 @@ public sealed class RangeParticipantStageTests
         null);
 
     /// <summary>A verified stage reads from byte zero and disappears when its lease closes.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ReplaysSnapshotAndCommittedTail(CancellationToken token)
     {
@@ -84,7 +83,6 @@ public sealed class RangeParticipantStageTests
     }
 
     /// <summary>Only a committed seal can authorize a zero-length payload.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RequiresExactEmptySeal(CancellationToken token)
     {
@@ -112,7 +110,6 @@ public sealed class RangeParticipantStageTests
     }
 
     /// <summary>Overwrites and cancellation leave the cursor at the last completed operation.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task SpillTracksCompletedOperations(CancellationToken token)
     {

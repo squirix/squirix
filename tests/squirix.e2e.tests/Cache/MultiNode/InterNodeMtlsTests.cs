@@ -19,7 +19,6 @@ namespace Squirix.E2ETests.Cache.MultiNode;
 public sealed class InterNodeMtlsTests
 {
     /// <summary>Verifies a two-node cluster with internode mTLS enabled starts and serves SDK traffic.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClusterWithInterNodeMtlsStartsUp(CancellationToken cancellationToken)
     {
@@ -32,7 +31,6 @@ public sealed class InterNodeMtlsTests
     }
 
     /// <summary>Verifies node B rejects internode forwarding when node A presents a certificate signed by an untrusted CA.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardFailsUntrustedCallerCert(CancellationToken cancellationToken)
     {
@@ -48,7 +46,6 @@ public sealed class InterNodeMtlsTests
     }
 
     /// <summary>Verifies node A rejects internode forwarding to node C with an untrusted server certificate while node B traffic still flows.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardFailsUntrustedNodeCCert(CancellationToken cancellationToken)
     {
@@ -69,7 +66,6 @@ public sealed class InterNodeMtlsTests
     }
 
     /// <summary>Verifies node A rejects internode forwarding when node B presents an untrusted server certificate.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardFailsUntrustedOwnerCert(CancellationToken cancellationToken)
     {
@@ -85,7 +81,6 @@ public sealed class InterNodeMtlsTests
     }
 
     /// <summary>Verifies expired peer certificates are rejected for internode forwarding.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardFailsWhenPeerCertificateIsExpired(CancellationToken cancellationToken)
     {
@@ -101,7 +96,6 @@ public sealed class InterNodeMtlsTests
     }
 
     /// <summary>Verifies node B rejects internode forwarding when node A does not present a client certificate.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardFailsWithoutCallerCertificate(CancellationToken cancellationToken)
     {
@@ -117,7 +111,6 @@ public sealed class InterNodeMtlsTests
     }
 
     /// <summary>Verifies external JWT authentication works independently of internode mTLS forwarding.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JwtAuthIndependentOfInterNodeMtls(CancellationToken cancellationToken)
     {
@@ -140,7 +133,6 @@ public sealed class InterNodeMtlsTests
     }
 
     /// <summary>Verifies a client connected to node A forwards owner mutations to node B overtrusted internode mTLS.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NodeAClientForwardsToOwnerOverMtls(CancellationToken cancellationToken)
     {
@@ -153,7 +145,6 @@ public sealed class InterNodeMtlsTests
     }
 
     /// <summary>Verifies an public listener does not serve peer reads.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublicListenerRejectsPeerReads(CancellationToken cancellationToken)
     {

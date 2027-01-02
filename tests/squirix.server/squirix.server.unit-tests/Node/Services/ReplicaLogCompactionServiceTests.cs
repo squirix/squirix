@@ -37,7 +37,6 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
     /// A compaction step that outlasts its wait budget once it holds the gate is never cut short: the durability barrier inside it outlives
     /// the budget, and the log still compacts and stays ready.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BudgetNeverCutsCompaction(CancellationToken cancellationToken)
     {
@@ -63,7 +62,6 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
     /// A led log compacted past a follower that is down is logged as a warning when the outcome changes to it, not again by the passes that
     /// follow with the same outcome.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactionPastFollowerIsLoggedOnce(CancellationToken cancellationToken)
     {
@@ -100,7 +98,6 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
     }
 
     /// <summary>A follower acknowledges new entries while preparing its next compaction and retains them after publication.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerAppendDuringCompaction(CancellationToken cancellationToken)
     {
@@ -155,7 +152,6 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
     /// A follower group log is not compacted before its applier rebuilt the outcomes of the applied entries, which the snapshot would
     /// otherwise lose with their frames; after the rebuild it is.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerCompactionWaitsForRebuild(CancellationToken cancellationToken)
     {
@@ -176,7 +172,6 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
     }
 
     /// <summary>After the owned log, the pass persists each follower group's applied index and releases the applied payloads from memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerFlushReleasesPayloads(CancellationToken cancellationToken)
     {
@@ -217,7 +212,6 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
     /// Once a follower group log reaches the threshold, the pass compacts it through the applied index it just persisted and keeps the
     /// entry the group has not committed yet.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerPassCompactsGroupLog(CancellationToken cancellationToken)
     {
@@ -250,7 +244,6 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
     }
 
     /// <summary>A group whose applier lease is held by a committer leading it is skipped by the follower pass: its log is neither flushed nor compacted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerPassSkipsLeasedGroup(CancellationToken cancellationToken)
     {
@@ -289,7 +282,6 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
     /// A led group whose commit gate stays held past its wait budget is skipped by the pass, without the budget ever cutting into a
     /// compaction: the log stays ready and uncompacted, and the next pass compacts it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HeldGateSkipsLedGroupUntilNextPass(CancellationToken cancellationToken)
     {
@@ -326,7 +318,6 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
     }
 
     /// <summary>A host stop during the wait between passes ends the service without an exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HostStopDuringWaitCompletesSuccessfully(CancellationToken cancellationToken)
     {
@@ -382,7 +373,6 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
     }
 
     /// <summary>A pass sweeps the expired idempotency outcomes of a served group that takes no writes, so they do not hold memory until the next access.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PassSweepsExpiredIdempotencyOutcomes(CancellationToken cancellationToken)
     {
@@ -418,7 +408,6 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
     }
 
     /// <summary>A follower group whose maintenance keeps failing the same way is logged once, and again after a pass succeeded in between.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RepeatedFollowerFaultLogsOnce(CancellationToken cancellationToken)
     {

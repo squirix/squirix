@@ -25,7 +25,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class NativeHostingTests : IsolatedStorageTestBase
 {
     /// <summary>A configured directory retains the strict fsync persistence configuration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DataDirOverrideKeepsStrictFsyncDefault(CancellationToken cancellationToken)
     {
@@ -56,7 +55,6 @@ public sealed class NativeHostingTests : IsolatedStorageTestBase
     }
 
     /// <summary>A native host serves a cache call and provides a separate operational listener.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HostServesCacheAndHealth(CancellationToken cancellationToken)
     {

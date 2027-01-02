@@ -29,7 +29,6 @@ namespace Squirix.ChaosTests.Cluster.Replication;
 public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTestBase
 {
     /// <summary>The admitted metadata learner becomes necessary for real commits and restarts without a seed.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

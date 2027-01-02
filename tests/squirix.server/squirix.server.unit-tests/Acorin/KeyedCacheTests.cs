@@ -139,7 +139,6 @@ public sealed class KeyedCacheTests
     }
 
     /// <summary>The node lists due entries across distinct groups in deadline order.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task ListsDeadlinesAcrossGroups(CancellationToken cancellationToken)
     {
@@ -165,7 +164,6 @@ public sealed class KeyedCacheTests
     }
 
     /// <summary>A lookup shares the rented key buffer across routing and lookup, including expiry.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task LongTextAndUtf8LookupsShareDeadline(CancellationToken cancellationToken)
     {
@@ -218,7 +216,6 @@ public sealed class KeyedCacheTests
     }
 
     /// <summary>A read returns the value and version published by the same concurrent write.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task ReadKeepsValueAndVersionTogether(CancellationToken cancellationToken)
     {
@@ -262,7 +259,6 @@ public sealed class KeyedCacheTests
     }
 
     /// <summary>Expiry and reclamation cannot restore an older version of a large value.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task ReclamationKeepsNewerDeadline(CancellationToken cancellationToken)
     {
@@ -327,7 +323,6 @@ public sealed class KeyedCacheTests
     }
 
     /// <summary>UTF-8 lookups share text entries without conflating namespaces.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task Utf8AndTextReachTheSameRecord(CancellationToken cancellationToken)
     {

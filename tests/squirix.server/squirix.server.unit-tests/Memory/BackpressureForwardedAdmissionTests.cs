@@ -23,7 +23,6 @@ public sealed class BackpressureForwardedAdmissionTests : DisposableServerUnitTe
     private readonly Meter _testMeter = new("test");
 
     /// <summary>Verifies a forwarded request does not overtake a request already queued, even when it arrives as a slot frees up.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedRequestDoesNotOvertake(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class BackpressureForwardedAdmissionTests : DisposableServerUnitTe
     }
 
     /// <summary>Verifies a forwarded request on a disposed gate fails like any other admission.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedRequestOnDisposedGateThrows(CancellationToken cancellationToken)
     {
@@ -59,7 +57,6 @@ public sealed class BackpressureForwardedAdmissionTests : DisposableServerUnitTe
     }
 
     /// <summary>Verifies a forwarded request that finds no free slot is rejected at once without joining the queue.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedRequestRejectedWithoutQueue(CancellationToken cancellationToken)
     {
@@ -83,7 +80,6 @@ public sealed class BackpressureForwardedAdmissionTests : DisposableServerUnitTe
     }
 
     /// <summary>Verifies a forwarded request still counts against the node rate limit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedRequestRespectsNodeRateLimit(CancellationToken cancellationToken)
     {
@@ -100,7 +96,6 @@ public sealed class BackpressureForwardedAdmissionTests : DisposableServerUnitTe
     }
 
     /// <summary>Verifies a forwarded request is not slowed down even when the gate is past its slowdown threshold.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedRequestSkipsSlowdown(CancellationToken cancellationToken)
     {
@@ -121,7 +116,6 @@ public sealed class BackpressureForwardedAdmissionTests : DisposableServerUnitTe
     }
 
     /// <summary>Verifies a forwarded request takes a free slot and the lease gives it back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedRequestTakesFreeSlot(CancellationToken cancellationToken)
     {
@@ -140,7 +134,6 @@ public sealed class BackpressureForwardedAdmissionTests : DisposableServerUnitTe
     }
 
     /// <summary>Verifies forwarded requests keep no per-client state, with per-client limits both off and on.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedRequestsTrackNoClients(CancellationToken cancellationToken)
     {

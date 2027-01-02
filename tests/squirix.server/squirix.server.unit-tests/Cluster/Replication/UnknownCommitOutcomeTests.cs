@@ -25,7 +25,6 @@ public sealed class UnknownCommitOutcomeTests : ServerUnitTestBase
     private static readonly TimeSpan CommitBudget = TimeSpan.FromSeconds(2);
 
     /// <summary>A duplicate that joins after local durability shares the original append boundary.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DuplicateRetryKeepsAppendBoundary(CancellationToken cancellationToken)
     {
@@ -54,7 +53,6 @@ public sealed class UnknownCommitOutcomeTests : ServerUnitTestBase
     }
 
     /// <summary>A follower failure after local durability returns the stable ambiguous result.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailureAfterAppendIsCommitUnknown(CancellationToken cancellationToken)
     {
@@ -68,7 +66,6 @@ public sealed class UnknownCommitOutcomeTests : ServerUnitTestBase
     }
 
     /// <summary>A definite local-append failure leaves the same index available to a later operation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreAppendFailureAllowsSameIndexRetry(CancellationToken cancellationToken)
     {
@@ -106,7 +103,6 @@ public sealed class UnknownCommitOutcomeTests : ServerUnitTestBase
     }
 
     /// <summary>A local append that fails unconfirmed is a commit-unknown outcome, and a retry with the same identity is answered the same without a second append.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnconfirmedLocalAppendIsCommitUnknown(CancellationToken cancellationToken)
     {

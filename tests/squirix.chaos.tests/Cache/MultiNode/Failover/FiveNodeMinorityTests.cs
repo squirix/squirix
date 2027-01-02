@@ -51,7 +51,6 @@ public sealed class FiveNodeMinorityTests
     /// cut-off nodes get no acknowledged write and no current read, right after the cut and once the three lead; after the links heal, the
     /// former leader follows the new one, serves what the three committed, and the writes it was refused are gone.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(180_000)]

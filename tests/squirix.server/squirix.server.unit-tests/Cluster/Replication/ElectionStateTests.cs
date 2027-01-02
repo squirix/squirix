@@ -20,7 +20,6 @@ public sealed class ElectionStateTests : ServerUnitTestBase
     private const string GroupId = "election-state";
 
     /// <summary>A granted vote is persisted before the grant is reported and survives a restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PersistsTermAndVoteBeforeGrantingVote(CancellationToken cancellationToken)
     {

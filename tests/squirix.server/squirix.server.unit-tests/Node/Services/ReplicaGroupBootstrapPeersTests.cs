@@ -33,7 +33,6 @@ public sealed class ReplicaGroupBootstrapPeersTests : ServerUnitTestBase
     private static readonly ReplicaGroupCommitters NoLedGroups = new([], "n0", INodeLocator.Mock(MockBehavior.Strict).Object, TimeProvider.System);
 
     /// <summary>The arrival of the last member wakes both owners, and both seed their groups, with no clock advance.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LastMemberArrivalSeedsBothOwners(CancellationToken cancellationToken)
     {
@@ -58,7 +57,6 @@ public sealed class ReplicaGroupBootstrapPeersTests : ServerUnitTestBase
     }
 
     /// <summary>Two owners that wait for each other and never agree stop calling each other once each has found the same state twice, while the clock does not move.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MutualWaitIsBoundedWithoutClock(CancellationToken cancellationToken)
     {
@@ -85,7 +83,6 @@ public sealed class ReplicaGroupBootstrapPeersTests : ServerUnitTestBase
     /// Two owners that both wait for a third member that is down call each other once: a call of a peer that is not the member waited for wakes
     /// nobody, however many times the peers call, and the clock does not move.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnersWaitingForThirdMemberStayQuiet(CancellationToken cancellationToken)
     {

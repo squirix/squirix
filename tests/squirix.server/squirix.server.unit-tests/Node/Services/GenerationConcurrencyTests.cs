@@ -22,7 +22,6 @@ public sealed class GenerationConcurrencyTests : IsolatedStorageTestBase
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
 
     /// <summary>Neither a blocked partition flush nor a slow reader may prevent later durable writes.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task WritesPassStalledPartitionAndReader(CancellationToken token)
     {
@@ -74,7 +73,6 @@ public sealed class GenerationConcurrencyTests : IsolatedStorageTestBase
     }
 
     /// <summary>A failed partition cannot publish a partial image or leave a sibling writing after the pin is released.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task FailedPartitionJoinsOtherWriters(CancellationToken token)
     {
@@ -129,7 +127,6 @@ public sealed class GenerationConcurrencyTests : IsolatedStorageTestBase
     }
 
     /// <summary>A failed directory sync releases ownership and the retention pin before a retry.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task FailedGenerationReleasesFilesAndPin(CancellationToken token)
     {

@@ -41,7 +41,6 @@ public sealed class WriterByteLayoutTests : IsolatedStorageTestBase
     }
 
     /// <summary>An empty snapshot is exactly a header and a footer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EmptySnapshotBytesAreStable(CancellationToken cancellationToken)
     {
@@ -53,7 +52,6 @@ public sealed class WriterByteLayoutTests : IsolatedStorageTestBase
     }
 
     /// <summary>A mixed snapshot crossing many batch boundaries, with a record larger than the batch buffer, keeps its exact bytes and reads back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MixedSnapshotBytesAreStable(CancellationToken cancellationToken)
     {

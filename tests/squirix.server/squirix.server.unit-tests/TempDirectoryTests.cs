@@ -18,7 +18,6 @@ public sealed class TempDirectoryTests
     private const string PathPrefix = "SQUIRIX_TEMP_PATH=";
 
     /// <summary>Disposal removes the unique directory and leaves another scope intact.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeRemovesOwnedDirectoryOnly(CancellationToken cancellationToken)
     {
@@ -37,7 +36,6 @@ public sealed class TempDirectoryTests
     }
 
     /// <summary>Normal exit removes abandoned data; the next process sweeps data left by a killed process and preserves live data.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProcessCleanupRemovesAbandonedData(CancellationToken cancellationToken)
     {

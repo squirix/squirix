@@ -27,7 +27,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class RangeTransferPayloadTests
 {
     /// <summary>A failed durability barrier must be retried before any later commit can be deferred.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task FailedActivationCheckpointRemainsPending(CancellationToken token)
     {

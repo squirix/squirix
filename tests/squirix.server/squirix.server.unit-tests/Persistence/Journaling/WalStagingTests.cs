@@ -20,7 +20,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class WalStagingTests
 {
     /// <summary>A larger second batch still shares one write and sync without allocating the full window.</summary>
-    /// <param name="token">Test cancellation.</param>
     /// <exception cref="InvalidOperationException">The queue refused an expected write.</exception>
     [Test]
     public async Task SmallBatchesAvoidFullWindowAllocation(CancellationToken token)

@@ -33,7 +33,6 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>The stall budget restarts with every accepted reply, so two pauses that each stay under it end nothing although together they pass it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AcceptedReplyRestartsStallBudget(CancellationToken cancellationToken)
     {
@@ -64,7 +63,6 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
     }
 
     /// <summary>A batch carries at most 512 entries however small they are.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchesStopAtTheEntryCap(CancellationToken cancellationToken)
     {
@@ -77,7 +75,6 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
     }
 
     /// <summary>The buffers of a message stay unchanged until the call returns, and a deadline travels as absolute ticks.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BuffersStayUnchangedUntilTheCallReturns(CancellationToken cancellationToken)
     {
@@ -123,7 +120,6 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
     }
 
     /// <summary>A step the follower answers as busy is sent again unchanged after a delay that doubles to two seconds; the pause is announced once per stall.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BusyStepIsResentAfterGrowingDelays(CancellationToken cancellationToken)
     {
@@ -152,7 +148,6 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
     }
 
     /// <summary>A sender that starts draining ends the stream as aborted, and a canceled pass ends it by throwing, without an abort.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DrainAbortsAndCancellationThrows(CancellationToken cancellationToken)
     {
@@ -189,7 +184,6 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
     }
 
     /// <summary>A sender that starts draining while the stream waits to resend a busy step ends it as aborted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DrainDuringBusyWaitAborts(CancellationToken cancellationToken)
     {
@@ -216,7 +210,6 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
     }
 
     /// <summary>A call canceled by the drain of the sender surfaces as a transport fault, and the stream still ends as aborted, not as unreachable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DrainFaultInCallIsAborted(CancellationToken cancellationToken)
     {
@@ -262,7 +255,6 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
     }
 
     /// <summary>A transfer is a begin, the snapshot, wipe steps while the receiver asks for more, the entries, and an end with the count and the checksum of what was sent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MessagesFollowTheProtocol(CancellationToken cancellationToken)
     {
@@ -283,7 +275,6 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
     }
 
     /// <summary>An entry larger than the message budget travels alone, and no other batch passes the budget.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OversizedEntryTravelsAlone(CancellationToken cancellationToken)
     {
@@ -317,7 +308,6 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
     }
 
     /// <summary>Both ends real: the stream feeds the receiver, which counts and checksums the same entries, wipes the old keys and completes the copy at the snapshot index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RealReceiverCompletesTheCopy(CancellationToken cancellationToken)
     {

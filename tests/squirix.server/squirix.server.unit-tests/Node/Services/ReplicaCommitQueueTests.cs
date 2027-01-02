@@ -18,7 +18,6 @@ public sealed class ReplicaCommitQueueTests : ServerUnitTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>Cancellation racing promotion leaves no queued node and preserves the winning state.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelAndPromoteRaceTest(CancellationToken cancellationToken)
     {
@@ -70,7 +69,6 @@ public sealed class ReplicaCommitQueueTests : ServerUnitTestBase
     }
 
     /// <summary>Handing over promotes the first queued write that is not canceled, and its caller learns it leads.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HandOverPromotesFirstLiveWrite(CancellationToken cancellationToken)
     {
@@ -101,7 +99,6 @@ public sealed class ReplicaCommitQueueTests : ServerUnitTestBase
     }
 
     /// <summary>A caller that gives up while its write is queued leaves the queue with a cancellation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedWriteCancelsWithItsCaller(CancellationToken cancellationToken)
     {
@@ -197,7 +194,6 @@ public sealed class ReplicaCommitQueueTests : ServerUnitTestBase
     }
 
     /// <summary>A caller that gives up after a leader took its write keeps waiting for the leader's decision instead of leaving.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TakenWriteIgnoresItsCallerCancellation(CancellationToken cancellationToken)
     {

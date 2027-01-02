@@ -62,7 +62,6 @@ public sealed partial class WalCrashTests : IsolatedStorageTestBase
     }
 
     /// <summary>Each image must recover twice, including a new durable write between the two starts.</summary>
-    /// <param name="token">Test cancellation.</param>
     /// <exception cref="InvalidOperationException">The child missed the requested barrier.</exception>
     [Test]
     [NotInParallel]

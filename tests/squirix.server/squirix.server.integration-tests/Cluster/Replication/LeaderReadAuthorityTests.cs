@@ -15,7 +15,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class LeaderReadAuthorityTests : NodeIntegrationTestBase
 {
     /// <summary>An RF=1 node serves reads and writes without any quorum gate.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfOneServesReadsWithoutQuorumGate(CancellationToken cancellationToken)
     {

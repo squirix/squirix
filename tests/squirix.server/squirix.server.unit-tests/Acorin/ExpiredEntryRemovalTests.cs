@@ -22,7 +22,6 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     private static readonly DateTimeOffset Start = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     /// <summary>More expired entries than one batch are all removed by one call.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DrainsPastOneBatch(CancellationToken cancellationToken)
     {
@@ -73,7 +72,6 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     }
 
     /// <summary>An entry whose deadline moved later, by an overwrite or a touch, stays until its new deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task KeepsEntriesWhoseDeadlineMovedLater(CancellationToken cancellationToken)
     {
@@ -93,7 +91,6 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     }
 
     /// <summary>An entry that lost its deadline stays, and so does one that was removed and stored again without one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task KeepsEntriesWithoutDeadline(CancellationToken cancellationToken)
     {
@@ -112,7 +109,6 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     }
 
     /// <summary>Under committed records an entry whose deadline moved later is listed at its new deadline, not at the old one, and only once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ListsExtendedEntryAtNewDeadline(CancellationToken cancellationToken)
     {
@@ -129,7 +125,6 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     }
 
     /// <summary>Under committed records an entry whose deadline toggled or moved earlier then later is listed once per pass, at its current deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ListsToggledDeadlineOnce(CancellationToken cancellationToken)
     {
@@ -179,7 +174,6 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     }
 
     /// <summary>A failed expiry check leaves the slot, index and memory accounting intact for a retry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemovalCanRetryAfterClockFailure(CancellationToken cancellationToken)
     {
@@ -200,7 +194,6 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     }
 
     /// <summary>An entry whose deadline moved earlier, or that got a deadline after having none, is removed at the new deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemovesEntriesWhoseDeadlineMovedEarlier(CancellationToken cancellationToken)
     {
@@ -218,7 +211,6 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     }
 
     /// <summary>Expired entries leave memory with their bytes, and an entry without a deadline stays.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemovesExpiredEntriesNobodyReads(CancellationToken cancellationToken)
     {
@@ -240,7 +232,6 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     }
 
     /// <summary>Under committed records only a committed record removes an entry, so the call removes nothing and the keys stay listed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemovesNothingUnderCommittedRecords(CancellationToken cancellationToken)
     {
@@ -256,7 +247,6 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     }
 
     /// <summary>A replacement that acquires a TTL must not inherit the removed occupant's deferred schedule.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReusedSlotSchedulesItsOwnDeadline(CancellationToken cancellationToken)
     {
@@ -276,7 +266,6 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     }
 
     /// <summary>A key the caller skipped whose deadline then moves later is not listed before the new deadline, and is listed once after it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SkippedKeyWithLaterDeadlineListedOnce(CancellationToken cancellationToken)
     {

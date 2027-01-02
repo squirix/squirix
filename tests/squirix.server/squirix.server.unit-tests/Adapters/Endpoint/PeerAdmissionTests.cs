@@ -22,7 +22,6 @@ public sealed class PeerAdmissionTests : ServerUnitTestBase
     private const int InternalPort = 7443;
 
     /// <summary>Verifies an internal listener connection without a client certificate falls to the externally authorized endpoint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoCertificateIsRejected(CancellationToken cancellationToken)
     {
@@ -34,7 +33,6 @@ public sealed class PeerAdmissionTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a public listener connection with a certificate falls to the externally authorized endpoint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublicPortIsRejected(CancellationToken cancellationToken)
     {
@@ -47,7 +45,6 @@ public sealed class PeerAdmissionTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a connection on the internal port that the internal listener did not mark, or with no local port, falls to the twin.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnmarkedConnectionIsRejected(CancellationToken cancellationToken)
     {
@@ -63,7 +60,6 @@ public sealed class PeerAdmissionTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a certificate of a peer outside the configured set, or a policy without peer trust, falls to the twin.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnverifiedPeerIsRejected(CancellationToken cancellationToken)
     {
@@ -79,7 +75,6 @@ public sealed class PeerAdmissionTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a connection on the internal listener with a verified peer certificate is served by the internal endpoint only.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VerifiedPeerIsAdmitted(CancellationToken cancellationToken)
     {
@@ -92,7 +87,6 @@ public sealed class PeerAdmissionTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies endpoints carrying a zero internal port never select the internal endpoint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ZeroInternalPortIsRejected(CancellationToken cancellationToken)
     {

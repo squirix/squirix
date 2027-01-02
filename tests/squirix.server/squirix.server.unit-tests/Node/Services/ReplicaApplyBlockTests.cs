@@ -40,7 +40,6 @@ public sealed class ReplicaApplyBlockTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>A group is unassessed until its loop decides; a pass that applies everything assesses it as not blocked.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppliedPassAssessesTheGroup(CancellationToken cancellationToken)
     {
@@ -73,7 +72,6 @@ public sealed class ReplicaApplyBlockTests : ServerUnitTestBase
     }
 
     /// <summary>A fault of the journal leaves the group blocked while its entry is pending, and the pass that applies it clears the block.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FaultBlocksUntilTheEntriesAreApplied(CancellationToken cancellationToken)
     {
@@ -129,7 +127,6 @@ public sealed class ReplicaApplyBlockTests : ServerUnitTestBase
     }
 
     /// <summary>A group a committer leads is not judged by the loop: a block left by an earlier pass is cleared when the loop skips its pass.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeadingGroupClearsAStaleBlock(CancellationToken cancellationToken)
     {
@@ -158,7 +155,6 @@ public sealed class ReplicaApplyBlockTests : ServerUnitTestBase
     }
 
     /// <summary>A group this node leads from the start runs no apply loop, and is assessed at once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LedGroupIsAssessedWithoutALoop(CancellationToken cancellationToken)
     {
@@ -186,7 +182,6 @@ public sealed class ReplicaApplyBlockTests : ServerUnitTestBase
     }
 
     /// <summary>A pass the loop skips because a lease is held assesses the group, so a leadership or a transfer does not leave it unassessed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SkippedPassAssessesTheGroup(CancellationToken cancellationToken)
     {
@@ -214,7 +209,6 @@ public sealed class ReplicaApplyBlockTests : ServerUnitTestBase
     }
 
     /// <summary>A group a committed record stopped stays blocked and runs no further pass, until a state transfer reseeds it; the next pass then clears the block.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StoppedGroupResumesAfterReseed(CancellationToken cancellationToken)
     {

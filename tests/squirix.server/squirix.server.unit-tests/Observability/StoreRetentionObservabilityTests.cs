@@ -28,7 +28,6 @@ public sealed class StoreRetentionObservabilityTests : ServerUnitTestBase
     private static readonly ManifestRetentionFailureMetrics RetentionFailureMetrics = new(RetentionFailureMeter);
 
     /// <summary>Ensures a failed obsolete journal segment delete emits the journal failure metric and log while the manifest commit succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JournalFailureObservableOnWrite(CancellationToken cancellationToken)
     {
@@ -75,7 +74,6 @@ public sealed class StoreRetentionObservabilityTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures repeated retention cleanup failures degrade readiness while manifest commits keep succeeding.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RepeatedRetentionFailuresDegradeReady(CancellationToken cancellationToken)
     {
@@ -106,7 +104,6 @@ public sealed class StoreRetentionObservabilityTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures a failed snapshot retention delete emits the snapshot failure metric and log while the manifest commit succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotFailureObservableOnWrite(CancellationToken cancellationToken)
     {

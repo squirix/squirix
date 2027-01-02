@@ -21,14 +21,12 @@ public sealed class DynamicBatchFreezeTests
     private const string Moving = "existing-held-batch";
 
     /// <summary>Keeps healthy items in order and refuses both frozen mutations before applying either.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(120_000)]
     public Task HealthyBatchItemsContinueDuringFreeze(CancellationToken token) => HeldCatalogHandoff.RunAsync(Moving, VerifyAsync, token);
 
     /// <summary>An interrupted source image is aborted and a later attempt preserves the acknowledged value.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(120_000)]

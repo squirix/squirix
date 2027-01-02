@@ -27,7 +27,6 @@ public sealed class AdmissionObjectEntryTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test");
 
     /// <summary>Large object entries are rejected once the projected usage exceeds the configured limit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OversizedObjectUsageRejectedPastLimit(CancellationToken cancellationToken)
     {
@@ -55,7 +54,6 @@ public sealed class AdmissionObjectEntryTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Removing a deadline cannot grow memory and needs no admission read, even under critical pressure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpirationSkipsRead(CancellationToken cancellationToken)
     {

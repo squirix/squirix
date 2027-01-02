@@ -21,7 +21,6 @@ public sealed class BackpressureAdmissionQueueTests : DisposableServerUnitTestBa
     private readonly Meter _testMeter = new("test");
 
     /// <summary>Verifies the queue fills to MaxQueue, rejects the next arrival as queue full and admits waiters in arrival order.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueueFillsToMaxQueueThenRejects(CancellationToken cancellationToken)
     {
@@ -67,7 +66,6 @@ public sealed class BackpressureAdmissionQueueTests : DisposableServerUnitTestBa
     }
 
     /// <summary>Verifies a queued request counts against the per-client limit, so the client cannot exceed it by queueing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedRequestCountsAgainstClientLimit(CancellationToken cancellationToken)
     {
@@ -105,7 +103,6 @@ public sealed class BackpressureAdmissionQueueTests : DisposableServerUnitTestBa
     }
 
     /// <summary>Verifies a request that arrives with every slot taken and a free queue is slowed down and then queued, not rejected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SaturatedRequestIsSlowedThenQueued(CancellationToken cancellationToken)
     {
@@ -138,7 +135,6 @@ public sealed class BackpressureAdmissionQueueTests : DisposableServerUnitTestBa
     }
 
     /// <summary>Verifies the slowdown delay ramps over the range from the slowdown threshold up to MaxInFlight.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SlowdownDelayScalesToMaxInFlight(CancellationToken cancellationToken)
     {
@@ -180,7 +176,6 @@ public sealed class BackpressureAdmissionQueueTests : DisposableServerUnitTestBa
     }
 
     /// <summary>A one-place queue rejects the second request before slowdown and releases the first reservation on cancellation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SlowdownRejectsBeforeDelayTest(CancellationToken cancellationToken)
     {

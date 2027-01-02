@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 public sealed class CatalogJoinStoreTests
 {
     /// <summary>A joined replica installs committed views durably, ignores reordered pushes, and rejects a corrupt newer view.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task CheckpointCannotRegressAfterRestart(CancellationToken token)
     {
@@ -52,7 +51,6 @@ public sealed class CatalogJoinStoreTests
     }
 
     /// <summary>A new join attempt leaves no identity files in a legacy volume before a lock is taken.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task JoinRefusesLegacyVolumeBeforeLock(CancellationToken token)
     {
@@ -96,7 +94,6 @@ public sealed class CatalogJoinStoreTests
     }
 
     /// <summary>A joining volume keeps an observed metadata voter change across restart and newer replies.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task MirroredVoterChangeCannotDisappear(CancellationToken token)
     {
@@ -126,7 +123,6 @@ public sealed class CatalogJoinStoreTests
     }
 
     /// <summary>Conflicting cluster identities, attempts, addresses and incarnations do not change the volume.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RefusesConflictingJoinIdentity(CancellationToken token)
     {
@@ -155,7 +151,6 @@ public sealed class CatalogJoinStoreTests
     }
 
     /// <summary>The same pending request survives loss of the admission reply and is bound to the returned receipt.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RestoresExactRequestAndReceipt(CancellationToken token)
     {

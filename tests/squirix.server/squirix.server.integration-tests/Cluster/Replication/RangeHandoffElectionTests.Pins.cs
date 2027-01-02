@@ -25,7 +25,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed partial class RangeHandoffElectionTests
 {
     /// <summary>An earlier fence and a quorum-sealed payload survive sibling cleanup and two elections.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task EarlierFenceSurvivesSiblingRelease(CancellationToken token)
     {

@@ -30,7 +30,6 @@ public sealed class RangeDecisionLedgerTests
     private static readonly RangeChange Transfer = new(Id(12), Id(13), 1, 1, [Parent], [Parent with { Id = Id(7), Owner = Target, Epoch = 2 }]);
 
     /// <summary>Full reads respect the combined record limit while pages project only the requested intervals.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task OversizedViewRequiresPages(CancellationToken token)
     {
@@ -70,7 +69,6 @@ public sealed class RangeDecisionLedgerTests
     }
 
     /// <summary>Abort remains exclusive until the participant acknowledges cleanup.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task AbortBlocksLateCommitAndAttemptReuse(CancellationToken token)
     {
@@ -113,7 +111,6 @@ public sealed class RangeDecisionLedgerTests
     }
 
     /// <summary>A split and subsequent merge replace whole parent sets and never reuse retired identities.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task GeometryPublicationIsAtomicOnRecovery(CancellationToken token)
     {
@@ -264,7 +261,6 @@ public sealed class RangeDecisionLedgerTests
     }
 
     /// <summary>A prefix moves only once and keeps both voter sets pinned through final cleanup.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task PrefixSurvivesEveryCatalogRestart(CancellationToken token)
     {
@@ -307,7 +303,6 @@ public sealed class RangeDecisionLedgerTests
     }
 
     /// <summary>A decision alone cannot publish an owner or erase another attempt's fence.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task TransferKeepsActivationEvidence(CancellationToken token)
     {

@@ -22,7 +22,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     private const string GroupId = "grp-install";
 
     /// <summary>A cancellation after the snapshot is published does not fail the log: the completion runs to its end and the copy is complete.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationAfterPublishStillCompletes(CancellationToken cancellationToken)
     {
@@ -48,7 +47,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>A cancellation before the snapshot is published changes nothing: the copy stays incomplete and the log stays ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationBeforePublishChangesNothing(CancellationToken cancellationToken)
     {
@@ -91,9 +89,7 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-install-ineligible");
         await using var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await log.OpenSeededAsync(cancellationToken);
-        _ = await log.AppendAsync(Append(1UL, "a"), cancellationToken);
-        _ = await log.AppendAsync(Append(2UL, "b"), cancellationToken);
+        await SeedTwoEntriesAsync(log, cancellationToken);
         _ = await log.AdvanceCommitAsync(2UL, cancellationToken);
         _ = await log.AdvanceAppliedAsync(2UL, cancellationToken);
         var status = await log.GetStatusAsync(cancellationToken);
@@ -117,7 +113,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>A transfer at the applied index drops the covered frames: none is left to apply.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallAtAppliedDropsCoveredFrames(CancellationToken cancellationToken)
     {
@@ -134,9 +129,7 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
         var snapshot = await FollowerSnapshotScenario.CompactThroughAsync(source, sourceDir, 3UL, cancellationToken);
 
         await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await log.OpenSeededAsync(cancellationToken);
-        _ = await log.AppendAsync(Append(1UL, "a"), cancellationToken);
-        _ = await log.AppendAsync(Append(2UL, "b"), cancellationToken);
+        await SeedTwoEntriesAsync(log, cancellationToken);
         _ = await log.AppendAsync(Append(3UL, "c"), cancellationToken);
         _ = await log.AdvanceCommitAsync(3UL, cancellationToken);
         _ = await log.AdvanceAppliedAsync(3UL, cancellationToken);
@@ -150,7 +143,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>An incomplete copy that holds nothing is moved forward to the snapshot boundary: an index above its applied index is what a transfer is for.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallMovesEmptyCopyToBoundary(CancellationToken cancellationToken)
     {
@@ -182,7 +174,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     /// A transfer into a follower whose store already holds more committed outcomes than its capacity, of a snapshot that carries
     /// more than the capacity too, succeeds and keeps the log ready: committed outcomes are never refused for the capacity.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallPastCapacityStaysReady(CancellationToken cancellationToken)
     {
@@ -191,9 +182,7 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
         var options = new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, IdempotencyCapacity = 2 };
 
         await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, options);
-        await log.OpenSeededAsync(cancellationToken);
-        _ = await log.AppendAsync(Append(1UL, "a"), cancellationToken);
-        _ = await log.AppendAsync(Append(2UL, "b"), cancellationToken);
+        await SeedTwoEntriesAsync(log, cancellationToken);
         _ = await log.AppendAsync(Append(3UL, "c"), cancellationToken);
         _ = await log.AdvanceCommitAsync(3UL, cancellationToken);
         _ = await log.AdvanceAppliedAsync(3UL, cancellationToken);
@@ -226,7 +215,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>A transfer durably adopts a higher leader term, and the term survives a reopen.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallPersistsHigherLeaderTerm(CancellationToken cancellationToken)
     {
@@ -254,7 +242,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>Completing refuses a snapshot below the durable commit index: durable watermarks never move back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallRefusesBoundaryBelowCommit(CancellationToken cancellationToken)
     {
@@ -268,7 +255,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>Completing refuses a snapshot whose commit index falls below its included index, keeping watermarks coherent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallRefusesCommitBelowIncluded(CancellationToken cancellationToken)
     {
@@ -283,7 +269,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>Completing refuses a resolved outcome whose log index lies beyond the snapshot boundary.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallRefusesOutcomeBeyondBoundary(CancellationToken cancellationToken)
     {
@@ -300,7 +285,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>Beginning and completing refuse a leader from a deposed term without touching durable state.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallRefusesStaleLeaderTerm(CancellationToken cancellationToken)
     {
@@ -334,7 +318,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>Completing refuses a snapshot whose committed outcomes contain an unresolved record, so it never publishes poisoned state.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallRefusesUnresolvedOutcome(CancellationToken cancellationToken)
     {
@@ -361,7 +344,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>Completing refuses a snapshot whose LastIncludedTerm is zero, so the zero "unverifiable term" sentinel never becomes the baseline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallRefusesZeroIncludedTerm(CancellationToken cancellationToken)
     {
@@ -376,7 +358,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>Completing a transfer releases an unresolved reservation the snapshot did not export from the covered prefix, and keeps the resolved outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallReleasesPrefixReservation(CancellationToken cancellationToken)
     {
@@ -384,9 +365,7 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
         var composition = GroupComposition.Create(GroupId);
 
         await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await log.OpenSeededAsync(cancellationToken);
-        _ = await log.AppendAsync(Append(1UL, "a"), cancellationToken);
-        _ = await log.AppendAsync(Append(2UL, "b"), cancellationToken);
+        await SeedTwoEntriesAsync(log, cancellationToken);
         _ = await log.AppendAsync(Append(3UL, "c"), cancellationToken);
         _ = await log.AdvanceCommitAsync(2UL, cancellationToken);
         _ = await log.AdvanceAppliedAsync(2UL, cancellationToken);
@@ -412,7 +391,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>A transfer replaces the log by the snapshot baseline: the local entries, applied ones and a divergent tail alike, leave the log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallReplacesLocalLog(CancellationToken cancellationToken)
     {
@@ -428,9 +406,7 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
         var snapshot = await FollowerSnapshotScenario.CompactThroughAsync(source, sourceDir, 2UL, cancellationToken);
 
         await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await log.OpenSeededAsync(cancellationToken);
-        _ = await log.AppendAsync(Append(1UL, "a"), cancellationToken);
-        _ = await log.AppendAsync(Append(2UL, "b"), cancellationToken);
+        await SeedTwoEntriesAsync(log, cancellationToken);
         _ = await log.AppendAsync(Append(3UL, "tail"), cancellationToken);
         _ = await log.AdvanceCommitAsync(2UL, cancellationToken);
         _ = await log.AdvanceAppliedAsync(1UL, cancellationToken);
@@ -449,7 +425,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     /// idempotency is restored from the snapshot before the log is replaced, so a failed replacement still exposes the snapshot outcomes
     /// instead of stale prior-state lookups.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallRestoresIdempotencyFirst(CancellationToken cancellationToken)
     {
@@ -512,7 +487,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>A snapshot the log cannot publish is refused when the copy would be marked: the copy stays complete and its metadata keeps its bytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OversizedSnapshotIsRefusedBeforeTheMark(CancellationToken cancellationToken)
     {
@@ -530,7 +504,6 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     }
 
     /// <summary>A snapshot too large to publish fails before anything is written at the completion: the copy stays incomplete and the log stays ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OversizedSnapshotLeavesCopyIncomplete(CancellationToken cancellationToken)
     {
@@ -581,9 +554,7 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
     private static async Task<FollowerLog> OpenIncompleteAsync(TempDirectory dir, ulong index, CancellationToken cancellationToken)
     {
         var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await log.OpenSeededAsync(cancellationToken);
-        _ = await log.AppendAsync(Append(1UL, "a"), cancellationToken);
-        _ = await log.AppendAsync(Append(2UL, "b"), cancellationToken);
+        await SeedTwoEntriesAsync(log, cancellationToken);
         _ = await log.AdvanceCommitAsync(2UL, cancellationToken);
         _ = await log.AdvanceAppliedAsync(2UL, cancellationToken);
         _ = await FollowerSnapshotScenario.BeginAsync(log, index, 1UL, cancellationToken);
@@ -596,4 +567,11 @@ public sealed class ReplicaSnapshotInstallTests : ServerUnitTestBase
         GroupComposition.Create(GroupId),
         NullLogger<FollowerLog>.Instance,
         new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, MaxSnapshotBytes = maxSnapshotBytes });
+
+    private static async Task SeedTwoEntriesAsync(FollowerLog log, CancellationToken cancellationToken)
+    {
+        await log.OpenSeededAsync(cancellationToken);
+        _ = await log.AppendAsync(Append(1UL, "a"), cancellationToken);
+        _ = await log.AppendAsync(Append(2UL, "b"), cancellationToken);
+    }
 }

@@ -25,7 +25,6 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A producer outside the mutation lock cannot enter until capture releases its admission pause.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task AdmissionClosedThroughoutCapture(CancellationToken cancellationToken)
     {
@@ -55,7 +54,6 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
     }
 
     /// <summary>A cut cancelled while it drains reopens admission, so writers are admitted again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelledCutReopensAdmission(CancellationToken cancellationToken)
     {
@@ -96,7 +94,6 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
     /// A writer that arrives after the cut requested admission is refused until the cut captured: at capture the last allocated frame is
     /// the writer admitted before the cut, it is applied, and the late writer's frame lies above it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CutRefusesLateWritersUntilCapture(CancellationToken cancellationToken)
     {
@@ -148,7 +145,6 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
     /// Shutdown while a cut drains an in-flight writer and another writer waits for admission: the cut fails and reopens admission, the
     /// waiting writer fails without appending, and no in-flight apply or key lock is left behind.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ShutdownFailsCutAndWaitingWriters(CancellationToken cancellationToken)
     {
@@ -193,7 +189,6 @@ public sealed class DurableMutationCutAdmissionTests : IsolatedStorageTestBase
     }
 
     /// <summary>An append that fails with an unexpected exception before its frame is enqueued leaves no in-flight apply, so a later cut completes and writers are admitted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnexpectedAppendFailureReleasesAdmission(CancellationToken cancellationToken)
     {

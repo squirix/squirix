@@ -51,7 +51,6 @@ public sealed class QuiescenceGateTests : ServerUnitTestBase
     }
 
     /// <summary>The unconditional enter still counts while the gate is closed, and the drain wait completes once it exits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EnterIgnoresClosedGate(CancellationToken cancellationToken)
     {
@@ -96,7 +95,6 @@ public sealed class QuiescenceGateTests : ServerUnitTestBase
     }
 
     /// <summary>Waiting for the gate to open completes at once when it is open and when it reopens.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitOpenCompletesOnOpen(CancellationToken cancellationToken)
     {
@@ -116,7 +114,6 @@ public sealed class QuiescenceGateTests : ServerUnitTestBase
     }
 
     /// <summary>A cancelled wait for the gate to open faults with the cancellation and leaves the gate closed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitOpenIsCancellable(CancellationToken cancellationToken)
     {

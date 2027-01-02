@@ -18,7 +18,6 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class ReplicaCountCompatibilityE2ETests
 {
     /// <summary>Standalone RF=1 does not open an internode mTLS listener.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfOneDoesNotOpenReplicationListener(CancellationToken cancellationToken)
     {
@@ -27,7 +26,6 @@ public sealed class ReplicaCountCompatibilityE2ETests
     }
 
     /// <summary>RF=1 multi-node set/get through a non-owner matches preview.7 routing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfOnePreservesPreviewSevenBehavior(CancellationToken cancellationToken)
     {
@@ -45,7 +43,6 @@ public sealed class ReplicaCountCompatibilityE2ETests
     }
 
     /// <summary>RF=2 starts with prerequisites and opens its internode mTLS listener.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfTwoStartsWithPrerequisites(CancellationToken cancellationToken)
     {

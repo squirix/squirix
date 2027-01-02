@@ -138,7 +138,6 @@ public sealed class BinaryReplyReadTests
     }
 
     /// <summary>Rejects a JSON reply shorter than the length declared by the frame.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LargeJsonLookupRejectsTruncatedPayload(CancellationToken cancellationToken)
     {

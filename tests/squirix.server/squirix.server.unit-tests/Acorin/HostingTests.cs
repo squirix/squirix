@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests.Acorin;
 public sealed class HostingTests
 {
     /// <summary>Reads values through the default node, replaces the stored type and removes the entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HostUsesPayloadStore(CancellationToken cancellationToken)
     {

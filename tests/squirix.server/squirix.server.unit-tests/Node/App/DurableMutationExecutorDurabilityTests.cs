@@ -104,7 +104,6 @@ public sealed class DurableMutationExecutorDurabilityTests : IsolatedStorageTest
     }
 
     /// <summary>Precondition Skip returns the skip result without appending.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreconditionSkipSkipsJournalAppend(CancellationToken cancellationToken)
     {

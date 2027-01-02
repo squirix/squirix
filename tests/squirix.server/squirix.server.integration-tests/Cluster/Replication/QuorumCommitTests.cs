@@ -14,7 +14,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class QuorumCommitTests
 {
     /// <summary>The leader and one durable follower complete RF3 without waiting for the laggard.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MajorityDoesNotWaitForLaggard(CancellationToken cancellationToken)
     {
@@ -36,7 +35,6 @@ public sealed class QuorumCommitTests
     }
 
     /// <summary>RF=3 writes succeed on leader plus one follower while the third replica is unavailable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfThreeWritesWithOneReplicaUnavailable(CancellationToken cancellationToken)
     {
@@ -52,7 +50,6 @@ public sealed class QuorumCommitTests
     }
 
     /// <summary>RF=2 writes fail when the only mirror is unavailable and no majority remains.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfTwoFailsWriteWhenMirrorUnavailable(CancellationToken cancellationToken)
     {

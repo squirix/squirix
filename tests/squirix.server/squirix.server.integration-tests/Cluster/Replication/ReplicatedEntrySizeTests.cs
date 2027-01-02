@@ -26,7 +26,6 @@ public sealed class ReplicatedEntrySizeTests : NodeIntegrationTestBase
     private const string Owner = "node-a";
 
     /// <summary>A value at the limit reaches the owner and follower, while an oversized write cannot append.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <remarks>A single request already drives three persistent replicas at the maximum frame size.</remarks>
     [Test]
     [NotInParallel]

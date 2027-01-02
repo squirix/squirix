@@ -14,7 +14,6 @@ namespace Squirix.E2ETests.Cache.SingleNode;
 public sealed class ExpirationRemoveTests : ClockTestBase
 {
     /// <summary>Verifies RemoveAsync on an expired key returns false and does not resurrect or expose the expired value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveAsyncTreatsExpiredKeyAsMissing(CancellationToken cancellationToken)
     {
@@ -26,7 +25,6 @@ public sealed class ExpirationRemoveTests : ClockTestBase
     }
 
     /// <summary>Verifies RemoveExpirationAsync returns false and removes an already expired entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpiryExpiredFalseMakesKeyMissing(CancellationToken cancellationToken)
     {
@@ -38,7 +36,6 @@ public sealed class ExpirationRemoveTests : ClockTestBase
     }
 
     /// <summary>Verifies removing expiration changes only a live key that has a TTL.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpiryOnlyChangesExpiringKey(CancellationToken cancellationToken)
     {

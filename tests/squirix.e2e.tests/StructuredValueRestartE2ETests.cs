@@ -19,7 +19,6 @@ public sealed class StructuredValueRestartE2ETests
     private const string SpacedObject = """{"id": 1,"id": 2, "n":1.2345678901234567890123,"nested":{"a":[1, 2 ,3]}}""";
 
     /// <summary>Decimals and JSON elements retain their exact values before and after restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExactValuesSurviveRestart(CancellationToken cancellationToken)
     {

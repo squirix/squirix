@@ -39,7 +39,6 @@ public sealed class GroupMetadataRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>With both slots corrupt the log refuses to open and leaves the file untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BothSlotsCorruptFailsReadiness(CancellationToken cancellationToken)
     {
@@ -63,7 +62,6 @@ public sealed class GroupMetadataRecoveryTests : ServerUnitTestBase
     /// A record that is safe to roll back, here a commit advance, falls back to the previous record when its newest slot is damaged, since an
     /// older commit index only means the entry is committed again.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DamagedCommitAdvanceFallsBack(CancellationToken cancellationToken)
     {
@@ -88,7 +86,6 @@ public sealed class GroupMetadataRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A metadata file in the layout of an earlier build fails readiness with a message naming the cause, and is not modified.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlierLayoutFailsReadiness(CancellationToken cancellationToken)
     {
@@ -113,7 +110,6 @@ public sealed class GroupMetadataRecoveryTests : ServerUnitTestBase
     /// A fault on the first publish of a grant fails the operation without reporting the vote and without a mirror copy, and a reopen reads the
     /// record from before the vote.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedFirstPublishDoesNotReportGrant(CancellationToken cancellationToken)
     {
@@ -217,7 +213,6 @@ public sealed class GroupMetadataRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A term step and a vote grant are read back by a reopen.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TermAndVoteSurviveReopen(CancellationToken cancellationToken)
     {
@@ -264,7 +259,6 @@ public sealed class GroupMetadataRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A vote grant is published into both slots, so each slot alone holds the term and the vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteGrantFillsBothSlots(CancellationToken cancellationToken)
     {
@@ -285,7 +279,6 @@ public sealed class GroupMetadataRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A grant costs one mirrored record, two metadata publishes, whether or not it raises the term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteGrantPublishesOneMirroredRecord(CancellationToken cancellationToken)
     {

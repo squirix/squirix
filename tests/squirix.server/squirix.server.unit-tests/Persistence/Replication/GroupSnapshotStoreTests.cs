@@ -23,7 +23,6 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     private const string GroupId = "snapshot-store";
 
     /// <summary>Once the first slot is flushed, a cancellation does not stop the mirror write, and a reopen selects the new snapshot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelAfterFirstSlotKeepsMirror(CancellationToken cancellationToken)
     {
@@ -53,7 +52,6 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A referenced empty image falls back to its intact mirror.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EmptyImageFallsBackToMirror(CancellationToken cancellationToken)
     {
@@ -66,7 +64,6 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A failure before the first slot write changes no byte: the previous snapshot stays, and the next publish succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FirstSlotWriteFaultKeepsPreviousSnapshot(CancellationToken cancellationToken)
     {
@@ -88,7 +85,6 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A group with no slot files, or no group directory yet, has no published snapshot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GroupWithoutSlotFilesHasNoSnapshot(CancellationToken cancellationToken)
     {
@@ -100,7 +96,6 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     }
 
     /// <summary>The single snapshot file of an earlier build is refused on read and on publish, and is left unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LegacySnapshotFileIsRefused(CancellationToken cancellationToken)
     {
@@ -161,7 +156,6 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     }
 
     /// <summary>Publishing creates the two slot files and nothing else: no temp file is left in the group directory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishLeavesNoOtherFiles(CancellationToken cancellationToken)
     {
@@ -178,7 +172,6 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     }
 
     /// <summary>Every publish writes the same image into both slots, the slot that is not current first, and the sequence counts each write.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishMirrorsImageIntoBothSlots(CancellationToken cancellationToken)
     {
@@ -200,7 +193,6 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A first publish that stopped half way, with only a torn slot 0, reads as no snapshot and is completed by the next publish.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishOverInterruptedFirstPublish(CancellationToken cancellationToken)
     {
@@ -217,7 +209,6 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A torn slot is ignored on read and overwritten by the next publish, which leaves two valid slots again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishRecoversFromTornSlot(CancellationToken cancellationToken)
     {
@@ -236,7 +227,6 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A reader that holds both slot files open does not block a publish, and the publish is visible to a later read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishSucceedsWhileReaderHoldsSlot(CancellationToken cancellationToken)
     {
@@ -253,7 +243,6 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     }
 
     /// <summary>Recovery refuses an oversized referenced snapshot when no usable mirror remains.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveryRefusesOversizeImages(CancellationToken cancellationToken)
     {
@@ -265,7 +254,6 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A failure at the second slot write leaves the new snapshot published, although the caller sees the exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SecondSlotWriteFaultPublishesNewSnapshot(CancellationToken cancellationToken)
     {
@@ -283,7 +271,6 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A snapshot over the size bound is refused before any file is created.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TooLargeWritesNothing(CancellationToken cancellationToken)
     {

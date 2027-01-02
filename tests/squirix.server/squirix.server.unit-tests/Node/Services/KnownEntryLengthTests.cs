@@ -86,7 +86,6 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
     /// An object with duplicate property names keeps them when it is decoded, so the replicated apply stores, journals and accounts the entry the
     /// leader encoded.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DuplicatePropertyNamesAreKept(CancellationToken cancellationToken)
     {
@@ -122,7 +121,6 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
     }
 
     /// <summary>Set, add, update, touch and expiration removal through the durable chain account the walked bytes, and the journal recovers the same bytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DurableChainAccountsWalkedBytes(CancellationToken cancellationToken)
     {
@@ -222,7 +220,6 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
     }
 
     /// <summary>A replicated record, applied the way the leader and a follower apply it, accounts the walked bytes and journals the entry it decoded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplicaApplyAccountsWalkedBytes(CancellationToken cancellationToken)
     {
@@ -276,7 +273,6 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
     }
 
     /// <summary>A snapshot entry reports the encoded length of the entry it holds, and replaying it accounts the walked bytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotRecoveryAccountsWalkedBytes(CancellationToken cancellationToken)
     {

@@ -16,7 +16,6 @@ public sealed class KeyedAsyncLockTests : ServerUnitTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A token that is already cancelled never creates an entry that outlives the call.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelledBeforeAcquireLeavesNothing(CancellationToken cancellationToken)
     {
@@ -35,7 +34,6 @@ public sealed class KeyedAsyncLockTests : ServerUnitTestBase
     }
 
     /// <summary>A queued waiter that is cancelled leaves the queue and the table is empty once the holder releases.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelledWaiterLeavesTable(CancellationToken cancellationToken)
     {
@@ -61,7 +59,6 @@ public sealed class KeyedAsyncLockTests : ServerUnitTestBase
     }
 
     /// <summary>A held key does not delay another key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DistinctKeysDoNotWait(CancellationToken cancellationToken)
     {
@@ -75,7 +72,6 @@ public sealed class KeyedAsyncLockTests : ServerUnitTestBase
     }
 
     /// <summary>Disposing a lease twice, or a default lease, neither frees the key for others nor corrupts the table.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoubleDisposeReleasesOnce(CancellationToken cancellationToken)
     {
@@ -99,7 +95,6 @@ public sealed class KeyedAsyncLockTests : ServerUnitTestBase
     }
 
     /// <summary>The lease can be released from another thread, which hands the key to the queued waiter.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReleaseOnAnotherThreadHandsOff(CancellationToken cancellationToken)
     {
@@ -114,7 +109,6 @@ public sealed class KeyedAsyncLockTests : ServerUnitTestBase
     }
 
     /// <summary>Waiters of one key are granted in arrival order, one at a time.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SameKeyIsGrantedInArrivalOrder(CancellationToken cancellationToken)
     {

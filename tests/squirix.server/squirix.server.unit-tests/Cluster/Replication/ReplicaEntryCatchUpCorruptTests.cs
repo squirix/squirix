@@ -24,7 +24,6 @@ public sealed class ReplicaEntryCatchUpCorruptTests : ServerUnitTestBase
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
     /// <summary>A leader entry whose payload carries another position than the entry ends the session as corrupt, before anything is sent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task MisplacedLeaderEntryIsCorrupt(CancellationToken cancellationToken)
     {
@@ -48,7 +47,6 @@ public sealed class ReplicaEntryCatchUpCorruptTests : ServerUnitTestBase
     }
 
     /// <summary>A leader entry whose payload is not a canonical record ends the session as corrupt, before anything is sent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task UndecodableLeaderEntryIsCorrupt(CancellationToken cancellationToken) => AssertCorruptAsync(new FollowerLogEntry(1, 1, new byte[] { 1, 2, 3 }), cancellationToken);
 

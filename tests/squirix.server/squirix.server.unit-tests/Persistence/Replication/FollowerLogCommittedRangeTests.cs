@@ -20,7 +20,6 @@ public sealed class FollowerLogCommittedRangeTests : ServerUnitTestBase
     private const string GroupId = "grp-committed-range";
 
     /// <summary>An index at or above the commit index yields nothing, even when uncommitted entries follow it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedRangeEmptyAboveCommit(CancellationToken cancellationToken)
     {
@@ -37,7 +36,6 @@ public sealed class FollowerLogCommittedRangeTests : ServerUnitTestBase
     }
 
     /// <summary>The range stops at the commit index and at the requested count, and starts right above the given index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedRangeStopsAtCommitAndCount(CancellationToken cancellationToken)
     {

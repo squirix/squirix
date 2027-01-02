@@ -69,7 +69,6 @@ public sealed class ClusterEventLogTests
     }
 
     /// <summary>A publication before or after waiter registration wakes every reader at that cursor.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Timeout(5000)]
     public async Task WakesReadersWithoutLosingAPublication(CancellationToken token)

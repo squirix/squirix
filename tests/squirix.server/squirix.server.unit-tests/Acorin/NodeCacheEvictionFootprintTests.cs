@@ -29,7 +29,6 @@ public sealed class NodeCacheEvictionFootprintTests : ServerUnitTestBase
     private static readonly DateTimeOffset Start = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     /// <summary>An estimator that throws on an add leaves the cache as it was, an entry past its deadline included.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddEstimatorFailureLeavesCacheUntouched(CancellationToken cancellationToken)
     {
@@ -48,7 +47,6 @@ public sealed class NodeCacheEvictionFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>Under LFU the entry just inserted can be the victim; the total then stays the sum of the entries that remain.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LfuEvictionOfNewcomerKeepsTotal(CancellationToken cancellationToken)
     {
@@ -68,7 +66,6 @@ public sealed class NodeCacheEvictionFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>Under LFU the entry with the lowest frequency is evicted and its bytes leave the total.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LfuEvictionReleasesVictimBytes(CancellationToken cancellationToken)
     {
@@ -88,7 +85,6 @@ public sealed class NodeCacheEvictionFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>An estimator that throws on remove-expiration leaves the deadline and the total as they were.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpirationFailureKeepsDeadline(CancellationToken cancellationToken)
     {

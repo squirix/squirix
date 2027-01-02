@@ -22,90 +22,68 @@ public sealed class ReplicaFollowerSenderHeartbeatTests : ServerUnitTestBase
     /// A slot with a request in flight takes no heartbeat; an entry enqueued behind a heartbeat goes out after it, and both replies are
     /// observed.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BusySlotSkipsHeartbeat(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway();
         var observer = new ReplyLog(2);
-        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, HangGuard) { TimeProvider = TimeProvider.System, ReplicaIndex = 1, ReplyObserver = (slot, reply) => observer.Record(slot, reply.Success) };
-        try
-        {
-            var idle = sender.TryEnqueueHeartbeat(0UL);
-            var heartbeat = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-            var entry = EnqueueAsync(sender, 1);
-            var busy = sender.TryEnqueueHeartbeat(0UL);
-            heartbeat.Accept();
-            var append = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
-            append.Accept();
-            _ = await BoundedAsync(entry, cancellationToken);
-            var replies = await BoundedAsync(observer.Completed, cancellationToken);
+        await using var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, HangGuard) { TimeProvider = TimeProvider.System, ReplicaIndex = 1, ReplyObserver = (slot, reply) => observer.Record(slot, reply.Success) };
+        using var release = new ParkedCallRelease(gateway);
 
-            _ = await Assert.That((idle, busy)).IsEqualTo((true, false));
-            _ = await Assert.That((heartbeat.Count, append.FirstIndex)).IsEqualTo((0, 1UL));
-            _ = await Assert.That(replies).IsEqualTo("1:True,1:True");
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        var idle = sender.TryEnqueueHeartbeat(0UL);
+        var heartbeat = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+        var entry = EnqueueAsync(sender, 1);
+        var busy = sender.TryEnqueueHeartbeat(0UL);
+        heartbeat.Accept();
+        var append = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
+        append.Accept();
+        _ = await BoundedAsync(entry, cancellationToken);
+        var replies = await BoundedAsync(observer.Completed, cancellationToken);
+
+        _ = await Assert.That((idle, busy)).IsEqualTo((true, false));
+        _ = await Assert.That((heartbeat.Count, append.FirstIndex)).IsEqualTo((0, 1UL));
+        _ = await Assert.That(replies).IsEqualTo("1:True,1:True");
     }
 
     /// <summary>A read round during a local flush cannot lower a pending catalog commit notification.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task DeferredHeartbeatKeepsHighestCommit(CancellationToken token)
     {
         var gateway = new ParkingFollowerGateway();
-        var sender = CreateSender(gateway);
-        try
-        {
-            var pending = EnqueueAsync(sender, 1);
-            var append = await BoundedAsync(gateway.CallAsync(0), token);
-            _ = await Assert.That(sender.TryEnqueueHeartbeat(1, true)).IsFalse();
-            _ = await Assert.That(sender.TryEnqueueHeartbeat(0, true)).IsFalse();
-            append.Accept();
-            _ = await BoundedAsync(pending, token);
-            var heartbeat = await BoundedAsync(gateway.CallAsync(1), token);
-            _ = await Assert.That((heartbeat.Count, heartbeat.PrevLogIndex, heartbeat.CommitIndex)).IsEqualTo((0, 1UL, 1UL));
-            heartbeat.Accept();
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        await using var sender = CreateSender(gateway);
+        using var release = new ParkedCallRelease(gateway);
+
+        var pending = EnqueueAsync(sender, 1);
+        var append = await BoundedAsync(gateway.CallAsync(0), token);
+        _ = await Assert.That(sender.TryEnqueueHeartbeat(1, true)).IsFalse();
+        _ = await Assert.That(sender.TryEnqueueHeartbeat(0, true)).IsFalse();
+        append.Accept();
+        _ = await BoundedAsync(pending, token);
+        var heartbeat = await BoundedAsync(gateway.CallAsync(1), token);
+        _ = await Assert.That((heartbeat.Count, heartbeat.PrevLogIndex, heartbeat.CommitIndex)).IsEqualTo((0, 1UL, 1UL));
+        heartbeat.Accept();
     }
 
     /// <summary>An idle slot sends an empty append at its last entry with the leader commit, and the reply reaches the observer with the slot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IdleSlotHeartbeatsAtLastEntry(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway();
         var observer = new ReplyLog(1);
-        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 5, 1, HangGuard) { TimeProvider = TimeProvider.System, ReplicaIndex = 2, ReplyObserver = (slot, reply) => observer.Record(slot, reply.Success) };
-        try
-        {
-            var sent = sender.TryEnqueueHeartbeat(4UL);
-            var heartbeat = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-            heartbeat.Accept();
-            var replies = await BoundedAsync(observer.Completed, cancellationToken);
+        await using var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 5, 1, HangGuard) { TimeProvider = TimeProvider.System, ReplicaIndex = 2, ReplyObserver = (slot, reply) => observer.Record(slot, reply.Success) };
+        using var release = new ParkedCallRelease(gateway);
 
-            _ = await Assert.That(sent).IsTrue();
-            _ = await Assert.That((heartbeat.Count, heartbeat.PrevLogIndex, heartbeat.CommitIndex)).IsEqualTo((0, 5UL, 4UL));
-            _ = await Assert.That(replies).IsEqualTo("2:True");
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        var sent = sender.TryEnqueueHeartbeat(4UL);
+        var heartbeat = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+        heartbeat.Accept();
+        var replies = await BoundedAsync(observer.Completed, cancellationToken);
+
+        _ = await Assert.That(sent).IsTrue();
+        _ = await Assert.That((heartbeat.Count, heartbeat.PrevLogIndex, heartbeat.CommitIndex)).IsEqualTo((0, 5UL, 4UL));
+        _ = await Assert.That(replies).IsEqualTo("2:True");
     }
 
     /// <summary>A catch-up lease, a drain, and a close each keep the heartbeat from going out.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoHeartbeatWhileLeasedDrainedOrClosed(CancellationToken cancellationToken)
     {
@@ -125,13 +103,12 @@ public sealed class ReplicaFollowerSenderHeartbeatTests : ServerUnitTestBase
     }
 
     /// <summary>A send that fails in transport reports no reply, and an observer that throws never fails an entry the follower accepted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ObserverSeesOnlyAnswers(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway();
         var observed = 0;
-        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, HangGuard)
+        await using var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, HangGuard)
         {
             TimeProvider = TimeProvider.System,
             ReplyObserver = (_, _) =>
@@ -140,27 +117,21 @@ public sealed class ReplicaFollowerSenderHeartbeatTests : ServerUnitTestBase
                 throw new InvalidOperationException("observer fault");
             },
         };
-        try
-        {
-            _ = sender.TryEnqueueHeartbeat(0UL);
-            (await BoundedAsync(gateway.CallAsync(0), cancellationToken)).Fail(new IOException("heartbeat lost"));
-            var failed = EnqueueAsync(sender, 1);
-            (await BoundedAsync(gateway.CallAsync(1), cancellationToken)).Fail(new IOException("append lost"));
-            _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(failed, HangGuard, TimeProvider.System, cancellationToken);
-            var silent = Volatile.Read(ref observed);
-            var accepted = EnqueueAsync(sender, 2);
-            (await BoundedAsync(gateway.CallAsync(2), cancellationToken)).Accept();
+        using var release = new ParkedCallRelease(gateway);
 
-            var acknowledgement = await BoundedAsync(accepted, cancellationToken);
+        _ = sender.TryEnqueueHeartbeat(0UL);
+        (await BoundedAsync(gateway.CallAsync(0), cancellationToken)).Fail(new IOException("heartbeat lost"));
+        var failed = EnqueueAsync(sender, 1);
+        (await BoundedAsync(gateway.CallAsync(1), cancellationToken)).Fail(new IOException("append lost"));
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(failed, HangGuard, TimeProvider.System, cancellationToken);
+        var silent = Volatile.Read(ref observed);
+        var accepted = EnqueueAsync(sender, 2);
+        (await BoundedAsync(gateway.CallAsync(2), cancellationToken)).Accept();
 
-            _ = await Assert.That(silent).IsEqualTo(0);
-            _ = await Assert.That(acknowledgement.LogIndex).IsEqualTo(2UL);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        var acknowledgement = await BoundedAsync(accepted, cancellationToken);
+
+        _ = await Assert.That(silent).IsEqualTo(0);
+        _ = await Assert.That(acknowledgement.LogIndex).IsEqualTo(2UL);
     }
 
     /// <summary>Collects the observed replies and completes once the expected number arrived.</summary>

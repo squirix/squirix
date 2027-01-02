@@ -6,10 +6,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.ClusterRuntime.Replication;
-using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.IO;
-using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -31,7 +29,6 @@ public sealed class ReplicaApplyCommitTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>A pass that cannot write the announced commit index applies nothing and marks the apply blocked, counting the pending entries from the announced index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedCommitWriteBlocksTheApply(CancellationToken cancellationToken)
     {
@@ -46,13 +43,7 @@ public sealed class ReplicaApplyCommitTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            clock);
+        using var service = CreateApplyService(registry, appliers, clock);
         var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
         var appended = await follower.AppendAsync("n2", Fingerprint, 1, Batch(Prepare("k1", 1UL), 0UL, 1UL), cancellationToken);
         _ = await Assert.That(appended.Success).IsTrue().Because($"refused with '{appended.RefusalCode}'");
@@ -74,7 +65,6 @@ public sealed class ReplicaApplyCommitTests : ServerUnitTestBase
     }
 
     /// <summary>A pass writes the announced commit index to the metadata of the log, and only then applies the entries it covers.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PassMakesAnnouncedCommitDurable(CancellationToken cancellationToken)
     {
@@ -84,13 +74,7 @@ public sealed class ReplicaApplyCommitTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            clock);
+        using var service = CreateApplyService(registry, appliers, clock);
         var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
         var applied = WhenAppliedAsync(cache, 1);
         var firstPasses = clock.WhenTimersAsync(2);
@@ -118,7 +102,6 @@ public sealed class ReplicaApplyCommitTests : ServerUnitTestBase
     /// Appends that announce the commit index publish no metadata, and the pass that follows them makes the latest announced index durable with one
     /// metadata publish however many appends it covers.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PassPublishesOnceForManyAppends(CancellationToken cancellationToken)
     {
@@ -134,13 +117,7 @@ public sealed class ReplicaApplyCommitTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            clock);
+        using var service = CreateApplyService(registry, appliers, clock);
         var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
 
         // The first append adopts the leader term, which publishes metadata once; only the appends after it are measured.

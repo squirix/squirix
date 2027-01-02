@@ -46,7 +46,6 @@ public sealed class ReplicaGroupBootstrapServiceTests : ServerUnitTestBase
     /// The call of the member the service waits for runs an iteration at once, with no clock advance; when that iteration found the same state, the
     /// next call of the member waits for the initial delay since the iteration started, and the copy completes once every member is ready.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallOfAwaitedMemberWakesTheLoop(CancellationToken cancellationToken)
     {
@@ -81,7 +80,6 @@ public sealed class ReplicaGroupBootstrapServiceTests : ServerUnitTestBase
     }
 
     /// <summary>The first iteration does not run before the application has started, and runs once it has.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FirstIterationWaitsForStarted(CancellationToken cancellationToken)
     {
@@ -105,7 +103,6 @@ public sealed class ReplicaGroupBootstrapServiceTests : ServerUnitTestBase
     }
 
     /// <summary>A host stop while the copy waits for a member ends the service normally with one line.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HostStopEndsServiceWithOneLine(CancellationToken cancellationToken)
     {
@@ -131,7 +128,6 @@ public sealed class ReplicaGroupBootstrapServiceTests : ServerUnitTestBase
     /// Seeding the own copy notifies the apply signal of the group at once, so its apply loop assesses the copy without waiting out its fallback
     /// interval; the wait here has a delay of an hour on a clock that never advances, so only the notification can complete it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SeedingNotifiesApplySignal(CancellationToken cancellationToken)
     {
@@ -155,7 +151,6 @@ public sealed class ReplicaGroupBootstrapServiceTests : ServerUnitTestBase
     }
 
     /// <summary>Seeding the own copy wakes the readiness loop of the group the node leads at once, without the clock advancing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SeedingWakesReadinessLoop(CancellationToken cancellationToken)
     {
@@ -193,7 +188,6 @@ public sealed class ReplicaGroupBootstrapServiceTests : ServerUnitTestBase
     }
 
     /// <summary>With no wake the service retries on its own backoff, which starts at the initial delay, doubles, and stops at the maximum.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ServiceBacksOffOnTheClock(CancellationToken cancellationToken)
     {
@@ -225,7 +219,6 @@ public sealed class ReplicaGroupBootstrapServiceTests : ServerUnitTestBase
     }
 
     /// <summary>The service ends normally once the copy is complete, after logging the start once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ServiceEndsOnceCopyIsComplete(CancellationToken cancellationToken)
     {
@@ -248,7 +241,6 @@ public sealed class ReplicaGroupBootstrapServiceTests : ServerUnitTestBase
     }
 
     /// <summary>An outcome that does not change is logged once; the change to the completed copy is logged once more, and a host stop logs one line.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnchangedOutcomeIsLoggedOnce(CancellationToken cancellationToken)
     {
@@ -280,7 +272,6 @@ public sealed class ReplicaGroupBootstrapServiceTests : ServerUnitTestBase
     }
 
     /// <summary>A wake after the copy is complete does nothing: the service has ended and nobody is called again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WakeAfterCompletionDoesNothing(CancellationToken cancellationToken)
     {

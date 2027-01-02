@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
 
-namespace Squirix.StressTests.Fixtures;
+namespace Squirix.Testing.ClusterHosting.Fixtures;
 
 /// <summary>
 /// A seeded pseudo-random sequence of faults over the nodes of a cluster: a node stops, shuts down abruptly, restarts or is isolated, and the

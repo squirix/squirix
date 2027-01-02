@@ -13,7 +13,6 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class SynchronousReplicationE2ETests
 {
     /// <summary>A canceled writing commits nothing; the retry commits exactly one effect.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelledWaitRetryCommitsOnce(CancellationToken cancellationToken)
     {

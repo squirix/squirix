@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 public sealed class LeaderAuthorityDeadlineTests : ServerUnitTestBase
 {
     /// <summary>A leader with authority that is caught up on its applies is never timed out, however long it leads.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CaughtUpLeaderIsNeverTimedOut(CancellationToken cancellationToken)
     {
@@ -35,7 +34,6 @@ public sealed class LeaderAuthorityDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A leadership deposed without authority between two give-ups neither restarts nor lengthens the window.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DeposedLeaderKeepsTheWindow(CancellationToken cancellationToken)
     {
@@ -56,7 +54,6 @@ public sealed class LeaderAuthorityDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>Each give-up doubles the next window up to eight times the timeout, and authority restarts it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GiveUpsDoubleTheWindow(CancellationToken cancellationToken)
     {
@@ -85,7 +82,6 @@ public sealed class LeaderAuthorityDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A step-down on a higher term or a silent majority reports no wait for authority.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OrdinaryStepDownReportsNoWait(CancellationToken cancellationToken)
     {
@@ -103,7 +99,6 @@ public sealed class LeaderAuthorityDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A leader past its window that also lost its majority steps down as an ordinary step-down and counts no give-up.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SilentMajorityIsNoGiveUp(CancellationToken cancellationToken)
     {
@@ -122,7 +117,6 @@ public sealed class LeaderAuthorityDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A first promotion that itself takes longer than the window does not make the leader give up on the next tick.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SlowFirstPromotionIsNotCounted(CancellationToken cancellationToken)
     {
@@ -140,7 +134,6 @@ public sealed class LeaderAuthorityDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A start whose promotion takes longer than a heartbeat on every retry still times out.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SlowStartStillGivesUp(CancellationToken cancellationToken)
     {
@@ -177,7 +170,6 @@ public sealed class LeaderAuthorityDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A leader whose followers keep answering but whose entry never commits gives up at the deadline, not a tick before.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnauthorizedLeaderGivesUp(CancellationToken cancellationToken)
     {

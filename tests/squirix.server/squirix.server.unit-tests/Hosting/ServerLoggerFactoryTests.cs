@@ -22,7 +22,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class ServerLoggerFactoryTests
 {
     /// <summary>An existing category observes replacement of an environment-specific settings file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FileReplacementRefreshesExistingCategory(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class ServerLoggerFactoryTests
     }
 
     /// <summary>The selected JSON formatter writes one parseable event with the original exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JsonFormatterPreservesDiskFailureEvent(CancellationToken cancellationToken)
     {

@@ -15,7 +15,6 @@ namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 public sealed class LeadershipTransferWireTests : ServerUnitTestBase
 {
     /// <summary>A delayed hint without the current voting identity cannot consume the one accelerated campaign in its term.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task HintRequiresDurableVotingIdentity(CancellationToken token)
     {
@@ -50,7 +49,6 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
     }
 
     /// <summary>Rejected topology and destination claims do not consume a subsequent valid attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HintRequiresTopologyTargetAndTerm(CancellationToken cancellationToken)
     {
@@ -85,7 +83,6 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
     }
 
     /// <summary>Only the transfer opcode with the matching context waives recent contact.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OrdinaryPreVoteIgnoresTransferClaims(CancellationToken cancellationToken)
     {
@@ -112,7 +109,6 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
     }
 
     /// <summary>A caught-up preferred follower must be able to take a hint before the leader retires.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ReadyLogAloneCannotTriggerTransfer(CancellationToken token)
     {

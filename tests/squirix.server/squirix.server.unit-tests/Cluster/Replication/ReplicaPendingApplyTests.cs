@@ -36,7 +36,6 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A committed control entry must not appear as a client receipt in a transfer snapshot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppliedControlLeavesNoClientReceipt(CancellationToken cancellationToken)
     {
@@ -94,7 +93,6 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
     /// Disposal stops background follower observation that is still waiting, past its first bound, for a follower that never answers,
     /// instead of waiting out the drain bound (a budget far above the test guard, so only a stopped observer lets dispose return in time).
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeStopsUnboundedFollowerObserver(CancellationToken cancellationToken)
     {
@@ -134,7 +132,6 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
     }
 
     /// <summary>A foreign commit finishes the earlier control before resolving only the new client's outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedControlPinsUntilForeignApply(CancellationToken cancellationToken)
     {
@@ -173,7 +170,6 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
     /// A follower acknowledgement arriving after background observation's first bounded wait expired still completes the majority: the
     /// entry is applied and its idempotency record resolved, nothing stays pending, and the coordinator commits the next write.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateAckAfterObserveTimeoutResolves(CancellationToken cancellationToken)
     {
@@ -214,7 +210,6 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
     /// A follower acknowledgement arriving after the commit budget gave up on the majority commits and applies the entry in the
     /// background, and resolves its idempotency record so a same-identity retry replays the outcome instead of staying unknown.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateMajorityResolvesPendingApply(CancellationToken cancellationToken)
     {
@@ -258,7 +253,6 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
     /// observe the later caller's async-local scope (in production, the RPC idempotency scope that stamps its cache-WAL frame with a foreign
     /// operation id); the later commit's own entry keeps its scope.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReappliedEntryNotStampedWithForeignId(CancellationToken cancellationToken)
     {

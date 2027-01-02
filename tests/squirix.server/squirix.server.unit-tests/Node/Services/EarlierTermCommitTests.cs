@@ -24,7 +24,6 @@ public sealed class EarlierTermCommitTests : ServerUnitTestBase
     /// The leader and n2 hold the term-one tail entry, a majority; n2 stores no new entry and n3 is down, so the leader-term entry stays
     /// alone. The durable commit index stays at the committed prefix, the tail is not applied, and the promotion is not authorized.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The owned group log is not open.</exception>
     [Test]
     public async Task EarlierTermMajorityLeavesCommitIndex(CancellationToken cancellationToken)
@@ -58,7 +57,6 @@ public sealed class EarlierTermCommitTests : ServerUnitTestBase
     /// A majority that holds an earlier-term tail entry does not make the applier behind: the entry may not be committed by counting
     /// replicas, so the majority index stays at the committed prefix.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlierTermTailIsNotBehind(CancellationToken cancellationToken)
     {

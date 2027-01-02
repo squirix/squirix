@@ -101,7 +101,6 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     public Task HandoffResumesAfterSeedlessRestart(bool decided, CancellationToken token) => RecoveryScenarios.SeedlessAsync(decided, token);
 
     /// <summary>Resumes a multi-chunk handoff after losing the target leader and access to its volume.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -109,7 +108,6 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     public Task LargeStagingSurvivesTargetDiskLoss(CancellationToken token) => RecoveryScenarios.TargetDiskLossAsync(token);
 
     /// <summary>A fresh learner restores the compacted destination after its original source leader has lost its disk.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -142,7 +140,6 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     public Task TargetVoterStopsDuringApply(int prefix, CancellationToken token) => RecoveryScenarios.TargetApplyAsync(prefix, token);
 
     /// <summary>Replays the original activation and chunk against the recovered target after a later acknowledged overwrite.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -150,7 +147,6 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     public Task ActivationReplayAfterSnapshot(CancellationToken token) => RecoveryScenarios.SnapshotReplayAsync(token);
 
     /// <summary>Data elects through a metadata outage while a previously frozen interval stays fenced.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -169,7 +165,6 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     public Task LatePeerRepliesCannotRestoreAuthority(int replicas, CancellationToken token) => RecoveryScenarios.LatePeerRepliesAsync(replicas, token);
 
     /// <summary>Restarts every voter after target activation but before the catalog publishes the new owner.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -177,7 +172,6 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     public Task RestartBeforeActivationPublication(CancellationToken token) => RecoveryScenarios.BeforePublicationAsync(token);
 
     /// <summary>Restarts the whole RF3 cluster after a fourth member enters joint data voting.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -185,7 +179,6 @@ public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
     public Task RestartDuringDataJointVoting(CancellationToken token) => RecoveryScenarios.DataJointAsync(token);
 
     /// <summary>Recovers an acknowledged target write when every voter restarts before source retirement.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

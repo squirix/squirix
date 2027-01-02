@@ -22,7 +22,6 @@ public sealed class ReplicaBootstrapPacerTests : ServerUnitTestBase
     private static readonly ReplicaBootstrapOutcome WaitingForN3 = new(ReplicaBootstrapResult.WaitingForMember, "n3");
 
     /// <summary>A call that arrived before the iteration began is forgotten: the iteration read the state of the peer itself.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallBeforeIterationIsForgotten(CancellationToken cancellationToken)
     {
@@ -39,7 +38,6 @@ public sealed class ReplicaBootstrapPacerTests : ServerUnitTestBase
     }
 
     /// <summary>The first call of the member waited for ends the wait at once, with no time passing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallOfAwaitedMemberEndsWaitAtOnce(CancellationToken cancellationToken)
     {
@@ -54,7 +52,6 @@ public sealed class ReplicaBootstrapPacerTests : ServerUnitTestBase
     }
 
     /// <summary>A call of another peer does not end the wait; only the backoff does.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallOfOtherPeerDoesNotEndWait(CancellationToken cancellationToken)
     {
@@ -71,7 +68,6 @@ public sealed class ReplicaBootstrapPacerTests : ServerUnitTestBase
     }
 
     /// <summary>Canceling the token ends the wait with the canceled result, without an exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationEndsWaitAsCanceled(CancellationToken cancellationToken)
     {
@@ -86,7 +82,6 @@ public sealed class ReplicaBootstrapPacerTests : ServerUnitTestBase
     }
 
     /// <summary>A changed outcome is answered at once even right after another call of the member: the member is not the same obstacle any more.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChangedOutcomeIsNotPaced(CancellationToken cancellationToken)
     {
@@ -104,7 +99,6 @@ public sealed class ReplicaBootstrapPacerTests : ServerUnitTestBase
     }
 
     /// <summary>After an iteration that found the same outcome, a call of the member waits for the initial delay since that iteration started.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RepeatedOutcomeWaitsForTheFloor(CancellationToken cancellationToken)
     {

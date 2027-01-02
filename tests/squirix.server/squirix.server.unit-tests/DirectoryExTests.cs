@@ -35,7 +35,6 @@ public sealed class DirectoryExTests : ServerUnitTestBase
     }
 
     /// <summary>On macOS, <c language="csharp">/tmp</c> may be used as a base despite being a Darwin compatibility symlink.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CreateDirAcceptsMacOsTmpBase(CancellationToken cancellationToken)
     {
@@ -61,7 +60,6 @@ public sealed class DirectoryExTests : ServerUnitTestBase
     }
 
     /// <summary>Throws when a regular file already exists at the target path.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CreateDirRejectsFileAtTargetPath(CancellationToken cancellationToken)
     {
@@ -100,7 +98,6 @@ public sealed class DirectoryExTests : ServerUnitTestBase
     }
 
     /// <summary>Creates under a temp path and returns an absolute existing directory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CreateDirReturnsAbsoluteExistingPath(CancellationToken cancellationToken)
     {
@@ -145,7 +142,6 @@ public sealed class DirectoryExTests : ServerUnitTestBase
     }
 
     /// <summary>When <c language="csharp">forbidSymlinks</c> is true, async create also rejects a symlink or junction in the path chain.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="SkipTestException">Thrown when the environment cannot satisfy the test precondition.</exception>
     [Test]
     public void EnsureEmptyRejectsSymlinkInChain(CancellationToken cancellationToken)
@@ -166,7 +162,6 @@ public sealed class DirectoryExTests : ServerUnitTestBase
     }
 
     /// <summary>When <c language="csharp">ensureEmpty</c> is true, existing child files are removed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EnsureEmptyRemovesChildrenAsync(CancellationToken cancellationToken)
     {

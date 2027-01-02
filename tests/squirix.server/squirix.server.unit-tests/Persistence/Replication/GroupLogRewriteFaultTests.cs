@@ -91,7 +91,6 @@ public sealed class GroupLogRewriteFaultTests : ServerUnitTestBase
     }
 
     /// <summary>Consecutive compactions alternate between the two files and leave the superseded one empty, with and without a restart between them.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactionsAlternateBetweenFiles(CancellationToken cancellationToken)
     {
@@ -122,7 +121,6 @@ public sealed class GroupLogRewriteFaultTests : ServerUnitTestBase
     }
 
     /// <summary>A first file cut inside its header is recreated as generation 1 when the metadata exists.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CutFirstFileIsRecreated(CancellationToken cancellationToken)
     {
@@ -142,7 +140,6 @@ public sealed class GroupLogRewriteFaultTests : ServerUnitTestBase
     }
 
     /// <summary>A damaged header of the only file with committed frames behind it is refused, not reset.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DamagedHeaderWithFramesIsRefused(CancellationToken cancellationToken)
     {
@@ -165,7 +162,6 @@ public sealed class GroupLogRewriteFaultTests : ServerUnitTestBase
     }
 
     /// <summary>A log file of an earlier build is refused and left unchanged, and no generation file is created beside it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlierBuildLogIsRefusedUnchanged(CancellationToken cancellationToken)
     {
@@ -186,7 +182,6 @@ public sealed class GroupLogRewriteFaultTests : ServerUnitTestBase
     }
 
     /// <summary>A state install that fails after the new file is sealed reopens incomplete on the header-only new file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InstallFaultAfterSealReopensOnNewFile(CancellationToken cancellationToken)
     {
@@ -217,7 +212,6 @@ public sealed class GroupLogRewriteFaultTests : ServerUnitTestBase
     }
 
     /// <summary>After a compaction the appends and the reads use the new file without a restart, and a restart keeps the appended frames.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadsAndAppendsFollowTheNewFile(CancellationToken cancellationToken)
     {

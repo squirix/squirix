@@ -15,7 +15,6 @@ namespace Squirix.Server.UnitTests.Observability;
 public sealed class PrometheusMetricsSettingsTests : ServerUnitTestBase
 {
     /// <summary>Verifies a partial JSON section overrides only present fields and keeps baseline for absent ones.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DeserializeAndMergeKeepsBaselineAsync(CancellationToken cancellationToken)
     {
@@ -37,7 +36,6 @@ public sealed class PrometheusMetricsSettingsTests : ServerUnitTestBase
     /// Verifies System.Text.Json binds private <c language="csharp">path</c>/<c language="csharp">enabled</c> properties
     /// (via <see cref="System.Text.Json.Serialization.JsonIncludeAttribute" />) and merge overrides the baseline.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MergeAppliesJsonOverridesAsync(CancellationToken cancellationToken)
     {
@@ -56,7 +54,6 @@ public sealed class PrometheusMetricsSettingsTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies merge preserves baseline values when settings properties are null (absent from JSON).</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MergeIntoPreservesBaselineAsync(CancellationToken cancellationToken)
     {

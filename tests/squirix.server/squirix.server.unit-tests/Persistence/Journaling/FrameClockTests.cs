@@ -21,7 +21,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class FrameClockTests : IsolatedStorageTestBase
 {
     /// <summary>A frame written under a fake clock carries the fake clock's time, not the host's.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FrameCarriesServerClockTime(CancellationToken cancellationToken)
     {

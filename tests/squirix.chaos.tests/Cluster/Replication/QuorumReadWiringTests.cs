@@ -31,7 +31,6 @@ public sealed class QuorumReadWiringTests : NodeIntegrationTestBase
     private static readonly string[] Three = [Owner, "node-b", "node-c"];
 
     /// <summary>With failover and quorum reads, the resolved pipeline of an owner that holds no authority over its group refuses the read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -55,7 +54,6 @@ public sealed class QuorumReadWiringTests : NodeIntegrationTestBase
     }
 
     /// <summary>With both switches off, the owner leads its group statically and its resolved pipeline reads locally, even cut off.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

@@ -42,7 +42,6 @@ public sealed class ReplicaFollowerCatchUpTests : IsolatedStorageTestBase
     /// A newer leader contacts this node while a catch-up session runs: its log leaves the led term, and may have been rewritten under the
     /// session. What the follower was verified to hold proves nothing for the old term, so the follower is not admitted.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdmissionAfterNewerTermIsRefused(CancellationToken cancellationToken)
     {
@@ -66,7 +65,6 @@ public sealed class ReplicaFollowerCatchUpTests : IsolatedStorageTestBase
     /// After a restart the follower that missed every entry answers its probe as behind; one catch-up pass sends it the committed
     /// entries, admits it, and the group verifies as ready. A write after the admission reaches it through the resumed sender.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BehindFollowerIsCaughtUpAndAdmitted(CancellationToken cancellationToken)
     {
@@ -94,7 +92,6 @@ public sealed class ReplicaFollowerCatchUpTests : IsolatedStorageTestBase
     }
 
     /// <summary>A verification feeds one catch-up pass: a second pass without a new verification runs no session.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CatchUpRunsOncePerVerification(CancellationToken cancellationToken)
     {
@@ -117,7 +114,6 @@ public sealed class ReplicaFollowerCatchUpTests : IsolatedStorageTestBase
     /// A caught-up follower whose admission waits for the commit gate gives the admission up once its sender starts draining, so the
     /// drain of a resync under that gate is not held for its whole budget.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DrainDuringAdmissionIsNotBlocked(CancellationToken cancellationToken)
     {
@@ -156,7 +152,6 @@ public sealed class ReplicaFollowerCatchUpTests : IsolatedStorageTestBase
     /// A ready follower whose append fails is taken out of the quorum and queued for repair; one verification and catch-up pass
     /// brings it back without a leader restart, and the next write reaches it through the resumed sender.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedAppendIsRepairedWithoutRestart(CancellationToken cancellationToken)
     {
@@ -184,7 +179,6 @@ public sealed class ReplicaFollowerCatchUpTests : IsolatedStorageTestBase
     }
 
     /// <summary>A follower verified to hold an entry of a term above the led one holds a newer leader's log: it is not admitted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HeldTermAboveLedTermIsRefused(CancellationToken cancellationToken)
     {
@@ -208,7 +202,6 @@ public sealed class ReplicaFollowerCatchUpTests : IsolatedStorageTestBase
     /// when the coordinator is replaced. The new start verifies it again instead of taking it to hold the log through the commit index,
     /// and compaction keeps the entries it lacks.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HungFollowerIsVerifiedOnRestart(CancellationToken cancellationToken)
     {
@@ -242,7 +235,6 @@ public sealed class ReplicaFollowerCatchUpTests : IsolatedStorageTestBase
     }
 
     /// <summary>The readiness service catches the behind follower up on its own and reports the group verified.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadinessServiceCatchesUpFollower(CancellationToken cancellationToken)
     {
@@ -269,7 +261,6 @@ public sealed class ReplicaFollowerCatchUpTests : IsolatedStorageTestBase
     }
 
     /// <summary>The readiness service, woken by the demotion, repairs the follower whose append failed on its own.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadinessServiceRepairsDemoted(CancellationToken cancellationToken)
     {
@@ -307,7 +298,6 @@ public sealed class ReplicaFollowerCatchUpTests : IsolatedStorageTestBase
     }
 
     /// <summary>A follower that is only slower than the majority stays in the quorum, and its late acknowledgement is recorded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SlowFollowerIsNotDemoted(CancellationToken cancellationToken)
     {
@@ -337,7 +327,6 @@ public sealed class ReplicaFollowerCatchUpTests : IsolatedStorageTestBase
     }
 
     /// <summary>A catch-up verified against a pipeline that a resync replaced since is not admitted into the new one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleAdmissionIsRefused(CancellationToken cancellationToken)
     {
@@ -361,7 +350,6 @@ public sealed class ReplicaFollowerCatchUpTests : IsolatedStorageTestBase
     }
 
     /// <summary>An append that times out on the sender's clock takes the follower out of the quorum and queues it for repair.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimedOutAppendIsDemoted(CancellationToken cancellationToken)
     {

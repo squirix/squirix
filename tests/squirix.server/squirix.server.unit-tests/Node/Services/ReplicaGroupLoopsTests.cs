@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class ReplicaGroupLoopsTests
 {
     /// <summary>Cancels only the retired group, returns its log from no new lookup and keeps the sibling running.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RetiredGroupStopsOnlyItsWorker(CancellationToken token)
     {

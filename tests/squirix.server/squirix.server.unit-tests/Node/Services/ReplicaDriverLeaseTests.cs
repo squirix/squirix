@@ -14,7 +14,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class ReplicaDriverLeaseTests : ServerUnitTestBase
 {
     /// <summary>A leadership whose wait is canceled does not start: passes enter again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledLeadershipLetsPassesIn(CancellationToken cancellationToken)
     {
@@ -38,7 +37,6 @@ public sealed class ReplicaDriverLeaseTests : ServerUnitTestBase
     /// Without a leadership two passes run at once; a leadership waits until both ended, refuses new passes while it lasts, and lets them in
     /// again once it ends.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeadershipExcludesPassesOnly(CancellationToken cancellationToken)
     {

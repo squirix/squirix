@@ -1,10 +1,7 @@
-extern alias Sdk;
-
 using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Sdk::Squirix;
 using Squirix.RegisterTestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Testing.ClusterHosting.Fixtures;
@@ -39,7 +36,6 @@ public sealed class UnaffectedGroupFailoverTests
     /// The leader of one group stops while a register workload runs over the keys of every group whose leader is another node. Not one of
     /// its calls fails, none ends with an unknown outcome, and many start between the loss of the leader and the election of the new one.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">A step other than an assertion failed; the message carries the failover timeline.</exception>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
@@ -84,7 +80,7 @@ public sealed class UnaffectedGroupFailoverTests
                 _ = await Assert.That(writesSinceLoss).IsGreaterThan(writesSinceElection).Because($"no write of an unaffected group ran while the group had no leader; {history.Summary()}{dump}");
                 _ = await Assert.That(readsSinceLoss).IsGreaterThan(readsSinceElection).Because($"no read of an unaffected group ran while the group had no leader; {history.Summary()}{dump}");
                 _ = await Assert.That(run.Elapsed).IsLessThanOrEqualTo(FailoverSteps.RecoveryBound).Because(dump + Eventually.Dump(run.Attempts));
-                _ = await Assert.That(run.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
+                _ = await Assert.That(run.Read).IsEqualTo(new(true, 1L)).Because(dump);
                 _ = await Assert.That(run.StoppedWhileAcked).IsTrue().Because(dump);
                 _ = await Assert.That(term).IsGreaterThan(leaders[Group].Term).Because(dump);
                 _ = await Assert.That(leader).IsNotEqualTo(victim).Because(dump);

@@ -46,7 +46,6 @@ public sealed class ReplicaFactorFailoverTests
     /// After the owner of an RF=1 group stops, no node takes its group over: its keys are refused within the deadline, while the keys of the
     /// running owners keep a clean register history with no failed call while the refusals run.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
     public async Task RfOneHasNoElectionPath(CancellationToken cancellationToken)
@@ -88,7 +87,6 @@ public sealed class ReplicaFactorFailoverTests
     /// After the mirror of an RF=2 pair stops, no term rises over three election rounds: the survivor keeps leading its own group and never
     /// takes over the other. It still serves its committed value locally, and refuses writes to both groups within the deadline.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
     public async Task RfTwoDoesNotFailOverAfterOneMemberStops(CancellationToken cancellationToken)

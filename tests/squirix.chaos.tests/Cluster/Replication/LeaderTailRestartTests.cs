@@ -31,7 +31,6 @@ public sealed class LeaderTailRestartTests : NodeIntegrationTestBase
     /// A retry of a conditional add committed before the owner restarted replays its outcome: the restarted owner rebuilds the outcomes
     /// of its committed entries from the group log instead of running the add again and reporting the key it added as already present.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -67,7 +66,6 @@ public sealed class LeaderTailRestartTests : NodeIntegrationTestBase
     /// The uncommitted write is committed and applied after the owner restarts next to followers that never received it, and the
     /// group accepts new writes again without being wiped.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -93,7 +91,6 @@ public sealed class LeaderTailRestartTests : NodeIntegrationTestBase
     }
 
     /// <summary>A retry of the uncommitted write after the restart replays its outcome instead of appending it a second time.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -119,7 +116,6 @@ public sealed class LeaderTailRestartTests : NodeIntegrationTestBase
     /// outcomes of the log are rebuilt, admission hands the retry to the committer, which rebuilds them first, instead of answering from
     /// the present key.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

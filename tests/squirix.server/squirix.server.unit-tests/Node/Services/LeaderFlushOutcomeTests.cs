@@ -35,7 +35,6 @@ public sealed class LeaderFlushOutcomeTests : ServerUnitTestBase
     private const ulong WriteIndex = 2UL;
 
     /// <summary>A failure of the flush that follows the written frame is an unknown outcome as well.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FlushFailureReportsOutcomeUnknown(CancellationToken cancellationToken)
     {
@@ -59,7 +58,6 @@ public sealed class LeaderFlushOutcomeTests : ServerUnitTestBase
     /// A failure after the frame was written is an unknown outcome, not a refusal, while the frame is already in the log file; the log is
     /// latched.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The group log is not open.</exception>
     [Test]
     public async Task FrameWriteFailureReportsOutcomeUnknown(CancellationToken cancellationToken)
@@ -93,7 +91,6 @@ public sealed class LeaderFlushOutcomeTests : ServerUnitTestBase
     /// After a restart that lost the frame of an unknown write, the retry with the same operation identifier runs as a new write and is
     /// applied once.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LostUnknownWriteRunsOnceAfterRestart(CancellationToken cancellationToken)
     {
@@ -124,7 +121,6 @@ public sealed class LeaderFlushOutcomeTests : ServerUnitTestBase
     }
 
     /// <summary>A retry of an unknown write with the same operation identifier is answered as unknown again and is not executed a second time.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetryOfUnknownWriteIsNotReExecuted(CancellationToken cancellationToken)
     {
@@ -159,7 +155,6 @@ public sealed class LeaderFlushOutcomeTests : ServerUnitTestBase
     /// After a restart the frame of an unknown write is a tail that the next leadership commits; the retry with the same operation identifier
     /// is answered from the committed entry and is applied once.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnknownWriteCommitsAfterRestart(CancellationToken cancellationToken)
     {
@@ -187,7 +182,6 @@ public sealed class LeaderFlushOutcomeTests : ServerUnitTestBase
     }
 
     /// <summary>After a restart without another append, the unknown write is an uncommitted tail of the log, and a commit index covers it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The group log is not open.</exception>
     [Test]
     public async Task UnknownWriteSurvivesRestart(CancellationToken cancellationToken)

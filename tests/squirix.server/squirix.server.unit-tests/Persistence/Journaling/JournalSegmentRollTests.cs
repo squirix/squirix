@@ -29,7 +29,6 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     private const int LargePayloadSize = 16_000;
 
     /// <summary>When the manifest cannot be published, the roll fails before the overflow frame is appended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BlockedManifestRefusesOverflow(CancellationToken cancellationToken)
     {
@@ -62,7 +61,6 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     }
 
     /// <summary>Startup refuses a segment above the manifest journal that holds frames and leaves every segment untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FramesAboveCurrentFailStartup(CancellationToken cancellationToken)
     {
@@ -85,7 +83,6 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     }
 
     /// <summary>Orphaned roll-target temp files are deleted on startup.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OrphanRollTempDeletedOnStartup(CancellationToken cancellationToken)
     {
@@ -100,7 +97,6 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     }
 
     /// <summary>An overflow frame is written only after a successful roll, on the new journal segment file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OverflowingAppendLandsOnNextRoll(CancellationToken cancellationToken)
     {
@@ -132,7 +128,6 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     }
 
     /// <summary>After a restart, a roll reuses a pre-created header-only target without double-counting it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartReusesPrecreatedRollTarget(CancellationToken cancellationToken)
     {
@@ -182,7 +177,6 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     }
 
     /// <summary>The roll target segment is created durably before the roll manifest is published.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RollPrecreatesSegmentBeforeManifest(CancellationToken cancellationToken)
     {
@@ -218,7 +212,6 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     }
 
     /// <summary>An unrecognized target must not be overwritten.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RollRefusesCorruptTargetHeader(CancellationToken cancellationToken)
     {
@@ -251,7 +244,6 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     }
 
     /// <summary>A roll completes a torn pre-created target and accounts for the complete segment.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RollReplacesTornPrecreatedTarget(CancellationToken cancellationToken)
     {
@@ -295,7 +287,6 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     }
 
     /// <summary>Startup creates a missing data directory instead of failing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StartupCreatesMissingDataDir(CancellationToken cancellationToken)
     {
@@ -313,7 +304,6 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     }
 
     /// <summary>A torn pre-created roll target does not fail startup; it is repaired like the active segment.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TornPrecreatedTargetRepairedOnStartup(CancellationToken cancellationToken)
     {
@@ -338,7 +328,6 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
     }
 
     /// <summary>An empty segment cannot replace previously published records.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EmptySegmentCannotRollBack(CancellationToken cancellationToken)
     {

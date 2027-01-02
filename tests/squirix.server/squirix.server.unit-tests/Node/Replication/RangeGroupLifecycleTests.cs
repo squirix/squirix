@@ -52,7 +52,6 @@ public sealed class RangeGroupLifecycleTests
     }
 
     /// <summary>A stale reply cannot enqueue a decision and a lost catalog race cannot report success.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RetirementChecksBothSidesOfWrite(CancellationToken token)
     {

@@ -24,7 +24,6 @@ namespace Squirix.Server.UnitTests.Persistence.Snapshot;
 public sealed class WriterCleanupTests : IsolatedStorageTestBase
 {
     /// <summary>A body shorter than its measured slot is never published and its temporary file is removed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChangedEntryLengthPreventsPublication(CancellationToken cancellationToken)
     {
@@ -44,7 +43,6 @@ public sealed class WriterCleanupTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies a failed finalize leaves the previous final snapshot intact and removes the temporary file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedFinalizeKeepsPreviousSnapshot(CancellationToken cancellationToken)
     {
@@ -67,7 +65,6 @@ public sealed class WriterCleanupTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies a snapshot write failure removes the temporary file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedSerializationRemovesTmpFile(CancellationToken cancellationToken)
     {
@@ -83,7 +80,6 @@ public sealed class WriterCleanupTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies a snapshot writer can create a new final snapshot file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteCreatesFinalWithoutPrecreate(CancellationToken cancellationToken)
     {
@@ -99,7 +95,6 @@ public sealed class WriterCleanupTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies a snapshot writer refuses an existing final snapshot, keeps its content, and leaves no temporary file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteRefusesExistingIndex(CancellationToken cancellationToken)
     {

@@ -19,7 +19,6 @@ public sealed class AuthorityAbstainTests : ServerUnitTestBase
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(30);
 
     /// <summary>The abstain includes the largest jitter of the election timer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbstainIncludesJitter(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class AuthorityAbstainTests : ServerUnitTestBase
     }
 
     /// <summary>A give-up whose retirement stays pending is retried, and the abstain starts when the retirement completes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbstainStartsWhenRetireCompletes(CancellationToken cancellationToken)
     {
@@ -80,7 +78,6 @@ public sealed class AuthorityAbstainTests : ServerUnitTestBase
     }
 
     /// <summary>After giving up, the node starts no pre-vote and no vote before the abstain point, and campaigns at it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GiveUpAbstainsFromCampaigning(CancellationToken cancellationToken)
     {
@@ -105,7 +102,6 @@ public sealed class AuthorityAbstainTests : ServerUnitTestBase
     }
 
     /// <summary>A node that gave up and then followed another leader has a normal election timeout in a later failover.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoAbstainAfterFollowing(CancellationToken cancellationToken)
     {

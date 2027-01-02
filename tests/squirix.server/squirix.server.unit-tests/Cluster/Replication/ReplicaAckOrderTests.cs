@@ -24,7 +24,6 @@ public sealed class ReplicaAckOrderTests
     private static readonly TimeSpan ShortBudget = TimeSpan.FromMilliseconds(300);
 
     /// <summary>A commit that waits for quorum progress until its budget ends has an unknown outcome, and the coordinator still disposes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BudgetEndsWaitForProgress(CancellationToken cancellationToken)
     {
@@ -59,7 +58,6 @@ public sealed class ReplicaAckOrderTests
     /// A commit whose last follower failed, while another acknowledgement waits behind a prefix an earlier commit still observes, keeps
     /// waiting for that prefix instead of giving up, and completes once it lands.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BufferedAckKeepsMajorityWaiting(CancellationToken cancellationToken)
     {
@@ -93,7 +91,6 @@ public sealed class ReplicaAckOrderTests
     /// A follower's acknowledgement of entry 2 that arrives before its acknowledgement of entry 1 is recorded, because the background
     /// observation of the first commit records that one later, still completes the majority of entry 2 without a second follower.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LatePrefixAckCompletesLaterMajority(CancellationToken cancellationToken)
     {
@@ -125,7 +122,6 @@ public sealed class ReplicaAckOrderTests
     /// An entry whose commit ended unknown is committed and applied by the observation of the earlier entry that records its missing
     /// prefix, without another commit.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LatePrefixAppliesRetainedEntry(CancellationToken cancellationToken)
     {

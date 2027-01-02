@@ -16,7 +16,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class RespCodecTests
 {
     /// <summary>A busy connection can consume a whole pipeline without losing the partially read next frame.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BuffersLargePipelinesInOrder(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class RespCodecTests
     }
 
     /// <summary>Closing with a large frame still buffered returns both rentals exactly once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeReturnsBothReceiveBuffers(CancellationToken cancellationToken)
     {
@@ -73,7 +71,6 @@ public sealed class RespCodecTests
     }
 
     /// <summary>Accepts the maximum bulk length and rejects a frame whose later valid bulk would exceed the total limit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EnforcesFrameLimitAcrossArguments(CancellationToken cancellationToken)
     {
@@ -110,7 +107,6 @@ public sealed class RespCodecTests
     }
 
     /// <summary>One read can contain multiple complete requests, including an empty bulk argument.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadsCoalescedFramesInOrder(CancellationToken cancellationToken)
     {
@@ -127,7 +123,6 @@ public sealed class RespCodecTests
     }
 
     /// <summary>One-byte reads preserve binary payloads and frame boundaries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadsFragmentedBinaryRequests(CancellationToken cancellationToken)
     {

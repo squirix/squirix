@@ -36,7 +36,6 @@ public sealed class AsyncBinaryCompletionTests
         cancellationToken);
 
     /// <summary>Reads replies across both buffer boundaries without changing a previously returned payload.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task FragmentedRepliesSurviveBufferGrowth(CancellationToken cancellationToken) => WithPeerAsync(VerifyFragmentedRepliesAsync, cancellationToken);
 
@@ -100,7 +99,6 @@ public sealed class AsyncBinaryCompletionTests
         replay);
 
     /// <summary>Checks every asynchronous wire operation against its request and response type.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task RoundTripsAllAsyncOperations(CancellationToken cancellationToken) => WithPeerAsync(VerifyAllOperationsAsync, cancellationToken);
 

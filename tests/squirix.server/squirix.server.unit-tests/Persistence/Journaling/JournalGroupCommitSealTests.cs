@@ -28,7 +28,6 @@ public sealed class JournalGroupCommitSealTests : IsolatedStorageTestBase
     private static readonly byte[] Payload = [1, 2, 3];
 
     /// <summary>A failure recorded before the stop keeps parked and later waits failing, and the seal does not override it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlierFailureStaysUnknown(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class JournalGroupCommitSealTests : IsolatedStorageTestBase
     }
 
     /// <summary>A failed final flush at shutdown leaves the parked waiter faulted, never completed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedFinalFlushStaysUnknown(CancellationToken cancellationToken)
     {
@@ -68,7 +66,6 @@ public sealed class JournalGroupCommitSealTests : IsolatedStorageTestBase
     }
 
     /// <summary>A waiter parked in an open batch at graceful stop completes successfully and advances the durable prefix.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StopCompletesParkedWaiter(CancellationToken cancellationToken)
     {

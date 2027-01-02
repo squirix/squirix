@@ -42,7 +42,6 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
     private static readonly TimeSpan StallBudget = TimeSpan.FromMilliseconds(JournalSlowOperationReporter.WarningThresholdMs + 150);
 
     /// <summary>A durability wait canceled while a segment write has been stuck for less than the threshold reports nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BriefStallCancelDoesNotReport(CancellationToken cancellationToken)
     {
@@ -74,7 +73,6 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
     }
 
     /// <summary>A durability wait canceled while an fsync is stalled reports the stall at the moment of cancellation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledDurabilityWaitReportsFsyncStall(CancellationToken cancellationToken)
     {
@@ -109,7 +107,6 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
     }
 
     /// <summary>A durability wait canceled while the journal thread is stuck in a segment write reports the stall.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledDurabilityWaitReportsWriteStall(CancellationToken cancellationToken)
     {
@@ -141,7 +138,6 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
     }
 
     /// <summary>A gate wait canceled while another holder keeps the gate past the threshold reports the stall.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledGateWaitReportsHolder(CancellationToken cancellationToken)
     {
@@ -180,7 +176,6 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
     }
 
     /// <summary>A group commit wait canceled while the journal thread is stuck in fsync reports the stall.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledGroupCommitWaitReportsFsyncStall(CancellationToken cancellationToken)
     {
@@ -216,7 +211,6 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
     }
 
     /// <summary>A durability wait parked at a full queue while the journal thread is stuck in a write reports the stall.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">Admission closed before the queue reached capacity.</exception>
     [Test]
     public async Task CanceledWalAdmissionReportsWriteStall(CancellationToken cancellationToken)
@@ -274,7 +268,6 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
     }
 
     /// <summary>A gate holder action that fails after a long hold still surfaces its own exception when the log sink throws.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LongGateHoldKeepsActionFailure(CancellationToken cancellationToken)
     {
@@ -305,7 +298,6 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
     }
 
     /// <summary>A snapshot barrier held past the threshold logs a long-hold warning.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LongGateHoldWarns(CancellationToken cancellationToken)
     {

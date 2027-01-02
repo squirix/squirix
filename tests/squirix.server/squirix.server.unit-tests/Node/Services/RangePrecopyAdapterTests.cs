@@ -46,7 +46,6 @@ public sealed class RangePrecopyAdapterTests
     }
 
     /// <summary>A recreated wrapper may match an unchanged physical entry. Every different provenance or value must fall back.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ReusesOnlyExactAcorinGeneration(CancellationToken token)
     {

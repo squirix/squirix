@@ -27,7 +27,6 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
     private static readonly TimeSpan UnreachedBatchDeadline = TimeSpan.FromHours(1);
 
     /// <summary>A barrier wait without a frame of its own, parked at graceful stop, completes and a barrier issued after the stop succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BarrierWaitCompletesAtStop(CancellationToken cancellationToken)
     {
@@ -42,7 +41,6 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
     }
 
     /// <summary>A grouped mutation started after the stop is refused before its append, so it never reaches the durability wait or reports commit-unknown.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MutationAfterStopIsRefused(CancellationToken cancellationToken)
     {
@@ -62,7 +60,6 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
     }
 
     /// <summary>A grouped mutation parked in an open batch at graceful stop applies to memory and reports no commit-unknown outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StopAppliesParkedMutation(CancellationToken cancellationToken)
     {
@@ -88,7 +85,6 @@ public sealed class GroupCommitStopTests : IsolatedStorageTestBase
     /// A stop that times out over a slow final fsync faults the parked wait before the fsync completes; when that fsync later succeeds the
     /// group commit stays unsealed, so the parked and late waits both remain failed.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimedOutStopDoesNotSeal(CancellationToken cancellationToken)
     {

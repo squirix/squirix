@@ -33,12 +33,7 @@ public sealed class ClientPoolMetricsTests : DisposableServerUnitTestBase
             new() { NodeId = "node-a", Uri = new Uri("https://localhost:6500") },
             new() { NodeId = "NODE-A", Uri = new Uri("https://localhost:6501") },
         ];
-        await using var pool = new ServerClientPool(
-            peers,
-            PolicyOnlyArgs(),
-            new ServerClientPoolMetrics(_testMeter),
-            NullLogger<ServerClientPool>.Instance,
-            NullLogger<PeerHandshakeVerifier>.Instance);
+        await using var pool = CreatePool(peers);
 
         _ = await Assert.That(pool.ForNode("NODE-A")).IsNotSameReferenceAs(pool.ForNode("node-a"));
         _ = await Assert.That(pool.PolicyFor("NODE-A")).IsNotSameReferenceAs(pool.PolicyFor("node-a"));
@@ -99,12 +94,7 @@ public sealed class ClientPoolMetricsTests : DisposableServerUnitTestBase
     public async Task ForNodeReusesSameClientAcrossManyLookups()
     {
         var peers = BuildPeers(1);
-        await using var pool = new ServerClientPool(
-            peers,
-            PolicyOnlyArgs(),
-            new ServerClientPoolMetrics(_testMeter),
-            NullLogger<ServerClientPool>.Instance,
-            NullLogger<PeerHandshakeVerifier>.Instance);
+        await using var pool = CreatePool(peers);
         var first = pool.ForNode("n0");
 
         for (var i = 0; i < 256; i++)
@@ -116,12 +106,7 @@ public sealed class ClientPoolMetricsTests : DisposableServerUnitTestBase
     public async Task NodeIdsReturnsStableSortedSnapshot()
     {
         var peers = BuildPeers(3);
-        await using var pool = new ServerClientPool(
-            peers,
-            PolicyOnlyArgs(),
-            new ServerClientPoolMetrics(_testMeter),
-            NullLogger<ServerClientPool>.Instance,
-            NullLogger<PeerHandshakeVerifier>.Instance);
+        await using var pool = CreatePool(peers);
 
         await SequenceAssert.EqualAsync(["n0", "n1", "n2"], pool.NodeIds);
     }
@@ -131,12 +116,7 @@ public sealed class ClientPoolMetricsTests : DisposableServerUnitTestBase
     public async Task PoolSizeStableAcrossManyForNodeLookups()
     {
         var peers = BuildPeers(2);
-        await using var pool = new ServerClientPool(
-            peers,
-            PolicyOnlyArgs(),
-            new ServerClientPoolMetrics(_testMeter),
-            NullLogger<ServerClientPool>.Instance,
-            NullLogger<PeerHandshakeVerifier>.Instance);
+        await using var pool = CreatePool(peers);
 
         var anchor = pool.ForNode("n0");
 
@@ -168,4 +148,11 @@ public sealed class ClientPoolMetricsTests : DisposableServerUnitTestBase
             new ServerCallPolicyInstrumentation(new ServerCallPolicyMetrics(_testMeter), new ServerRpcTimeoutMetrics(_testMeter)),
             TimeProvider.System),
     };
+
+    private ServerClientPool CreatePool(ServerPeer[] peers) => new(
+        peers,
+        PolicyOnlyArgs(),
+        new ServerClientPoolMetrics(_testMeter),
+        NullLogger<ServerClientPool>.Instance,
+        NullLogger<PeerHandshakeVerifier>.Instance);
 }

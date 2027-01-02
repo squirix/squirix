@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 public sealed class SquirixReplicationAppendAdapterTests : ServerUnitTestBase
 {
     /// <summary>Verifies that a wire entry that is not a canonical record at its position is refused with a checksum mismatch and stores nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MalformedWireEntryIsRefusedAsync(CancellationToken cancellationToken)
     {
@@ -68,7 +67,6 @@ public sealed class SquirixReplicationAppendAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that the canonical bytes of a wire entry land in the log unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WireEntryBytesAreStoredAsReceivedAsync(CancellationToken cancellationToken)
     {

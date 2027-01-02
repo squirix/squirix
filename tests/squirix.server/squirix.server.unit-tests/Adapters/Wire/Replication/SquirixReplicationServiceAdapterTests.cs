@@ -60,7 +60,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a disabled mTLS material makes the internal listener unavailable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisabledMtlsMaterialIsRejected(CancellationToken cancellationToken)
     {
@@ -80,7 +79,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that AppendReplicaEntries returns failure and a zero-last log index when the node refuses.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EntriesAppendOnRefusalReturnsZeroAsync(CancellationToken cancellationToken)
     {
@@ -121,7 +119,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a call on an open connection whose certificate expired since its first call is unauthenticated.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredCertificateIsRejectedAsync(CancellationToken cancellationToken)
     {
@@ -151,7 +148,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a request without a client certificate is unauthenticated.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MissingClientCertificateIsRejectedAsync(CancellationToken cancellationToken)
     {
@@ -173,7 +169,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a missing envelope header is rejected before peer authentication.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MissingHeaderIsRejectedAsync(CancellationToken cancellationToken)
     {
@@ -189,7 +184,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a header with an empty sender node id is rejected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MissingSenderNodeIdIsRejectedAsync(CancellationToken cancellationToken)
     {
@@ -209,7 +203,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that GetReplicaStatus returns the node's current topology fingerprint and configuration generation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplicaStatusReturnsLocalTopologyAsync(CancellationToken cancellationToken)
     {
@@ -253,7 +246,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a claimed sender node id differing from the certificate is unauthenticated.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SenderNodeIdMismatchIsRejectedAsync(CancellationToken cancellationToken)
     {
@@ -270,7 +262,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that the refusing stub of a node without groups reports no memory pressure, even when the node is at critical pressure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StubRefusalReportsNoMemoryPressureAsync(CancellationToken cancellationToken)
     {
@@ -297,7 +288,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a certificate not bound to a configured peer is unauthenticated.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnknownPeerCertificateIsRejectedAsync(CancellationToken cancellationToken)
     {
@@ -326,7 +316,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that an unsupported envelope schema version is rejected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnsupportedSchemaVersionIsRejectedAsync(CancellationToken cancellationToken)
     {
@@ -346,7 +335,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a later call on a verified connection still binds the claimed sender to the certificate NodeId.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VerifiedPeerKeepsSenderBindingAsync(CancellationToken cancellationToken)
     {
@@ -365,7 +353,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that a call not arriving on the internal listener is denied.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WrongLocalPortIsRejectedAsync(CancellationToken cancellationToken)
     {

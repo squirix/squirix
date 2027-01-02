@@ -86,7 +86,6 @@ public sealed partial class RangeExpansionLedgerTests
     }
 
     /// <summary>A failed export releases the source but cannot start an unlimited retry loop across elections.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task OversizedBatchStopsAfterOneSmallerRetry(CancellationToken token)
     {
@@ -201,7 +200,6 @@ public sealed partial class RangeExpansionLedgerTests
     }
 
     /// <summary>Every catalog transition survives recovery, including publication before cleanup.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ResumesThroughFinalRelease(CancellationToken token)
     {

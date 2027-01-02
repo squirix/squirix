@@ -17,7 +17,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 public sealed class LeaderTransferProgressTests : ServerUnitTestBase
 {
     /// <summary>A transfer whose replies keep arriving holds the deadline for as long as it runs, far past the window.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProgressingTransferHoldsTheDeadline(CancellationToken cancellationToken)
     {
@@ -32,7 +31,6 @@ public sealed class LeaderTransferProgressTests : ServerUnitTestBase
     }
 
     /// <summary>A transfer that made progress once and then stuck holds the deadline for one election timeout only: the leader gives up at the window.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StuckTransferNoLongerHoldsTheDeadline(CancellationToken cancellationToken)
     {
@@ -49,7 +47,6 @@ public sealed class LeaderTransferProgressTests : ServerUnitTestBase
     }
 
     /// <summary>The window is not reset by a transfer: once the progress stops, the deadline that has long passed fires within one election timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TransferDoesNotResetTheWindow(CancellationToken cancellationToken)
     {

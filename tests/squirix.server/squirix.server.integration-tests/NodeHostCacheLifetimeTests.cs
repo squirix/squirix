@@ -14,7 +14,6 @@ namespace Squirix.Server.IntegrationTests;
 public sealed class NodeHostCacheLifetimeTests : NodeIntegrationTestBase
 {
     /// <summary>Resolving cache APIs through a disposed host fails deterministically.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AfterHostDisposedResolvingCacheThrows(CancellationToken cancellationToken)
     {
@@ -25,7 +24,6 @@ public sealed class NodeHostCacheLifetimeTests : NodeIntegrationTestBase
     }
 
     /// <summary>After the host stops, resolving runtime services from its provider fails deterministically.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ResolveThrowsAfterHostDisposal(CancellationToken cancellationToken)
     {

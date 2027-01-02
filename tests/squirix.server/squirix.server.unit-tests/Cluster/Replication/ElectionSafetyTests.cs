@@ -28,7 +28,6 @@ public sealed class ElectionSafetyTests : ServerUnitTestBase
     private const string GroupId = "election-safety";
 
     /// <summary>At most one vote is granted per term and candidates with stale logs are rejected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <remarks>
     /// The mandated name is "GrantsAtMostOneVotePerTermAndRejectsStaleLog"; it is shortened here because SQR0005
     /// limits test method names to 40 characters (mandated name documented here for traceability). Renaming a test
@@ -82,7 +81,6 @@ public sealed class ElectionSafetyTests : ServerUnitTestBase
     }
 
     /// <summary>A pre-vote probe never persists or inflates the durable term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <remarks>
     /// The mandated name is "IsolatedFollowerCannotInflateTermByPreVote"; it is shortened here because SQR0005
     /// limits test method names to 40 characters (mandated name documented here for traceability). Renaming a test
@@ -124,7 +122,6 @@ public sealed class ElectionSafetyTests : ServerUnitTestBase
     /// An append of a higher term clears the vote of the earlier term with the term, durably: the follower can vote again in the new term,
     /// and a restart does not bring the old vote back.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermAppendClearsVote(CancellationToken cancellationToken)
     {
@@ -153,7 +150,6 @@ public sealed class ElectionSafetyTests : ServerUnitTestBase
     /// The counterexample of the protocol model, replayed on a real election: a candidate whose log is longer but ends in an older term wins no
     /// vote from voters that hold a shorter log ending in a newer, committed term, and the election ends at the pre-vote without a leader.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LongerOlderLogWinsNoVote(CancellationToken cancellationToken)
     {
@@ -177,7 +173,6 @@ public sealed class ElectionSafetyTests : ServerUnitTestBase
     /// The vote round of the same counterexample: both voters answered the pre-vote before they received the committed entry, so the
     /// candidate asks for the votes of term four, and the voters refuse them because its log is stale.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PassedPreVoteStillWinsNoVote(CancellationToken cancellationToken)
     {
@@ -198,7 +193,6 @@ public sealed class ElectionSafetyTests : ServerUnitTestBase
     }
 
     /// <summary>A request for the static provisional leader term is refused on both paths and changes no durable state.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProvisionalTermRequestGrantsNoVote(CancellationToken cancellationToken)
     {
@@ -231,7 +225,6 @@ public sealed class ElectionSafetyTests : ServerUnitTestBase
     /// A vote compares the term of the last entries before the length of the logs: a longer log that ends in an older term is refused, a
     /// shorter log that ends in a newer term is granted.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteComparesLastTermBeforeLength(CancellationToken cancellationToken)
     {
@@ -252,7 +245,6 @@ public sealed class ElectionSafetyTests : ServerUnitTestBase
     }
 
     /// <summary>A zero-term request is refused on both paths and persists no vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ZeroTermRequestGrantsNoVote(CancellationToken cancellationToken)
     {

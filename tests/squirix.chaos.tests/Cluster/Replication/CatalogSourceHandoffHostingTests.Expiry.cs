@@ -34,7 +34,6 @@ namespace Squirix.ChaosTests.Cluster.Replication;
 public sealed partial class CatalogSourceHandoffHostingTests
 {
     /// <summary>A slower elected owner preserves the source miss and a later create survives delayed expiry recovery.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

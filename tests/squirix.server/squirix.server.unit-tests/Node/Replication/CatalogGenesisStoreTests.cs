@@ -39,7 +39,6 @@ public sealed class CatalogGenesisStoreTests
     }
 
     /// <summary>Voters persist the same digest while recovering their own identities.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoversIdentityWithoutGenesisSettings(CancellationToken cancellationToken)
     {

@@ -88,7 +88,6 @@ public sealed class SequenceAssertTests : ServerUnitTestBase
     }
 
     /// <summary>The indexed overload uses the supplied comparer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ListOverloadUsesSuppliedComparer(CancellationToken cancellationToken)
     {
@@ -104,7 +103,6 @@ public sealed class SequenceAssertTests : ServerUnitTestBase
     }
 
     /// <summary>A differing element fails the assertion.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SpanOverloadFailsOnElementMismatch(CancellationToken cancellationToken)
     {
@@ -113,7 +111,6 @@ public sealed class SequenceAssertTests : ServerUnitTestBase
     }
 
     /// <summary>A different length fails the assertion.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SpanOverloadFailsOnLengthMismatch(CancellationToken cancellationToken)
     {
@@ -130,7 +127,6 @@ public sealed class SequenceAssertTests : ServerUnitTestBase
     }
 
     /// <summary>The comparer overload honors the supplied comparer for both matches and mismatches.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SpanOverloadUsesSuppliedComparer(CancellationToken cancellationToken)
     {

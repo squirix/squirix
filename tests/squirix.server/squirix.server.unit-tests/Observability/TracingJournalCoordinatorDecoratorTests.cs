@@ -31,7 +31,6 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
     private static readonly IJournalOperationTraceScope SharedScope = CreateNullScope();
 
     /// <summary>Append put through the decorator begins a journal put trace scope.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendPutAsyncCreatesJournalPutSpan(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
     }
 
     /// <summary>With a listener attached, journal puts and removes still produce spans with the namespace and payload tags.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendsCreateSpansWithListener(CancellationToken cancellationToken)
     {
@@ -140,7 +138,6 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
     }
 
     /// <summary>Without tracing, puts and removes reach the inner journal without a span and its fault passes through unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendsPassThroughWithoutTracing(CancellationToken cancellationToken)
     {
@@ -183,7 +180,6 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
     }
 
     /// <summary>Disposing the decorator leaves the journal it does not own open for its owner.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeLeavesInnerJournalOpen(CancellationToken cancellationToken)
     {
@@ -200,7 +196,6 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
     }
 
     /// <summary>Disposing the decorator detaches it: appends to the journal no longer reach the decorator's subscribers.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeStopsForwardingAppends(CancellationToken cancellationToken)
     {
@@ -223,7 +218,6 @@ public sealed class TracingJournalCoordinatorDecoratorTests : IsolatedStorageTes
     }
 
     /// <summary>Journal spans carry no tag with the raw cache key: keys often embed user or tenant identifiers.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JournalSpansOmitRawCacheKey(CancellationToken cancellationToken)
     {

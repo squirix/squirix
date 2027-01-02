@@ -15,7 +15,6 @@ namespace Squirix.UnitTests;
 public sealed class PublicApiGoldenSnapshotTests
 {
     /// <summary>Ensures the on-disk golden snapshot matches the assembly; fails on unexpected additions or removals.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task SnapshotMatchesMainAssemblyExportsAsync(CancellationToken cancellationToken)
     {

@@ -2,7 +2,7 @@ using System;
 using Squirix.Server.Attributes;
 using Squirix.Server.TestKit.IO;
 
-namespace Squirix.StressTests.Support;
+namespace Squirix.Testing.Storage;
 
 /// <summary>Provides a common base for server unit tests.</summary>
 [Immutable]

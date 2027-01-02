@@ -22,7 +22,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed partial class RangeHandoffElectionTests
 {
     /// <summary>Only the committed bytes can be sealed after a lost chunk response and target election.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task DuplicateCannotReplaceSealedChunk(CancellationToken token)
     {
@@ -62,7 +61,6 @@ public sealed partial class RangeHandoffElectionTests
     }
 
     /// <summary>Releasing a disjoint interval cannot discard the earlier frozen log during an election.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task EarlierPinOutlivesIndependentRelease(CancellationToken token)
     {
@@ -124,7 +122,6 @@ public sealed partial class RangeHandoffElectionTests
     }
 
     /// <summary>A speculative export must match the committed suffix on the newly elected source.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task SourcePinSurvivesTermChange(CancellationToken token)
     {

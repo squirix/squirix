@@ -27,7 +27,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test");
 
     /// <summary>Ensures draining a policy rejects new peer RPC execution immediately.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BeginDrainRejectsNewCalls(CancellationToken cancellationToken)
     {
@@ -47,7 +46,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures caller cancellation stops retry flow and is not treated as per-attempt timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerCancellationPreventsRetries(CancellationToken cancellationToken)
     {
@@ -75,7 +73,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures the write-ahead ambiguous outcome is not retried: the caller stops and surfaces it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommitOutcomeUnknownStopsRetries(CancellationToken cancellationToken)
     {
@@ -102,7 +99,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures a call that finds no free per-peer permit is refused at once without running or waiting.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrencyCapRejectsWithoutWaiting(CancellationToken cancellationToken)
     {
@@ -150,7 +146,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures disposing the policy during an active execution does not fail the in-flight operation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeDoesNotBreakInFlightExecution(CancellationToken cancellationToken)
     {
@@ -240,7 +235,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures a draining policy refuses with Unavailable before the permit check, not with peer_busy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DrainingPolicyRefusesBeforePermitCheck(CancellationToken cancellationToken)
     {
@@ -278,7 +272,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures transient Http retries stop when maxAttempts is 1.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoHttpRetryWhenMaxAttemptsIsOne(CancellationToken cancellationToken)
     {
@@ -292,7 +285,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures non-retryable Rpc status codes stop without a retry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoRetryForNonRetryableRpcStatus(CancellationToken cancellationToken)
     {
@@ -316,7 +308,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures per-attempt timeout keeps existing retry behavior and can recover on a subsequent attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PerAttemptTimeoutRetrySucceedsNextTry(CancellationToken cancellationToken)
     {
@@ -346,7 +337,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures the ambient request deadline caps the overall retry budget.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RequestDeadlineCapsOverallRetryBudget(CancellationToken cancellationToken)
     {
@@ -374,7 +364,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures an admission refusal by the peer passes through without a retry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ResourceExhaustedIsNotRetried(CancellationToken cancellationToken)
     {
@@ -446,7 +435,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures timeout metrics record deadline-budget exhaustion as a separate category.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimeoutMetricsRecordedAsOwnCategory(CancellationToken cancellationToken)
     {
@@ -476,7 +464,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Ensures Unavailable ServerCallException retries and can succeed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnavailableRpcRetriedUntilSuccess(CancellationToken cancellationToken)
     {

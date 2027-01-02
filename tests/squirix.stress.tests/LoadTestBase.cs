@@ -4,7 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Attributes;
 using Squirix.Client;
-using Squirix.StressTests.Fixtures;
+using Squirix.Testing.ClusterHosting.Fixtures;
 
 namespace Squirix.StressTests;
 

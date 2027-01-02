@@ -12,7 +12,6 @@ namespace Squirix.E2ETests;
 public sealed class ReplicaRepairE2ETests
 {
     /// <summary>Verifies a restarted node completes recovery and serves committed entries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartedNodeServesCommitted(CancellationToken cancellationToken)
     {

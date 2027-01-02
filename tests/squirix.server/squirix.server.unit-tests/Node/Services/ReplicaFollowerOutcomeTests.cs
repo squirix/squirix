@@ -28,7 +28,6 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
     private static readonly string[] Groups = ["n1", "n2", "n3"];
 
     /// <summary>A catch-up after the outcomes of the log are rebuilt records the outcome of every entry it applies.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyAfterRebuildRecordsOutcomes(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
     /// A catch-up before the outcomes of the log are rebuilt applies every entry and records nothing; the rebuild then restores the
     /// outcome of each of them from the log.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyBeforeRebuildRecordsNothing(CancellationToken cancellationToken)
     {
@@ -79,7 +77,6 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
     /// The apply of an entry whose outcome a coordinator already resolved records it again without changing it: the store keeps one
     /// record with the outcome the entry carries.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyKeepsResolvedOutcome(CancellationToken cancellationToken)
     {
@@ -101,7 +98,6 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
     }
 
     /// <summary>The apply of a pinned entry that commits after the restart resolves its pin with the outcome its record carries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedPinIsResolvedByApply(CancellationToken cancellationToken)
     {
@@ -121,7 +117,6 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
     }
 
     /// <summary>A recovered large write keeps its original fingerprint for retry detection.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LargeRecoveredWriteChecksFingerprint(CancellationToken cancellationToken)
     {
@@ -140,7 +135,6 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
     }
 
     /// <summary>The uncommitted entries a follower group log holds at open are pinned before the group is published.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveredTailIsPinned(CancellationToken cancellationToken)
     {
@@ -156,7 +150,6 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
     }
 
     /// <summary>A truncation of the recovered tail releases the pins of the entries it drops.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TruncationReleasesRecoveredPin(CancellationToken cancellationToken)
     {
@@ -173,7 +166,6 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
     }
 
     /// <summary>A tail entry whose record cannot be read is left unpinned and does not keep the group from opening.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnreadableTailEntryIsNotPinned(CancellationToken cancellationToken)
     {

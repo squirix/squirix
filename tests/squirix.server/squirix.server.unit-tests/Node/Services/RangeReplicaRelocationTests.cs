@@ -39,7 +39,6 @@ public sealed class RangeReplicaRelocationTests
     private static readonly CatalogLearnerPromotion Promotion = new(Group, Intent.Id, 10, 4);
 
     /// <summary>Checks that final majority requires one current leader and exact stable voters.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task MajorityNeedsLeaderAndStableVoters(CancellationToken token)
@@ -61,7 +60,6 @@ public sealed class RangeReplicaRelocationTests
     }
 
     /// <summary>Checks that resume after lost replies with new leader and promoted replica unavailable.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task NewLeaderResumesWithoutPromotedPeer(CancellationToken token)
@@ -118,7 +116,6 @@ public sealed class RangeReplicaRelocationTests
     }
 
     /// <summary>Checks that delayed assignment cannot cross pause or another intent.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task PauseOrNewIntentBlocksAssignment(CancellationToken token)

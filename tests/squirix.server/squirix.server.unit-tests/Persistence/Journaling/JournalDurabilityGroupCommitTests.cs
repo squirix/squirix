@@ -20,7 +20,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class JournalDurabilityGroupCommitTests : IsolatedStorageTestBase
 {
     /// <summary>Ensures concurrent durability waits share one flush when group commit is enabled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OneFlushSharedByConcurrentAcks(CancellationToken cancellationToken)
     {
@@ -47,7 +46,6 @@ public sealed class JournalDurabilityGroupCommitTests : IsolatedStorageTestBase
     }
 
     /// <summary>When the journal pipeline fails, pending group-commit durability waits fail instead of hanging.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PipelineFailureFailsDurabilityWait(CancellationToken cancellationToken)
     {

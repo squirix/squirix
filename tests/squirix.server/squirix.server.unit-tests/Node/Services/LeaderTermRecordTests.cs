@@ -34,7 +34,6 @@ public sealed class LeaderTermRecordTests : ServerUnitTestBase
     /// The applier refuses a no-op that claims to be applied or names a cache before anything runs: the cache stays untouched and the
     /// applied index does not move.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplierRefusesMalformedNoop(CancellationToken cancellationToken)
     {
@@ -59,7 +58,6 @@ public sealed class LeaderTermRecordTests : ServerUnitTestBase
     }
 
     /// <summary>The apply of a committed no-op touches no cache, records no outcome, drops its pin, and moves the applied index past it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyChangesNothing(CancellationToken cancellationToken)
     {
@@ -139,7 +137,6 @@ public sealed class LeaderTermRecordTests : ServerUnitTestBase
     }
 
     /// <summary>The outcome rebuild after a restart reads past a committed no-op and restores only the client outcomes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RebuildSkipsNoop(CancellationToken cancellationToken)
     {
@@ -158,7 +155,6 @@ public sealed class LeaderTermRecordTests : ServerUnitTestBase
     }
 
     /// <summary>A snapshot keeps the leader-term kind of a record through its wire value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotKeepsLeaderTermKind(CancellationToken cancellationToken)
     {

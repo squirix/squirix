@@ -27,7 +27,6 @@ public sealed class ReplicaGroupCopiesTests : ServerUnitTestBase
     private const ulong LogLength = 5UL;
 
     /// <summary>Verifies a follower lists no copies, and a leader lists them only once its coordinator runs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerListsNoCopies(CancellationToken cancellationToken)
     {
@@ -66,7 +65,6 @@ public sealed class ReplicaGroupCopiesTests : ServerUnitTestBase
     }
 
     /// <summary>Leadership observations require both voter sets until finalization, then only the retained voters.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ReadinessTracksReplacementVoters(CancellationToken token)
     {
@@ -114,7 +112,6 @@ public sealed class ReplicaGroupCopiesTests : ServerUnitTestBase
     }
 
     /// <summary>A former leader reports the durable voter count even with a spare slot in its local table.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task DemotedLeaderReportsDurableVoters(CancellationToken token)
     {
@@ -150,7 +147,6 @@ public sealed class ReplicaGroupCopiesTests : ServerUnitTestBase
     }
 
     /// <summary>Reports the in-flight union and both ready majorities even while the catalog still names the old voters.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task JointLeaderReportsItsDurableReplicaTable(CancellationToken token)
     {
@@ -191,7 +187,6 @@ public sealed class ReplicaGroupCopiesTests : ServerUnitTestBase
     /// Verifies the leader reads each other copy's lag from the acknowledgements of the running coordinator, so a follower that acknowledged the
     /// writes is not behind, and that its quorum follows the copies that count.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaderListsCopiesWithLag(CancellationToken cancellationToken)
     {
@@ -237,7 +232,6 @@ public sealed class ReplicaGroupCopiesTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a copy that is not ready counts its lag from its verified report, not from the commit index the coordinator started at.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnverifiedCopyLagsByWholeLog(CancellationToken cancellationToken)
     {

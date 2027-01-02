@@ -86,7 +86,7 @@ public sealed class JournalEntryPayloadTests : ServerUnitTestBase
     {
         var prepared = JournalEntryPayload.PrepareEncode(new NodeCacheEntry<string> { Value = "lease", Version = 1 });
         using var lease = JournalEntryPayload.PrepareValue("lease");
-        var payload = JournalEntryPayloadKit.EncodePrepared(PreparedJournalEntryBase.WithValue(new NodeCacheEntry<string>("lease", 1), lease));
+        var payload = JournalEntryPayloadKit.EncodePrepared(PreparedJournalEntryBase.WithValue(new NodeCacheEntry<string>("lease"), lease));
 
         // Golden lengths: flags (2) + version (8) + empty tags (2) + string value (1 + 4 + 5).
         _ = await Assert.That(prepared.EncodedLength).IsEqualTo(22);

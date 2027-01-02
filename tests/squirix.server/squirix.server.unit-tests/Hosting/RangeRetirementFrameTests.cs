@@ -86,7 +86,6 @@ public sealed class RangeRetirementFrameTests
     }
 
     /// <summary>Reject unauthorized principals before dispatching to any Raft group.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task RetirementRequiresMetadataVoter(CancellationToken token)
     {
@@ -104,7 +103,6 @@ public sealed class RangeRetirementFrameTests
     }
 
     /// <summary>Use the authenticated replication channel with a dedicated opcode.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Timeout(10_000)]
     public async Task RetirementUsesOwnPeerRoute(CancellationToken token)

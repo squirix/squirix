@@ -35,7 +35,6 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test-forward-attempts");
 
     /// <summary>Both native roles carry an explicit ping and only forwarding supplies the ring fingerprint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BothChannelsAnswerExplicitPeerPing(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A forward whose attempt was canceled, as by its per-attempt timeout, reaches the caller as a timeout and never as unreachable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledAttemptIsATimeout(CancellationToken cancellationToken)
     {
@@ -68,7 +66,6 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     }
 
     /// <summary>The short forward dial bound does not cancel a pending replication dial.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChannelsUseSeparateDialBounds(CancellationToken cancellationToken)
     {
@@ -90,7 +87,6 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     /// Concurrent forwards to an owner whose host drops connection attempts all fail as unreachable well within their per-attempt timeout: they
     /// wait for one pending connection, and once its dial timed out, the next dials fail at once instead of each waiting a full dial bound.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentForwardsAreUnreachable(CancellationToken cancellationToken)
     {
@@ -115,7 +111,6 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     /// A forward that starts with only the leader refusal margin left, towards a host that drops connection attempts, ends as unreachable at the
     /// default connect timeout, before its deadline, and never as a deadline. The deadline and attempt timeout both exceed the dial bound.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConnectFailureLandsBeforeMarginDeadline(CancellationToken cancellationToken)
     {
@@ -146,7 +141,6 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     /// A forward whose every connect to the owner timed out, as towards a host that drops connection attempts, is reported as unreachable:
     /// the connect timeout of the pool ends each attempt before its per-attempt timeout, and no attempt sent anything.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConnectTimeoutIsUnreachable(CancellationToken cancellationToken)
     {
@@ -165,7 +159,6 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A peer closing after receipt leaves the result ambiguous before the attempt deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisconnectAfterSentRequestStaysAmbiguous(CancellationToken cancellationToken)
     {
@@ -218,7 +211,6 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Every attempt failing to connect reports the forward as unreachable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EveryAttemptRefusedIsUnreachable(CancellationToken cancellationToken)
     {
@@ -239,7 +231,6 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     /// A hop whose TLS handshake failed sent nothing, so it surfaces as the unreachable failure raised on this node although the client gave it
     /// Internal, not Unavailable; an Internal status the owner sent is relayed unchanged.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HandshakeFailureMapsToUnavailable(CancellationToken cancellationToken)
     {
@@ -301,7 +292,6 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     /// A forward that connected and then hit its per-attempt timeout may have reached the owner, so it ends as a timeout and never as unreachable,
     /// even though the attempt was canceled like a slow connect would be.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimeoutAfterConnectIsAmbiguous(CancellationToken cancellationToken)
     {

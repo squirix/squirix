@@ -32,7 +32,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>The restart of an authorized leadership probes every follower: a held probe blocks the write until it is released, and is never given up.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AuthorizedRestartProbesEveryFollower(CancellationToken cancellationToken)
     {
@@ -55,7 +54,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
     }
 
     /// <summary>A higher term seen after the write was routed refuses it with stale-term before the append.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DeposedLeaderRefusesBeforeAppend(CancellationToken cancellationToken)
     {
@@ -66,18 +64,13 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
         registry.StateFor(Group).ObserveHigherTerm(3UL);
         var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        var refused = await AssertWriteRefusedAsync(committer, cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(last);
     }
 
     /// <summary>A log whose durable term moved past the led term refuses the local append; the write fails with stale-term, nothing appended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LogStaleTermMapsToStaleTerm(CancellationToken cancellationToken)
     {
@@ -88,11 +81,7 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
         _ = await log.ObserveTermAsync(3UL, cancellationToken);
         var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        var refused = await AssertWriteRefusedAsync(committer, cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
         _ = await Assert.That(refused.FindTrailer("squirix-error-code")).IsEqualTo("stale-term");
@@ -100,7 +89,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
     }
 
     /// <summary>A leader whose election state has not granted authority yet refuses retryably.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PromotionPendingRefusesUnavailable(CancellationToken cancellationToken)
     {
@@ -114,18 +102,13 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
         _ = state.BecomeLeader(2UL);
         var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        var refused = await AssertWriteRefusedAsync(committer, cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(last);
     }
 
     /// <summary>After a stale-term append, the restart of the dropped coordinator finds the higher log term and refuses with stale-term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartAfterStaleTermIsStaleTerm(CancellationToken cancellationToken)
     {
@@ -141,18 +124,13 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
             TimeProvider.System,
             cancellationToken);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        var refused = await AssertWriteRefusedAsync(committer, cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
         _ = await Assert.That((committer.IsStarted, (await log.GetStatusAsync(cancellationToken)).LastLogIndex)).IsEqualTo((false, last));
     }
 
     /// <summary>Authority the election state grants in another term than the tenure of the committer refuses retryably.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TenureTermMismatchRefuses(CancellationToken cancellationToken)
     {
@@ -165,18 +143,13 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
         _ = state.GrantAuthority(4UL);
         var last = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
+        var refused = await AssertWriteRefusedAsync(committer, cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(last);
     }
 
     /// <summary>A higher term seen while the write waits for the restart of the coordinator refuses it by the last check, before the append.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TermSeenDuringStartRefuses(CancellationToken cancellationToken)
     {
@@ -208,7 +181,6 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
     }
 
     /// <summary>A retry of an operation whose entry is in the log but unresolved stays unknown on a deposed leader, never a stale marker.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnresolvedRetryOnDeposedIsUnknown(CancellationToken cancellationToken)
     {
@@ -274,6 +246,15 @@ public sealed class ReplicaCommitterAuthorityTests : ServerUnitTestBase
 
         _ = await log.ObserveTermAsync(2UL, cancellationToken);
         return log;
+    }
+
+    private static Task<ServerCallException> AssertWriteRefusedAsync(ReplicaGroupCommitter committer, CancellationToken cancellationToken)
+    {
+        return NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     /// <summary>Followers that hold the leader log, whose probes can be held until the test releases them and whose batches can be held until canceled.</summary>

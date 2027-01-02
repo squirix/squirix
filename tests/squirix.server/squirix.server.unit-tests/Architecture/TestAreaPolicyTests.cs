@@ -22,7 +22,6 @@ public sealed partial class TestAreaPolicyTests : ServerUnitTestBase
     private static partial Regex NamespacePattern { get; }
 
     /// <summary>Each declared test namespace belongs to a registered area with a specific dependency restriction.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DeclaredAreasHavePolicies(CancellationToken cancellationToken)
     {

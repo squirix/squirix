@@ -25,7 +25,6 @@ namespace Squirix.Server.UnitTests.Persistence.Snapshot;
 public sealed class CoordinatorConcurrencyTests : IsolatedStorageTestBase
 {
     /// <summary>Concurrent trigger invocations evaluate shared trigger state; exactly one snapshot is published.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentTriggersPublishExactlyOnce(CancellationToken cancellationToken)
     {

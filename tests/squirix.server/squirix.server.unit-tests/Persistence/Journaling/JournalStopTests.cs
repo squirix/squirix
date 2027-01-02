@@ -36,7 +36,6 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     private static readonly TimeSpan StopBudget = TimeSpan.FromMilliseconds(250);
 
     /// <summary>A stop racing a disposal tears the journal down once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentStopAndDisposeTearDownOnce(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     }
 
     /// <summary>Disposal over a stalled flush logs the failure and does not throw; a later stop reports it, and finishes once the stall is released.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [NotInParallel]
     public async Task DisposeOverStalledFlushLogsAndDefers(CancellationToken cancellationToken)
@@ -73,7 +71,6 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     }
 
     /// <summary>A disposal that joins a stop attempt which then fails makes an attempt of its own and finishes the stop quietly.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeRetriesAfterFailingStop(CancellationToken cancellationToken)
     {
@@ -95,7 +92,6 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     }
 
     /// <summary>A stop with a full queue times out without touching the writer, and a retry completes once the queue drains.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <remarks>The drain performs real single-record commits and needs isolation from other disk workloads.</remarks>
     [Test]
     [NotInParallel]
@@ -137,7 +133,6 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     }
 
     /// <summary>A grace join that succeeds reports no failure and leaves nothing open.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveredGraceJoinReportsNoFailure(CancellationToken cancellationToken)
     {
@@ -157,7 +152,6 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     }
 
     /// <summary>Stopping drains pending writes and a retry with no remaining budget returns the same outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DrainedJournalAcceptsZeroBudgetRetry(CancellationToken cancellationToken)
     {
@@ -178,7 +172,6 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     }
 
     /// <summary>Once the writer exits, a pending apply still consumes the stop budget. A retry succeeds after apply.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingApplyTimesOutAfterWriterExit(CancellationToken cancellationToken)
     {
@@ -203,7 +196,6 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     }
 
     /// <summary>A stop over a stalled flush fails with a timeout and keeps the writer open; a retry after the release finishes the teardown.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [NotInParallel]
     public async Task StalledStopFailsThenRetryCompletes(CancellationToken cancellationToken)
@@ -226,7 +218,6 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     }
 
     /// <summary>Each admitted write owns its shutdown timeout, including a write published after the drain sweep.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [NotInParallel]
     public async Task StopTimeoutIsolatedPerWrite(CancellationToken cancellationToken)
@@ -272,7 +263,6 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     }
 
     /// <summary>A stop after the journal stopped, or was disposed, replays the outcome instead of tearing down again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StopAfterSuccessIsIdempotent(CancellationToken cancellationToken)
     {
@@ -287,7 +277,6 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     }
 
     /// <summary>An acknowledged frame whose write is stuck when the budget runs out is still written once the write returns, and the stop succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StuckWriteKeepsAcknowledgedFrame(CancellationToken cancellationToken)
     {

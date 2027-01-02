@@ -23,7 +23,6 @@ public sealed class VerifiedPeerCertificatesTests : ServerUnitTestBase
     private const int ExpiredEventId = 5012;
 
     /// <summary>Verifies a certificate that expires while its connection is open is refused from its expiry on, without another chain build.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CertificateExpiringWhileOpenIsRefused(CancellationToken cancellationToken)
     {
@@ -41,7 +40,6 @@ public sealed class VerifiedPeerCertificatesTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies each connection certificate reports its own expiry once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiryIsLoggedPerConnectionCertificate(CancellationToken cancellationToken)
     {
@@ -63,7 +61,6 @@ public sealed class VerifiedPeerCertificatesTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a certificate that expires while its connection is open is logged once with its NodeId, however many calls are refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiryOnOpenConnectionIsLoggedOnce(CancellationToken cancellationToken)
     {
@@ -103,7 +100,6 @@ public sealed class VerifiedPeerCertificatesTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a certificate checked before its validity starts is refused at the clock's time and not remembered as refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotYetValidCertificateIsRetried(CancellationToken cancellationToken)
     {
@@ -124,7 +120,6 @@ public sealed class VerifiedPeerCertificatesTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a certificate of an unconfigured peer is refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnconfiguredPeerIsRefused(CancellationToken cancellationToken)
     {
@@ -139,7 +134,6 @@ public sealed class VerifiedPeerCertificatesTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a certificate issued by another authority is refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UntrustedCertificateIsRefused(CancellationToken cancellationToken)
     {
@@ -153,7 +147,6 @@ public sealed class VerifiedPeerCertificatesTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies later calls with the certificate of a verified connection build no chain and report its NodeId.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VerifiedCertificateBuildsOneChain(CancellationToken cancellationToken)
     {

@@ -138,7 +138,6 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
     }
 
     /// <summary>A failed flush faults each active call independently and preserves an early cancellation.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task IsolatedCommitFailures(CancellationToken token)
     {
@@ -230,7 +229,6 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
     }
 
     /// <summary>The conditional decision reads the clock after membership freezes, before the WAL append.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task CancellationDuringProjection(CancellationToken token)
     {

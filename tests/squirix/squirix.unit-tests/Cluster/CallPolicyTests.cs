@@ -27,7 +27,6 @@ public sealed class CallPolicyTests
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
     /// <summary>The per-attempt timeout runs on the policy clock, with no real delay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AttemptTimeoutRunsOnPolicyClock(CancellationToken cancellationToken)
     {
@@ -45,7 +44,6 @@ public sealed class CallPolicyTests
     }
 
     /// <summary>Rejects new calls after BeginDrain.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BeginDrainRejectsNewCallsAsync(CancellationToken cancellationToken)
     {
@@ -61,7 +59,6 @@ public sealed class CallPolicyTests
     }
 
     /// <summary>The operation budget expires on its own clock, with no real delay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BudgetExpiresOnBudgetClock(CancellationToken cancellationToken)
     {
@@ -81,7 +78,6 @@ public sealed class CallPolicyTests
     }
 
     /// <summary>Concurrent calls on one policy expire on their own operation clocks.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentBudgetsExpireIndependently(CancellationToken cancellationToken)
     {
@@ -236,7 +232,6 @@ public sealed class CallPolicyTests
     }
 
     /// <summary>Stops on non-retryable Rpc status.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExecuteAsyncStopsNonRetryableRpcAsync(CancellationToken cancellationToken)
     {
@@ -313,7 +308,6 @@ public sealed class CallPolicyTests
     }
 
     /// <summary>A payload limit rejection remains terminal even though temporary resource exhaustion is retryable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PayloadLimitRejectionIsNotRetried(CancellationToken cancellationToken)
     {
@@ -337,7 +331,6 @@ public sealed class CallPolicyTests
     }
 
     /// <summary>Rejects a call queued behind the concurrency gate when drain begins before execution.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedCallRejectedOnDrainAsync(CancellationToken cancellationToken)
     {
@@ -400,7 +393,6 @@ public sealed class CallPolicyTests
     }
 
     /// <summary>Stops on HttpRequestException when maxAttempts is 1.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StopsHttpWhenMaxAttemptsIsOneAsync(CancellationToken cancellationToken)
     {

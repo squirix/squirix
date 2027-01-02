@@ -39,7 +39,6 @@ public sealed class UnseededRepairTests : IsolatedStorageTestBase
     /// With n2 at the leader's term, n3 gets the state with the ceiling flag and is admitted; only n2 is asked for its term, and no entry is sent
     /// to n3 before the transfer.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CeilingRepairsUnseededFollower(CancellationToken cancellationToken)
     {
@@ -63,7 +62,6 @@ public sealed class UnseededRepairTests : IsolatedStorageTestBase
     /// At five replicas the ceiling needs two of the three members other than the leader and the wiped one; a copy that lost its disk too is not
     /// counted, and the highest answer is reported.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FiveReplicasNeedTwoAnswers(CancellationToken cancellationToken)
     {
@@ -85,7 +83,6 @@ public sealed class UnseededRepairTests : IsolatedStorageTestBase
     }
 
     /// <summary>At four replicas the ceiling needs both members other than the leader and the wiped one: with the leader they are three of four.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FourReplicasNeedTwoAnswers(CancellationToken cancellationToken)
     {
@@ -104,7 +101,6 @@ public sealed class UnseededRepairTests : IsolatedStorageTestBase
     }
 
     /// <summary>A member at a term above the leader's stops the repair before anything is captured or sent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermStopsRepair(CancellationToken cancellationToken)
     {
@@ -128,7 +124,6 @@ public sealed class UnseededRepairTests : IsolatedStorageTestBase
     /// in it. Here n1 leads group n2 in term 2, n3 lost its disk after it voted in term 3, and n2 holds term 3. The stale leader observes term 3,
     /// which steps it down, and sends n3 nothing.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The group log n2 is not open.</exception>
     [Test]
     public async Task StaleLeaderStepsDownBeforeRepair(CancellationToken cancellationToken)

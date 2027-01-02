@@ -40,7 +40,6 @@ public sealed class StateTransferFailoverTests
     /// leader stops, and the returned follower is repaired by the member that now leads. Once the leader returns behind a cut link, the survivor
     /// stops: the repaired follower wins the election, because the returned leader lacks what it holds, and a client reads every key through it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(180_000)]
     [ExecutionPriority(Priority.Critical)]

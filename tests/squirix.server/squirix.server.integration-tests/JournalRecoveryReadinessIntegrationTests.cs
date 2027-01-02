@@ -26,7 +26,6 @@ public sealed class JournalRecoveryReadinessIntegrationTests : NodeIntegrationTe
     /// Ensures non-blocking recovery keeps <c language="csharp">/health/ready</c> unhealthy until replay completes,
     /// cache reads stay empty until replay, and durable writes wait for the startup gate.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NonBlockingRecoveryUnblocksWrites(CancellationToken cancellationToken)
     {

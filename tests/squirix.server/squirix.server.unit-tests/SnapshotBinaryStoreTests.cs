@@ -27,7 +27,6 @@ public sealed class SnapshotBinaryStoreTests : ServerUnitTestBase
     private static readonly byte[] SampleBytes = [1, 2, 3];
 
     /// <summary>A load skips the entries expired as of the given server clock time and keeps every entry without one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadSkipsEntriesExpiredAsOfServerClock(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class SnapshotBinaryStoreTests : ServerUnitTestBase
     }
 
     /// <summary>Streaming reader rejects snapshots with a corrupted file CRC footer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadStrictAsyncRejectsCorruptedFileCrc(CancellationToken cancellationToken)
     {
@@ -76,7 +74,6 @@ public sealed class SnapshotBinaryStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A record declaring a near-uint.MaxValue body length surfaces InvalidDataException instead of an OverflowException or a multi-GB scratch allocation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadStrictAsyncRejectsNearMaxBodyLength(CancellationToken cancellationToken)
     {
@@ -102,7 +99,6 @@ public sealed class SnapshotBinaryStoreTests : ServerUnitTestBase
     }
 
     /// <summary>An oversized snapshot record body length is rejected during load instead of allocating multiple GB for the scratch buffer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadStrictAsyncRejectsOversizedRecord(CancellationToken cancellationToken)
     {
@@ -131,7 +127,6 @@ public sealed class SnapshotBinaryStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A record declaring a body that extends past the file footer is rejected instead of reading out of bounds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadStrictAsyncRejectsPastFooter(CancellationToken cancellationToken)
     {
@@ -160,7 +155,6 @@ public sealed class SnapshotBinaryStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A record of an unknown kind is rejected as unsupported, not reported as a truncated record.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadStrictAsyncRejectsUnknownRecordKind(CancellationToken cancellationToken)
     {
@@ -189,7 +183,6 @@ public sealed class SnapshotBinaryStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A snapshot rejected for an invalid header leaves no open handle behind, so the file can be taken exclusively right away.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoadStrictAsyncReleasesFileOnBadHeader(CancellationToken cancellationToken)
     {
@@ -218,7 +211,6 @@ public sealed class SnapshotBinaryStoreTests : ServerUnitTestBase
     }
 
     /// <summary>Writes mixed entries and idempotency records, then loads them back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteAndReadRoundTripMixedEntries(CancellationToken cancellationToken)
     {

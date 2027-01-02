@@ -29,7 +29,6 @@ public sealed class ReplicatedIdempotencyTests
     /// A committed entry whose effect writes no cache frame is answered with its committed outcome as well: a journal shutdown after the
     /// group commit is not a failure of the write.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FramelessCommitStaysSuccess(CancellationToken cancellationToken)
     {
@@ -54,7 +53,6 @@ public sealed class ReplicatedIdempotencyTests
     /// After the owner restarted, a retry with the same operation id reaches the committer, which replays the group outcome: nothing is
     /// appended to the group log again.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartRetryReplaysGroupOutcome(CancellationToken cancellationToken)
     {
@@ -95,7 +93,6 @@ public sealed class ReplicatedIdempotencyTests
     /// The group committed and applied the write, then the journal shut down before any cache-journal frame: the group log is the durable
     /// source, so the caller gets the committed outcome and not an unknown one.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ShutdownAfterCommitStaysSuccess(CancellationToken cancellationToken)
     {

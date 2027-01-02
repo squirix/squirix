@@ -15,7 +15,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class AppliedIndexSignalTests
 {
     /// <summary>Canceling one reader leaves its peer alive; canceling the last reader removes its target.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationRemovesOnlyUnusedTargets(CancellationToken cancellationToken)
     {
@@ -35,7 +34,6 @@ public sealed class AppliedIndexSignalTests
     }
 
     /// <summary>Different targets survive smaller advances; a jump completes every covered target.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotifyCompletesOnlyReachedTargets(CancellationToken cancellationToken)
     {
@@ -56,7 +54,6 @@ public sealed class AppliedIndexSignalTests
     }
 
     /// <summary>A reset downward makes a previously reached target wait again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ResetDoesNotReuseEarlierCompletion(CancellationToken cancellationToken)
     {

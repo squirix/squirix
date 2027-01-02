@@ -7,6 +7,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Node.App;
 using Squirix.Server.TestKit.Logging;
 using Squirix.StressTests.Support;
+using Squirix.Testing.Storage;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -36,7 +37,6 @@ public sealed class DurableMutationCutStressTests : IsolatedStorageTestBase
     /// With writers on distinct keys that never pause, every requested cut still captures, and at capture no admitted
     /// writer is left unapplied.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CutsCompleteUnderSustainedGroupedWrites(CancellationToken cancellationToken)
     {

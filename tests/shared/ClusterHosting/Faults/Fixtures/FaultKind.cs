@@ -1,4 +1,4 @@
-namespace Squirix.StressTests.Fixtures;
+namespace Squirix.Testing.ClusterHosting.Fixtures;
 
 /// <summary>A kind of fault a <see cref="FaultSchedule" /> hands out.</summary>
 internal enum FaultKind

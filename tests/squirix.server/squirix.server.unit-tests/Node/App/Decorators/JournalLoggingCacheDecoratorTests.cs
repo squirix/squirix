@@ -29,7 +29,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     private const string CacheName = "cache";
 
     /// <summary>TryAdd skips the journal when the key already exists.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddSkipsJournalWhenKeyExists(CancellationToken cancellationToken)
     {
@@ -42,7 +41,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     }
 
     /// <summary>With a raw reader the decision read never goes through the inner cache read path, so only the memory apply counts as an access.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DecisionReadBypassesInnerRead(CancellationToken cancellationToken)
     {
@@ -62,7 +60,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     }
 
     /// <summary>Local-owner remove appends a journal record then applies memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LocalOwnerRemoveAppendsJournal(CancellationToken cancellationToken)
     {
@@ -77,7 +74,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     }
 
     /// <summary>Local-owner set appends a put journal record.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LocalOwnerSetEntryAppendsJournal(CancellationToken cancellationToken)
     {
@@ -91,7 +87,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     }
 
     /// <summary>Local-owner touch appends one put record holding the touched entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LocalOwnerTouchAppendsJournal(CancellationToken cancellationToken)
     {
@@ -111,7 +106,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     }
 
     /// <summary>JournalPayloadPrepareCacheDecorator.UpdateAsync delegates to the journal decorator for an existing key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PayloadPrepareUpdateDelegatesToJournal(CancellationToken cancellationToken)
     {
@@ -125,7 +119,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     }
 
     /// <summary>Removing the expiration of a missing key returns false without journaling.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PersistMissingKeyAppendsNoJournal(CancellationToken cancellationToken)
     {
@@ -137,7 +130,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     }
 
     /// <summary>Removing the expiration of an entry with a deadline appends one put record and clears the deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PersistWithDeadlineAppendsJournal(CancellationToken cancellationToken)
     {
@@ -152,7 +144,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     }
 
     /// <summary>Removing the expiration of an entry that has none returns false without journaling.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PersistWithoutDeadlineAppendsNoJournal(CancellationToken cancellationToken)
     {
@@ -165,7 +156,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     }
 
     /// <summary>Touch returns false without journaling when the key is missing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchMissingKeyAppendsNoJournal(CancellationToken cancellationToken)
     {
@@ -177,7 +167,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     }
 
     /// <summary>Update on an existing local-owner key appends a put journal record and applies the memory update.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateExistingKeyAppendsAndApplies(CancellationToken cancellationToken)
     {
@@ -194,7 +183,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     }
 
     /// <summary>Update returns false without journaling when the key is missing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateMissingKeyAppendsNoJournal(CancellationToken cancellationToken)
     {
@@ -206,7 +194,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     }
 
     /// <summary>Update skips the journal when the key has vanished before the durable decision.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateSkipsJournalWhenKeyVanishes(CancellationToken cancellationToken)
     {

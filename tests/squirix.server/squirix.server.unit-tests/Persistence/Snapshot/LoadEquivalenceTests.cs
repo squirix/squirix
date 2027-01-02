@@ -18,7 +18,6 @@ public sealed class LoadEquivalenceTests : IsolatedStorageTestBase
     private const int SmallEntryCount = 300;
 
     /// <summary>An empty snapshot loads to nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EmptySnapshotLoadsEmpty(CancellationToken cancellationToken)
     {
@@ -31,7 +30,6 @@ public sealed class LoadEquivalenceTests : IsolatedStorageTestBase
     }
 
     /// <summary>Expired entries are skipped only when a cut-off is given.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredEntriesAreSkippedOnlyWithCutoff(CancellationToken cancellationToken)
     {
@@ -48,7 +46,6 @@ public sealed class LoadEquivalenceTests : IsolatedStorageTestBase
     }
 
     /// <summary>Opaque JSON bytes that are not valid JSON survive a snapshot round trip byte for byte.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InvalidJsonSurvivesSnapshot(CancellationToken cancellationToken)
     {

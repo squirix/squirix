@@ -34,7 +34,6 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
     private readonly Meter _testMeter = new("test");
 
     /// <summary>Once a snapshot has published, the capture buffers hold no entry or idempotency record references.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CaptureBuffersAreEmptyAfterPublish(CancellationToken cancellationToken)
     {
@@ -62,7 +61,6 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>A manifest rewritten while the snapshot waits for its checkpoint ack, as a compaction does, aborts the publish.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishAbortsOnManifestChange(CancellationToken cancellationToken)
     {
@@ -87,7 +85,6 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>A snapshot canceled while it waits for its checkpoint ack is not published, even though the flush later succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishAbortsWhenAckWaitCanceled(CancellationToken cancellationToken)
     {
@@ -107,7 +104,6 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>A checkpoint ack faulted by a failing fsync aborts the snapshot: no manifest entry, no completion event.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishAbortsWhenCheckpointAckFaults(CancellationToken cancellationToken)
     {
@@ -128,7 +124,6 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>A snapshot publishes while the node reports critical memory pressure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotPublishesWhileMemoryIsCritical(CancellationToken cancellationToken)
     {
@@ -162,7 +157,7 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
         var available = window.Available;
         var first = CacheKey.Default("first");
         var later = CacheKey.Default("later");
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(11), 1);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(11));
         var pending = await queue.TakeAsync(0, 512, token);
         pending.PublishPut(first, JournalEntryPayloadKit.Encode(entry));
         _ = await Assert.That(await pending.Completion).IsEqualTo(1UL);

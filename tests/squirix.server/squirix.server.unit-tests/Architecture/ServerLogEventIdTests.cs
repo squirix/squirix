@@ -24,7 +24,6 @@ public sealed partial class ServerLogEventIdTests
     private static partial Regex DescriptorPattern { get; }
 
     /// <summary>Checks all event descriptors, including those on private component types.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task EventIdsShouldBeUnique(CancellationToken cancellationToken)
     {

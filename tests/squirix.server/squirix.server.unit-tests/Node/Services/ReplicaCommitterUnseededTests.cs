@@ -37,7 +37,6 @@ public sealed class ReplicaCommitterUnseededTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>Once the owner completed its copy, the same committer starts, verifies its followers, and commits a write.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompletedOwnerLeadsAtTermOne(CancellationToken cancellationToken)
     {
@@ -57,7 +56,6 @@ public sealed class ReplicaCommitterUnseededTests : ServerUnitTestBase
     }
 
     /// <summary>A promotion over an unseeded copy is retried, not faulted: it answers that nothing is committed and leaves the copy as it was.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PromotionOverUnseededCopyIsRetried(CancellationToken cancellationToken)
     {
@@ -77,7 +75,6 @@ public sealed class ReplicaCommitterUnseededTests : ServerUnitTestBase
     }
 
     /// <summary>The readiness loop reports an unseeded owner as waiting for the first start, as information, and logs no blocked warning.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnseededOwnerIsReportedWithoutWarning(CancellationToken cancellationToken)
     {
@@ -97,7 +94,6 @@ public sealed class ReplicaCommitterUnseededTests : ServerUnitTestBase
     }
 
     /// <summary>A read over an unseeded copy, of the entry or of the value, is refused instead of answering from an empty cache, and is served once the copy is complete.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnseededOwnerRefusesRead(CancellationToken cancellationToken)
     {
@@ -129,7 +125,6 @@ public sealed class ReplicaCommitterUnseededTests : ServerUnitTestBase
     }
 
     /// <summary>An add of a stored key over an unseeded static copy is refused as no leader authority instead of answered false from an empty or stale cache.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnseededOwnerRefusesStoredKeyAdd(CancellationToken cancellationToken)
     {
@@ -152,7 +147,6 @@ public sealed class ReplicaCommitterUnseededTests : ServerUnitTestBase
     }
 
     /// <summary>A write over an unseeded copy is refused as Unavailable, nothing is appended or applied, and the committer does not start.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnseededOwnerRefusesWrite(CancellationToken cancellationToken)
     {
@@ -180,7 +174,6 @@ public sealed class ReplicaCommitterUnseededTests : ServerUnitTestBase
     }
 
     /// <summary>Verification over an unseeded copy reports the group as waiting for its first start on every pass and probes no follower.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnseededOwnerVerificationWaitsForStart(CancellationToken cancellationToken)
     {

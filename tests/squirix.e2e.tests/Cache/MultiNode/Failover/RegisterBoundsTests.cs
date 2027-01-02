@@ -12,7 +12,6 @@ namespace Squirix.E2ETests.Cache.MultiNode.Failover;
 public sealed class RegisterBoundsTests
 {
     /// <summary>Each stale or invented value must be rejected even in shuffled input.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ShuffledReadsKeepTheirIntervals(CancellationToken token)
     {
@@ -55,7 +54,6 @@ public sealed class RegisterBoundsTests
     }
 
     /// <summary>All writes ending exactly at a read's start still overlap it; one tick later the highest acknowledged value is required.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task TiedWriteEndsUseStrictReadBoundary(CancellationToken token)
     {

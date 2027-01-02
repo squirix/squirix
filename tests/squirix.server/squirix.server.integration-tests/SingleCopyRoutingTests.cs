@@ -30,7 +30,6 @@ public sealed class SingleCopyRoutingTests : NodeIntegrationTestBase
     private Uri UriB => Fixture.UriB;
 
     /// <summary>Reads sent to a non-owner are forwarded to the key owner and return what the owner holds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedReadsReturnOwnerState(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class SingleCopyRoutingTests : NodeIntegrationTestBase
     }
 
     /// <summary>A repeated raw remove evaluates the replacement at its owner.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardedRemoveUsesCurrentState(CancellationToken cancellationToken)
     {

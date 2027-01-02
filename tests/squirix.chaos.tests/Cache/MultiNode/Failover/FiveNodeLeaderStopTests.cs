@@ -1,10 +1,7 @@
-extern alias Sdk;
-
 using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Sdk::Squirix;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Assertions;
@@ -33,7 +30,6 @@ public sealed class FiveNodeLeaderStopTests
     /// The leader of the group stops under a register workload and a new leader is elected among the four survivors; then that leader stops
     /// under a second workload, and the three nodes left, still a majority of five, elect a third leader and serve.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">A step other than an assertion failed; the message carries the failover timeline.</exception>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
@@ -109,8 +105,8 @@ public sealed class FiveNodeLeaderStopTests
         string dump)
     {
         var (one, two) = runs;
-        _ = await Assert.That(one.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
-        _ = await Assert.That(two.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
+        _ = await Assert.That(one.Read).IsEqualTo(new(true, 1L)).Because(dump);
+        _ = await Assert.That(two.Read).IsEqualTo(new(true, 1L)).Because(dump);
         _ = await Assert.That(one.StoppedWhileAcked).IsTrue().Because(dump);
         _ = await Assert.That(two.StoppedWhileAcked).IsTrue().Because(dump);
         _ = await Assert.That(scope.Four).Contains(leaders.Second.NodeId).Because(dump);

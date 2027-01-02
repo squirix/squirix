@@ -33,7 +33,6 @@ public sealed class GroupLogRetentionTests : NodeIntegrationTestBase
     private static readonly TimeSpan ManualMaintenanceInterval = TimeSpan.FromDays(1);
 
     /// <summary>The owner's applied index follows its commit index through the production maintenance timer, so no committed payload stays retained in memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaderAppliedFollowsCommit(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class GroupLogRetentionTests : NodeIntegrationTestBase
     }
 
     /// <summary>A restarted owner persists its applied index and reloads no payload that was already applied.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaderRestartLoadsOnlyUnappliedPayloads(CancellationToken cancellationToken)
     {

@@ -38,7 +38,6 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
 
     /// <summary>Recovers an acknowledged entry with a stale commit watermark after a cold restart.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

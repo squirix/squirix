@@ -1,12 +1,9 @@
-extern alias Sdk;
-
 using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
-using Sdk::Squirix;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
@@ -31,7 +28,6 @@ public sealed class WipedFollowerTests
     private const string Group = "nodeA";
 
     /// <summary>The follower restarts without its data; the group serves through the survivors, and the restarted node is repaired and answers ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
     public async Task WipedFollowerIsRepaired(CancellationToken cancellationToken)
@@ -66,7 +62,7 @@ public sealed class WipedFollowerTests
         using var readiness = new HttpRequestMessage(HttpMethod.Get, new Uri(cluster.GetManagementUri(follower), "/health/ready"));
         using var ready = await invoker.SendAsync(readiness, cancellationToken);
 
-        _ = await Assert.That(read).IsEqualTo(new CacheValueResult<long>(true, 2L)).Because(Eventually.Dump(attempts));
+        _ = await Assert.That(read).IsEqualTo(new(true, 2L)).Because(Eventually.Dump(attempts));
         _ = await Assert.That(ready.StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 }

@@ -22,7 +22,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class ReplicaMutationTests : ServerUnitTestBase
 {
     /// <summary>A second try-add for the same key reports false with a matching outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddDuplicateFails(CancellationToken cancellationToken)
     {
@@ -41,7 +40,6 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
     }
 
     /// <summary>A preparing that faults while reading the local entry propagates the fault, so the reserved log index is left unconsumed for a retry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedPreparePropagatesFault(CancellationToken cancellationToken)
     {
@@ -71,7 +69,6 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
     }
 
     /// <summary>Expiration removal is a client mutation: it is scoped to its cache and recorded as a user mutation, not as a tombstone.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpirationIsUserMutation(CancellationToken cancellationToken)
     {
@@ -86,7 +83,6 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
     }
 
     /// <summary>Expiration removal reports whether an expiration was present.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpirationReportsPresence(CancellationToken cancellationToken)
     {
@@ -113,7 +109,6 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
     }
 
     /// <summary>Remove records only whether a live entry was removed, then reports missing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveReturnsBoolean(CancellationToken cancellationToken)
     {
@@ -136,7 +131,6 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
     }
 
     /// <summary>A prepared set applies and reads back through the record.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetAppliesThroughRecord(CancellationToken cancellationToken)
     {
@@ -155,7 +149,6 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
     }
 
     /// <summary>Touch succeeds only for present keys.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchRequiresPresentKey(CancellationToken cancellationToken)
     {
@@ -175,7 +168,6 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
     }
 
     /// <summary>Update replaces the value of a present key only.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateRequiresPresentKey(CancellationToken cancellationToken)
     {

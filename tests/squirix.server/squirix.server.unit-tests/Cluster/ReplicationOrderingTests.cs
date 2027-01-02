@@ -20,7 +20,6 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
     private readonly ReplicaLogIndexSequencer _concurrentSequencer = new(0);
 
     /// <summary>Capacity and stripe leases are released after completion and cancellation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelledMutationReleasesKeyGate(CancellationToken cancellationToken)
     {
@@ -63,7 +62,6 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Concurrent mutations receive distinct increasing indexes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentMutationsGetOrderedIndexes(CancellationToken cancellationToken)
     {
@@ -85,7 +83,6 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Disposing the gate faults an entry queued on the capacity and one queued on a key stripe, and a lease still out returns its slot without a throw.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeFaultsQueuedEntries(CancellationToken cancellationToken)
     {
@@ -118,7 +115,6 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
     }
 
     /// <summary>An exhausted index is refused at reservation time instead of handed out and failed later.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExhaustedLogIndexRefusesReservation(CancellationToken cancellationToken)
     {
@@ -138,7 +134,6 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A failed local append leaves its index available to the next mutation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedLocalAppendDoesNotLeaveIndexGap(CancellationToken cancellationToken)
     {
@@ -152,7 +147,6 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A lease that outlives the gate's disposal frees its slot quietly instead of throwing <see cref="ObjectDisposedException" />.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaseReleaseAfterGateDisposeDoesNotThrow(CancellationToken cancellationToken)
     {
@@ -167,7 +161,6 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A range that would run past the last index is refused at reservation time, while one that ends exactly before it is granted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RangePastLastIndexRefusesReservation(CancellationToken cancellationToken)
     {
@@ -183,7 +176,6 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A released range consumes no index: the next reservation starts at the same place.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReleasedRangeConsumesNoIndex(CancellationToken cancellationToken)
     {
@@ -196,7 +188,6 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A reserved range of indexes advances the sequencer by its whole count once appended, and the next reservation starts right after it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReservedRangeAdvancesByItsCount(CancellationToken cancellationToken)
     {
@@ -212,7 +203,6 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
     }
 
     /// <summary>An append on a reservation the sequencer has already moved past fails, and still frees the gate.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleAppendThrowsAndReleasesGate(CancellationToken cancellationToken)
     {
@@ -229,7 +219,6 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Releasing a reservation the sequencer has already moved past keeps the exception the commit unwinds with, and frees the gate.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleReleaseKeepsUnwindingException(CancellationToken cancellationToken)
     {

@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests.Cluster.Transport;
 public sealed class BoundedDialTests
 {
     /// <summary>A request its caller cancels while it dials stays a cancellation, as a per-attempt timeout or a deadline would.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerCancelStaysCancellation(CancellationToken cancellationToken)
     {
@@ -40,7 +39,6 @@ public sealed class BoundedDialTests
     }
 
     /// <summary>Both default and redirected peer endpoints register their live transport.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DefaultAndRedirectedEndpointsAreTracked(CancellationToken cancellationToken)
     {
@@ -71,7 +69,6 @@ public sealed class BoundedDialTests
     }
 
     /// <summary>A dial that outlasts the dial timeout fails the request with a connection error caused by an I/O failure carrying the timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DialTimeoutIsConnectionError(CancellationToken cancellationToken)
     {
@@ -93,7 +90,6 @@ public sealed class BoundedDialTests
     public async Task ShortDialTimeoutIsRefused(long ticks) => _ = await Assert.That(ForwardingCallPolicyDefaults.ValidateConnectTimeout(TimeSpan.FromTicks(ticks))).IsNotNull();
 
     /// <summary>Within one dial timeout after a dial timed out, the next request fails the same way at once, without dialing again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimedOutDialFailsNextAtOnce(CancellationToken cancellationToken)
     {

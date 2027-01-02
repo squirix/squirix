@@ -26,7 +26,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     private static readonly ReadOnlyMemory<byte> Fingerprint = ReadOnlyMemory<byte>.Of(9);
 
     /// <summary>A cancellation that lands after the term step became durable does not undo the vote: it is granted and the election state learns the term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelAfterTermStepFinishesVote(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A cancellation before the term step throws and leaves nothing durable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelBeforeTermStepLeavesNothing(CancellationToken cancellationToken)
     {
@@ -70,7 +68,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A log mismatch still comes from the live leader: it names the leader, which then repairs the follower.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LogMismatchIsLeaderContact(CancellationToken cancellationToken)
     {
@@ -85,7 +82,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A pre-vote from a node outside the replica set is refused before the log, while a member's pre-vote is answered.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NonMemberPreVoteRefused(CancellationToken cancellationToken)
     {
@@ -101,7 +97,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A vote request from a node outside the replica set changes nothing: no term, no vote, no deposed leader, no election reset.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NonMemberVoteRefused(CancellationToken cancellationToken)
     {
@@ -125,7 +120,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A follower whose log adopted the fingerprint of one failover mode refuses every replication call of the other mode, unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OtherFailoverModeIsTopologyMismatch(CancellationToken cancellationToken)
     {
@@ -152,7 +146,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     }
 
     /// <summary>An accepted heartbeat names its leader; a pre-vote within the election timeout is refused, and answered once it expired.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreVoteRefusedWhileLeaderIsLive(CancellationToken cancellationToken)
     {
@@ -176,7 +169,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A leader with authority refuses the pre-votes of its group: it is the live leader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreVoteRefusedWhileLeading(CancellationToken cancellationToken)
     {
@@ -194,7 +186,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     }
 
     /// <summary>In a four-node cluster with three replicas, a configured node outside the replica set of the group gets no vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RingNodeOutsideGroupRefused(CancellationToken cancellationToken)
     {
@@ -222,7 +213,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A stale-term append is no leader contact: it neither names a leader nor delays the election.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleAppendIsNoLeaderContact(CancellationToken cancellationToken)
     {
@@ -241,7 +231,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A group no election driver runs for answers a pre-vote from its log right after a leader contact, exactly as before.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UndrivenGroupAnswersPreVote(CancellationToken cancellationToken)
     {
@@ -256,7 +245,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A vote the log made durable at a higher term reaches the election state, so a leader of an older term cannot gain authority.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteTermDeposesOlderLeader(CancellationToken cancellationToken)
     {

@@ -22,7 +22,6 @@ public sealed class DynamicTopologyProbeTests
     private static readonly Uri Endpoint = new("https://localhost:7100");
 
     /// <summary>A single misplaced hash in the remainder allocation still requires movement.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task BalancedMapMustMatchPlannedCounts(CancellationToken token)
     {
@@ -42,7 +41,6 @@ public sealed class DynamicTopologyProbeTests
     }
 
     /// <summary>A balanced but older map cannot satisfy the applied revision requirement.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task BalancedMapMustReachMinimumRevision(CancellationToken token)
     {
@@ -88,7 +86,6 @@ public sealed class DynamicTopologyProbeTests
     }
 
     /// <summary>A complete map without a serving leader still fails at the original deadline.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task MissingLeaderFailsAtOriginalBound(CancellationToken token)
     {
@@ -103,7 +100,6 @@ public sealed class DynamicTopologyProbeTests
     }
 
     /// <summary>Cancellation requested by the caller stays cancellation.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task PreservesCallerCancellation(CancellationToken token)
     {
@@ -119,7 +115,6 @@ public sealed class DynamicTopologyProbeTests
     }
 
     /// <summary>Transport failure must not be reported as a successful map containing zero groups.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ReportsUnavailableTopology(CancellationToken token)
     {
@@ -138,7 +133,6 @@ public sealed class DynamicTopologyProbeTests
     }
 
     /// <summary>A stalled call leaves time for a fresh read of the same process.</summary>
-    /// <param name="token">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">A retry changed the endpoint or reused a deadline.</exception>
     [Test]
     public async Task RetriesAfterBoundedRead(CancellationToken token)

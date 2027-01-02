@@ -26,7 +26,6 @@ public sealed class GroupBootstrapTests : ServerUnitTestBase
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
     /// <summary>The complete flag read without the gate follows the copy: unset while fresh or offered, set by either completion and by reopening a complete copy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompleteFlagFollowsTheCopy(CancellationToken cancellationToken)
     {
@@ -56,7 +55,6 @@ public sealed class GroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A completion of another topology is refused and leaves the copy unseeded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompletionChecksTopology(CancellationToken cancellationToken)
     {
@@ -123,7 +121,6 @@ public sealed class GroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A copy without an offer is not completed by a member call and stays as it was.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompletionNeedsAnOffer(CancellationToken cancellationToken)
     {
@@ -139,7 +136,6 @@ public sealed class GroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>An incomplete copy refuses the offer as not ready and the completion and appends as incomplete, and nothing completes it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IncompleteCopyRefusesEverything(CancellationToken cancellationToken)
     {
@@ -166,7 +162,6 @@ public sealed class GroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>An unseeded copy accepts an offer, holds it in both slots, and accepts it again, which holds it in both slots again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OfferIsAcceptedAndIdempotent(CancellationToken cancellationToken)
     {
@@ -187,7 +182,6 @@ public sealed class GroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>A complete copy refuses an offer as not ready, and an offer of another topology is refused without being recorded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OfferRefusals(CancellationToken cancellationToken)
     {
@@ -210,7 +204,6 @@ public sealed class GroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>An offered copy completes on a member call, keeps its topology and term, and holds the complete record in both slots.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OfferedCopyCompletes(CancellationToken cancellationToken)
     {
@@ -232,7 +225,6 @@ public sealed class GroupBootstrapTests : ServerUnitTestBase
     }
 
     /// <summary>The completion of the owner completes an unseeded copy, which then takes entries, and refuses a copy that is complete already.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnerCompletionCompletesCopy(CancellationToken cancellationToken)
     {

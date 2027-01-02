@@ -97,7 +97,6 @@ public sealed class ReplicaElectionServiceTests : ServerUnitTestBase
     private static readonly ElectionTimerOptions Quiet = new() { ElectionTimeout = TimeSpan.FromHours(1), MaxJitter = TimeSpan.FromHours(1), JitterSeed = 7UL };
 
     /// <summary>A leader with authority whose appends to its own log stay blocked gives the group up and logs it once, as a warning, naming the group and the term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendTimeoutIsLoggedOnce(CancellationToken cancellationToken)
     {
@@ -125,7 +124,6 @@ public sealed class ReplicaElectionServiceTests : ServerUnitTestBase
     }
 
     /// <summary>A leader with authority whose apply stands still gives the group up and logs it once, as a warning, naming the group and the term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyTimeoutIsLoggedOnce(CancellationToken cancellationToken)
     {
@@ -153,7 +151,6 @@ public sealed class ReplicaElectionServiceTests : ServerUnitTestBase
     }
 
     /// <summary>A leader that gets no authority within its deadline gives the group up and logs it once, as a warning, naming the group and the term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AuthorityTimeoutIsLoggedOnce(CancellationToken cancellationToken)
     {
@@ -181,7 +178,6 @@ public sealed class ReplicaElectionServiceTests : ServerUnitTestBase
     }
 
     /// <summary>A follower whose apply is blocked logs once per block, as a warning, that it does not campaign, and campaigns again when the block clears.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BlockedApplyIsLoggedOnce(CancellationToken cancellationToken)
     {
@@ -217,7 +213,6 @@ public sealed class ReplicaElectionServiceTests : ServerUnitTestBase
     /// A node whose election driver armed before its apply loop looked at the group waits for it, and a committed backlog it cannot apply
     /// then blocks it: the node never makes a self-vote durable, so its term is unchanged.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BlockedBacklogAtStartMakesNoSelfVote(CancellationToken cancellationToken)
     {
@@ -268,7 +263,6 @@ public sealed class ReplicaElectionServiceTests : ServerUnitTestBase
     /// The start of a graceful stop ends every loop before the hosted services stop, while the web server still drains: the own group stops
     /// heartbeating and loses its authority at once, so its followers can elect while the node finishes its requests in flight.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HostStoppingRevokesAuthorityBeforeDrain(CancellationToken cancellationToken)
     {
@@ -299,7 +293,6 @@ public sealed class ReplicaElectionServiceTests : ServerUnitTestBase
     }
 
     /// <summary>An ordinary step-down of a leader logs the step-down message and never the missed-deadline warning.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OrdinaryStepDownLogsStepDown(CancellationToken cancellationToken)
     {
@@ -327,7 +320,6 @@ public sealed class ReplicaElectionServiceTests : ServerUnitTestBase
     /// The own group at the provisional term is led at once and authorized once its leader-term entry is committed; a host stop ends every
     /// loop normally, logs one line, and revokes the authority.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnGroupLeadsUntilHostStops(CancellationToken cancellationToken)
     {
@@ -358,7 +350,6 @@ public sealed class ReplicaElectionServiceTests : ServerUnitTestBase
     }
 
     /// <summary>Groups of two replicas run no election loop: their owner leads them statically, and nothing is promoted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TwoReplicasRunNoLoop(CancellationToken cancellationToken)
     {

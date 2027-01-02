@@ -29,7 +29,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class RangeParticipantReplayTests
 {
     /// <summary>Releasing a later transfer never releases the earlier journal pin or permits a voting generation change.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task EarlierSourcePinSurvivesSiblingRelease(CancellationToken token)
     {

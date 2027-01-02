@@ -18,7 +18,6 @@ namespace Squirix.ChaosTests.Cluster.Replication;
 public sealed class ClusterLeaderProbeTests : ClusterLeaderProbeFixture
 {
     /// <summary>The no-election watch fails as soon as the majority elects a new leader after the leader is cut off.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -37,7 +36,6 @@ public sealed class ClusterLeaderProbeTests : ClusterLeaderProbeFixture
     }
 
     /// <summary>Nodes whose wall clocks run thirty seconds apart still elect one leader that every member follows.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -64,7 +62,6 @@ public sealed class ClusterLeaderProbeTests : ClusterLeaderProbeFixture
     /// A stopped leader is replaced, and the timeline records the loss, the later term, the new leader and convergence in order, at
     /// timestamps of the system monotonic clock.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

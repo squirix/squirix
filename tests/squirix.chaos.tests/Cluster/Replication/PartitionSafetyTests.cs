@@ -61,7 +61,6 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
     private static readonly TimeSpan Watch = Timing.Round * 3;
 
     /// <summary>A leader cut off while the majority elected a later term follows that term once the links heal, without authority.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -90,7 +89,6 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
     /// A follower cut off from the leader alone campaigns in vain: the other follower still hears the leader and refuses its pre-votes, so
     /// the leader keeps its authority and no term moves.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="TimeoutException">The isolated follower did not finish its campaigns within the watch cap.</exception>
     [Test]
     [Explicit]
@@ -141,7 +139,6 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
     }
 
     /// <summary>A leader cut off from both followers loses its authority and refuses writes, while the two followers elect a leader that commits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -170,7 +167,6 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
     /// Under quorum reads the leader serves a fenced read of what it committed, and after a failover the leader the majority elected serves
     /// the value it committed in its own term.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -198,7 +194,6 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
     /// A leader cut off from the majority does not commit what the majority commits, the authority its status reports refuses a read, and
     /// under quorum reads the read itself is refused, both right after the cut and once the leader lost its authority.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -249,7 +244,6 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
     }
 
     /// <summary>Leader after leader is cut off and returns: every term has at most one node with authority, at any time of the run.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -281,7 +275,6 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
     /// A follower cut off while the leader commits is repaired as soon as it answers again: with the readiness poll set to an hour, only
     /// its answer to the leader brings it back into the write quorum.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -313,7 +306,6 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
     }
 
     /// <summary>A group of five whose leader is cut off with one follower: the other three elect a leader and commit, the two never lead.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -346,7 +338,6 @@ public sealed class PartitionSafetyTests : NodeIntegrationTestBase
     }
 
     /// <summary>A group of four split two against two has no majority on either side: nobody holds authority until the links heal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

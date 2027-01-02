@@ -23,7 +23,6 @@ public sealed class ReplicaLeaderTenureTests : ServerUnitTestBase
     private const ulong Term = 2UL;
 
     /// <summary>A drained dispose answers not ready: the leader-term entry is refused as shutdown and no entry is recorded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposedLogRefusesNoopAsShutdown(CancellationToken cancellationToken)
     {
@@ -40,7 +39,6 @@ public sealed class ReplicaLeaderTenureTests : ServerUnitTestBase
     }
 
     /// <summary>A not-ready answer of a log that is not disposed stays a plain refusal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OpenLogRefusesNoopPlainly(CancellationToken cancellationToken)
     {

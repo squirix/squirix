@@ -26,7 +26,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class MtlsSocketHandshakeTests : ServerUnitTestBase
 {
     /// <summary>Ensures a trusted peer client certificate can complete TLS against the internal mTLS listener.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OutboundMtlsHandshakesInternalListener(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class MtlsSocketHandshakeTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures many new connections between the same two nodes build the peer chain once on each side.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RepeatedHandshakesBuildOneChainPerSide(CancellationToken cancellationToken)
     {

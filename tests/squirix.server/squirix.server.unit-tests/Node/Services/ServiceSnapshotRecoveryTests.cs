@@ -31,7 +31,6 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test");
 
     /// <summary>A snapshot of another format version in a background recovery is logged with the exception that names the version.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BackgroundRecoveryFailureLogsException(CancellationToken cancellationToken)
     {
@@ -48,7 +47,6 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Recovery loads the snapshot by its index from a data directory copied to a new location.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CopiedDirectoryRecoversSnapshot(CancellationToken cancellationToken)
     {
@@ -80,7 +78,6 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Manifest pointing at a missing snapshot path falls back to journal-only recovery.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MissingSnapshotFallsBackToJournal(CancellationToken cancellationToken)
     {
@@ -114,7 +111,6 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Loads a binary snapshot watermark and replays only journal records after it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotRecoveryReplaysJournalTail(CancellationToken cancellationToken)
     {

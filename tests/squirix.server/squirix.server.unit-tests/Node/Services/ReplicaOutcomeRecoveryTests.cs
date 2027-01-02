@@ -33,7 +33,6 @@ public sealed class ReplicaOutcomeRecoveryTests : ServerUnitTestBase
     /// Snapshot outcomes restore with their capture age and fill the store; the newest log outcomes take their places, so every retained
     /// log outcome replays and the stale snapshot outcomes are gone.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NewestLogOutcomesReplaceStale(CancellationToken cancellationToken)
     {
@@ -70,7 +69,6 @@ public sealed class ReplicaOutcomeRecoveryTests : ServerUnitTestBase
     /// A pinned tail entry keeps its place when the store is full: the newest log outcomes displace the oldest snapshot outcomes, and the
     /// store is trimmed to its capacity once the rebuild is done.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PinnedTailKeepsPlaceOverSnapshot(CancellationToken cancellationToken)
     {
@@ -126,7 +124,6 @@ public sealed class ReplicaOutcomeRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>An entry decided a moment less than the retention plus the clock skew allowance ago does not stop the read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadContinuesJustBeforeHorizonBoundary(CancellationToken cancellationToken)
     {
@@ -147,7 +144,6 @@ public sealed class ReplicaOutcomeRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>An entry decided exactly the retention plus the clock skew allowance ago stops the read, so the entries below it are not restored.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadStopsAtHorizonBoundary(CancellationToken cancellationToken)
     {
@@ -168,7 +164,6 @@ public sealed class ReplicaOutcomeRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>The read stops at the first entry decided the retention plus the clock skew allowance ago, so no older entry is restored.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadStopsPastRetentionAndSkewAllowance(CancellationToken cancellationToken)
     {
@@ -208,7 +203,6 @@ public sealed class ReplicaOutcomeRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A committed removal carries its original routing key after snapshot compaction and restart.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RemovedKeyOutcomeSurvivesCompaction(CancellationToken token)
     {
@@ -240,7 +234,6 @@ public sealed class ReplicaOutcomeRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>An identity that ran again after its first outcome expired replays the newest outcome, not the stale one a snapshot carries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReusedIdentityReplaysNewestOutcome(CancellationToken cancellationToken)
     {
@@ -266,7 +259,6 @@ public sealed class ReplicaOutcomeRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A committed membership entry never consumes capacity or creates a client retry outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VotingEntryHasNoClientOutcome(CancellationToken cancellationToken)
     {

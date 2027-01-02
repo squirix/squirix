@@ -23,7 +23,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed partial class CatalogSnapshotHostingTests
 {
     /// <summary>A successor closes a committed claim without consuming the old coordinator's pass.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task EvaluationOwnerStopsBeforeSampling(CancellationToken token)
     {

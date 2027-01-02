@@ -34,7 +34,6 @@ public sealed class JournalDecidedEntryUpdateTests : IsolatedStorageTestBase
     protected override string TempDirectoryName => "squirix-journal-decided-update";
 
     /// <summary>A touch of an entry that expires exactly now skips without a frame and drops the dead node from memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredAtNowIsSkippedAndDropped(CancellationToken cancellationToken)
     {
@@ -74,7 +73,6 @@ public sealed class JournalDecidedEntryUpdateTests : IsolatedStorageTestBase
     }
 
     /// <summary>An entry that expires one tick after now is still live for the decision, so a touch applies.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LiveByOneTickIsTouched(CancellationToken cancellationToken)
     {
@@ -87,7 +85,6 @@ public sealed class JournalDecidedEntryUpdateTests : IsolatedStorageTestBase
     }
 
     /// <summary>A large update of a missing key still appends nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MissingKeyLargeUpdateAppendsNothing(CancellationToken cancellationToken)
     {
@@ -101,7 +98,6 @@ public sealed class JournalDecidedEntryUpdateTests : IsolatedStorageTestBase
     }
 
     /// <summary>An update pins an off-millisecond deadline the entry already holds, so memory, journal and replay agree on the exact instant.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdatePinsHeldDeadlineEverywhere(CancellationToken cancellationToken)
     {

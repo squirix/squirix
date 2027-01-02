@@ -114,7 +114,6 @@ public sealed partial class RangeServingResponseTests
     }
 
     /// <summary>The second read arrives after the write but before the preceding round has finished.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Timeout(5000)]
     public async Task WarmConnectionRequiresNewRoundAfterAck(CancellationToken token)

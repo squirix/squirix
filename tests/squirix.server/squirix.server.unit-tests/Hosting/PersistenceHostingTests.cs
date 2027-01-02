@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class PersistenceHostingTests : IsolatedStorageTestBase
 {
     /// <summary>Ensures the default host does not register persistence services.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DefaultHostingSkipsPersistenceOptions(CancellationToken cancellationToken)
     {
@@ -36,7 +35,6 @@ public sealed class PersistenceHostingTests : IsolatedStorageTestBase
     }
 
     /// <summary>Ensures <see cref="SquirixServerOptions.UsePersistence" /> registers persistence options.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UsePersistenceRegistersItsOptions(CancellationToken cancellationToken)
     {

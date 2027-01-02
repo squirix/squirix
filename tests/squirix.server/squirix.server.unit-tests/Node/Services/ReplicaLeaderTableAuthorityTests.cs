@@ -21,7 +21,6 @@ public sealed class ReplicaLeaderTableAuthorityTests : ServerUnitTestBase
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(2);
 
     /// <summary>A higher term seen while waiting ends the wait at once without authority: this node will not get it in its term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermEndsWait(CancellationToken cancellationToken)
     {
@@ -39,7 +38,6 @@ public sealed class ReplicaLeaderTableAuthorityTests : ServerUnitTestBase
     }
 
     /// <summary>A leader waiting for its authority gets it as soon as its leader-term entry is committed, long before the timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitEndsWithAuthority(CancellationToken cancellationToken)
     {
@@ -57,7 +55,6 @@ public sealed class ReplicaLeaderTableAuthorityTests : ServerUnitTestBase
     }
 
     /// <summary>Without authority, a wait ends as a timeout on the election clock, not earlier; a node that does not lead does not wait at all.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WaitTimesOutOnFakeClock(CancellationToken cancellationToken)
     {

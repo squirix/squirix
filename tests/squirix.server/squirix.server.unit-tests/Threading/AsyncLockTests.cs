@@ -14,7 +14,6 @@ namespace Squirix.Server.UnitTests.Threading;
 public sealed class AsyncLockTests : ServerUnitTestBase
 {
     /// <summary>A queued waiter that is canceled leaves the queue: the holder keeps the lock, and its release frees the lock instead of handing it to the canceled waiter.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelRemovesQueuedWaiter(CancellationToken cancellationToken)
     {
@@ -47,7 +46,6 @@ public sealed class AsyncLockTests : ServerUnitTestBase
     }
 
     /// <summary>Disposing the lock faults a waiter parked on a token that can never be canceled instead of leaving it parked forever.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeFaultsWaiterOnNoneToken(CancellationToken cancellationToken)
     {
@@ -65,7 +63,6 @@ public sealed class AsyncLockTests : ServerUnitTestBase
     }
 
     /// <summary>Disposing the lock while its holder is still out does not revoke the holder: it keeps exclusion and releases without a throw.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeLeavesCurrentHolderUsable(CancellationToken cancellationToken)
     {
@@ -89,7 +86,6 @@ public sealed class AsyncLockTests : ServerUnitTestBase
     }
 
     /// <summary>Disposing the lock wakes a waiter parked on a cancelable token with ObjectDisposedException before the token fires.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeWakesGateWaiters(CancellationToken cancellationToken)
     {
@@ -110,7 +106,6 @@ public sealed class AsyncLockTests : ServerUnitTestBase
     }
 
     /// <summary>Releasing a holder after its lock was disposed under it (a bounded shutdown gave up waiting) is a no-op instead of a throw.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HolderReleaseAfterLockDisposeIsSafe(CancellationToken cancellationToken)
     {
@@ -122,7 +117,6 @@ public sealed class AsyncLockTests : ServerUnitTestBase
     }
 
     /// <summary>Locking a disposed lock faults with ObjectDisposedException instead of waiting.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LockAfterDisposeThrowsObjectDisposed(CancellationToken cancellationToken)
     {
@@ -137,7 +131,6 @@ public sealed class AsyncLockTests : ServerUnitTestBase
     }
 
     /// <summary>Releasing the lock hands ownership to queued waiters one at a time in arrival order.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReleaseHandsOffToNextWaiterFifo(CancellationToken cancellationToken)
     {
@@ -168,7 +161,6 @@ public sealed class AsyncLockTests : ServerUnitTestBase
     }
 
     /// <summary>Releasing the lock skips a canceled waiter in the middle of the queue and hands ownership to the next live waiter.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReleaseSkipsCanceledWaiter(CancellationToken cancellationToken)
     {
@@ -196,7 +188,6 @@ public sealed class AsyncLockTests : ServerUnitTestBase
     /// Disposing a copy of an already released holder does not free the lock from under the holder that took it free next,
     /// so a later acquisition still waits.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleHolderCopyKeepsFreeTakeOwnership(CancellationToken cancellationToken)
     {
@@ -221,7 +212,6 @@ public sealed class AsyncLockTests : ServerUnitTestBase
     /// Disposing a copy of an already released holder neither hands the lock on nor frees it: the holder that came next keeps
     /// the lock, and the waiter behind it stays queued.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleHolderCopyKeepsSuccessorOwnership(CancellationToken cancellationToken)
     {

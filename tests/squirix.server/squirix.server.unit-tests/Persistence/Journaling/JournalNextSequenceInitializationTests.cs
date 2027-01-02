@@ -23,7 +23,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class JournalNextSequenceInitializationTests : IsolatedStorageTestBase
 {
     /// <summary>A segment above the manifest journal that holds frames fails startup instead of feeding the sequence scan.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FramesAboveManifestJournalFailScan(CancellationToken cancellationToken)
     {
@@ -48,7 +47,6 @@ public sealed class JournalNextSequenceInitializationTests : IsolatedStorageTest
     }
 
     /// <summary>Disjoint topology (manifest current journal newer than any segment) fails the same way as journal-only recovery.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InitFailsOnMissingLastSegment(CancellationToken cancellationToken)
     {
@@ -72,7 +70,6 @@ public sealed class JournalNextSequenceInitializationTests : IsolatedStorageTest
     }
 
     /// <summary>CRC corruption in a segment covered by a snapshot does not affect sequence initialization.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ObsoleteSegmentCorruptionIgnored(CancellationToken cancellationToken)
     {
@@ -103,7 +100,6 @@ public sealed class JournalNextSequenceInitializationTests : IsolatedStorageTest
     }
 
     /// <summary>The next sequence follows the active range above the snapshot floor.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SequenceDerivesActiveManifestJournal(CancellationToken cancellationToken)
     {
@@ -130,7 +126,6 @@ public sealed class JournalNextSequenceInitializationTests : IsolatedStorageTest
     }
 
     /// <summary>After a segment roll recorded in the manifest, a new writer continues monotonic allocation after checking the rolled segments.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SequenceMonotonicAcrossSegmentRoll(CancellationToken cancellationToken)
     {
@@ -160,7 +155,6 @@ public sealed class JournalNextSequenceInitializationTests : IsolatedStorageTest
     }
 
     /// <summary>LastAppliedSequence from snapshot metadata raises the sequence floor before scanning the active journal tail.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SequenceRespectsSnapshotScan(CancellationToken cancellationToken)
     {
@@ -186,7 +180,6 @@ public sealed class JournalNextSequenceInitializationTests : IsolatedStorageTest
     }
 
     /// <summary>Truncated tail in the active segment still caps the discovered sequence the same way as full-file replay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TruncatedTailBoundsSequence(CancellationToken cancellationToken)
     {

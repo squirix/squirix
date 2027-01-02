@@ -140,7 +140,6 @@ public sealed class RangeResourceSamplerTests
     }
 
     /// <summary>Checks that missing sources or missing group cannot report an idle host.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task MissingEvidenceCannotProveIdle(CancellationToken token)

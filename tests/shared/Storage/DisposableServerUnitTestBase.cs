@@ -2,7 +2,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using TUnit.Core;
 
-namespace Squirix.PerformanceTests.Support;
+namespace Squirix.Testing.Storage;
 
 /// <summary>
 /// Base for server unit tests that own disposable resources for the test lifetime.

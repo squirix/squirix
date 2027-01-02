@@ -27,7 +27,6 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>Appends queued behind a long gate holder are applied in arrival order instead of one being refused as a gap.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedAppendsKeepArrivalOrder(CancellationToken cancellationToken)
     {
@@ -63,7 +62,6 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
     }
 
     /// <summary>Only the known leader of a validated in-flight write can extend contact before flush.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ContactDuringFlushRequiresSameAppend(CancellationToken token)
     {
@@ -192,7 +190,6 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
     }
 
     /// <summary>A probe paused at the election clock cannot renew a write that finishes before the timer update.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task CompletedAppendCannotRenewContact(CancellationToken token)
     {
@@ -235,7 +232,6 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
     }
 
     /// <summary>A learner cannot depose a leader by listing itself as a voter in a heartbeat.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task HigherProbeRequiresLocalVote(CancellationToken token)
     {
@@ -269,7 +265,6 @@ public sealed class ReplicaFollowerOrderTests : ServerUnitTestBase
     }
 
     /// <summary>A rejected configuration cannot renew contact while its payload is being validated.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RejectedBatchCannotRenewContact(CancellationToken token)
     {

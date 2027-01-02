@@ -15,7 +15,6 @@ namespace Squirix.Server.IntegrationTests;
 public sealed class ServerStartRetryTests
 {
     /// <summary>A start that fails to bind its listener after the journal opened releases the data directory, so a second start on it succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StartRetriesOnSameDataDirectory(CancellationToken cancellationToken)
     {

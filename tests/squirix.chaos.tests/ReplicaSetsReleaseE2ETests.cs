@@ -20,7 +20,6 @@ namespace Squirix.ChaosTests;
 public sealed class ReplicaSetsReleaseE2ETests
 {
     /// <summary>RF=3 current reads keep quorum authority while a majority remains.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfThreeCurrentReadUsesQuorumAuthority(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class ReplicaSetsReleaseE2ETests
     /// with a preserved local read, so the test name describes that contract (mandated name documented here for
     /// traceability). Renaming a test to satisfy the analyzer changes nothing about the covered behavior.
     /// </remarks>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfTwoRefusesMutationKeepsLocalRead(CancellationToken cancellationToken)
     {

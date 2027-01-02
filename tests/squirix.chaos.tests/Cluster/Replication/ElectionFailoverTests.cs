@@ -32,7 +32,6 @@ public sealed class ElectionFailoverTests : ElectionFailoverFixture
     /// The group of the owner gets a leader with authority; once that leader stops, another node gains local authority over the group in a
     /// later term with its own leader-term entry committed, and the restarted former leader follows that term without authority.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <remarks>
     /// A loaded machine can start the peers of the owner later than the owner's quorum check allows: the owner then steps down from term
     /// one and an election picks the first leader. The leader stopped here is whichever node leads the group, so the scenario holds either way.
@@ -54,7 +53,6 @@ public sealed class ElectionFailoverTests : ElectionFailoverFixture
     /// The owner leads its group in the provisional term one; once it stops, another node gains authority in a later term with its own
     /// leader-term entry committed, and the restarted owner follows that term without authority.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <remarks>
     /// On a loaded machine the owner can lose term one to an election before its peers answer; the setup is then started again, and the
     /// test is skipped with that reason when no setup lets the owner keep term one.

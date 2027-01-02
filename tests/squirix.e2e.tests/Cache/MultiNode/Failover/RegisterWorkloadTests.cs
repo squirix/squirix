@@ -23,7 +23,6 @@ public sealed class RegisterWorkloadTests
     /// A write that fails with an RPC status or an unknown commit outcome is recorded as ambiguous and the writer goes on; a read that fails
     /// with an RPC status is counted as failed.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallFailuresAreRecorded(CancellationToken cancellationToken)
     {
@@ -49,7 +48,6 @@ public sealed class RegisterWorkloadTests
     }
 
     /// <summary>A failed leader log cannot settle an earlier lost reply for the same operation.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task MajorityRefusalKeepsEarlierUncertainty(CancellationToken token)
     {
@@ -66,7 +64,6 @@ public sealed class RegisterWorkloadTests
     }
 
     /// <summary>A read that fails with any other exception ends the workload with that exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OtherReadFailureEndsWorkload(CancellationToken cancellationToken)
     {
@@ -87,7 +84,6 @@ public sealed class RegisterWorkloadTests
     }
 
     /// <summary>A write that fails with any other exception ends the workload with that exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OtherWriteFailureEndsWorkload(CancellationToken cancellationToken)
     {
@@ -129,7 +125,6 @@ public sealed class RegisterWorkloadTests
     }
 
     /// <summary>A workload bounded by a task runs until the task completes, then the given number of operations per writer and reader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RunsUntilTaskThenTail(CancellationToken cancellationToken)
     {
@@ -152,7 +147,6 @@ public sealed class RegisterWorkloadTests
     }
 
     /// <summary>Unexpected RPC errors terminate the run before it can qualify an incomplete history.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task UnexpectedRpcFailureEndsWorkload(CancellationToken token)
     {
@@ -166,7 +160,6 @@ public sealed class RegisterWorkloadTests
     }
 
     /// <summary>A refused retry gives no verdict about the earlier lost reply.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task WindowRefusalKeepsEarlierUncertainty(CancellationToken token)
     {

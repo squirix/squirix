@@ -39,7 +39,6 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
     protected override string TempDirectoryName => "squirix-replica-journal-precision";
 
     /// <summary>Journal recovery and replica re-apply retain the same sub-millisecond deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JournalRecoveryEqualsLogReapply(CancellationToken cancellationToken)
     {

@@ -25,7 +25,6 @@ public sealed class JournalDiskQuotaTests : NodeIntegrationTestBase
     /// Fills the smallest accepted journal cap until durable appends are rejected without crashing the node,
     /// and verifies readiness plus <c language="csharp">journalDisk</c> pressure details remain available.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteAtCapFailsReadyStaysHealthy(CancellationToken cancellationToken)
     {

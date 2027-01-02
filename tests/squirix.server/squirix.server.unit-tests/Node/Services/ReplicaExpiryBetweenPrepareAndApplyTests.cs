@@ -33,7 +33,6 @@ public sealed class ReplicaExpiryBetweenPrepareAndApplyTests : ServerUnitTestBas
     private static readonly TimeSpan Wait = TimeSpan.FromMinutes(5);
 
     /// <summary>A try-add rejected while the key was live reports false, keeps the earlier entry in memory, and reports false again on a retry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddExpiringBeforeApplyAgrees(CancellationToken cancellationToken)
     {
@@ -54,7 +53,6 @@ public sealed class ReplicaExpiryBetweenPrepareAndApplyTests : ServerUnitTestBas
     }
 
     /// <summary>A remove-expiration that expires before the apply reports true, clears the deadline in memory, and reports true again on a retry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpirationBeforeApplyAgrees(CancellationToken cancellationToken)
     {
@@ -76,7 +74,6 @@ public sealed class ReplicaExpiryBetweenPrepareAndApplyTests : ServerUnitTestBas
     }
 
     /// <summary>A restart after the deadline re-applies a committed rejected try-add without inserting the rejected entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartAfterDeadlineKeepsCommittedFalse(CancellationToken cancellationToken)
     {
@@ -107,7 +104,6 @@ public sealed class ReplicaExpiryBetweenPrepareAndApplyTests : ServerUnitTestBas
     }
 
     /// <summary>A touch that finds its key expired before the apply reports true, writes the decided deadline, and reports true again on a retry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchExpiringBeforeApplyAgrees(CancellationToken cancellationToken)
     {
@@ -130,7 +126,6 @@ public sealed class ReplicaExpiryBetweenPrepareAndApplyTests : ServerUnitTestBas
     }
 
     /// <summary>An update that finds its key expired before the apply reports true, writes the new value under the decided deadline, and reports true again on a retry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateExpiringBeforeApplyAgrees(CancellationToken cancellationToken)
     {

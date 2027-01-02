@@ -99,7 +99,6 @@ public sealed partial class RangeParticipantTests
     }
 
     /// <summary>An empty target snapshot absorbs a historical write that was paused before reaching physical storage.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task WipeWaitsForReplayAdmittedUnderOldOwner(CancellationToken token)
     {

@@ -43,7 +43,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(60);
 
     /// <summary>A committer disposed under the pass fails the chunk as a failure of the pass, which is logged, instead of ending the sweep with an exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposedCommitterFailsPass(CancellationToken cancellationToken)
     {
@@ -69,7 +68,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     /// A led group whose tombstone cannot commit is logged once and skipped for the rest of the pass, so the expired key of the other led
     /// group is still removed.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedGroupDoesNotStopOtherGroup(CancellationToken cancellationToken)
     {
@@ -96,7 +94,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     }
 
     /// <summary>A key the committer finds live is not counted, so a pass that lists a live key beside expired ones ends short and does not repeat.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LiveKeyDoesNotCountTowardFullPass(CancellationToken cancellationToken)
     {
@@ -122,7 +119,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     }
 
     /// <summary>A pass stops after the most keys it may expire; the next pass expires the rest.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PassStopsAtMaxPerPass(CancellationToken cancellationToken)
     {
@@ -146,7 +142,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     }
 
     /// <summary>A ring change between the listing and the grouping does not fault the pass: the key is expired through the group the listing resolved.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RingChangeAfterListingDoesNotFaultPass(CancellationToken cancellationToken)
     {
@@ -173,7 +168,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     /// A node leading two groups expires the keys of each through the committer of its group, in one pass, and leaves the key of a group it
     /// only follows in place.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepExpiresEachLedGroup(CancellationToken cancellationToken)
     {
@@ -199,7 +193,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     }
 
     /// <summary>A pass expires the owned keys past their deadline and leaves live keys and keys of followed groups in place.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepExpiresOwnedExpiredKeysOnly(CancellationToken cancellationToken)
     {
@@ -223,7 +216,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     }
 
     /// <summary>A write that memory admission refused at the limit is admitted once the sweep expired the keys that filled the cache.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepMakesRoomForRefusedWrite(CancellationToken cancellationToken)
     {
@@ -271,7 +263,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     }
 
     /// <summary>A pass over a burst of expired keys commits them in chunks of the batch limit: one local append per chunk, not per key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepOfBurstUsesOneAppendPerChunk(CancellationToken cancellationToken)
     {
@@ -307,7 +298,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     }
 
     /// <summary>The keys committed with a deadline release their accounted bytes once the sweep expires them; the live key keeps its own.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepReleasesBytesOfExpiredKeys(CancellationToken cancellationToken)
     {
@@ -336,7 +326,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     }
 
     /// <summary>While a pass expires as many keys as it may, the next pass runs at once instead of after the interval.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepRepeatsWhilePassIsFull(CancellationToken cancellationToken)
     {
@@ -378,7 +367,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     }
 
     /// <summary>A follower skips the expiry queue until it gains leadership, then expires the waiting key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepStartsListingAfterPromotion(CancellationToken cancellationToken)
     {
@@ -420,7 +408,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     }
 
     /// <summary>A sweep stopped by the host ends without a failure and logs one shutdown line.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepStopsCleanly(CancellationToken cancellationToken)
     {
@@ -444,7 +431,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     }
 
     /// <summary>A pass whose tombstone cannot commit stops there, keeps the entries, and logs one failure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SweepStopsOnRefusal(CancellationToken cancellationToken)
     {

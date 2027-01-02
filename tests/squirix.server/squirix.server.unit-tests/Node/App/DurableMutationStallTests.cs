@@ -88,7 +88,6 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
     /// Graceful journal disposal completes a durability wait the caller already canceled instead of leaving it parked: the final flush
     /// covers the frame, so the mutation applies and succeeds.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeCompletesUncancellableWait(CancellationToken cancellationToken)
     {
@@ -109,7 +108,6 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>A journal pipeline failure faults a durability wait the caller already canceled; the frame is published to the WAL, so the caller gets commit-unknown.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PipelineFailureFaultsUncancellableWait(CancellationToken cancellationToken)
     {
@@ -165,7 +163,6 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>A snapshot cut covering a frame whose durability wait was canceled recovers the same state as a full WAL replay and as memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotAfterCanceledWaitMatchesReplay(CancellationToken cancellationToken)
     {
@@ -191,7 +188,6 @@ public sealed class DurableMutationStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>A snapshot cut taken while its flush is stalled and followed by a removal restarts into the live state, not a resurrected key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StalledCutRecoveryMatchesLiveState(CancellationToken cancellationToken)
     {

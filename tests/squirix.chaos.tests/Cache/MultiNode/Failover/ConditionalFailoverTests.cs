@@ -43,7 +43,6 @@ public sealed class ConditionalFailoverTests
     /// fails leaves its key ambiguous and is dropped, and must fail with a retryable error; every chain that completes must see the results
     /// of one execution of each call.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
     public async Task ConditionalOpsApplyOnceAcrossFailover(CancellationToken cancellationToken)

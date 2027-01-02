@@ -24,7 +24,6 @@ public sealed class ReplicaTransferFlowTests : ServerUnitTestBase
     private const string Transfer = "transfer-1";
 
     /// <summary>Chunks that reach beyond the declared length of the image end the transfer and leave the copy complete and untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChunksBeyondDeclaredLengthEndTransfer(CancellationToken cancellationToken)
     {
@@ -48,7 +47,6 @@ public sealed class ReplicaTransferFlowTests : ServerUnitTestBase
     }
 
     /// <summary>A crash after the first wipe step reopens an incomplete copy that takes no append, and a new transfer wipes again and completes it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CrashMidTransferThenNewTransferCompletes(CancellationToken cancellationToken)
     {
@@ -80,7 +78,6 @@ public sealed class ReplicaTransferFlowTests : ServerUnitTestBase
     }
 
     /// <summary>The incomplete record is durable in both slots before the first key is removed, and the complete record is written after the journal barrier.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IncompleteIsDurableBeforeFirstWipe(CancellationToken cancellationToken)
     {
@@ -167,7 +164,6 @@ public sealed class ReplicaTransferFlowTests : ServerUnitTestBase
     }
 
     /// <summary>A snapshot of another topology than the copy's is refused at the first wipe step, before the copy is marked and before any key is removed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OtherTopologySnapshotIsRefusedBeforeWipe(CancellationToken cancellationToken)
     {
@@ -204,7 +200,6 @@ public sealed class ReplicaTransferFlowTests : ServerUnitTestBase
     }
 
     /// <summary>The group is wiped in bounded steps, the copy ends complete at the transferred index, the applier is reseeded there, and the next entry is accepted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TransferCompletesCopyAtSnapshotIndex(CancellationToken cancellationToken)
     {
@@ -237,7 +232,6 @@ public sealed class ReplicaTransferFlowTests : ServerUnitTestBase
     }
 
     /// <summary>An entry batch the sink cannot decode ends the transfer as a checksum mismatch and leaves the copy incomplete.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UndecodableBatchEndsTransfer(CancellationToken cancellationToken)
     {

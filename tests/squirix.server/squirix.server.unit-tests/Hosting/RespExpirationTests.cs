@@ -14,7 +14,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class RespExpirationTests : IsolatedStorageTestBase
 {
     /// <summary>Immediate expiration is authorized as a removal before it can mutate storage.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task ImmediateExpiryNeedsRemovePermission(CancellationToken cancellationToken)
@@ -33,7 +32,6 @@ public sealed class RespExpirationTests : IsolatedStorageTestBase
     }
 
     /// <summary>Rejects invalid durations and options before changing an existing entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task InvalidExpiryLeavesValueAndDeadline(CancellationToken cancellationToken)
@@ -74,7 +72,6 @@ public sealed class RespExpirationTests : IsolatedStorageTestBase
     }
 
     /// <summary>Restores the exact deadlines of acknowledged SETEX and PSETEX writes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task RestoresAcknowledgedDeadlines(CancellationToken cancellationToken)

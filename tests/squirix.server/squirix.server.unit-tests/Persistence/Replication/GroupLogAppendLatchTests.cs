@@ -28,7 +28,6 @@ public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A failure of the commit-index write of the apply loop fails the readiness of the log and is reported to its caller; no append is reported unconfirmed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommitIndexWriteFailureFailsReadiness(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
     }
 
     /// <summary>A failure before the frames are scheduled is definite: the exact failure surfaces, the log stays ready, nothing is logged as unconfirmed, and the next append succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailureBeforeSchedulingStaysDefinite(CancellationToken cancellationToken)
     {
@@ -76,7 +74,6 @@ public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
     }
 
     /// <summary>A failure of the flush that follows the written frame latches the log the same way.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FlushFailureLatchesLog(CancellationToken cancellationToken)
     {
@@ -96,7 +93,6 @@ public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
     }
 
     /// <summary>A failure after the frame was written fails the append unconfirmed with its cause, and latches the log with one error line.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FrameWriteFailureLatchesLog(CancellationToken cancellationToken)
     {
@@ -126,7 +122,6 @@ public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
     /// A latched log refuses the next append as not ready, writes no frame for it even when the storage recovered, and logs nothing more; the
     /// entry whose append failed is in the file after a restart.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LatchedLogRefusesNextAppend(CancellationToken cancellationToken)
     {
@@ -162,7 +157,6 @@ public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
     }
 
     /// <summary>A truncate that fails before its durable point latches the log failed and rethrows the original failure, not an unconfirmed append.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TruncateBeforeDurablePointLatchesLog(CancellationToken cancellationToken)
     {

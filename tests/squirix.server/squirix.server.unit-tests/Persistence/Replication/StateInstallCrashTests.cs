@@ -39,7 +39,6 @@ public sealed class StateInstallCrashTests : ServerUnitTestBase
     }
 
     /// <summary>A completed transfer holds the complete record in both slots at the snapshot index and takes the next entry of the leader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompletedTransferIsCompleteAtSnapshot(CancellationToken cancellationToken)
     {
@@ -129,7 +128,6 @@ public sealed class StateInstallCrashTests : ServerUnitTestBase
     }
 
     /// <summary>A completion with a fault at the first slot write fails readiness, and the copy is not reported complete.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedCompletionFailsReadiness(CancellationToken cancellationToken)
     {
@@ -190,7 +188,6 @@ public sealed class StateInstallCrashTests : ServerUnitTestBase
     }
 
     /// <summary>The state of a snapshot published beside an old log and an incomplete record is never changed by recovery, which raises only the watermarks.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveryNeverWritesComplete(CancellationToken cancellationToken)
     {

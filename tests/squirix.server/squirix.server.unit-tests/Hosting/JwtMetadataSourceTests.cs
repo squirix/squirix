@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class JwtMetadataSourceTests
 {
     /// <summary>Existing connections retain the published generation throughout a pending discovery refresh.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task CachedReadsContinueDuringRefresh(CancellationToken cancellationToken)
     {

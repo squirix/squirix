@@ -63,7 +63,6 @@ public sealed class RespRangeRecipientTests
     }
 
     /// <summary>Expired and canceled frames cannot start local work, including cancellation during resolution.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ChecksBudgetBeforeDispatch(CancellationToken token)
     {
@@ -90,7 +89,6 @@ public sealed class RespRangeRecipientTests
     }
 
     /// <summary>A valid delegated atomic removal reaches local admission once with the caller and original operation intact.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task PreservesLocalCallerAndOperation(CancellationToken token)
     {
@@ -115,7 +113,6 @@ public sealed class RespRangeRecipientTests
     }
 
     /// <summary>Another destination, a newer leader or a changed partition proof ends this hop without re-forwarding.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RejectsChangedAuthorityWithoutRetry(CancellationToken token)
     {
@@ -143,7 +140,6 @@ public sealed class RespRangeRecipientTests
     }
 
     /// <summary>A trusted peer hop cannot replace the original caller's credential or invent a mutation identity.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RejectsMissingOrInvalidDelegation(CancellationToken token)
     {

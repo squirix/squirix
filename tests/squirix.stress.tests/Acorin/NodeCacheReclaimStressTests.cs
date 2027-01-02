@@ -6,6 +6,7 @@ using Squirix.Server.Acorin.Cache;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Utils;
 using Squirix.StressTests.Support;
+using Squirix.Testing.Storage;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -35,7 +36,6 @@ public sealed class NodeCacheReclaimStressTests : ServerUnitTestBase
     };
 
     /// <summary>UpdateAsync must not report success on a key that is concurrently reclaimed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateNoFalseSuccessWhenReclaimed(CancellationToken cancellationToken)
     {

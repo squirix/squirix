@@ -33,7 +33,6 @@ public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
     /// Through the observing transport, the reply to a request sent before the round started does not confirm it; the sender, busy when the
     /// round asked for a heartbeat, sends one as soon as its send loop ran out of work, and that reply does.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BusySenderBeatsOnceIdle(CancellationToken cancellationToken)
     {
@@ -61,7 +60,6 @@ public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
     }
 
     /// <summary>A reader that gives up leaves its round in flight: a reader waiting behind it still waits for that round, then gets its own.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelledReaderLeavesRound(CancellationToken cancellationToken)
     {
@@ -83,7 +81,6 @@ public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
     }
 
     /// <summary>Closing the pipeline fails the round in flight as an unconfirmed read quorum, and every later round as well.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CloseFaultsOpenRounds(CancellationToken cancellationToken)
     {
@@ -105,7 +102,6 @@ public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
     }
 
     /// <summary>A reply in a higher term fails the round in flight and every later one as stale-term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermFaultsRound(CancellationToken cancellationToken)
     {
@@ -127,7 +123,6 @@ public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
     }
 
     /// <summary>An incomplete reply is no contact and does not confirm the round; the reply of another follower does.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IncompleteReplyDoesNotConfirm(CancellationToken cancellationToken)
     {
@@ -143,7 +138,6 @@ public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
     }
 
     /// <summary>A reader that arrives while a round is in flight does not share it: it starts the next round, at the commit index of its arrival.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateReaderJoinsNextRound(CancellationToken cancellationToken)
     {
@@ -164,7 +158,6 @@ public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
     }
 
     /// <summary>A log mismatch from a follower in the term is an answer from its log: it counts as contact and confirms the round.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LogMismatchReplyConfirms(CancellationToken cancellationToken)
     {
@@ -179,7 +172,6 @@ public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
     }
 
     /// <summary>The round takes the commit index, sends one heartbeat, and completes with that index once a follower answers in the term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MajorityCompletesRound(CancellationToken cancellationToken)
     {
@@ -194,7 +186,6 @@ public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
     }
 
     /// <summary>In a group of five, the leader and two followers that answered in the term are a majority: the round confirms.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MajorityOfFiveConfirms(CancellationToken cancellationToken)
     {
@@ -210,7 +201,6 @@ public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
     }
 
     /// <summary>In a group of five, the leader and one follower are no majority: the round stays unconfirmed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MinorityReplyDoesNotConfirm(CancellationToken cancellationToken)
     {
@@ -226,7 +216,6 @@ public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
     }
 
     /// <summary>The common majority confirms, and delayed contacts cannot confirm a later read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OnlyFreshJointMajorityConfirms(CancellationToken cancellationToken)
     {
@@ -285,7 +274,6 @@ public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
     /// A reply to a request sent before the round started does not confirm it, even when it arrives later: the round, closed right after those
     /// replies, is still unconfirmed.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreRoundReplyDoesNotCount(CancellationToken cancellationToken)
     {
@@ -303,7 +291,6 @@ public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
     }
 
     /// <summary>Two groups in the same term and read round cannot pool votes from a shared follower.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task SharedVoterConfirmsOnlyItsOwnGroup(CancellationToken cancellationToken)
     {

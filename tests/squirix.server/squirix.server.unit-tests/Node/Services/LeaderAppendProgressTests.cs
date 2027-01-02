@@ -53,7 +53,6 @@ public sealed class LeaderAppendProgressTests : ServerUnitTestBase
     }
 
     /// <summary>A write whose log append throws counts as one failed append, leaves nothing in flight, and leaves the log refusing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedAppendIsCounted(CancellationToken cancellationToken)
     {
@@ -89,7 +88,6 @@ public sealed class LeaderAppendProgressTests : ServerUnitTestBase
     /// The report of a failed local append is logged once while the fault repeats, again when another fault type appears, and again when
     /// it returns after an append that succeeded.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FaultReportRestartsAfterChange(CancellationToken cancellationToken)
     {
@@ -117,7 +115,6 @@ public sealed class LeaderAppendProgressTests : ServerUnitTestBase
     /// A log that latched its failure after a failed append refuses the next writes before any append; the refusal is still reported, so the
     /// election driver can see it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LatchedLogRefusalBeforeAppendIsReported(CancellationToken cancellationToken)
     {
@@ -152,7 +149,6 @@ public sealed class LeaderAppendProgressTests : ServerUnitTestBase
     /// The failure of the local append is logged once: it latches the log, and the writes the latched log refuses afterwards add no
     /// further line.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LocalAppendFaultIsLoggedOnce(CancellationToken cancellationToken)
     {
@@ -188,7 +184,6 @@ public sealed class LeaderAppendProgressTests : ServerUnitTestBase
     /// A log that latched its failure refuses the append as not ready, which blocks the leader; the next write cannot even start, appends
     /// nothing, and the leader stays blocked.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The group log is not open.</exception>
     [Test]
     public async Task RefusedLogIsReported(CancellationToken cancellationToken)
@@ -225,7 +220,6 @@ public sealed class LeaderAppendProgressTests : ServerUnitTestBase
     }
 
     /// <summary>A write the log refuses because it holds a higher term says nothing about the health of the log and is not counted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The group log is not open.</exception>
     [Test]
     public async Task StaleTermRefusalIsNotCounted(CancellationToken cancellationToken)
@@ -252,7 +246,6 @@ public sealed class LeaderAppendProgressTests : ServerUnitTestBase
     /// An append stuck in its flush is reported as in flight while it holds the commit gate, and the progress is read at once; once the
     /// flush returns, the append is counted and the leader is not blocked.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StuckAppendIsInFlight(CancellationToken cancellationToken)
     {

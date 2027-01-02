@@ -23,7 +23,6 @@ public sealed class ReplicaAnsweringFollowersTests : ServerUnitTestBase
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(1);
 
     /// <summary>An accepted heartbeat or a log mismatch of a follower out of the quorum queues it at once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AnswerOfNonReadyFollowerQueuesIt(CancellationToken cancellationToken)
     {
@@ -38,7 +37,6 @@ public sealed class ReplicaAnsweringFollowersTests : ServerUnitTestBase
     }
 
     /// <summary>An incomplete follower is queued for repair, and so is an unseeded one, which a leader that checked the term ceiling repairs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NotCompleteFollowerIsQueued(CancellationToken cancellationToken)
     {
@@ -53,7 +51,6 @@ public sealed class ReplicaAnsweringFollowersTests : ServerUnitTestBase
     }
 
     /// <summary>A ready follower, and a refusal before the log or by a log not ready, queue nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OtherAnswersQueueNothing(CancellationToken cancellationToken)
     {
@@ -93,7 +90,6 @@ public sealed class ReplicaAnsweringFollowersTests : ServerUnitTestBase
     }
 
     /// <summary>A follower that keeps answering without becoming ready is queued again only once the interval elapsed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RepeatedAnswersQueueOncePerInterval(CancellationToken cancellationToken)
     {

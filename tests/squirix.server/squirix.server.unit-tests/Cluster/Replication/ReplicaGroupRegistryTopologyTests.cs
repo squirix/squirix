@@ -27,7 +27,6 @@ public sealed class ReplicaGroupRegistryTopologyTests : ServerUnitTestBase
     private static readonly byte[] Written = [9];
 
     /// <summary>A log written under one topology is refused when the registry reopens it under another, before anything is applied from it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChangedTopologyIsRefused(CancellationToken cancellationToken)
     {
@@ -59,7 +58,6 @@ public sealed class ReplicaGroupRegistryTopologyTests : ServerUnitTestBase
     }
 
     /// <summary>A fresh complete copy starts with every slot ready, and an unseeded copy starts with every slot unverified.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OnlyCompleteCopySlotsStartReady(CancellationToken cancellationToken)
     {
@@ -76,7 +74,6 @@ public sealed class ReplicaGroupRegistryTopologyTests : ServerUnitTestBase
     }
 
     /// <summary>Opening a fresh group log durably records the configured fingerprint and generation, and a reopen under the same topology succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OpenRecordsConfiguredTopology(CancellationToken cancellationToken)
     {

@@ -21,7 +21,6 @@ public sealed class MetricsScrapePrivacyTests : NodeIntegrationTestBase
     private const string NodeId = "node-metrics-privacy";
 
     /// <summary>Verifies authenticated scrape output does not expose raw cache namespace names.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AuthenticatedScrapeOmitsCacheNames(CancellationToken cancellationToken)
     {

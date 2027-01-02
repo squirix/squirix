@@ -66,7 +66,6 @@ public sealed partial class RangeParticipantMutationTests
     }
 
     /// <summary>A cold source replays the committed removal and its exact retry receipt before the final fence.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task MutationBeforeFreezeRestoresExactReceipt(CancellationToken token)
     {

@@ -20,7 +20,6 @@ public sealed class BackpressureRateLimitingTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test");
 
     /// <summary>Verifies node-level rate limiting rejects excess requests and emits a node-scoped metric.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NodeRateLimitRejectsAndEmitsScopeMetric(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class BackpressureRateLimitingTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies a single client cannot monopolize node slots beyond its configured concurrency budget.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PerClientCapRejectsWhenNodeExhausted(CancellationToken cancellationToken)
     {
@@ -82,7 +80,6 @@ public sealed class BackpressureRateLimitingTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies per-client rate limiting rejects one client without blocking unrelated clients.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PerClientRateLimitIsolatedByClient(CancellationToken cancellationToken)
     {
@@ -117,7 +114,6 @@ public sealed class BackpressureRateLimitingTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies the slowdown counter is emitted when load crosses the soft threshold.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SlowdownCounterIncrementsPastThreshold(CancellationToken cancellationToken)
     {

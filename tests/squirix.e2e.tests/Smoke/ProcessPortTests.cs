@@ -17,7 +17,6 @@ namespace Squirix.E2ETests.Smoke;
 public sealed class ProcessPortTests
 {
     /// <summary>Repeated configuration failures return their socket and claim instead of exhausting the range.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedConfigurationReturnsReservations(CancellationToken cancellationToken)
     {
@@ -38,7 +37,6 @@ public sealed class ProcessPortTests
     }
 
     /// <summary>A restartable node keeps its address even if the child fails before binding.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     /// <exception cref="InvalidOperationException">The failing configuration unexpectedly started a process.</exception>
     [Test]
     public async Task FailedStartKeepsCallerPort(CancellationToken cancellationToken)
@@ -56,7 +54,6 @@ public sealed class ProcessPortTests
     }
 
     /// <summary>A peer cannot connect to a placeholder before the real child binds its localhost endpoints.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task LocalhostClaimDoesNotAcceptEarlyPeers(CancellationToken cancellationToken)
     {
@@ -77,7 +74,6 @@ public sealed class ProcessPortTests
     }
 
     /// <summary>Disposing a child closes its listener but only the node may return the port to the pool.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task ProcessExitKeepsCallerPortUntilRestart(CancellationToken cancellationToken)
     {
@@ -128,7 +124,6 @@ public sealed class ProcessPortTests
     }
 
     /// <summary>A live sibling must not retain either socket of the next node's reservation.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task SiblingDoesNotRetainReservedPort(CancellationToken cancellationToken)
     {

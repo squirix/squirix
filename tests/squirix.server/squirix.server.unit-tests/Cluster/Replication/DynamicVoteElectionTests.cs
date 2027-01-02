@@ -49,7 +49,6 @@ public sealed class DynamicVoteElectionTests
     }
 
     /// <summary>Replies admitted under a replaced configuration cannot begin a vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplacedPreVoteRoundCannotElect(CancellationToken cancellationToken)
     {

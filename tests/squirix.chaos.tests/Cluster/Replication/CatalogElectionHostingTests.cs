@@ -108,7 +108,6 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
     }
 
     /// <summary>Two configured voters commit genesis, then a returning voter reloads it without the original manifest file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

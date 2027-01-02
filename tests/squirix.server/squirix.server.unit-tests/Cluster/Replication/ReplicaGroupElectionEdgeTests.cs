@@ -25,7 +25,6 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
     private static readonly string[] Three = ["n2", "n1", "n3"];
 
     /// <summary>A copy marked incomplete between the check that opens the vote round and the own vote gives the round up: no vote is asked and nothing is led.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CopyMarkedDuringSelfVoteLosesRound(CancellationToken cancellationToken)
     {
@@ -65,7 +64,6 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
     }
 
     /// <summary>A higher term the log cannot make durable is retried after a full election timeout, never in a busy loop.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedTermPersistRearms(CancellationToken cancellationToken)
     {
@@ -84,7 +82,6 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
     }
 
     /// <summary>A higher term posted while the vote round ran beats the grants: the candidate follows it and promotes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermDuringRoundWins(CancellationToken cancellationToken)
     {
@@ -133,7 +130,6 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
     }
 
     /// <summary>A silent voter the outcome depends on is given up on at the vote timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NeededSilentVoterTimesOut(CancellationToken cancellationToken)
     {
@@ -157,7 +153,6 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
     /// A term the log adopted from a new leader is followed at the start of the next step, so a later contact in that term no longer wakes
     /// the driver.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NewerDurableTermIsFollowed(CancellationToken cancellationToken)
     {
@@ -180,7 +175,6 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
     /// The own group waits for a ready log before it decides its provisional term, and a log that moved past term one meanwhile is
     /// followed instead of led.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnGroupStartWaitsForReadyLog(CancellationToken cancellationToken)
     {
@@ -204,7 +198,6 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
     }
 
     /// <summary>A voter that never answers does not delay an election the others decide, in either round.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SilentVoterDoesNotDelayElection(CancellationToken cancellationToken)
     {
@@ -245,7 +238,6 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
     }
 
     /// <summary>A vote for another candidate in the proposed term, cast while the pre-vote ran, ends the round without leading.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VoteForOtherCandidateEndsRound(CancellationToken cancellationToken)
     {

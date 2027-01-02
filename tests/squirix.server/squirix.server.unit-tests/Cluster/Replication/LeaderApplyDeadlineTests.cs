@@ -24,7 +24,6 @@ public sealed class LeaderApplyDeadlineTests : ServerUnitTestBase
     private static readonly ReplicaApplyProgress Blocked = new(3UL, 5UL);
 
     /// <summary>An apply give-up neither counts toward nor lengthens the authority window of the next leadership.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyGiveUpKeepsAuthorityWindow(CancellationToken cancellationToken)
     {
@@ -45,7 +44,6 @@ public sealed class LeaderApplyDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>Any move of the applied index restarts the window, even while the leader stays behind.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyProgressRestartsWindow(CancellationToken cancellationToken)
     {
@@ -64,7 +62,6 @@ public sealed class LeaderApplyDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A blocked leader whose retirement stays pending does not campaign meanwhile, and abstains from the moment the retirement completes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BlockedLeaderAbstainsWhileRetiring(CancellationToken cancellationToken)
     {
@@ -95,7 +92,6 @@ public sealed class LeaderApplyDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A blocked leader holds the group until the apply timeout, not a tick before, then steps down with authority revoked first.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BlockedLeaderHoldsUntilApplyDeadline(CancellationToken cancellationToken)
     {
@@ -118,7 +114,6 @@ public sealed class LeaderApplyDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>Catching up clears the window: a later block starts a new one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CaughtUpApplyClearsWindow(CancellationToken cancellationToken)
     {
@@ -139,7 +134,6 @@ public sealed class LeaderApplyDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A higher term seen after the apply window expired deposes the leader: no apply timeout, no abstain.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DeposedWinsOverExpiredApplyWindow(CancellationToken cancellationToken)
     {
@@ -159,7 +153,6 @@ public sealed class LeaderApplyDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>The timeout is reported and the authority revoked while the retirement would hang behind a stuck apply, and no heartbeat follows.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimeoutIsReportedBeforeRetirement(CancellationToken cancellationToken)
     {
@@ -185,7 +178,6 @@ public sealed class LeaderApplyDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A leader without authority is bound by the authority timeout alone, whatever its apply progress.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnauthorizedLeaderUsesAuthorityWindow(CancellationToken cancellationToken)
     {

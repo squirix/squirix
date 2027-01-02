@@ -50,7 +50,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     /// A leader of a group it does not own names itself in the batches of its catch-up, not the owner the group is named after: a follower
     /// it catches up records the node that leads, which may be the only live one, as the leader.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CatchUpNamesLeadingNode(CancellationToken cancellationToken)
     {
@@ -73,7 +72,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     }
 
     /// <summary>A read that finds its entry expired in a group this node leads without authority is refused as an expiration still pending.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredReadWithoutAuthorityIsPending(CancellationToken cancellationToken)
     {
@@ -101,7 +99,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     /// A quick verification pass that admitted nobody is followed by a pass that awaits every follower for its whole probe timeout: a fast
     /// follower that cannot be caught up does not starve a slower one that can.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FullPassFollowsQuickPassWithoutAdmission(CancellationToken cancellationToken)
     {
@@ -137,7 +134,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     }
 
     /// <summary>Once the log moved past the led term, verification is blocked and the promotion is never authorized in the old term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherLogTermBlocksLeader(CancellationToken cancellationToken)
     {
@@ -159,7 +155,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     }
 
     /// <summary>A promotion waits for a running apply pass to give the lease back, and the apply loop is kept out until the group retires.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaseKeepsOneDriverPerGroup(CancellationToken cancellationToken)
     {
@@ -186,7 +181,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     }
 
     /// <summary>A leadership taken after a full retirement verifies again: the retiring state ended with the previous tenure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NewTenureVerifiesAfterRetirement(CancellationToken cancellationToken)
     {
@@ -210,7 +204,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     /// Followers that lack the leader-term entry start unverified; the entry is still committed, without the write majority check, once the
     /// catch-up hands it to them, and only then is the promotion authorized.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoopCommitsWhileFollowersStartUnverified(CancellationToken cancellationToken)
     {
@@ -238,7 +231,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     /// A promotion stops probing once a follower answered from its log and forms a majority with the leader: a follower that never answers
     /// does not hold the commit gate for the probe timeout, and its probe is canceled when the promotion gives it up.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PromotionDoesNotWaitForSilentFollower(CancellationToken cancellationToken)
     {
@@ -264,7 +256,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     }
 
     /// <summary>The readiness service verifies a group promoted at runtime, which authorizes its leader, and its loop ends with the leadership.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadinessFollowsPromotedGroup(CancellationToken cancellationToken)
     {
@@ -302,7 +293,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     /// An owner restarted at the provisional term one appends a new leader-term entry: the committed entry of its earlier run does not
     /// authorize it, and without a majority it stays unauthorized.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartedTermOneOwnerNeedsFreshMajority(CancellationToken cancellationToken)
     {
@@ -336,7 +326,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     /// A leadership whose retirement waits for a committed apply sends nothing to its followers: no heartbeat, no verification probe, and no
     /// catch-up, so a follower is not kept from campaigning by a former leader. The apply still finishes locally and ends the retirement.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetirePendingSendsNothingToFollowers(CancellationToken cancellationToken)
     {
@@ -378,7 +367,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     }
 
     /// <summary>A committed entry that could not be applied keeps the coordinator and the lease: the retirement is refused until it applies.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetireWaitsForCommittedApply(CancellationToken cancellationToken)
     {
@@ -409,7 +397,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     /// A leader that steps down while its leader-term entry is still uncommitted retires at once: the entry stays in the log for the next
     /// leader to commit or truncate.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StepDownMidCommitRetires(CancellationToken cancellationToken)
     {
@@ -442,7 +429,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     /// A verification pass whose probe was out when the retirement began, and whose apply then succeeds, admits nothing and starts no pipeline:
     /// it reports blocked and contacts no follower after the retirement.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VerifyDuringRetireStartsNoPipeline(CancellationToken cancellationToken)
     {
@@ -488,7 +474,6 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
     /// state reports local authority: before the leader-term entry authorizes it, it is refused retryably, after a higher term as stale-term,
     /// and once another leader is known as a stale owner.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WritesNeedLocalAuthority(CancellationToken cancellationToken)
     {

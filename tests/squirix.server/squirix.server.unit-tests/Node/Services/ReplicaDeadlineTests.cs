@@ -24,7 +24,6 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
     private static readonly TimeSpan Expiration = TimeSpan.FromMinutes(5) + TimeSpan.FromTicks(1);
 
     /// <summary>A Touch applied after its pinned deadline writes that deadline, so the entry is expired instead of being kept alive from the apply time.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PastTouchDeadlineExpiresEntry(CancellationToken cancellationToken)
     {
@@ -96,7 +95,6 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A Touch applied later than its prepare keeps the pinned deadline instead of extending it from the apply time.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchAppliesPinnedDeadline(CancellationToken cancellationToken)
     {
@@ -117,7 +115,6 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>The same operation identifier touching with another expiration has another fingerprint, so it is reported as a mismatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchFingerprintCoversExpiration(CancellationToken cancellationToken)
     {
@@ -133,7 +130,6 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A retry of a Touch prepared at a later time keeps the operation fingerprint: the deadline is not part of the operation identity.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchFingerprintIgnoresPrepareTime(CancellationToken cancellationToken)
     {
@@ -151,7 +147,6 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
     }
 
     /// <summary>A prepared Touch carries the absolute deadline, prepare time plus the expiration, instead of the relative expiration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchRecordCarriesAbsoluteDeadline(CancellationToken cancellationToken)
     {

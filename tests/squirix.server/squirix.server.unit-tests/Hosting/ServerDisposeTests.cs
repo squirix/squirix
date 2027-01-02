@@ -21,7 +21,6 @@ public sealed class ServerDisposeTests
     private const int HostStopFailedEventId = 3017;
 
     /// <summary>A standalone host has no dynamic catalog and its management handle follows the server lifetime.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ManagementFollowsServerLifetime(CancellationToken token)
     {
@@ -51,7 +50,6 @@ public sealed class ServerDisposeTests
     }
 
     /// <summary>A container disposal failure reaches the first and every later caller.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ContainerDisposeFailureReachesAllCallers(CancellationToken cancellationToken)
     {

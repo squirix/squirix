@@ -26,7 +26,6 @@ public sealed class BackpressureQueueWaitOutcomeTests
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A caller that cancels while queued still observes the cancellation and the gate counts it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerCancelWhileQueuedIsCounted(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class BackpressureQueueWaitOutcomeTests
     }
 
     /// <summary>A request queued when the gate is disposed is rejected as disposed instead of failing the caller.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposalWhileQueuedRejectsAsDisposed(CancellationToken cancellationToken)
     {
@@ -72,7 +70,6 @@ public sealed class BackpressureQueueWaitOutcomeTests
     }
 
     /// <summary>A queue wait timeout rejects the request as an ordinary outcome and raises no first-chance cancellation on the gate path.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueueWaitTimeoutRejectsWithoutException(CancellationToken cancellationToken)
     {
@@ -120,7 +117,6 @@ public sealed class BackpressureQueueWaitOutcomeTests
     }
 
     /// <summary>A timeout racing the release of the only slot admits or rejects the waiter but never leaks or duplicates the slot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimeoutRacingReleaseKeepsSlotCount(CancellationToken cancellationToken)
     {

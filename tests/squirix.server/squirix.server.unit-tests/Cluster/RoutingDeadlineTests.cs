@@ -25,7 +25,6 @@ public sealed class RoutingDeadlineTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test-routing-deadline");
 
     /// <summary>The per-attempt timeout runs on the policy clock, with no real delay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AttemptTimeoutRunsOnPolicyClock(CancellationToken cancellationToken)
     {
@@ -43,7 +42,6 @@ public sealed class RoutingDeadlineTests : DisposableServerUnitTestBase
     }
 
     /// <summary>The operation budget expires on the clock its deadline was pushed with, with no real delay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BudgetExpiresOnPushClock(CancellationToken cancellationToken)
     {
@@ -64,7 +62,6 @@ public sealed class RoutingDeadlineTests : DisposableServerUnitTestBase
     }
 
     /// <summary>The budget counts down on the clock its deadline was pushed with, even when the policy runs on another clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BudgetFollowsPushClock(CancellationToken cancellationToken)
     {
@@ -82,7 +79,6 @@ public sealed class RoutingDeadlineTests : DisposableServerUnitTestBase
     }
 
     /// <summary>The reroute budget and the transport retry loop observe the same absolute deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <remarks>
     /// The mandated name is "RerouteAndTransportRetriesShareAbsoluteDeadline"; it is shortened here because SQR0005
     /// limits test method names to 40 characters (mandated name documented here for traceability). Renaming a test
@@ -134,7 +130,6 @@ public sealed class RoutingDeadlineTests : DisposableServerUnitTestBase
     }
 
     /// <summary>The server call policy drives retry backoff from the injected time provider.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ServerCallPolicyUsesInjectedTimeProvider(CancellationToken cancellationToken)
     {

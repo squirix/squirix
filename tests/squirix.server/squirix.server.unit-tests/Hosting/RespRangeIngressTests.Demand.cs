@@ -51,7 +51,6 @@ public sealed partial class RespRangeIngressTests
     }
 
     /// <summary>The native dispatcher's typed read preserves the response object and measures both wire messages.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task NativeReadMeasuresSuccessfulPayloadOnce(CancellationToken token)
     {

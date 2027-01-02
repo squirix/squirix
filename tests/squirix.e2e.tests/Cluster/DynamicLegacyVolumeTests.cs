@@ -22,7 +22,6 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class DynamicLegacyVolumeTests
 {
     /// <summary>Both dynamic startup modes refuse an old cache before changing any of its files.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(120_000)]

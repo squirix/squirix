@@ -62,7 +62,6 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
     /// outlast its timeout while the leader commits on a loaded host; that is ambiguous, so the write is sent again with the same operation id,
     /// as the client library does. A dial that hung instead would time out every write and never let the entry node learn the new leader.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -116,7 +115,6 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
     /// the group still reaches it. The others elect a leader and the owner answers that it has none: a write sent to the node outside the group
     /// falls back from the owner to another member, the entry node learns the new leader, and the write commits there (#1104).
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -160,7 +158,6 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
     /// Once the leader of the owner group stops and another node leads it, a write sent to the third node goes to the new leader and
     /// succeeds there, whether or not that leader owns the key on the ring.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -202,7 +199,6 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
     /// keeps sending the same write, as the client library retries, until it succeeds: the entry node falls back from the unreachable owner
     /// to another member, learns the new leader, and the write commits there within a few attempts.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -260,7 +256,6 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
     /// parked write is released when that node is named, may be refused by it until its authority is committed, and is sent again once it
     /// has authority.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -325,7 +320,6 @@ public sealed class LeaderRoutingTests : LeaderRoutingFixture
     /// the group already holds to it. The native peer pool retires the idle session. Once another member leads, a write sent to the
     /// entry node dials the owner anew, fails at the dial bound and falls back to the new leader.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

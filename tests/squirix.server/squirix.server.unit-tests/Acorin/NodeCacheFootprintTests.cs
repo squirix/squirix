@@ -28,7 +28,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     private static readonly DateTimeOffset Start = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     /// <summary>An add over an entry past its deadline releases the old entry and records the new one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddOverExpiredEntryReplacesEstimate(CancellationToken cancellationToken)
     {
@@ -44,7 +43,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>An add records the estimate of the entry; a refused add changes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddRecordsEstimate(CancellationToken cancellationToken)
     {
@@ -58,7 +56,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>Under committed expiry an entry past its deadline stays counted until a committed record removes it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedExpiryKeepsEstimateUntilRemoved(CancellationToken cancellationToken)
     {
@@ -124,7 +121,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>An eviction subtracts the bytes recorded for the evicted entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EvictionReleasesEstimate(CancellationToken cancellationToken)
     {
@@ -139,7 +135,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>A read that drops an entry past its deadline releases its bytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LazyExpiryReleasesEstimate(CancellationToken cancellationToken)
     {
@@ -157,7 +152,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>A recovery insert records the estimate of the entry, and inserting the key again replaces it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveryInsertRecordsEstimate(CancellationToken cancellationToken)
     {
@@ -174,7 +168,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>Removing the expiration of an entry takes the deadline out of its estimate.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpirationReleasesDeadlineEstimate(CancellationToken cancellationToken)
     {
@@ -187,7 +180,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>A remove subtracts the bytes recorded for the entry; removing an absent key subtracts nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveReleasesEstimate(CancellationToken cancellationToken)
     {
@@ -206,7 +198,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>A set over an entry moves the total by the difference of the two estimates.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplaceMovesByEstimateDelta(CancellationToken cancellationToken)
     {
@@ -223,7 +214,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>Promoting a uniform page to per-slot charges and versions preserves its other occupants and clears a recycled slot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReusePreservesChargesAndVersions(CancellationToken cancellationToken)
     {
@@ -254,7 +244,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>An estimator that throws on a set leaves the cache as it was, for a new key and for a key already stored.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetEstimatorFailureLeavesCacheUntouched(CancellationToken cancellationToken)
     {
@@ -283,7 +272,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>A touch that gives an entry its first deadline adds the deadline to its estimate; touching again changes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchRecordsDeadlineEstimate(CancellationToken cancellationToken)
     {
@@ -301,7 +289,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>An estimator that throws on an update leaves the stored value and the total as they were.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateEstimatorFailureKeepsEntry(CancellationToken cancellationToken)
     {
@@ -339,7 +326,6 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     }
 
     /// <summary>An update re-estimates the stored entry with the new value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateRecordsNewValueEstimate(CancellationToken cancellationToken)
     {

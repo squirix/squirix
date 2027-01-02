@@ -16,7 +16,6 @@ public sealed class SessionLifecycleTests
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
     /// <summary>Concurrent waiters share a connection, and a cancelled waiter leaves it running.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [SuppressMessage("Reliability", "CA2000", Justification = "The session owns and disposes the connection returned by the connector.")]
     public async Task CancelledWaiterLeavesConnectionRunning(CancellationToken cancellationToken)
@@ -53,7 +52,6 @@ public sealed class SessionLifecycleTests
     }
 
     /// <summary>A failed attempt is shared, then the next caller opens a new connection.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [SuppressMessage("Reliability", "CA2000", Justification = "The session owns and disposes the connection returned by the connector.")]
     public async Task FailedConnectionCanBeRetried(CancellationToken cancellationToken)
@@ -82,7 +80,6 @@ public sealed class SessionLifecycleTests
     }
 
     /// <summary>Shutdown cancels active work and continues to drain an open connection after timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [SuppressMessage("Reliability", "CA2000", Justification = "The test verifies that the session owns and drains the connection.")]
     public async Task TimeoutLeavesOneDrainRunning(CancellationToken cancellationToken)
@@ -107,7 +104,6 @@ public sealed class SessionLifecycleTests
     }
 
     /// <summary>Shutdown returns at 30 seconds and still releases a connection that arrives later.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [SuppressMessage("Reliability", "CA2000", Justification = "The test verifies that the session disposes the late connection.")]
     public async Task TimeoutStillReleasesLateConnection(CancellationToken cancellationToken)
@@ -142,7 +138,6 @@ public sealed class SessionLifecycleTests
     }
 
     /// <summary>A completed connection respects cancellation and refuses new calls as soon as shutdown begins.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [SuppressMessage("Reliability", "CA2000", Justification = "The session owns the test connection.")]
     public async Task WarmConnectionRejectsNewCallsDuringStop(CancellationToken cancellationToken)

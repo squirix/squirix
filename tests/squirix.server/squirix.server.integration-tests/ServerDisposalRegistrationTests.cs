@@ -25,7 +25,6 @@ namespace Squirix.Server.IntegrationTests;
 public sealed class ServerDisposalRegistrationTests : NodeIntegrationTestBase
 {
     /// <summary>Every disposable server singleton must be registered via the factory overload.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AsyncDisposableRegistrationsUseFactory(CancellationToken cancellationToken)
     {

@@ -33,7 +33,6 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>Another key enters the journal during a stalled write without either mutation applying before durability.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OtherKeyQueuesDuringStalledWrite(CancellationToken cancellationToken)
     {
@@ -133,7 +132,6 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
     /// A frame the journal thread dequeued but could not write yet has its caller faulted commit-unknown by the stop, but the frame stays
     /// accepted: once the write is released it is written and replayed, so an acknowledged frame is never silently lost.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StopKeepsFrameStalledBeforeWrite(CancellationToken cancellationToken)
     {
@@ -154,7 +152,6 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
     /// Disposal that faults the completion of a published WAL record gives the caller the stable commit-unknown contract (gRPC
     /// Unavailable with COMMIT_OUTCOME_UNKNOWN) with the shutdown fault logged as the cause, and leaves no in-flight apply behind.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteAckFaultMapsToUnknown(CancellationToken cancellationToken)
     {
@@ -192,7 +189,6 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
     /// A frame whose write reached the file before the disk hung is on disk when disposal faults its caller, so a crash at that point
     /// replays it, and the released write keeps it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WrittenFrameOutlivesWriteAckFault(CancellationToken cancellationToken)
     {

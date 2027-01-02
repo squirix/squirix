@@ -36,7 +36,6 @@ public sealed class ReplicaBatchExpiryFailureTests : ServerUnitTestBase
     /// A commit budget that expires while the run waits for the log, before its append, is a definite retryable refusal of its keys; no log
     /// index is consumed and the other keys keep their result.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task BudgetBeforeAppendRefusesTombstonedKeys(CancellationToken cancellationToken)
@@ -75,7 +74,6 @@ public sealed class ReplicaBatchExpiryFailureTests : ServerUnitTestBase
     }
 
     /// <summary>A key whose decision throws fails alone: the other keys of the batch still commit their tombstones.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task FaultingDecisionFailsOnlyItsKey(CancellationToken cancellationToken)
@@ -106,7 +104,6 @@ public sealed class ReplicaBatchExpiryFailureTests : ServerUnitTestBase
     /// An append whose frames reached the disk before its metadata write failed holds the first tombstone, so the outcome is unknown for
     /// every tombstoned key; the live and absent keys keep their result.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task TornAppendIsUnknownForTombstonedKeys(CancellationToken cancellationToken)
@@ -136,7 +133,6 @@ public sealed class ReplicaBatchExpiryFailureTests : ServerUnitTestBase
     }
 
     /// <summary>A pinned tombstone before the only other one is mapped like it is in a longer run: it fails alone, and the other key commits alone.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task UnresolvedIdentityBesideOneTombstone(CancellationToken cancellationToken)
@@ -159,7 +155,6 @@ public sealed class ReplicaBatchExpiryFailureTests : ServerUnitTestBase
     }
 
     /// <summary>A tombstone whose identity the group retains unresolved is left out of the run and fails alone; the rest of the run commits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task UnresolvedIdentityFailsAloneInRun(CancellationToken cancellationToken)

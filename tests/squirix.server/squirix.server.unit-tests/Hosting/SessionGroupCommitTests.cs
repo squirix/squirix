@@ -200,7 +200,6 @@ public sealed class SessionGroupCommitTests : IsolatedStorageTestBase
     }
 
     /// <summary>Rejected and cancelled links cannot release a later write into an earlier flush.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task NoPublicationKeepsBarrier(CancellationToken token)
     {

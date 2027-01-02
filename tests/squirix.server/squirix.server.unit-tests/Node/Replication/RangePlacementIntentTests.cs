@@ -85,7 +85,6 @@ public sealed partial class RangePlacementIntentTests
     }
 
     /// <summary>A closed election without the requested winner cannot establish successful transfer.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task HistoryDistinguishesElectionFromTimeout(CancellationToken token)
     {

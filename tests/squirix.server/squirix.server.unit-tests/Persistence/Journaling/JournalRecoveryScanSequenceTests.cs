@@ -24,7 +24,6 @@ public sealed class JournalRecoveryScanSequenceTests : IsolatedStorageTestBase
     private const byte UnassignedOpcode = 9;
 
     /// <summary>A checksum mismatch fails the scan.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the assertion finishes.</returns>
     [Test]
     public async Task ChecksumMismatchFailsScan(CancellationToken cancellationToken)
@@ -67,7 +66,6 @@ public sealed class JournalRecoveryScanSequenceTests : IsolatedStorageTestBase
     }
 
     /// <summary>A torn tail of the last segment is ignored.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the assertion finishes.</returns>
     [Test]
     public async Task TornTailIsIgnored(CancellationToken cancellationToken)
@@ -86,7 +84,6 @@ public sealed class JournalRecoveryScanSequenceTests : IsolatedStorageTestBase
     }
 
     /// <summary>A frame with an unassigned opcode fails the scan with the segment read failure.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     /// <returns>A task that completes when the assertion finishes.</returns>
     [Test]
     public async Task UnassignedOpcodeFailsScan(CancellationToken cancellationToken)

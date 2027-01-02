@@ -24,7 +24,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 public sealed class WalReadyQueueTests
 {
     /// <summary>Cancellation ends at take. A full cut still accepts stop and waits for actual completion.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task CutAndStop(CancellationToken token)
     {
@@ -72,7 +71,6 @@ public sealed class WalReadyQueueTests
     }
 
     /// <summary>Independent work passes a stalled encoder and remains stable until writer completion.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task IndependentLane(CancellationToken token)
     {
@@ -174,7 +172,6 @@ public sealed class WalReadyQueueTests
     }
 
     /// <summary>Even the smallest owned values reach the writer directly and produce identical batched bytes.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ImmutableValues(CancellationToken token)
     {
@@ -223,7 +220,6 @@ public sealed class WalReadyQueueTests
     }
 
     /// <summary>An encoded buffer may be reused by its caller as soon as publication returns.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ReusedEncodedBuffer(CancellationToken token)
     {
@@ -243,7 +239,6 @@ public sealed class WalReadyQueueTests
     }
 
     /// <summary>Credits include scratch space, rounded buffers, roll headers and durable bytes.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task Limits(CancellationToken token)
     {
@@ -301,7 +296,6 @@ public sealed class WalReadyQueueTests
     }
 
     /// <summary>Reuse a bounded ring and skip a lane until its prerequisite is durable.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task WrapAndDependencies(CancellationToken token)
     {

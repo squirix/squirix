@@ -67,7 +67,6 @@ public sealed class HandoffVolumeTests
     }
 
     /// <summary>Parking refuses a live volume and preserves nested files even with a rename-compatible reader.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ParkVolumePreservesOpenJournal(CancellationToken token)
     {
@@ -92,7 +91,6 @@ public sealed class HandoffVolumeTests
     }
 
     /// <summary>A persistent sharing violation identifies the exact nested file and its holder after bounded retries.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [RunOn(OS.Windows)]
     public async Task ParkVolumeReportsLockedFile(CancellationToken token)

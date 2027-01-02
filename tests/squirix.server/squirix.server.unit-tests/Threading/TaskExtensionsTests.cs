@@ -38,7 +38,6 @@ public sealed class TaskExtensionsTests
     }
 
     /// <summary>A failure the filter rejects propagates to the caller.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CaptureFailureRethrowsRejectedFailure(CancellationToken cancellationToken)
     {

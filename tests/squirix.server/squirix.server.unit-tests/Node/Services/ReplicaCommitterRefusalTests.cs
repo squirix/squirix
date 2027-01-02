@@ -35,7 +35,6 @@ public sealed class ReplicaCommitterRefusalTests : IsolatedStorageTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A write that reaches a log disposed after it drained is refused as having no leader, and the log keeps only the entry committed before.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DrainedLogRefusesWriteAsNoLeader(CancellationToken cancellationToken)
     {
@@ -58,7 +57,6 @@ public sealed class ReplicaCommitterRefusalTests : IsolatedStorageTestBase
     /// A write whose frames the drained ack registry of the log refuses to track is refused as having no leader, not as an unknown outcome:
     /// nothing was scheduled, and the log keeps only the entry committed before.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DrainedRegistryRefusesWriteAsNoLeader(CancellationToken cancellationToken)
     {
@@ -82,7 +80,6 @@ public sealed class ReplicaCommitterRefusalTests : IsolatedStorageTestBase
     }
 
     /// <summary>A disposal raised where the frames are scheduled is not a refusal before scheduling: the write keeps its plain disposal instead of being answered as no leader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HookDisposalIsNotAnswerNoLeader(CancellationToken cancellationToken)
     {
@@ -103,7 +100,6 @@ public sealed class ReplicaCommitterRefusalTests : IsolatedStorageTestBase
     }
 
     /// <summary>A write whose prepare meets a disposed local cache is refused as having no leader, before anything is appended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PrepareOnDisposedCacheIsNoLeader(CancellationToken cancellationToken)
     {
@@ -126,7 +122,6 @@ public sealed class ReplicaCommitterRefusalTests : IsolatedStorageTestBase
     }
 
     /// <summary>A retained unresolved entry of the operation answers COMMIT_OUTCOME_UNKNOWN even when the committer was disposed meanwhile.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetainedEntryWinsOnDisposedCommitter(CancellationToken cancellationToken)
     {
@@ -152,7 +147,6 @@ public sealed class ReplicaCommitterRefusalTests : IsolatedStorageTestBase
     }
 
     /// <summary>A retained unresolved entry of the operation answers COMMIT_OUTCOME_UNKNOWN when the start of a new committer fails with a disposal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetainedEntryWinsOnStartRefusal(CancellationToken cancellationToken)
     {
@@ -204,7 +198,6 @@ public sealed class ReplicaCommitterRefusalTests : IsolatedStorageTestBase
     /// A write queued on the log gate behind a stuck holder is refused as having no leader when the registry dispose gives up on the holder:
     /// nothing was scheduled, so it is not COMMIT_OUTCOME_UNKNOWN, and the log keeps only the entry committed before.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimedOutLogRefusesWriteAsNoLeader(CancellationToken cancellationToken)
     {
@@ -247,7 +240,6 @@ public sealed class ReplicaCommitterRefusalTests : IsolatedStorageTestBase
     }
 
     /// <summary>A write on a committer that is not started yet, whose log was closed cleanly, is refused as having no leader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnstartedWriteOnClosedLogIsNoLeader(CancellationToken cancellationToken)
     {
@@ -266,7 +258,6 @@ public sealed class ReplicaCommitterRefusalTests : IsolatedStorageTestBase
     }
 
     /// <summary>A write on a committer that is not started yet, whose log gate was disposed behind a stuck holder, is refused as having no leader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnstartedWriteOnTimedOutLogIsNoLeader(CancellationToken cancellationToken)
     {

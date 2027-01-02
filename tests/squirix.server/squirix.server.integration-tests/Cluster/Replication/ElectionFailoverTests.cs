@@ -17,7 +17,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class ElectionFailoverTests : ElectionFailoverFixture
 {
     /// <summary>Without automatic failover no election runs: the owner leads its group statically, as before.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FlagOffRegistersNoElection(CancellationToken cancellationToken)
     {

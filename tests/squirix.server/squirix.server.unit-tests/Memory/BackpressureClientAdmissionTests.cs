@@ -21,7 +21,6 @@ public sealed class BackpressureClientAdmissionTests : DisposableServerUnitTestB
     private readonly Meter _testMeter = new("test");
 
     /// <summary>Verifies a request cancelled while slowed down does not leave its client entry behind.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelledSlowdownLeavesNoClientEntry(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class BackpressureClientAdmissionTests : DisposableServerUnitTestB
     }
 
     /// <summary>Verifies workers churning acquire and release on one client never hold more than the per-client limit at once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChurnNeverExceedsClientLimit(CancellationToken cancellationToken)
     {
@@ -93,7 +91,6 @@ public sealed class BackpressureClientAdmissionTests : DisposableServerUnitTestB
     }
 
     /// <summary>Verifies a client at its limit leaves slowdown capacity for another client.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClientLimitPreservesSlowdownCapacity(CancellationToken cancellationToken)
     {
@@ -137,7 +134,6 @@ public sealed class BackpressureClientAdmissionTests : DisposableServerUnitTestB
     }
 
     /// <summary>Verifies a queued request rejected by gate disposal gives its client entry back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClientReservationReleasedOnGateDisposal(CancellationToken cancellationToken)
     {
@@ -167,7 +163,6 @@ public sealed class BackpressureClientAdmissionTests : DisposableServerUnitTestB
     }
 
     /// <summary>Verifies requests rejected before any reservation do not leave client entries behind.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlyRejectionsLeaveNoClientEntries(CancellationToken cancellationToken)
     {
@@ -196,7 +191,6 @@ public sealed class BackpressureClientAdmissionTests : DisposableServerUnitTestB
     }
 
     /// <summary>Verifies parallel requests of one client admit exactly one and reject the rest at the per-client limit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ParallelRequestsAdmitExactlyOne(CancellationToken cancellationToken)
     {
@@ -232,7 +226,6 @@ public sealed class BackpressureClientAdmissionTests : DisposableServerUnitTestB
     }
 
     /// <summary>A request rejected while slowdown holds the queue leaves no client state behind.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueueRejectionReleasesClientTest(CancellationToken cancellationToken)
     {
@@ -281,7 +274,6 @@ public sealed class BackpressureClientAdmissionTests : DisposableServerUnitTestB
     }
 
     /// <summary>Slowdown shares the queue capacity and cancellation releases its reservation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SlowdownRespectsCapacityTest(CancellationToken cancellationToken)
     {
@@ -328,7 +320,6 @@ public sealed class BackpressureClientAdmissionTests : DisposableServerUnitTestB
     }
 
     /// <summary>Disabling queueing skips slowdown while an immediate slot remains available.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ZeroQueueSkipsSlowdownTest(CancellationToken cancellationToken)
     {

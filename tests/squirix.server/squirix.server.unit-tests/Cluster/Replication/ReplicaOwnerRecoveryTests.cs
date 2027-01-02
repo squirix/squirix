@@ -47,7 +47,6 @@ public sealed class ReplicaOwnerRecoveryTests : ServerUnitTestBase
     }
 
     /// <summary>A locally durable but uncommitted bootstrap entry still permits provisional leadership after restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UncommittedOwnerResumesBootstrap(CancellationToken cancellationToken)
     {

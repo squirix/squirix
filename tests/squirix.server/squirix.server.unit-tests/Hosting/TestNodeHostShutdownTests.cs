@@ -19,7 +19,6 @@ public sealed class TestNodeHostShutdownTests
     /// An abrupt shutdown drops a call that is still running, as a killed process would, instead of answering it with the failure of a
     /// disposed service.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbruptShutdownDropsInFlightCalls(CancellationToken cancellationToken)
     {
@@ -42,7 +41,6 @@ public sealed class TestNodeHostShutdownTests
     }
 
     /// <summary>An abrupt stop publishes its phases.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbruptShutdownReportsStopPhases(CancellationToken cancellationToken)
     {
@@ -62,7 +60,6 @@ public sealed class TestNodeHostShutdownTests
     }
 
     /// <summary>An abrupt shutdown followed by a graceful shutdown attempt stays safe and idempotent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbruptThenShutdownIsIdempotent(CancellationToken cancellationToken)
     {
@@ -90,7 +87,6 @@ public sealed class TestNodeHostShutdownTests
     }
 
     /// <summary>A node tracks requests only when the start option asks for it, so the benchmark nodes keep the product pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RequestTrackingFollowsStartOption(CancellationToken cancellationToken)
     {
@@ -111,7 +107,6 @@ public sealed class TestNodeHostShutdownTests
     }
 
     /// <summary>Shutdown stops the node and stays safe to repeat and to follow with disposal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ShutdownAsyncStopsNodeIdempotently(CancellationToken cancellationToken)
     {
@@ -140,7 +135,6 @@ public sealed class TestNodeHostShutdownTests
     }
 
     /// <summary>A failing app stop still disposes the app and the owned scope, and the stop failure surfaces to the caller.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ShutdownDisposesAppWhenStopThrows(CancellationToken cancellationToken)
     {
@@ -162,7 +156,6 @@ public sealed class TestNodeHostShutdownTests
     }
 
     /// <summary>A stop of an idle node reports no request in flight and none finishing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ShutdownOfIdleNodeReportsNoRequests(CancellationToken cancellationToken)
     {
@@ -181,7 +174,6 @@ public sealed class TestNodeHostShutdownTests
     }
 
     /// <summary>A graceful stop reports its phases, the request it waited for, and when that request finished.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ShutdownReportsStopPhases(CancellationToken cancellationToken)
     {
@@ -217,7 +209,6 @@ public sealed class TestNodeHostShutdownTests
     }
 
     /// <summary>A node without a tracker reports no in-flight count, not an idle one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UntrackedNodeReportsNoInFlightCount(CancellationToken cancellationToken)
     {

@@ -25,7 +25,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class RangeParticipantTransferTests
 {
     /// <summary>Checks that retirement needs matching freeze.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task RetirementNeedsMatchingFreeze(CancellationToken token)

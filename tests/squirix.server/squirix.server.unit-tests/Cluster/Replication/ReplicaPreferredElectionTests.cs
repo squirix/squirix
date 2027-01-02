@@ -16,7 +16,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 public sealed class ReplicaPreferredElectionTests
 {
     /// <summary>The early catalog campaign cannot elect an isolated voter or shorten retries.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task IsolatedCatalogVoterResumesNormalTimer(CancellationToken token)
     {
@@ -108,7 +107,6 @@ public sealed class ReplicaPreferredElectionTests
     }
 
     /// <summary>A persisted joint configuration closes the first-tenure transfer window.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task JointVotingPreventsStartupTransfer(CancellationToken token)
     {

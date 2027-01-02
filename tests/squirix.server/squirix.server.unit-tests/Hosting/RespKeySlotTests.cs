@@ -25,7 +25,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class RespKeySlotTests
 {
     /// <summary>Accepts arbitrary bytes in slot queries while refusing invalid data keys.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task BinarySlotAndInvalidDataKeys(CancellationToken cancellationToken)
@@ -47,7 +46,6 @@ public sealed class RespKeySlotTests
     }
 
     /// <summary>GET and SET reject malformed keys before consulting the range authority.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task InvalidKeysNeverReachRangeAuthority(CancellationToken cancellationToken)
@@ -109,7 +107,6 @@ public sealed class RespKeySlotTests
     }
 
     /// <summary>A routing refusal keeps the public error generic and records only the operation and failure classification.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnavailableReportsRoutingCause(CancellationToken cancellationToken)
     {

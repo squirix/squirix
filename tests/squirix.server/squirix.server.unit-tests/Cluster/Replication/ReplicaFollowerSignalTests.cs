@@ -26,7 +26,6 @@ public sealed class ReplicaFollowerSignalTests : ServerUnitTestBase
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
     /// <summary>An accepted append raises the apply signal of its group.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AcceptedAppendRaisesSignal(CancellationToken cancellationToken)
     {
@@ -41,7 +40,6 @@ public sealed class ReplicaFollowerSignalTests : ServerUnitTestBase
     }
 
     /// <summary>An append the log refuses leaves the apply signal idle.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedAppendLeavesSignalIdle(CancellationToken cancellationToken)
     {

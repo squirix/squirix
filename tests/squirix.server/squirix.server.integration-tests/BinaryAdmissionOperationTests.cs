@@ -21,7 +21,6 @@ namespace Squirix.Server.IntegrationTests;
 public sealed class BinaryAdmissionOperationTests : NodeIntegrationTestBase
 {
     /// <summary>The admitted call carries its deadline and the enclosing trace ends after the call.</summary>
-    /// <param name="cancellationToken">Test cancellation token.</param>
     [Test]
     public async Task AdmittedRequestCarriesDeadline(CancellationToken cancellationToken)
     {
@@ -64,7 +63,6 @@ public sealed class BinaryAdmissionOperationTests : NodeIntegrationTestBase
     }
 
     /// <summary>Each wire operation reaches the gate under its established logical name.</summary>
-    /// <param name="cancellationToken">Test cancellation token.</param>
     [Test]
     public async Task BinaryRequestsUseStableAdmissionLabels(CancellationToken cancellationToken)
     {
@@ -101,7 +99,6 @@ public sealed class BinaryAdmissionOperationTests : NodeIntegrationTestBase
     }
 
     /// <summary>A flow captured by an admitted request loses its grant before the response reaches the client.</summary>
-    /// <param name="cancellationToken">Test cancellation token.</param>
     [Test]
     public async Task CompletedRequestRevokesInheritedGrant(CancellationToken cancellationToken)
     {

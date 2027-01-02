@@ -44,7 +44,6 @@ public sealed class SlotWriterTests : IsolatedStorageTestBase
     }
 
     /// <summary>A file written by an earlier build is refused on the first write and left unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlierFileIsRefusedUnchanged(CancellationToken cancellationToken)
     {

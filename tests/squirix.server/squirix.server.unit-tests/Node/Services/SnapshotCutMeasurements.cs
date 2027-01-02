@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Core;
@@ -21,7 +22,6 @@ public sealed class SnapshotCutMeasurements : IsolatedStorageTestBase
     private const int Keys = 4096;
 
     /// <summary>Compare both capture paths without competing writers, then verify the external merge.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Explicit]
     public async Task PairedCuts(CancellationToken token)
@@ -29,7 +29,7 @@ public sealed class SnapshotCutMeasurements : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, true, token);
         var owner = TestCache.CreateStoredValue(TimeProvider.System);
         var writes = CapacityWriteTests.Writes(journal.Journal, owner);
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[2048]), 1);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[2048]));
         for (var offset = 0; offset < Keys; offset += 32)
         {
             var tasks = new List<Task>(32);
@@ -79,12 +79,12 @@ public sealed class SnapshotCutMeasurements : IsolatedStorageTestBase
         var loaded = await StoreFactory.CreateReader().LoadStrictAsync<StoredValue>(image.Path, null, token);
         _ = await Assert.That(loaded.Entries.Count).IsEqualTo(Keys);
         _ = await Assert.That(merge.PeakBatchBytes).IsBetween(8388608L, 8388608L + 4096);
-        var output = new System.Text.StringBuilder();
+        var output = new StringBuilder();
         _ = output.AppendLine(string.Create(CultureInfo.InvariantCulture, $"runtime={Environment.Version} merge_ms={elapsed.TotalMilliseconds} batch={merge.PeakBatchBytes}"));
         for (var i = 0; i < 21; i++)
             _ = output.AppendLine(string.Create(CultureInfo.InvariantCulture, $"{durations[0][i]} {durations[1][i]}"));
 
         await using var stream = Console.OpenStandardOutput();
-        await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(output.ToString()), token);
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(output.ToString()), token);
     }
 }

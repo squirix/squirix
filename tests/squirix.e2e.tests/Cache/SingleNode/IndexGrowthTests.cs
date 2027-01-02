@@ -13,7 +13,6 @@ namespace Squirix.E2ETests.Cache.SingleNode;
 public sealed class IndexGrowthTests
 {
     /// <summary>A second client observes its mutations and a stable key across repeated doublings.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MutationsSurviveConcurrentGrowth(CancellationToken cancellationToken)
     {

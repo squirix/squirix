@@ -23,7 +23,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(5);
 
     /// <summary>An abort drops the transfer and releases the group; the copy stays as it is, and another transfer's abort is stale.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbortReleasesGroupAndLeavesCopy(CancellationToken cancellationToken)
     {
@@ -45,7 +44,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>Every accepted message is a contact of the leader for the election state; a refused message is not.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AcceptedMessagesAreLeaderContact(CancellationToken cancellationToken)
     {
@@ -126,7 +124,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>A step cancelled while it runs drops the ticket and releases the apply driver.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelledStepDropsTicketAndLease(CancellationToken cancellationToken)
     {
@@ -146,7 +143,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>A step that throws an I/O fault drops the ticket and releases the apply driver; the sender begins again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedStepDropsTicketAndLease(CancellationToken cancellationToken)
     {
@@ -165,7 +161,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>While a group holds a transfer, an offer of a first start is refused as busy, a member call finds an incomplete copy, and the copy is not completed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FirstStartIsExcludedWhileTransferRuns(CancellationToken cancellationToken)
     {
@@ -188,7 +183,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>A begin of a higher term takes the group over at once; the old transfer's later messages are stale and it cannot finish over the new one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermTakesOverAndOldIsStale(CancellationToken cancellationToken)
     {
@@ -214,7 +208,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>The idle timer that fires while a step runs does not drop the ticket under the step: the step ends and the transfer goes on.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IdleTimerDuringStepKeepsTicket(CancellationToken cancellationToken)
     {
@@ -237,7 +230,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>A transfer silent for the idle timeout is dropped by the timer: the group is released and a new begin succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IdleTransferExpiresAndReleasesGroup(CancellationToken cancellationToken)
     {
@@ -290,7 +282,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>A step or an abort from another sender, or with another term, is refused as stale and changes nothing: the transfer goes on for its own sender.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OtherSenderOrTermIsStale(CancellationToken cancellationToken)
     {
@@ -314,7 +305,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>A release that meets a begin holding the apply driver between taking it and opening its ticket waits for the begin and then ends the transfer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReleaseWaitsForBeginHoldingTheDriver(CancellationToken cancellationToken)
     {
@@ -338,7 +328,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>A begin of the term another member is known to lead is refused as stale, the known leader's is accepted, and a higher term takes the group over.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SameTermBeginNeedsTheKnownLeader(CancellationToken cancellationToken)
     {
@@ -358,7 +347,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>A second begin of the same term while a transfer runs is refused as busy and changes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SecondBeginIsBusy(CancellationToken cancellationToken)
     {
@@ -374,7 +362,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>A step that arrives after the term of the copy rose above the term of the ticket is refused as stale and ends the transfer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StepAfterTermRoseIsStale(CancellationToken cancellationToken)
     {
@@ -392,7 +379,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>An unseeded copy is not repaired by a transfer: the begin is refused as unseeded and writes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnseededCopyIsRefused(CancellationToken cancellationToken)
     {
@@ -413,7 +399,6 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
     }
 
     /// <summary>A message with another transfer id or another sequence number is refused as stale and changes nothing: the expected message is still accepted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WrongIdOrSequenceChangesNothing(CancellationToken cancellationToken)
     {

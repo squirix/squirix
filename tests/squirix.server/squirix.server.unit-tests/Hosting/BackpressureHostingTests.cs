@@ -21,7 +21,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class BackpressureHostingTests : IsolatedStorageTestBase
 {
     /// <summary>A per-client limit set on the public options switches the host to per-caller client ids.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClientLimitResolvesCallerIds(CancellationToken cancellationToken)
     {
@@ -33,7 +32,6 @@ public sealed class BackpressureHostingTests : IsolatedStorageTestBase
     }
 
     /// <summary>A rate-only per-client limit also switches the host to per-caller client ids.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClientRateLimitResolvesCallerIds(CancellationToken cancellationToken)
     {
@@ -51,7 +49,6 @@ public sealed class BackpressureHostingTests : IsolatedStorageTestBase
     }
 
     /// <summary>Without a per-client limit the host shares one client id.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DefaultsShareOneClientId(CancellationToken cancellationToken)
     {
@@ -63,7 +60,6 @@ public sealed class BackpressureHostingTests : IsolatedStorageTestBase
     }
 
     /// <summary>Invalid backpressure options fail the public hosting entry point.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InvalidBackpressureFailsHosting(CancellationToken cancellationToken)
     {
@@ -83,7 +79,6 @@ public sealed class BackpressureHostingTests : IsolatedStorageTestBase
     }
 
     /// <summary>A node rate limit set on the public options rejects requests once its burst is spent, for every client.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NodeRateLimitAppliesToHost(CancellationToken cancellationToken)
     {
@@ -108,7 +103,6 @@ public sealed class BackpressureHostingTests : IsolatedStorageTestBase
     }
 
     /// <summary>Per-client limits set on the public options reject the offending client while another client is admitted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PerClientLimitsApplyToHost(CancellationToken cancellationToken)
     {
@@ -137,7 +131,6 @@ public sealed class BackpressureHostingTests : IsolatedStorageTestBase
     }
 
     /// <summary>A per-client rate limit set on the public options rejects the client that spent its burst.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PerClientRateLimitAppliesToHost(CancellationToken cancellationToken)
     {

@@ -22,7 +22,6 @@ namespace Squirix.Server.UnitTests.Acorin;
 public sealed class ExpirationOperationsTests : ServerUnitTestBase
 {
     /// <summary>Verifies concurrent TouchAsync calls from separate workers on a live key all succeed with no spurious failure under contention.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentTouchOnLiveKeyAlwaysSucceeds(CancellationToken cancellationToken)
     {
@@ -45,7 +44,6 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies RemoveExpirationAsync removes expiration for an existing expiring key and the value remains after the old expiration window.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpiryClearsOnlyTheExpiryAsync(CancellationToken cancellationToken)
     {
@@ -68,7 +66,6 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies RemoveExpirationAsync on a non-expiring key returns false and leaves the value and absence of expiration unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpiryNonExpiringFalseKeepsLive(CancellationToken cancellationToken)
     {
@@ -82,7 +79,6 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies RemoveExpirationAsync returns false for a missing key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpiryReturnsFalseForMissingKey(CancellationToken cancellationToken)
     {
@@ -91,7 +87,6 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies RemoveExpirationAsync removes expiration once and returns false when the key is already persistent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpiryReturnsFalseForPersistent(CancellationToken cancellationToken)
     {
@@ -113,7 +108,6 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies RemoveExpirationAsync does not resurrect an already expired entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveExpiryWontResurrectExpiredEntry(CancellationToken cancellationToken)
     {

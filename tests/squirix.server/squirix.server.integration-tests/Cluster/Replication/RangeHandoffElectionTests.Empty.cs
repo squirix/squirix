@@ -53,7 +53,6 @@ public sealed partial class RangeHandoffElectionTests
     }
 
     /// <summary>Check key and byte limits independently with a suffix after a tuple boundary.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task PlannerAppliesKeyAndByteLimits(CancellationToken token)
     {
@@ -74,7 +73,6 @@ public sealed partial class RangeHandoffElectionTests
     }
 
     /// <summary>Both elected groups must recover the exact fence and seal before applying an empty image.</summary>
-    /// <param name="token">Test cancellation.</param>
     /// <exception cref="InvalidDataException">The recovered decision disagrees with the empty interval model.</exception>
     [Test]
     public async Task RecoveredSealsAndActivationMatchModel(CancellationToken token)

@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Node.App;
 public sealed class CacheDerivedMutationTests : ServerUnitTestBase
 {
     /// <summary>Ensures RequestCacheAdapter SetEntryAsync without expiration clears a previous TTL and tags instead of carrying them over.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClientSetWithoutExpiryClearsTtl(CancellationToken cancellationToken)
     {
@@ -40,7 +39,6 @@ public sealed class CacheDerivedMutationTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures RequestCacheAdapter UpdateAsync preserves expiration through the adapter.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClientUpdateAsyncPreservesExpiry(CancellationToken cancellationToken)
     {
@@ -63,7 +61,6 @@ public sealed class CacheDerivedMutationTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures UpdateAsync returns false for missing keys.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateAsyncReturnsFalseForMissingKey(CancellationToken cancellationToken)
     {
@@ -73,7 +70,6 @@ public sealed class CacheDerivedMutationTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures UpdateAsync changes the value while preserving expiration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateKeepsExpiryOnNodeCacheAsync(CancellationToken cancellationToken)
     {

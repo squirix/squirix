@@ -41,7 +41,6 @@ public sealed class CutRecoveryConsistencyTests : DisposableServerUnitTestBase
     /// When a segment roll happens during the slow snapshot build phase, recovery must still replay journal tail
     /// records from the closed segment. Replay-from segment and next sequence are frozen at flush time under the snapshot barrier.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RollDuringCutKeepsJournalTailIntact(CancellationToken cancellationToken)
     {

@@ -53,7 +53,6 @@ public sealed class SegmentedAcorinHostingTests
     }
 
     /// <summary>A failed scratch append on one segment cannot block publication or change the charge on another.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task IndependentBatchSurvivesBlockedAppend(CancellationToken cancellationToken)
     {

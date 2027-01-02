@@ -25,7 +25,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
 {
     /// <summary>Verifies a majority of participants that are not ready costs the group its majority and its readiness.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CatchingUpMajorityLosesReadiness(CancellationToken cancellationToken)
     {
@@ -63,7 +62,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     /// Verifies the owner leads its group statically without automatic failover; with it, only a leader with authority is the leader,
     /// whether or not the driver runs, and the status carries the highest term the election saw and the role.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ElectionStateDecidesLeadership(CancellationToken cancellationToken)
     {
@@ -95,7 +93,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies an empty replica set reports healthy with no groups served.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EmptyGroupsReportHealthy(CancellationToken cancellationToken)
     {
@@ -107,7 +104,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a follower without authority stays ready when its log agrees.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FollowerWithoutAuthorityStaysReady(CancellationToken cancellationToken)
     {
@@ -120,7 +116,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a leader without majority contact reports not ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MinorityWithoutAuthorityIsNotReady(CancellationToken cancellationToken)
     {
@@ -135,7 +130,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a group disagreeing on fingerprint reports not ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MismatchedFingerprintIsNotReady(CancellationToken cancellationToken)
     {
@@ -149,7 +143,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a group disagreeing on generation reports not ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MismatchedGenerationIsNotReady(CancellationToken cancellationToken)
     {
@@ -163,7 +156,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a missing replica source reports healthy without replication.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MissingSourceReportsHealthy(CancellationToken cancellationToken)
     {
@@ -175,7 +167,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies an owned group with majority contact reports healthy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadyLeaderReportsHealthy(CancellationToken cancellationToken)
     {
@@ -187,7 +178,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a group observing a higher term reports not ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleReplicaIsNotReady(CancellationToken cancellationToken)
     {
@@ -201,7 +191,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies the status source reports the retained size of each served group log, and readiness stays healthy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StatusCarriesLogRetention(CancellationToken cancellationToken)
     {
@@ -226,7 +215,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies the status source carries the member state of the copy, so a copy on a fresh disk reports unseeded and a seeded one ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StatusSourceCarriesMemberState(CancellationToken cancellationToken)
     {
@@ -245,7 +233,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies an unopened registry yields no snapshots.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnopenedRegistryYieldsNoSnapshots(CancellationToken cancellationToken)
     {
@@ -258,7 +245,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a group whose log is not ready reports not ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnreadyLogIsNotReady(CancellationToken cancellationToken)
     {
@@ -272,7 +258,6 @@ public sealed class ReadinessReplicaStatusTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies a copy that is not complete is its own verdict, for an owner and a follower alike, and reports not ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnseededCopyIsNotReady(CancellationToken cancellationToken)
     {

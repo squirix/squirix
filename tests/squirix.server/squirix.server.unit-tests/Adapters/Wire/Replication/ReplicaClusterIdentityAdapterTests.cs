@@ -15,7 +15,6 @@ namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 public sealed class ReplicaClusterIdentityAdapterTests : ServerUnitTestBase
 {
     /// <summary>Authenticated peers cannot read dynamic replica progress using another cluster or generation.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task DynamicStatusChecksClusterIdentity(CancellationToken token)
     {

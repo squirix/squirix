@@ -19,7 +19,6 @@ public sealed class RequestCacheAdapterTests : ServerUnitTestBase
     private const string Key = "item";
 
     /// <summary>A value hit through the adapter returns the value stored under the cache name and key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ValueHitReturnsStoredValue(CancellationToken cancellationToken)
     {

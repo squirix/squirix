@@ -20,7 +20,6 @@ public sealed class OidcJwtAuthIntegrationTests : NodeIntegrationTestBase
     private const string NodeId = "node-oidc-auth";
 
     /// <summary>Verifies startup fails when an OIDC authority is configured without an audience.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AuthorityWithoutAudienceFailsStartup(CancellationToken cancellationToken)
     {
@@ -37,7 +36,6 @@ public sealed class OidcJwtAuthIntegrationTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies gRPC rejects expired, malformed, and wrong-audience OIDC tokens.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GrpcRejectsInvalidOidcTokens(CancellationToken cancellationToken)
     {

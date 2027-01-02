@@ -1,9 +1,6 @@
-extern alias Sdk;
-
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Sdk::Squirix;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Assertions;
@@ -37,7 +34,6 @@ public sealed class NonMemberEntryFailoverTests
     /// The leader of the group stops under a register workload whose writer and reader connect to the two nodes outside the group. The
     /// members elect a new leader, the entry nodes route to it, and both learn it.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">A step other than an assertion failed; the message carries the failover timeline.</exception>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
@@ -68,7 +64,7 @@ public sealed class NonMemberEntryFailoverTests
                                 .Because($"{Entries[0]} must be outside the group, or the test proves nothing about non-member entry nodes");
                 _ = await Assert.That(probe.Serves(Entries[1], Group)).IsFalse()
                                 .Because($"{Entries[1]} must be outside the group, or the test proves nothing about non-member entry nodes");
-                _ = await Assert.That(run.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
+                _ = await Assert.That(run.Read).IsEqualTo(new(true, 1L)).Because(dump);
                 _ = await Assert.That(run.StoppedWhileAcked).IsTrue().Because(dump);
                 _ = await Assert.That(survivors).Contains(leader).Because(dump);
                 _ = await Assert.That(term).IsGreaterThan(formerTerm).Because(dump);

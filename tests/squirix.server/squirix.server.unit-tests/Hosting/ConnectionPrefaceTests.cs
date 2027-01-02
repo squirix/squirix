@@ -26,7 +26,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class ConnectionPrefaceTests
 {
     /// <summary>A full batch may complete work before the handler handles input EOF.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BinaryInputEofWaitsForAnOccupiedSlot(CancellationToken cancellationToken)
     {
@@ -117,7 +116,6 @@ public sealed class ConnectionPrefaceTests
     }
 
     /// <summary>An incomplete binary request body closes the connection at the read deadline without dispatching the request.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IncompleteBinaryRequestBodyTimesOut(CancellationToken cancellationToken)
     {
@@ -247,7 +245,6 @@ public sealed class ConnectionPrefaceTests
     }
 
     /// <summary>A body larger than the pipe window is consumed incrementally, preserving the next frame.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LargeBinaryBodyPreservesNextFrame(CancellationToken cancellationToken)
     {
@@ -408,7 +405,6 @@ public sealed class ConnectionPrefaceTests
     }
 
     /// <summary>The writer finishes a retained batch even while the input is idle.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadyBatchSpansTwoFlushes(CancellationToken cancellationToken)
     {
@@ -454,7 +450,6 @@ public sealed class ConnectionPrefaceTests
     }
 
     /// <summary>Ready replies share a flush while another request from the same input waits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadyRepliesBatchAroundSlowCall(CancellationToken cancellationToken)
     {
@@ -504,7 +499,6 @@ public sealed class ConnectionPrefaceTests
     }
 
     /// <summary>A ready reply is published before waiting for an incomplete following body.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadyReplyPrecedesIncompleteBody(CancellationToken cancellationToken)
     {
@@ -553,7 +547,6 @@ public sealed class ConnectionPrefaceTests
     }
 
     /// <summary>A split header resumes when exactly its remaining bytes arrive.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SplitBinaryHeaderResumesAfterFirstReply(CancellationToken cancellationToken)
     {

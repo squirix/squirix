@@ -22,7 +22,6 @@ namespace Squirix.Server.UnitTests.Persistence;
 public sealed class RetentionPolicyTests : IsolatedStorageTestBase
 {
     /// <summary>Verifies a snapshot whose delete failed is deleted by the next retention run.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedSnapshotDeleteRetriedOnNextRun(CancellationToken cancellationToken)
     {
@@ -47,7 +46,6 @@ public sealed class RetentionPolicyTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies a manifest that names no snapshot makes retention delete no snapshot.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ManifestWithoutSnapshotKeepsAllSnapshots(CancellationToken cancellationToken)
     {
@@ -68,7 +66,6 @@ public sealed class RetentionPolicyTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies a snapshot file left above the published one by a crash is kept after a restart and deleted once a later snapshot is published.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartOrphanDeletedByLaterSnapshot(CancellationToken cancellationToken)
     {
@@ -94,7 +91,6 @@ public sealed class RetentionPolicyTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies a snapshot file above the current one survives a retention run scheduled by a segment roll.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RollKeepsSnapshotsAboveCurrent(CancellationToken cancellationToken)
     {
@@ -115,7 +111,6 @@ public sealed class RetentionPolicyTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies retention deletes a snapshot only once both slots hold the manifest that names the newer one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotDeletedAfterBothSlotsMirrored(CancellationToken cancellationToken)
     {
@@ -134,7 +129,6 @@ public sealed class RetentionPolicyTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies journal segments older than the current snapshot replay point are removed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WritesPruneSegmentsBeforeReplayPoint(CancellationToken cancellationToken)
     {
@@ -176,7 +170,6 @@ public sealed class RetentionPolicyTests : IsolatedStorageTestBase
     }
 
     /// <summary>Verifies every snapshot below the manifest's current one is deleted and the current one is kept.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WritesPruneSnapshotsBelowCurrent(CancellationToken cancellationToken)
     {

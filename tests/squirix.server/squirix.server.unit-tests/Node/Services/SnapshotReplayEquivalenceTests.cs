@@ -91,7 +91,6 @@ public sealed class SnapshotReplayEquivalenceTests : IsolatedStorageTestBase
     }
 
     /// <summary>Force every effect through the external merge, then retain only the selected partition versions.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task ReusesUnchangedPartitionsAfterSpill(CancellationToken token)
     {
@@ -135,7 +134,6 @@ public sealed class SnapshotReplayEquivalenceTests : IsolatedStorageTestBase
     }
 
     /// <summary>A later live write cannot enter the selected prefix, even when it is in the same file.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task PrefixStopsBeforeLaterOverwrite(CancellationToken token)
     {

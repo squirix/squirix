@@ -17,7 +17,6 @@ namespace Squirix.Server.UnitTests.Networking;
 public sealed class PortListenerProbeTests
 {
     /// <summary>A live listener fails the probe, which names the port; the probe passes once the listener is stopped.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProbeFailsWhileListening(CancellationToken cancellationToken)
     {
@@ -69,7 +68,6 @@ public sealed class PortListenerProbeTests
     }
 
     /// <summary>Cancellation during a reset retry is propagated rather than accepted as a closed listener.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ResetRetryHonorsCancellation(CancellationToken cancellationToken)
     {

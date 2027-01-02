@@ -19,7 +19,6 @@ public sealed partial class RangePlacementIntentTests
     private static readonly string[] SampleNodes = ["alpha", "bravo", "charlie"];
 
     /// <summary>Checks that aborted split requires cleanup and never starts child transfer.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task AbortedSplitCleansUpWithoutTransfer(CancellationToken token)

@@ -33,7 +33,6 @@ public sealed class HostLogIsolationTests : NodeIntegrationTestBase
     /// A repair found while one host opens its journal is logged by that host only, under the journal host category. The hosts start
     /// sequentially, so this is a smoke check; isolation is proven by <see cref="StallWarningReachesOnlyOwnLogger" />.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RepairsReachOnlyOwnHostLogger(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class HostLogIsolationTests : NodeIntegrationTestBase
     }
 
     /// <summary>A stall warning raised by one host journal is logged by that host only.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">The host journal does not expose its stall probe.</exception>
     [Test]
     public async Task StallWarningReachesOnlyOwnLogger(CancellationToken cancellationToken)

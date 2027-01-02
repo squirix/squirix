@@ -24,7 +24,6 @@ public sealed class CacheQuotaDecoratorTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test");
 
     /// <summary>Metrics decorator rethrows journal capacity from void and result operations.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MetricsDecoratorRethrowsQuotaFault(CancellationToken cancellationToken)
     {
@@ -44,7 +43,6 @@ public sealed class CacheQuotaDecoratorTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Tracing decorator rethrows journal capacity from void and result operations.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TracingDecoratorRethrowsQuotaFault(CancellationToken cancellationToken)
     {

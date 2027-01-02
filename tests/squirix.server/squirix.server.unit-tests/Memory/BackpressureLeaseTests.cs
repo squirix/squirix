@@ -21,7 +21,6 @@ public sealed class BackpressureLeaseTests : DisposableServerUnitTestBase
     private readonly Meter _testMeter = new("test");
 
     /// <summary>Verifies a copy of a lease disposed after the original also fails loudly.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CopiedLeaseDisposeAfterOriginalThrows(CancellationToken cancellationToken)
     {
@@ -37,7 +36,6 @@ public sealed class BackpressureLeaseTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies a lease value disposed twice fails loudly and leaves the gate capacity intact.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoubleDisposeThrowsAndKeepsCapacity(CancellationToken cancellationToken)
     {
@@ -60,7 +58,6 @@ public sealed class BackpressureLeaseTests : DisposableServerUnitTestBase
     }
 
     /// <summary>Verifies the empty lease releases nothing, however often it is disposed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EmptyLeaseDisposeIsNoOp(CancellationToken cancellationToken)
     {

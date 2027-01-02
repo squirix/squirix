@@ -18,7 +18,6 @@ public sealed class OidcJwtAuthTests : ServerSurfaceTestBase
     private const string Audience = "squirix-oidc-smoke";
 
     /// <summary>Explicit issuer trust combines with authority keys while unrelated issuers and signatures remain denied.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AuthorityKeysAcceptConfiguredIssuer(CancellationToken cancellationToken)
     {
@@ -54,7 +53,6 @@ public sealed class OidcJwtAuthTests : ServerSurfaceTestBase
     }
 
     /// <summary>Ensures gRPC cache RPCs accept a valid OIDC bearer token and reject missing credentials.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CacheRpcEnforcesOidcJwtAuth(CancellationToken cancellationToken)
     {
@@ -81,7 +79,6 @@ public sealed class OidcJwtAuthTests : ServerSurfaceTestBase
     }
 
     /// <summary>Static signing keys can authenticate the metadata issuer without an explicit issuer setting.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaticKeyAcceptsMetadataIssuer(CancellationToken cancellationToken)
     {

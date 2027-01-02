@@ -8,7 +8,6 @@ namespace Squirix.ChaosTests.Cluster.Replication;
 public sealed partial class CatalogHandoffElectionHostingTests
 {
     /// <summary>Restarts from a committed activation interrupted between its two physical writes.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

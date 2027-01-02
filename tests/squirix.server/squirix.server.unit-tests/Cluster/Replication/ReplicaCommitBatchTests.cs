@@ -23,7 +23,6 @@ public sealed class ReplicaCommitBatchTests : ServerUnitTestBase
     /// An apply that fails at entry i leaves the entries before it applied and resolved, i and the later ones pending and unresolved, and the whole run
     /// unknown; the next drive applies the rest.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ApplyFailureResolvesAppliedPrefix(CancellationToken cancellationToken)
     {
@@ -58,7 +57,6 @@ public sealed class ReplicaCommitBatchTests : ServerUnitTestBase
     }
 
     /// <summary>A run is appended as one request, takes one commit-index advance to its last entry, and applies and resolves every entry in order.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchAdvancesCommitIndexOnce(CancellationToken cancellationToken)
     {
@@ -78,7 +76,6 @@ public sealed class ReplicaCommitBatchTests : ServerUnitTestBase
     }
 
     /// <summary>A run of one entry behaves like any run: its entry resolves as it is applied, without the scope of the caller, and no operation is left behind.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchOfOneEntryResolvesUnscoped(CancellationToken cancellationToken)
     {
@@ -100,7 +97,6 @@ public sealed class ReplicaCommitBatchTests : ServerUnitTestBase
     }
 
     /// <summary>A majority that covers only a prefix commits and applies that prefix with one advance, the whole run stays unknown, and the rest commits once its majority arrives.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchPartialMajorityCommitsCoveredPrefix(CancellationToken cancellationToken)
     {
@@ -140,7 +136,6 @@ public sealed class ReplicaCommitBatchTests : ServerUnitTestBase
     }
 
     /// <summary>A run refused before the local append releases only its own pins and consumes no index, so the same run commits afterwards.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchRefusedBeforeAppendReleasesPins(CancellationToken cancellationToken)
     {
@@ -165,7 +160,6 @@ public sealed class ReplicaCommitBatchTests : ServerUnitTestBase
     }
 
     /// <summary>A run that is not dense, or not in one term, is refused before anything is reserved or appended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchRejectsNonDenseRange(CancellationToken cancellationToken)
     {
@@ -194,7 +188,6 @@ public sealed class ReplicaCommitBatchTests : ServerUnitTestBase
     }
 
     /// <summary>Without a majority the run is unknown, nothing is committed or applied, and the entries stay pending.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchWithoutMajorityStaysPending(CancellationToken cancellationToken)
     {
@@ -223,7 +216,6 @@ public sealed class ReplicaCommitBatchTests : ServerUnitTestBase
     /// Dispose does not tear the gates down under a run that is stuck after its last entry was applied and resolved, where no operation of the run
     /// is left in the table, and the run completes once the stage returns.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeLeaksBatchAfterEveryEntryResolved(CancellationToken cancellationToken)
     {
@@ -261,7 +253,6 @@ public sealed class ReplicaCommitBatchTests : ServerUnitTestBase
     }
 
     /// <summary>Dispose does not tear the gates down under a run stuck in its apply, reports the leak, and the run completes once the apply recovers.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeLeaksRunningBatch(CancellationToken cancellationToken)
     {
@@ -294,7 +285,6 @@ public sealed class ReplicaCommitBatchTests : ServerUnitTestBase
     }
 
     /// <summary>A later commit applies the entries of an earlier run that is committed but not applied, in log order, before its own entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LaterCommitAppliesBatchInOrder(CancellationToken cancellationToken)
     {
@@ -319,7 +309,6 @@ public sealed class ReplicaCommitBatchTests : ServerUnitTestBase
     }
 
     /// <summary>A failed reservation of entry j releases the pins of the entries before it and throws before anything is appended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReserveFailureMidBatchReleasesEarlier(CancellationToken cancellationToken)
     {
@@ -353,7 +342,6 @@ public sealed class ReplicaCommitBatchTests : ServerUnitTestBase
     }
 
     /// <summary>An unconfirmed local append leaves every entry unknown with its pins in place, and a retry of any entry reports the unknown outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnconfirmedBatchIsUnknownForEveryEntry(CancellationToken cancellationToken)
     {

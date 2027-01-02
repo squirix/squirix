@@ -37,7 +37,6 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
     private JournalReplayKit Kit => new(Dir);
 
     /// <summary>Removing the expiration before the deadline keeps the key without a deadline across a restart after the original deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PersistBeforeDeadlineSurvivesRestart(CancellationToken cancellationToken)
     {
@@ -57,7 +56,6 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>Removing the expiration after a snapshot cut keeps the key without a deadline although the snapshot entry has since expired.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotThenPersistInTailSurvivesRestart(CancellationToken cancellationToken)
     {
@@ -74,7 +72,6 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>Extending the expiration after a snapshot cut keeps the key until the extended deadline although the snapshot entry has since expired.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotThenTouchInTailSurvivesRestart(CancellationToken cancellationToken)
     {
@@ -91,7 +88,6 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>A touch of an entry whose deadline passed changes nothing and writes no frame, so the key stays absent after a restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchAfterDeadlineIsNotJournaled(CancellationToken cancellationToken)
     {
@@ -114,7 +110,6 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>Extending the expiration before the deadline keeps the key until exactly the decided deadline across a restart after the original deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchBeforeDeadlineSurvivesRestart(CancellationToken cancellationToken)
     {
@@ -133,7 +128,6 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>An update after a touch journals the touched deadline, not the original one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateAfterTouchKeepsTouchedDeadline(CancellationToken cancellationToken)
     {
@@ -154,7 +148,6 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>An update keeps the tags and the version of the entry across a restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateKeepsTagsAcrossRestart(CancellationToken cancellationToken)
     {

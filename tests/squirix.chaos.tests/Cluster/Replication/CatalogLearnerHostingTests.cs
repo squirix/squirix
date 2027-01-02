@@ -33,7 +33,6 @@ namespace Squirix.ChaosTests.Cluster.Replication;
 public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
 {
     /// <summary>A learner cannot replace a voter while its installation or committed suffix is interrupted.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

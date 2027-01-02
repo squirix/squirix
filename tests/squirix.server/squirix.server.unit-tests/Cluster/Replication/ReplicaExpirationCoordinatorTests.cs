@@ -17,7 +17,6 @@ public sealed class ReplicaExpirationCoordinatorTests : ServerUnitTestBase
     private const string CacheName = "default";
 
     /// <summary>Disposal gives queued keys independent exceptions and lets the active batch finish.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task DisposalIsolatesQueuedFailures(CancellationToken token)
     {
@@ -54,7 +53,6 @@ public sealed class ReplicaExpirationCoordinatorTests : ServerUnitTestBase
     }
 
     /// <summary>Shared tombstone failures preserve the cause across intervening live keys and unrelated errors.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task MixedResultsKeepOriginalFailures(CancellationToken token)
     {
@@ -74,7 +72,6 @@ public sealed class ReplicaExpirationCoordinatorTests : ServerUnitTestBase
     }
 
     /// <summary>A bad key of a group of keys is refused before any of them is queued, so no key waits in the queue without a runner.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BadKeyQueuesNoneOfTheGroup(CancellationToken cancellationToken)
     {
@@ -98,7 +95,6 @@ public sealed class ReplicaExpirationCoordinatorTests : ServerUnitTestBase
     }
 
     /// <summary>A caller of a key whose batch is in flight joins that batch: the delegate sees the key once and both callers get its result.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerOfInFlightKeyJoinsItsBatch(CancellationToken cancellationToken)
     {
@@ -127,7 +123,6 @@ public sealed class ReplicaExpirationCoordinatorTests : ServerUnitTestBase
     /// A delegate that throws before it returns a task fails the keys of its batch and the keys queued behind it, and the next expiry starts a
     /// new runner instead of waiting for one that ended.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SyncThrowRefusesBatchAndRecovers(CancellationToken cancellationToken)
     {

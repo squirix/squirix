@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using Squirix.E2ETests.Fixtures;
 using Squirix.Server.TestKit;
 using Squirix.Testing.ClusterHosting.Fixtures;
 using TUnit.Assertions;

@@ -32,7 +32,6 @@ public sealed class JournalInvalidHeaderRecoveryTests : DisposableServerUnitTest
     private readonly Meter _testMeter = new("test");
 
     /// <summary>A torn prefix of the current header is repaired before new writes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HeaderRewrittenAfterSegmentRepair(CancellationToken cancellationToken)
     {
@@ -55,7 +54,6 @@ public sealed class JournalInvalidHeaderRecoveryTests : DisposableServerUnitTest
     }
 
     /// <summary>Recovery fails when a required journal segment has an invalid header; startup gate stays closed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveryFailsOnInvalidJournalHeader(CancellationToken cancellationToken)
     {

@@ -35,12 +35,10 @@ public sealed class ReplicaHeartbeatTests : NodeIntegrationTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(10);
 
     /// <summary>A heartbeat renews contact while the same TLS session still owes the leader an append reply.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public Task TlsHeartbeatPassesBlockedAppend(CancellationToken token) => CheckContactAsync(false, token);
 
     /// <summary>The next append waits behind the preceding commit marker without silencing the leader.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public Task TlsHeartbeatPassesBlockedCommit(CancellationToken token) => CheckContactAsync(true, token);
 

@@ -17,7 +17,6 @@ public sealed class KeyedAsyncLockReuseTests : ServerUnitTestBase
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(10);
 
     /// <summary>A burst larger than the idle bound cannot retain an unbounded set of entry objects.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BurstRetainsOnlyBoundedIdleEntries(CancellationToken cancellationToken)
     {
@@ -50,7 +49,6 @@ public sealed class KeyedAsyncLockReuseTests : ServerUnitTestBase
     }
 
     /// <summary>A queued cancellation cannot return an entry still owned by the holder or its surviving waiter.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledWaiterCannotPoolAnActiveEntry(CancellationToken cancellationToken)
     {
@@ -110,7 +108,6 @@ public sealed class KeyedAsyncLockReuseTests : ServerUnitTestBase
     }
 
     /// <summary>Pre-canceled acquisition returns its rented entry without granting ownership or losing it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreCanceledAcquireReturnsRentedEntry(CancellationToken cancellationToken)
     {
@@ -132,7 +129,6 @@ public sealed class KeyedAsyncLockReuseTests : ServerUnitTestBase
     }
 
     /// <summary>An idle entry can serve a new key without retaining the former key in the active table.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReusedEntryKeepsKeysIndependent(CancellationToken cancellationToken)
     {
@@ -148,7 +144,6 @@ public sealed class KeyedAsyncLockReuseTests : ServerUnitTestBase
     }
 
     /// <summary>A copied old lease cannot release a reused entry or remove its new key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StaleLeaseCannotReleaseAnotherKey(CancellationToken cancellationToken)
     {

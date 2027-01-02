@@ -39,7 +39,6 @@ public sealed class OperationDeadlineTests
     }
 
     /// <summary>Caller cancellation is still reported as cancellation, not as a deadline failure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerCancelSurfacesOperationCanceled(CancellationToken cancellationToken)
     {
@@ -54,7 +53,6 @@ public sealed class OperationDeadlineTests
     }
 
     /// <summary>A caller token cancelled while queued on the peer semaphore is cancellation, not a deadline failure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerCancelWhileQueuedIsCancellation(CancellationToken cancellationToken)
     {
@@ -80,7 +78,6 @@ public sealed class OperationDeadlineTests
     }
 
     /// <summary>A caller token that is never cancelled does not lift the deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerTokenStillBoundedByDeadline(CancellationToken cancellationToken)
     {
@@ -98,7 +95,6 @@ public sealed class OperationDeadlineTests
     }
 
     /// <summary>The deadline budget metric is recorded when the deadline ends a call.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DeadlineBudgetMetricIsRecorded(CancellationToken cancellationToken)
     {
@@ -177,7 +173,6 @@ public sealed class OperationDeadlineTests
     }
 
     /// <summary>Two hung endpoints end with a deadline failure far below the per-attempt timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HungEndpointsFailWithDeadlineExceeded(CancellationToken cancellationToken)
     {
@@ -209,7 +204,6 @@ public sealed class OperationDeadlineTests
     }
 
     /// <summary>A call queued on a saturated peer fails with the deadline, not a raw cancellation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedCallExpiresAsDeadlineExceeded(CancellationToken cancellationToken)
     {
@@ -239,7 +233,6 @@ public sealed class OperationDeadlineTests
     }
 
     /// <summary>A gRPC deadline expiry that coincides with the budget is reported as budget expiry, not retried.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WireDeadlineFirstRecordsBudgetMetric(CancellationToken cancellationToken)
     {

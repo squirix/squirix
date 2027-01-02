@@ -108,7 +108,6 @@ public sealed class RangeBatchSchedulerTests
     }
 
     /// <summary>Checks that published cursor uses current host load without requiring parent storage.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task PublishedCursorUsesLiveHostLoad(CancellationToken token)
@@ -150,7 +149,6 @@ public sealed class RangeBatchSchedulerTests
     }
 
     /// <summary>A replacement worker plans only the immediate successor of a released, nonterminal batch.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task RebuildNextBatchFromDurableCursor(CancellationToken token)
     {
@@ -200,7 +198,6 @@ public sealed class RangeBatchSchedulerTests
     }
 
     /// <summary>A pressure change during planning must veto the reservation itself on both first and later pages.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task RechecksAfterPlanningBeforeReserving(CancellationToken token)
     {

@@ -17,7 +17,6 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class DynamicProcessCertificateTests
 {
     /// <summary>Only the fixture CA is allowed to authenticate localhost, and hostname errors are still rejected.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RequiresAssignedAuthorityAndName(CancellationToken token)
     {

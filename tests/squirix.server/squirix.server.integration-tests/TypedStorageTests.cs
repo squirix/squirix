@@ -37,7 +37,6 @@ public sealed class TypedStorageTests : NodeIntegrationTestBase
     }
 
     /// <summary>The same key can change its kind. A stored null and an absent key have different read results.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplacementPreservesWireKindAndBytes(CancellationToken cancellationToken)
     {

@@ -56,87 +56,62 @@ public sealed class LoadCorruptionTests : IsolatedStorageTestBase
     }
 
     /// <summary>A wrong file checksum fails identically.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FileChecksumMismatchFailsLikeOracle(CancellationToken cancellationToken)
     {
         var bytes = await BuildSmallSnapshotAsync(cancellationToken);
         bytes[^1] ^= 0xFF;
-        var path = await WriteFileAsync(bytes, cancellationToken);
-
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            (path, cancellationToken),
-            static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
+        var failure = await AssertInvalidSnapshotAsync(bytes, cancellationToken);
 
         _ = await Assert.That(failure.Message).IsEqualTo("Binary snapshot file CRC mismatch.");
         await AssertSameOutcomeAsync(bytes, SmallWindow, cancellationToken);
     }
 
     /// <summary>A declared body length above the maximum is rejected before the body is read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OversizedDeclaredLengthIsRejected(CancellationToken cancellationToken)
     {
         var record = EncodeRecord(RecordKind.Entry, [1, 2, 3]);
         BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(LengthOffset), uint.MaxValue);
         var bytes = LoadSupport.AssembleFile(record);
-        var path = await WriteFileAsync(bytes, cancellationToken);
-
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            (path, cancellationToken),
-            static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
+        var failure = await AssertInvalidSnapshotAsync(bytes, cancellationToken);
 
         _ = await Assert.That(failure.Message).IsEqualTo("Binary snapshot record body exceeds the maximum allowed length.");
         await AssertSameOutcomeAsync(bytes, SmallWindow, cancellationToken);
     }
 
     /// <summary>A record whose declared length crosses the footer is rejected before the body is read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecordPastFooterIsRejected(CancellationToken cancellationToken)
     {
         var record = EncodeRecord(RecordKind.Entry, [1, 2, 3]);
         BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(LengthOffset), PastFooterLength);
         var bytes = LoadSupport.AssembleFile(record);
-        var path = await WriteFileAsync(bytes, cancellationToken);
-
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            (path, cancellationToken),
-            static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
+        var failure = await AssertInvalidSnapshotAsync(bytes, cancellationToken);
 
         _ = await Assert.That(failure.Message).IsEqualTo("Binary snapshot record extends past the file footer.");
         await AssertSameOutcomeAsync(bytes, SmallWindow, cancellationToken);
     }
 
     /// <summary>A record with a valid checksum but an unreadable entry body fails identically.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnreadableEntryBodyFailsLikeOracle(CancellationToken cancellationToken)
     {
         var bytes = LoadSupport.AssembleFile(EncodeRecord(RecordKind.Entry, [1, 2, 3]));
-        var path = await WriteFileAsync(bytes, cancellationToken);
-
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            (path, cancellationToken),
-            static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
+        var failure = await AssertInvalidSnapshotAsync(bytes, cancellationToken);
 
         _ = await Assert.That(failure.Message).IsEqualTo("Binary snapshot entry body could not be read.");
         await AssertSameOutcomeAsync(bytes, SmallWindow, cancellationToken);
     }
 
     /// <summary>A record with an unknown kind fails identically.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnsupportedKindFailsLikeOracle(CancellationToken cancellationToken)
     {
         var record = EncodeRecord(RecordKind.Entry, [1, 2, 3]);
         record[KindOffset] = UnsupportedKind;
         var bytes = LoadSupport.AssembleFile(record);
-        var path = await WriteFileAsync(bytes, cancellationToken);
-
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            (path, cancellationToken),
-            static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
+        var failure = await AssertInvalidSnapshotAsync(bytes, cancellationToken);
 
         _ = await Assert.That(failure.Message).IsEqualTo("Unsupported binary snapshot record kind: 9.");
         await AssertSameOutcomeAsync(bytes, SmallWindow, cancellationToken);
@@ -175,5 +150,14 @@ public sealed class LoadCorruptionTests : IsolatedStorageTestBase
         var path = Path.Join(Dir, "corrupt.snap");
         await File.WriteAllBytesAsync(path, bytes, cancellationToken);
         return path;
+    }
+
+    private async Task<InvalidDataException> AssertInvalidSnapshotAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
+    {
+        var path = await WriteFileAsync(bytes, cancellationToken);
+
+        return NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (path, cancellationToken),
+            static s => _ = StoreFactory.CreateReader(SmallWindow).LoadStrictAsync<object?>(s.path, null, s.cancellationToken).AsTask());
     }
 }

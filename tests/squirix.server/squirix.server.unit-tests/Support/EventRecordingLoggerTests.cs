@@ -14,7 +14,6 @@ namespace Squirix.Server.UnitTests.Support;
 public sealed class EventRecordingLoggerTests
 {
     /// <summary>Concurrent registration and logging cannot lose the matching entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentRegistrationDoesNotLoseEntry(CancellationToken cancellationToken)
     {

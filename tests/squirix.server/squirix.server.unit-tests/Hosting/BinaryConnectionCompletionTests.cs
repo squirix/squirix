@@ -40,7 +40,6 @@ public sealed class BinaryConnectionCompletionTests
     }
 
     /// <summary>Flushing a ready batch writes its frames contiguously to the TLS stream.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadyFramesShareOneStreamWrite(CancellationToken cancellationToken)
     {

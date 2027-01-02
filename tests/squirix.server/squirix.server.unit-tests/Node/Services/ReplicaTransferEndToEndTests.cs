@@ -35,7 +35,6 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
     /// The follower holds a complete copy with an empty log, so the position before the first entry the leader dropped is the origin: the session ends
     /// as compacted, not as corrupt, and the transfer gives the follower the cache of the leader.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task EmptyFollowerEndsWithTheCacheOfTheLeader(CancellationToken cancellationToken) => RepairFollowerAsync(true, cancellationToken);
 
@@ -43,7 +42,6 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
     /// A key whose expiry the leader committed before the transfer is not brought back by it, and a key whose expiry the leader commits after the
     /// transferred index is removed by the replayed record, so neither is on the follower once it is admitted.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredKeysStayGone(CancellationToken cancellationToken)
     {
@@ -77,7 +75,6 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
     /// The follower holds two entries the leader dropped from its log: the pass transfers the state, replays the entries above it, admits the
     /// follower, and a write the leader commits while the entries are streamed reaches the follower through the replay.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task FollowerEndsWithTheCacheOfTheLeader(CancellationToken cancellationToken) => RepairFollowerAsync(false, cancellationToken);
 

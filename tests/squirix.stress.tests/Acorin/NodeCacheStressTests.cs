@@ -9,6 +9,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Utils;
 using Squirix.StressTests.Support;
 using Squirix.Testing;
+using Squirix.Testing.Storage;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -89,7 +90,6 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
     /// reset on the same live key and silently return false - a no-op for an entry that needed
     /// touching.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentTouchNeverFailsOnLiveKey(CancellationToken cancellationToken)
     {

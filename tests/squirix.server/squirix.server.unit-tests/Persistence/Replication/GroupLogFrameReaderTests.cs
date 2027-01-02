@@ -31,7 +31,6 @@ public sealed class GroupLogFrameReaderTests : ServerUnitTestBase
     private static readonly byte[] Payload = [1, 2, 3, 4];
 
     /// <summary>Cancellation between frames stops reading without changing the payload copied by the visitor.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationKeepsOwnedPayload(CancellationToken cancellationToken)
     {
@@ -61,7 +60,6 @@ public sealed class GroupLogFrameReaderTests : ServerUnitTestBase
     }
 
     /// <summary>A visitor stopping after one entry never requests the next frame location.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlyStopDoesNotEnumerateMoreOffsets(CancellationToken cancellationToken)
     {
@@ -84,7 +82,6 @@ public sealed class GroupLogFrameReaderTests : ServerUnitTestBase
     }
 
     /// <summary>A frame that fits the file is read back unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IntactFrameIsRead(CancellationToken cancellationToken)
     {
@@ -131,7 +128,6 @@ public sealed class GroupLogFrameReaderTests : ServerUnitTestBase
     }
 
     /// <summary>A short read after a prior large frame cannot decode stale bytes left in the buffer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MidReadTruncationRejectsStaleBytes(CancellationToken cancellationToken)
     {
@@ -182,7 +178,6 @@ public sealed class GroupLogFrameReaderTests : ServerUnitTestBase
     }
 
     /// <summary>Only the selected frame locations are read, including a segment with a nonzero offset.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OnlySelectedFramesAreRead(CancellationToken cancellationToken)
     {
@@ -199,7 +194,6 @@ public sealed class GroupLogFrameReaderTests : ServerUnitTestBase
     }
 
     /// <summary>A body length that claims far more bytes than the file holds is corrupt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OversizedLengthFieldIsCorrupt(CancellationToken cancellationToken)
     {
@@ -220,7 +214,6 @@ public sealed class GroupLogFrameReaderTests : ServerUnitTestBase
     }
 
     /// <summary>A frame whose header is intact but whose tail is missing is corrupt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TruncatedFrameIsCorrupt(CancellationToken cancellationToken)
     {
@@ -240,7 +233,6 @@ public sealed class GroupLogFrameReaderTests : ServerUnitTestBase
     }
 
     /// <summary>The visitor reads directly from reusable scratch storage and sees only the current payload.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VisitorBorrowsReusableFrameStorage(CancellationToken cancellationToken)
     {
@@ -275,7 +267,6 @@ public sealed class GroupLogFrameReaderTests : ServerUnitTestBase
     }
 
     /// <summary>A visitor failure preserves its exception and the payload copied by the visitor.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VisitorFailureKeepsOwnedPayload(CancellationToken cancellationToken)
     {

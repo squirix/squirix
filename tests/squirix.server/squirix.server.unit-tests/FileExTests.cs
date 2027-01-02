@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests;
 public sealed class FileExTests : ServerUnitTestBase
 {
     /// <summary>A checkpoint keeps the existing temp file untouched while another Windows handle has it open.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CheckpointOpenWaitsForSharingViolation(CancellationToken cancellationToken)
     {
@@ -57,7 +56,6 @@ public sealed class FileExTests : ServerUnitTestBase
     }
 
     /// <summary>FlushDirectoryEntry succeeds on an existing file and flushes the parent directory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FlushDirectoryEntrySucceedsForFile(CancellationToken cancellationToken)
     {
@@ -71,7 +69,6 @@ public sealed class FileExTests : ServerUnitTestBase
     }
 
     /// <summary>PublishFile surfaces a missing temp file immediately without waiting.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishFileDoesNotRetryMissingTemp(CancellationToken cancellationToken)
     {
@@ -87,7 +84,6 @@ public sealed class FileExTests : ServerUnitTestBase
     }
 
     /// <summary>PublishFile gives up after the bounded number of attempts, keeps the temp, and creates no final.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishFileFailsAfterBoundedRetries(CancellationToken cancellationToken)
     {
@@ -122,7 +118,6 @@ public sealed class FileExTests : ServerUnitTestBase
     }
 
     /// <summary>PublishFile moves a temp file to its final location and flushes the directory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishFileMovesAndFlushes(CancellationToken cancellationToken)
     {
@@ -142,7 +137,6 @@ public sealed class FileExTests : ServerUnitTestBase
     }
 
     /// <summary>PublishFile refuses an existing final without waiting and leaves temp and final untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishFileRefusesExistingFinal(CancellationToken cancellationToken)
     {
@@ -164,7 +158,6 @@ public sealed class FileExTests : ServerUnitTestBase
     }
 
     /// <summary>PublishFile waits out a transient Windows sharing violation and then publishes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishFileWaitsOutSharingViolation(CancellationToken cancellationToken)
     {

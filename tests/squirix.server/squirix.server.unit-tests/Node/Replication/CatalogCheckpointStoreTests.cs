@@ -20,7 +20,6 @@ public sealed class CatalogCheckpointStoreTests
     private static readonly Guid Target = new(3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     /// <summary>Recovery sees the newest committed revision and retains neighboring range epochs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveryRestoresCommittedMap(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class CatalogCheckpointStoreTests
     }
 
     /// <summary>Recovery refuses a checkpoint whose payload was changed without a matching checksum.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusesCorruptCheckpoint(CancellationToken cancellationToken)
     {

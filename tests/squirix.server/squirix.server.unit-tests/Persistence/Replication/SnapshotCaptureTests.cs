@@ -22,7 +22,6 @@ public sealed class SnapshotCaptureTests : ServerUnitTestBase
     private const string GroupId = StateInstallScenario.GroupId;
 
     /// <summary>The captured snapshot equals the one a compaction publishes at the same index, and the capture writes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CaptureEqualsCompactionSnapshot(CancellationToken cancellationToken)
     {
@@ -68,7 +67,6 @@ public sealed class SnapshotCaptureTests : ServerUnitTestBase
     }
 
     /// <summary>The captured snapshot is taken at the applied index, not at the commit index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CaptureIsTakenAtAppliedIndex(CancellationToken cancellationToken)
     {
@@ -84,7 +82,6 @@ public sealed class SnapshotCaptureTests : ServerUnitTestBase
     }
 
     /// <summary>An unseeded copy and an incomplete copy are not complete, so neither is captured.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CaptureRefusesCopyThatIsNotComplete(CancellationToken cancellationToken)
     {
@@ -103,7 +100,6 @@ public sealed class SnapshotCaptureTests : ServerUnitTestBase
     }
 
     /// <summary>A log that is not open reports not ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CaptureRefusesLogThatIsNotOpen(CancellationToken cancellationToken)
     {
@@ -116,7 +112,6 @@ public sealed class SnapshotCaptureTests : ServerUnitTestBase
     }
 
     /// <summary>A complete copy that applied nothing has no state to transfer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CaptureRefusesNothingApplied(CancellationToken cancellationToken)
     {
@@ -132,7 +127,6 @@ public sealed class SnapshotCaptureTests : ServerUnitTestBase
     }
 
     /// <summary>An entry at or below the applied index with an unresolved outcome keeps the snapshot from being captured.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CaptureRefusesUnresolvedOutcome(CancellationToken cancellationToken)
     {

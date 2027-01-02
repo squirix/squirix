@@ -37,7 +37,6 @@ public sealed class ReplicaCommitterShutdownTests : IsolatedStorageTestBase
     /// coordinator does not apply it once a disposal began behind it, and fails with <see cref="ObjectDisposedException" />, because it
     /// checks the disposal again once it holds the gate.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BehindVerifyDoesNotApplyAfterDispose(CancellationToken cancellationToken)
     {
@@ -79,7 +78,6 @@ public sealed class ReplicaCommitterShutdownTests : IsolatedStorageTestBase
     /// verification that was not behind, probed, and queues on the gate only afterwards fails with <see cref="ObjectDisposedException" />
     /// without applying the committed entry still pending.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeAheadHoldsGateDuringTeardown(CancellationToken cancellationToken)
     {
@@ -126,7 +124,6 @@ public sealed class ReplicaCommitterShutdownTests : IsolatedStorageTestBase
     /// A dispose that gives up on a stuck gate holder at its shutdown budget still faults the callers queued behind the holder, which
     /// wait on no token, as refused without a leader instead of leaving them queued.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimedOutDisposeReleasesQueuedWaiters(CancellationToken cancellationToken)
     {

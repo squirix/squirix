@@ -146,7 +146,6 @@ public sealed class RangeHandoffWorkerTests
     }
 
     /// <summary>A refused split has no transfer entry, but must use the active retry schedule.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RefusedSplitRemainsPending(CancellationToken token)
     {
@@ -185,7 +184,6 @@ public sealed class RangeHandoffWorkerTests
     }
 
     /// <summary>A replacement metadata leader resumes from the applied owner record at every lost reply.</summary>
-    /// <param name="token">Test cancellation.</param>
     /// <exception cref="InvalidOperationException">A split decision leaves the revision unchanged.</exception>
     /// <exception cref="TimeoutException">The simulated catalog loses its reply after committing the decision.</exception>
     [Test]
@@ -278,7 +276,6 @@ public sealed class RangeHandoffWorkerTests
     }
 
     /// <summary>A transient read failure must never be treated as an absent participant record.</summary>
-    /// <param name="token">Test cancellation.</param>
     /// <exception cref="InvalidOperationException">The worker reads the participants out of order.</exception>
     /// <exception cref="IOException">The simulated source fails its first read to exercise the retry path.</exception>
     [Test]

@@ -29,7 +29,6 @@ namespace Squirix.ChaosTests.Cache.MultiNode.Failover;
 public sealed class ProcessChaosTests
 {
     /// <summary>A full owner disk refuses a write; confirmed values and subsequent writes survive node and cluster restarts.</summary>
-    /// <param name="cancellationToken">Test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(300_000)]
@@ -80,7 +79,6 @@ public sealed class ProcessChaosTests
     }
 
     /// <summary>Checks histories across every externally controlled fault and again after all nodes recover.</summary>
-    /// <param name="cancellationToken">Test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(900_000)]
@@ -118,7 +116,6 @@ public sealed class ProcessChaosTests
     }
 
     /// <summary>Read the stopped voters mounted read-only during the all-down interval.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     /// <exception cref="InvalidDataException">The number of stopped voters is unsupported.</exception>
     [Test]
     [Explicit]
@@ -146,7 +143,6 @@ public sealed class ProcessChaosTests
     }
 
     /// <summary>Replays a saved artifact without starting any server.</summary>
-    /// <param name="cancellationToken">Test cancellation token.</param>
     [Test]
     [Explicit]
     public async Task SavedHistoryHasLegalOrder(CancellationToken cancellationToken) =>

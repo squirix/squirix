@@ -175,7 +175,6 @@ public sealed class CatalogNativeRangeAuthorityTests
     }
 
     /// <summary>Equal hashes use the exact namespace boundary, with the final decision made at the owner.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task RedirectRechecksPublishedRangeTuple(CancellationToken token)
     {
@@ -219,7 +218,6 @@ public sealed class CatalogNativeRangeAuthorityTests
     }
 
     /// <summary>Discovery returns an ASK with the target term while the stable map still names the source.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RedirectsCompletedIntervalToRemoteLeader(CancellationToken token)
     {
@@ -239,7 +237,6 @@ public sealed class CatalogNativeRangeAuthorityTests
     }
 
     /// <summary>Remote hints never override newer client terms, voter membership or a concurrent cutover.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RejectsUnprovenRemoteRedirects(CancellationToken token)
     {
@@ -262,7 +259,6 @@ public sealed class CatalogNativeRangeAuthorityTests
     }
 
     /// <summary>Checks that RESP and native follow the same published tuple and term.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task RespAndNativeAgreeOnTupleAndTerm(CancellationToken token)
@@ -315,7 +311,6 @@ public sealed class CatalogNativeRangeAuthorityTests
     }
 
     /// <summary>Checks that RESP uses eligible leader and refuses cross range delete before discovery.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task RespRejectsCrossRangeBeforeDiscovery(CancellationToken token)
@@ -359,7 +354,6 @@ public sealed class CatalogNativeRangeAuthorityTests
     }
 
     /// <summary>Discovery of a local election cannot authorize a request or forward it to self.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task RespRetriesWhenDiscoveryNamesSelf(CancellationToken token)

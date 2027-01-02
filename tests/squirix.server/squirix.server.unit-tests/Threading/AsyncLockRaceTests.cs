@@ -94,7 +94,6 @@ public sealed class AsyncLockRaceTests : ServerUnitTestBase
     }
 
     /// <summary>A handoff may win after the token is canceled but before its queued cancellation callback executes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HandoffWinsBeforeCancelCallback(CancellationToken cancellationToken)
     {
@@ -129,7 +128,6 @@ public sealed class AsyncLockRaceTests : ServerUnitTestBase
     }
 
     /// <summary>Canceling a shared token concurrently with handoff settles all queued waiters without revoking the winner.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SharedCancellationRacesWithHandoff(CancellationToken cancellationToken)
     {

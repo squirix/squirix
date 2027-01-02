@@ -20,7 +20,6 @@ namespace Squirix.Server.UnitTests.Node.App;
 public sealed partial class WalCrashTests
 {
     /// <summary>Fail each sync in process and reopen the image twice, with a durable append between starts.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task GenerationSyncFailures(CancellationToken token)
     {

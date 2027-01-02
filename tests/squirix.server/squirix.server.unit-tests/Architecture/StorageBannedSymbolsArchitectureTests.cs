@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Architecture;
 public sealed class StorageBannedSymbolsArchitectureTests : ServerUnitTestBase
 {
     /// <summary>Ensures persistence sources do not use the symbols banned for storage code.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StorageSourcesDoNotUseBannedSymbols(CancellationToken cancellationToken)
     {

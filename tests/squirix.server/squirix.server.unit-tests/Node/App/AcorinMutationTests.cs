@@ -34,7 +34,6 @@ public sealed class AcorinMutationTests
     private static readonly SlotKey Key = new("кэш-東京", new string('é', 1024));
 
     /// <summary>A stalled producer on one physical group cannot prevent sync and apply on a different group.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task IndependentWalGroups(CancellationToken token)
     {
@@ -60,7 +59,7 @@ public sealed class AcorinMutationTests
         using var owner = new WalGroupWriter(queue, device, _ => path, new WalFlushWindow(8, 512));
         await using var writer = ThreadRace.Start((owner, queue), static s => s.owner.Run(), static s => s.queue.Close(), token);
         var stalled = await queue.TakeAsync(group, 64, token);
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(7), 1);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(7));
         var pending = StartWriteAsync(cacheLayer, key, entry, token);
         try
         {
@@ -176,7 +175,6 @@ public sealed class AcorinMutationTests
     }
 
     /// <summary>A reader can expire the previous entry while an estimator prepares a replacement outside the gate.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task ReaderExpiresOldVersionDuringApply(CancellationToken cancellationToken)
     {
@@ -220,7 +218,6 @@ public sealed class AcorinMutationTests
     }
 
     /// <summary>Malformed or wrongly routed batches cannot publish a valid prefix.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task ValidateBeforePublishing(CancellationToken cancellationToken)
     {
@@ -236,7 +233,6 @@ public sealed class AcorinMutationTests
     }
 
     /// <summary>Capacity publication uses the recorded victim even when a different key was touched most recently.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
     public async Task RecordedVictimIsPreserved(CancellationToken cancellationToken)
     {

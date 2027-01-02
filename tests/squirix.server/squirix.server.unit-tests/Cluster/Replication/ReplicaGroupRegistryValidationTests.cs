@@ -67,7 +67,6 @@ public sealed class ReplicaGroupRegistryValidationTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies that opening the registry twice is rejected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OpenTwiceIsRejectedAsync(CancellationToken cancellationToken)
     {

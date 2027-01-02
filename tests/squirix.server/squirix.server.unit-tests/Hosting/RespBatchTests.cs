@@ -20,7 +20,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class RespBatchTests
 {
     /// <summary>Complete buffered commands share one write, including request-backed binary arguments.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task BatchesBufferedRepliesInOrder(CancellationToken cancellationToken)
@@ -40,7 +39,6 @@ public sealed class RespBatchTests
     }
 
     /// <summary>A pending authentication operation cannot hold an earlier ready response.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task FlushesBeforePendingCommandCompletes(CancellationToken cancellationToken)
@@ -78,7 +76,6 @@ public sealed class RespBatchTests
     }
 
     /// <summary>An incomplete next request does not delay a ready response.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task FlushesBeforeReadingFragmentedRequest(CancellationToken cancellationToken)
@@ -98,7 +95,6 @@ public sealed class RespBatchTests
     }
 
     /// <summary>Local and cache commands retain wire order in a mixed pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task PreservesMixedCommandOrder(CancellationToken cancellationToken)
@@ -110,7 +106,6 @@ public sealed class RespBatchTests
     }
 
     /// <summary>A session receiving one byte per read returns each complete reply in order.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task ReadsSessionCommandsOneByteAtATime(CancellationToken cancellationToken)
@@ -129,7 +124,6 @@ public sealed class RespBatchTests
     }
 
     /// <summary>A framing error follows all ready responses and closes the connection.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task RepliesPrecedeProtocolError(CancellationToken cancellationToken)
@@ -148,7 +142,6 @@ public sealed class RespBatchTests
     }
 
     /// <summary>A failed batch write cancels and observes the command already using the request.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task WriteFailureCancelsPendingCommand(CancellationToken cancellationToken)

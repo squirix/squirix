@@ -45,7 +45,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     /// A dispose that outlasts its budget while waiting for the mirror copy leaks the handle loudly and faults the callers queued behind it with
     /// <see cref="ObjectDisposedException" />.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BudgetExpiryFaultsQueuedCallers(CancellationToken cancellationToken)
     {
@@ -83,18 +82,13 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A vote canceled while the previous mirror copy is pending writes nothing and leaves that copy pending, so the next publish still waits for it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledVoteKeepsPendingMirror(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-deferred-mirror-cancel");
         using var mirror = new MirrorHold();
         await using var log = OpenLog(dir, mirror.Hooks);
-        await log.OpenSeededAsync(cancellationToken);
-        mirror.Arm();
-        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
-                     .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
-        mirror.WaitHeld(cancellationToken);
+        await HoldVoteMirrorAsync(log, mirror, cancellationToken);
         var publishesWhileHeld = mirror.Publishes;
 
         using var canceling = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -115,7 +109,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A damaged newest slot after the combined record leaves the term and the vote in the mirror copy, so another candidate is refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DamagedNewestSlotKeepsTermAndVote(CancellationToken cancellationToken)
     {
@@ -140,18 +133,13 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A dispose waits for the pending mirror copy before the metadata handle closes, so both slots hold the record afterwards.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeWaitsForMirrorCopy(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-deferred-mirror-dispose");
         using var mirror = new MirrorHold();
         var log = OpenLog(dir, mirror.Hooks);
-        await log.OpenSeededAsync(cancellationToken);
-        mirror.Arm();
-        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
-                     .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
-        mirror.WaitHeld(cancellationToken);
+        await HoldVoteMirrorAsync(log, mirror, cancellationToken);
 
         var dispose = log.DisposeAsync().AsTask();
         await Task.Delay(StillWaiting, TimeProvider.System, cancellationToken);
@@ -174,18 +162,13 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A finished failed mirror copy fails readiness at the next gate entry, even one that publishes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedMirrorCopyFailsNextEntry(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-deferred-mirror-entry");
         using var mirror = new MirrorHold { MirrorFailure = new IOException("simulated failure at the mirror copy.") };
         await using var log = OpenLog(dir, mirror.Hooks);
-        await log.OpenSeededAsync(cancellationToken);
-        mirror.Arm();
-        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
-                     .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
-        mirror.WaitHeld(cancellationToken);
+        await HoldVoteMirrorAsync(log, mirror, cancellationToken);
         mirror.Release();
 
         // The failed copy finishes on a pool thread; each pre-vote is a gate entry that observes it once it has.
@@ -202,7 +185,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A failed mirror copy leaves the reported grant valid and durable, and a publish that was waiting for it fails with its error and fails readiness.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedMirrorCopyFailsNextPublish(CancellationToken cancellationToken)
     {
@@ -237,7 +219,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A mirror copy that fails while the dispose waits for it is logged once, and the dispose still completes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedMirrorCopyIsLoggedOnDispose(CancellationToken cancellationToken)
     {
@@ -245,11 +226,7 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
         using var mirror = new MirrorHold { MirrorFailure = new IOException("simulated failure at the mirror copy.") };
         var logger = new EventRecordingLogger();
         var log = OpenLog(dir, mirror.Hooks, logger, new FakeTimeProvider());
-        await log.OpenSeededAsync(cancellationToken);
-        mirror.Arm();
-        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
-                     .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
-        mirror.WaitHeld(cancellationToken);
+        await HoldVoteMirrorAsync(log, mirror, cancellationToken);
 
         var dispose = log.DisposeAsync().AsTask();
         mirror.Release();
@@ -259,7 +236,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>After a failed mirror copy and a reopen, another candidate in the same term is refused because the first copy kept the vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailedMirrorCopyKeepsVoteAfterReopen(CancellationToken cancellationToken)
     {
@@ -296,7 +272,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A grant at a higher term stores the term and the vote as one record in both slots, in two publishes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermGrantStoresOneRecord(CancellationToken cancellationToken)
     {
@@ -328,18 +303,13 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A later metadata publish waits for the pending mirror copy, so the store is never written concurrently.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LaterPublishWaitsForMirrorCopy(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-deferred-mirror-later");
         using var mirror = new MirrorHold();
         await using var log = OpenLog(dir, mirror.Hooks);
-        await log.OpenSeededAsync(cancellationToken);
-        mirror.Arm();
-        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
-                     .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
-        mirror.WaitHeld(cancellationToken);
+        await HoldVoteMirrorAsync(log, mirror, cancellationToken);
         var publishesWhileHeld = mirror.Publishes;
 
         var observe = log.ObserveTermAsync(VoteTerm + 1UL, cancellationToken);
@@ -352,7 +322,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>A vote refused at a higher term stores the term step alone, with no vote, in two publishes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedHigherTermVoteStoresTermStepOnly(CancellationToken cancellationToken)
     {
@@ -377,7 +346,6 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
     }
 
     /// <summary>The vote is reported and current in memory while the mirror copy is still held, and status reads and pre-vote do not wait for it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReplyPrecedesMirrorCopy(CancellationToken cancellationToken)
     {
@@ -425,6 +393,15 @@ public sealed class DeferredMirrorVoteTests : ServerUnitTestBase
         {
             return false;
         }
+    }
+
+    private static async Task HoldVoteMirrorAsync(FollowerLog log, MirrorHold mirror, CancellationToken cancellationToken)
+    {
+        await log.OpenSeededAsync(cancellationToken);
+        mirror.Arm();
+        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", VoteTerm, 0UL, 0UL), cancellationToken)
+                     .WaitAsync(CompletionBudget, TimeProvider.System, cancellationToken);
+        mirror.WaitHeld(cancellationToken);
     }
 
     /// <summary>Fault hooks that hold the second metadata publish after they are armed, and optionally fail it when released.</summary>

@@ -32,7 +32,6 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
     private const int TornTailTruncatedEventId = 1018;
 
     /// <summary>A damaged header together with a damaged first frame followed by data fails the node start and leaves the segment untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartFailsOnUnrepairableSegment(CancellationToken cancellationToken)
     {
@@ -60,7 +59,6 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
     }
 
     /// <summary>A damaged magic in front of intact frames is restored on startup, the restored header is logged, and no entry is lost.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartLogsRestoredHeader(CancellationToken cancellationToken)
     {
@@ -90,7 +88,6 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
     }
 
     /// <summary>A torn last frame is truncated on startup, the truncation is logged, and the earlier entries stay readable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartLogsTruncatedTornTail(CancellationToken cancellationToken)
     {
@@ -117,7 +114,6 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
     }
 
     /// <summary>Restore one snapshot and its uncovered WAL suffix twice, with another append between restarts.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task SnapshotAndWalSurviveTwoRestarts(CancellationToken token)
     {

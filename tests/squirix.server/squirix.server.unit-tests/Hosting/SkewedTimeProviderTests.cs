@@ -14,7 +14,6 @@ public sealed class SkewedTimeProviderTests
     private static readonly TimeSpan Offset = TimeSpan.FromSeconds(-30);
 
     /// <summary>A timer of the skewed clock fires in real time, ignoring the offset of the wall time.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimerFiresInRealTime(CancellationToken cancellationToken)
     {

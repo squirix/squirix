@@ -106,7 +106,6 @@ public sealed class BackpressureOptionsMappingTests : IsolatedStorageTestBase
     }
 
     /// <summary>The settings file binds the Backpressure section, including TimeSpan strings, and keeps defaults for absent keys.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileBindsBackpressure(CancellationToken cancellationToken)
     {
@@ -126,7 +125,6 @@ public sealed class BackpressureOptionsMappingTests : IsolatedStorageTestBase
     }
 
     /// <summary>An empty Backpressure section keeps the defaults and a null one fails loading.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileHandlesNullAndEmptySection(CancellationToken cancellationToken)
     {
@@ -144,7 +142,6 @@ public sealed class BackpressureOptionsMappingTests : IsolatedStorageTestBase
     }
 
     /// <summary>A malformed TimeSpan string fails loading and names the setting path.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileRejectsBadTimeSpan(CancellationToken cancellationToken)
     {
@@ -159,7 +156,6 @@ public sealed class BackpressureOptionsMappingTests : IsolatedStorageTestBase
     }
 
     /// <summary>An invalid Backpressure section in the settings file fails loading with the admission error.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileRejectsInvalidBackpressure(CancellationToken cancellationToken)
     {
@@ -174,7 +170,6 @@ public sealed class BackpressureOptionsMappingTests : IsolatedStorageTestBase
     }
 
     /// <summary>A misspelled Backpressure key fails loading and names the key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileRejectsUnknownKey(CancellationToken cancellationToken)
     {

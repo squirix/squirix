@@ -27,7 +27,6 @@ namespace Squirix.Server.IntegrationTests.Security;
 public sealed class InternalClusterAuthIntegrationTests : NodeIntegrationTestBase
 {
     /// <summary>Verifies a ring fingerprint header on the public listener cannot fence a node when it is not sent by a trusted peer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExternalRingHeaderDoesNotFence(CancellationToken cancellationToken)
     {
@@ -54,7 +53,6 @@ public sealed class InternalClusterAuthIntegrationTests : NodeIntegrationTestBas
     }
 
     /// <summary>Verifies cluster forwarding over trusted internode mTLS succeeds without propagating external JWT.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardingAcceptsJwtOnInternalTransport(CancellationToken cancellationToken)
     {
@@ -87,7 +85,6 @@ public sealed class InternalClusterAuthIntegrationTests : NodeIntegrationTestBas
 
     /// <summary>Verifies the internal mTLS listener rejects callers that do not present a trusted peer certificate.</summary>
     /// <exception cref="InvalidOperationException">Thrown when the peer internode URL is missing.</exception>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InternalListenerNeedsTrustedPeerCert(CancellationToken cancellationToken)
     {
@@ -108,7 +105,6 @@ public sealed class InternalClusterAuthIntegrationTests : NodeIntegrationTestBas
     }
 
     /// <summary>Verifies external JWT auth on the primary listener does not need to propagate to internode forwarding.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task JwtAuthForwardingUsesInternalMtls(CancellationToken cancellationToken)
     {
@@ -137,7 +133,6 @@ public sealed class InternalClusterAuthIntegrationTests : NodeIntegrationTestBas
 
     /// <summary>Verifies trusted internode reads with internal owner-routing metadata are rejected when the key is not owned locally.</summary>
     /// <exception cref="InvalidOperationException">Thrown when the peer internode URL is missing.</exception>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnerRpcReadWrongNodeReturnsStaleOwner(CancellationToken cancellationToken)
     {
@@ -178,7 +173,6 @@ public sealed class InternalClusterAuthIntegrationTests : NodeIntegrationTestBas
 
     /// <summary>Verifies a trusted internode owner call with a different ring fingerprint is refused before it executes and fences the receiver.</summary>
     /// <exception cref="InvalidOperationException">Thrown when the peer internode URL is missing.</exception>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnerRpcWithWrongRingFingerprintRefused(CancellationToken cancellationToken)
     {
@@ -189,7 +183,6 @@ public sealed class InternalClusterAuthIntegrationTests : NodeIntegrationTestBas
 
     /// <summary>Verifies a trusted internode owner call without a ring fingerprint is refused before it executes and fences the receiver.</summary>
     /// <exception cref="InvalidOperationException">Thrown when the peer internode URL is missing.</exception>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnerRpcWithoutRingFingerprintRefused(CancellationToken cancellationToken)
     {
@@ -200,7 +193,6 @@ public sealed class InternalClusterAuthIntegrationTests : NodeIntegrationTestBas
 
     /// <summary>Verifies trusted internode mTLS with internal owner-routing metadata is rejected when the key is not owned locally.</summary>
     /// <exception cref="InvalidOperationException">Thrown when the peer internode URL is missing.</exception>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnerRpcWrongNodeReturnsStaleOwner(CancellationToken cancellationToken)
     {
@@ -236,7 +228,6 @@ public sealed class InternalClusterAuthIntegrationTests : NodeIntegrationTestBas
     }
 
     /// <summary>Verifies the public listener does not expose peer forwarding.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublicListenerRejectsPeerReads(CancellationToken cancellationToken)
     {
@@ -261,7 +252,6 @@ public sealed class InternalClusterAuthIntegrationTests : NodeIntegrationTestBas
     }
 
     /// <summary>Verifies the public listener rejects peer forwarding even with JWT auth.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublicListenerRejectsPeerWritesWithJwt(CancellationToken cancellationToken)
     {

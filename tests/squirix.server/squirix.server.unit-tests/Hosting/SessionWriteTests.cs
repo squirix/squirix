@@ -20,7 +20,6 @@ public sealed class SessionWriteTests
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(5);
 
     /// <summary>Cancellation at either queue returns credits without releasing the running key.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task CancellationAndOverload(CancellationToken token)
     {
@@ -48,7 +47,6 @@ public sealed class SessionWriteTests
     }
 
     /// <summary>Both session heads can finish while their successors wait on opposite keys.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task OppositeKeyQueues(CancellationToken token)
     {

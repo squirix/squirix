@@ -24,7 +24,6 @@ public sealed class FollowerStorageRestartTests
     private const string GroupId = "grp-1";
 
     /// <summary>A committed entry survives a process restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedEntrySurvivesProcessRestart(CancellationToken cancellationToken)
     {
@@ -44,7 +43,6 @@ public sealed class FollowerStorageRestartTests
     }
 
     /// <summary>Corruption in the committed prefix fails readiness on restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedPrefixCorruptionFailsReadiness(CancellationToken cancellationToken)
     {
@@ -67,7 +65,6 @@ public sealed class FollowerStorageRestartTests
     }
 
     /// <summary>A crash during commit advance recovers deterministically to the advanced commit index.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CrashMidCommitAdvanceRecoversCleanly(CancellationToken cancellationToken)
     {

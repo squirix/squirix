@@ -29,7 +29,6 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
     private const string RingMismatchCode = "ring-mismatch";
 
     /// <summary>A call forwarded by a node whose founder ranges differs from the owner is refused before it executes, and both nodes stop serving.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardFromNodeWithOtherRingIsRefused(CancellationToken cancellationToken)
     {
@@ -62,7 +61,6 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
     }
 
     /// <summary>The refusal also works in the other direction: a node with the longer peer list cannot forward into the node with the shorter one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardIntoNodeWithOtherRingIsRefused(CancellationToken cancellationToken)
     {
@@ -86,7 +84,6 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
     }
 
     /// <summary>A forwarded get-or-add between nodes with different rings is refused and nothing executes on the owner.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetOrAddForwardIsRefused(CancellationToken cancellationToken)
     {
@@ -113,7 +110,6 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
     }
 
     /// <summary>Nodes with identical peer lists forward as before and stay ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IdenticalPeerListsForwardAndStayReady(CancellationToken cancellationToken)
     {

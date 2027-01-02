@@ -38,7 +38,6 @@ public sealed partial class RespRangeIngressTests
     private const string Value = "a\0b\r\n";
 
     /// <summary>The whole atomic set fits exactly once at the limit. An oversized frame cannot become another command.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task AtomicLimitIsEnforcedBeforeRouting(CancellationToken token)
     {
@@ -60,7 +59,6 @@ public sealed partial class RespRangeIngressTests
     }
 
     /// <summary>Connection cancellation while resolving the authority stops before a peer sees a mutation.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task EarlyCancellationStopsForwarding(CancellationToken token)
     {
@@ -146,7 +144,6 @@ public sealed partial class RespRangeIngressTests
     }
 
     /// <summary>A rejected hop can be matched on both nodes without revealing the requested key.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ForwardRefusalIdentifiesBothHops(CancellationToken token)
     {
@@ -173,7 +170,6 @@ public sealed partial class RespRangeIngressTests
     }
 
     /// <summary>A stale map is a refusal. A lost write reply is ambiguous and must not trigger another send.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task LostMutationReplyPreservesPipeline(CancellationToken token)
     {
@@ -191,7 +187,6 @@ public sealed partial class RespRangeIngressTests
     }
 
     /// <summary>Checks that lost read and unsent write refuse without replay.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task LostReadAndUnsentWriteDoNotReplay(CancellationToken token)

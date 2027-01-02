@@ -17,7 +17,6 @@ public sealed class SymmetricJwtConfigurationTests : NodeIntegrationTestBase
     private const int ShortKeyBytes = 16;
 
     /// <summary>Verifies startup fails when the signing key is not base64.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NonBase64SigningKeyFailsStartup(CancellationToken cancellationToken)
     {
@@ -32,7 +31,6 @@ public sealed class SymmetricJwtConfigurationTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies startup fails when the signing key decodes to fewer than 32 bytes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ShortSigningKeyFailsStartup(CancellationToken cancellationToken)
     {
@@ -47,7 +45,6 @@ public sealed class SymmetricJwtConfigurationTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies startup fails when a signing key is configured without an audience.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SigningKeyWithoutAudienceFailsStartup(CancellationToken cancellationToken)
     {

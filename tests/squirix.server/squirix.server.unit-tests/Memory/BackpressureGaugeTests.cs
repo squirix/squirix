@@ -26,7 +26,6 @@ public sealed class BackpressureGaugeTests : ServerUnitTestBase
     private const string MeterName = "Squirix";
 
     /// <summary>Verifies a gate without per-client limits keeps no client entries while callers with different ids hold leases.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GateWithoutClientLimitsTracksNoClients(CancellationToken cancellationToken)
     {
@@ -53,7 +52,6 @@ public sealed class BackpressureGaugeTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies observable gauges report both in-flight work and queued requests.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GaugesReflectInFlightAndQueueDepth(CancellationToken cancellationToken)
     {
@@ -89,7 +87,6 @@ public sealed class BackpressureGaugeTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies internal owner-routed calls are not counted as tracked clients.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InternalClientIsNotTracked(CancellationToken cancellationToken)
     {
@@ -111,7 +108,6 @@ public sealed class BackpressureGaugeTests : ServerUnitTestBase
     }
 
     /// <summary>Verifies the gauges read one gate at a time: a second gate is refused until the first one is disposed, then the gauges read it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MetricsObserveOneGateAtATime(CancellationToken cancellationToken)
     {

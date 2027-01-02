@@ -47,7 +47,6 @@ public sealed class LoggerArchitectureTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures production sources never create a null logger or a logger factory of their own.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProductionShouldNotCreateFallbackLoggers(CancellationToken cancellationToken)
     {

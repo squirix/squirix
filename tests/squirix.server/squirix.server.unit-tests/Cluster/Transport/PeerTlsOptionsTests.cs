@@ -21,7 +21,6 @@ namespace Squirix.Server.UnitTests.Cluster.Transport;
 public sealed class PeerTlsOptionsTests : ServerUnitTestBase
 {
     /// <summary>Ensures enabled cluster mTLS attaches the local node certificate to outbound calls.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MtlsTlsAttachesLocalNodeCert(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class PeerTlsOptionsTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures product TLS refuses a certificate of the wrong node on every handshake and logs the refusal once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">Thrown when the remote certificate validation callback was not configured.</exception>
     [Test]
     public async Task MtlsTlsLogsWrongPeerOnce(CancellationToken cancellationToken)
@@ -75,7 +73,6 @@ public sealed class PeerTlsOptionsTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures the outbound TLS options prebuild the client certificate context on Unix and leave it unset on Windows.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MtlsTlsPrebuildsClientContext(CancellationToken cancellationToken)
     {
@@ -103,7 +100,6 @@ public sealed class PeerTlsOptionsTests : ServerUnitTestBase
     }
 
     /// <summary>Ensures outbound TLS rejects missing peer server certificates.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <exception cref="InvalidOperationException">Thrown when the remote certificate validation callback was not configured.</exception>
     [Test]
     public async Task MtlsTlsRejectsUntrustedPeerCert(CancellationToken cancellationToken)

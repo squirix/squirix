@@ -27,7 +27,6 @@ public sealed class BackpressureCacheDecoratorTests : DisposableServerUnitTestBa
     private readonly Meter _testMeter = new("test");
 
     /// <summary>Nested reads and writes reuse the inbound slot before resolving the client id.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdmittedCallsSkipClientResolution(CancellationToken cancellationToken)
     {
@@ -71,7 +70,6 @@ public sealed class BackpressureCacheDecoratorTests : DisposableServerUnitTestBa
     }
 
     /// <summary>Two client ids keep independent PerClientMaxInFlight budgets.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TwoClientIdsGetIndependentLimits(CancellationToken cancellationToken)
     {
@@ -115,7 +113,6 @@ public sealed class BackpressureCacheDecoratorTests : DisposableServerUnitTestBa
     }
 
     /// <summary>The void write path enforces the same per-client budgets independently across client ids.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WritesApplyIndependentPerClientCaps(CancellationToken cancellationToken)
     {

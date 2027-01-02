@@ -28,7 +28,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed partial class CatalogSnapshotHostingTests : NodeIntegrationTestBase
 {
     /// <summary>A late voter installs the durable catalog snapshot and applies a subsequent admission through normal replication.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task LateVoterInstallsCatalogAndSuffix(CancellationToken token)
     {

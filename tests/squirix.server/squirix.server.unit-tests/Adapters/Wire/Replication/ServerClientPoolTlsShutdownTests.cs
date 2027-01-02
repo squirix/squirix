@@ -39,7 +39,6 @@ public sealed class ServerClientPoolTlsShutdownTests : ServerUnitTestBase
     /// runners. Disposal returns only after the stalled handshake's connection is closed, and releases the pool's hold on the material only then, so the
     /// certificates are never freed under a handshake that still reads them.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeEndsStalledHandshakeFirst(CancellationToken cancellationToken)
     {

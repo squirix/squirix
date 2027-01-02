@@ -38,7 +38,6 @@ public sealed class FixtureTests
     }
 
     /// <summary>A failover cluster on a fake clock, shared or per node, fails to start before any node runs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FailoverRejectsFakeClock(CancellationToken cancellationToken)
     {
@@ -84,7 +83,6 @@ public sealed class FixtureTests
     }
 
     /// <summary>Any other failure ends the retry at once and is rethrown after it is recorded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OtherFailureIsNotRetried(CancellationToken cancellationToken)
     {
@@ -107,7 +105,6 @@ public sealed class FixtureTests
     }
 
     /// <summary>The write retry opt-in leaves a refusal of the subsequent read visible.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingReplicaApplyEscapesProbeRead(CancellationToken cancellationToken)
     {
@@ -153,7 +150,6 @@ public sealed class FixtureTests
     }
 
     /// <summary>A recovery probe can explicitly retry a write refused while earlier entries are being applied.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetriesPendingReplicaApplyOnProbeWrite(CancellationToken cancellationToken)
     {
@@ -172,7 +168,6 @@ public sealed class FixtureTests
     }
 
     /// <summary>Unavailable and deadline failures are retried until the call succeeds, and every attempt is recorded in order.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RetriesUnavailableUntilSuccess(CancellationToken cancellationToken)
     {
@@ -191,7 +186,6 @@ public sealed class FixtureTests
     }
 
     /// <summary>A call that stays unavailable ends with a timeout that lists every attempt once the bound is spent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SpentBoundListsEveryAttempt(CancellationToken cancellationToken)
     {

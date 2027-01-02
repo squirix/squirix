@@ -39,7 +39,6 @@ public sealed class RangeGeometryFrameTests
     private static readonly RangeDecision Reserved = new(Change, 4);
 
     /// <summary>Geometry has a dedicated replication opcode over the authenticated peer channel.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Timeout(10_000)]
     public async Task GeometryUsesOwnPeerRoute(CancellationToken token)
@@ -84,7 +83,6 @@ public sealed class RangeGeometryFrameTests
     }
 
     /// <summary>Authorization is checked before any leader or catalog access can dispatch a mutation.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task NonVoterCannotIssueGeometry(CancellationToken token)
     {

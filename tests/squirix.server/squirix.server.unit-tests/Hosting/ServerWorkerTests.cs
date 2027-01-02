@@ -17,7 +17,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 public sealed class ServerWorkerTests
 {
     /// <summary>Direct disposal must let an in-flight apply finish before releasing its store.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposalWaitsForInFlightApply(CancellationToken cancellationToken)
     {

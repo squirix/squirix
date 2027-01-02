@@ -18,7 +18,6 @@ namespace Squirix.Server.UnitTests;
 public sealed class EpochExpirationTests : ServerUnitTestBase
 {
     /// <summary>Compares local expiration with the same entry after binary round trip.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EpochMappingKeepsEntryExpiredTest(CancellationToken cancellationToken)
     {

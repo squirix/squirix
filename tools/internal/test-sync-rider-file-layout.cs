@@ -22,7 +22,7 @@ try
         string.Equals(newest, RiderFileLayout.FindGlobal(scratch.FullName), StringComparison.Ordinal),
         "The highest numeric Rider version must win over a lower version and an unversioned directory.");
 
-    var solution = Path.Join(scratch.FullName, "squirix.slnx.DotSettings");
+    var solution = Path.Join(scratch.FullName, "squirix.sln.DotSettings");
     var entry = RiderFileLayout.EncodePattern("<Layout x=\"a & b\"/>");
     var bom = Encoding.UTF8.GetPreamble();
     await File.WriteAllBytesAsync(newest, bom, CancellationToken.None).ConfigureAwait(false);

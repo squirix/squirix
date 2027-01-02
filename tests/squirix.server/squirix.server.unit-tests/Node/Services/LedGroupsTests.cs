@@ -49,7 +49,6 @@ public sealed class LedGroupsTests : ServerUnitTestBase
     /// The outcome lookup of memory admission asks the led group that owns the key: an operation recorded in group n2 is found for a key of
     /// n2 and not for a key of n1, and the other way round.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdmissionLookupAsksKeyGroup(CancellationToken cancellationToken)
     {
@@ -68,7 +67,6 @@ public sealed class LedGroupsTests : ServerUnitTestBase
     }
 
     /// <summary>One maintenance pass compacts the log of every led group through its commit index, and leaves the followed group alone.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactionCompactsEveryLedGroup(CancellationToken cancellationToken)
     {
@@ -105,7 +103,6 @@ public sealed class LedGroupsTests : ServerUnitTestBase
     /// A restart whose committed backlog meets a full node journal leaves the verification pending instead of faulting the service: the
     /// start is retried, and the group regains its write quorum once the journal has room.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FullJournalVerificationRetries(CancellationToken cancellationToken)
     {
@@ -140,7 +137,6 @@ public sealed class LedGroupsTests : ServerUnitTestBase
     }
 
     /// <summary>A loop that fails outside the retried faults stops the loop of the other group, and the service ends with its fault.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LoopFaultStopsReadiness(CancellationToken cancellationToken)
     {
@@ -170,7 +166,6 @@ public sealed class LedGroupsTests : ServerUnitTestBase
     /// The same client operation identifier commits once in each group, as the groups keep their outcomes apart; after a restart a retry
     /// replays the outcome of its own group without appending anything.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OutcomeLookupIsPerGroup(CancellationToken cancellationToken)
     {
@@ -194,7 +189,6 @@ public sealed class LedGroupsTests : ServerUnitTestBase
     }
 
     /// <summary>After a restart the readiness service verifies the replica slots of every led group, so each regains its write quorum.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadinessVerifiesEveryLedGroup(CancellationToken cancellationToken)
     {
@@ -230,7 +224,6 @@ public sealed class LedGroupsTests : ServerUnitTestBase
     }
 
     /// <summary>A group whose followers stopped answering holds its own write only: the other group commits meanwhile.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StalledGroupDoesNotBlockOtherGroup(CancellationToken cancellationToken)
     {
@@ -266,7 +259,6 @@ public sealed class LedGroupsTests : ServerUnitTestBase
     /// Each group appends its write at index 1 of its own log and sends it to its own followers, n2 and n3, as leader n1; nothing is sent to
     /// node n1 itself.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TwoLedGroupsCommitIndependently(CancellationToken cancellationToken)
     {

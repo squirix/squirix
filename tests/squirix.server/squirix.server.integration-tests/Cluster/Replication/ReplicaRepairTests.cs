@@ -21,7 +21,6 @@ public sealed class ReplicaRepairTests : NodeIntegrationTestBase
     private const string GroupId = "repair-group";
 
     /// <summary>A restarted replica recorded as catching up stays out of the quorum until it is marked ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RestartedReplicaRemainsExcluded(CancellationToken cancellationToken)
     {

@@ -24,15 +24,12 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     private static readonly string[] Three = ["n2", "n1", "n3"];
 
     /// <summary>A leader authorized by its first promotion keeps the grace of its election: a silent majority still deposes it after one timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AuthorizedLeaderKeepsElectionGrace(CancellationToken cancellationToken)
     {
         await using var scope = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
         scope.Leadership.DuringNextPromotion = Bind.To<ElectionScope, Action>(scope, static current => () => current.Time.Advance(Options.ElectionTimeout));
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
+        var election = await StartElectionTimeoutAsync(scope, cancellationToken);
 
         var elected = await election.StepAsync(cancellationToken);
         var outcome = await election.StepAsync(cancellationToken);
@@ -42,7 +39,6 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A follower campaigns only once the leader stayed silent for the election timeout, and the first election is for term two.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CampaignWaitsForSilentLeader(CancellationToken cancellationToken)
     {
@@ -66,7 +62,6 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A follower that keeps answering keeps the leader; a higher term then deposes it, and the term is durable before it retires.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermDeposesLeader(CancellationToken cancellationToken)
     {
@@ -87,15 +82,12 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A vote refused with a higher term is made durable and followed; the candidate never leads.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherVoteTermIsFollowed(CancellationToken cancellationToken)
     {
         var votes = new ScriptedVotes(static call => call.PreVote ? Grant(call) : new FollowerLogVoteResult(false, RefusalCodes.StaleTerm, 6UL));
         await using var scope = await OpenAsync("n2", 3, votes);
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
+        var election = await StartElectionTimeoutAsync(scope, cancellationToken);
 
         var outcome = await election.StepAsync(cancellationToken);
 
@@ -105,7 +97,6 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>One grant of five is no majority: the pre-vote round ends it before any term changes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MinorityOfGrantsLoses(CancellationToken cancellationToken)
     {
@@ -124,7 +115,6 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>The own group still at the provisional term is led at term one without any vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnGroupLeadsProvisionalTerm(CancellationToken cancellationToken)
     {
@@ -140,7 +130,6 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>The own group past the provisional term is followed like any other group until it wins an election.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OwnGroupPastProvisionalTermFollows(CancellationToken cancellationToken)
     {
@@ -156,15 +145,12 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A won term whose leader-term entry is not committed yet holds no authority; the promotion is retried in the same term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingPromotionRetriesWithoutAuthority(CancellationToken cancellationToken)
     {
         await using var scope = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
         scope.Leadership.AnswerPromotions(false);
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
+        var election = await StartElectionTimeoutAsync(scope, cancellationToken);
 
         var elected = await election.StepAsync(cancellationToken);
         var authorityBefore = scope.State.HasAuthority;
@@ -176,7 +162,6 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A retirement that cannot finish is retried on the next steps, before any new campaign.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingRetireIsRetried(CancellationToken cancellationToken)
     {
@@ -194,7 +179,6 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A refused pre-vote changes no term anywhere and never reaches the vote round.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreVoteRefusalKeepsTerm(CancellationToken cancellationToken)
     {
@@ -202,9 +186,7 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
         _ = expectations.PreVoteAsync(Arg.Any<string>(), Arg.Any<ReplicaRpcHeader>(), Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
                         .ReturnsAsync(Task.FromResult(new FollowerLogVoteResult(false, RefusalCodes.LeaderContact, 0UL)));
         await using var scope = await OpenAsync("n2", 3, new ReplicaVoteGatewayWithDefaults(expectations.Object));
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
+        var election = await StartElectionTimeoutAsync(scope, cancellationToken);
 
         var outcome = await election.StepAsync(cancellationToken);
 
@@ -214,7 +196,6 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>Quick promotions that stay pending restart no grace: a leader no follower answers steps down after one timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QuickPendingPromotionStepsDown(CancellationToken cancellationToken)
     {
@@ -231,7 +212,6 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A leader no majority answered for an election timeout steps down, revoking its authority before it retires.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SilentMajorityDeposesLeader(CancellationToken cancellationToken)
     {
@@ -248,16 +228,13 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A first promotion slower than the election timeout does not depose the new leader before its first heartbeat.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SlowFirstPromotionKeepsQuorumGrace(CancellationToken cancellationToken)
     {
         await using var scope = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
         scope.Leadership.AnswerPromotions(false);
         scope.Leadership.DuringNextPromotion = Bind.To<ElectionScope, Action>(scope, static current => () => current.Time.Advance(Options.ElectionTimeout * 2));
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
+        var election = await StartElectionTimeoutAsync(scope, cancellationToken);
 
         var elected = await election.StepAsync(cancellationToken);
         var retried = await election.StepAsync(cancellationToken);
@@ -268,7 +245,6 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A retried start that holds the driver longer than the election timeout does not depose the leader before its next heartbeat.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SlowRetriedStartKeepsQuorumGrace(CancellationToken cancellationToken)
     {
@@ -285,7 +261,6 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>A split vote loses the term and re-arms the election with a different jitter each time.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SplitVoteRearmsWithFreshJitter(CancellationToken cancellationToken)
     {
@@ -307,7 +282,6 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     }
 
     /// <summary>Two of five voters unreachable: the three grants with the own vote still elect.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ThreeOfFiveElect(CancellationToken cancellationToken)
     {
@@ -339,12 +313,18 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
 
     private static async Task<ReplicaGroupElection> ElectAsync(ElectionScope scope, CancellationToken cancellationToken)
     {
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
+        var election = await StartElectionTimeoutAsync(scope, cancellationToken);
         _ = await election.StepAsync(cancellationToken);
         return election;
     }
 
     private static FollowerLogVoteResult? Grant(VoteCall call) => new(true, string.Empty, call.PreVote ? 0UL : call.Term);
+
+    private static async Task<ReplicaGroupElection> StartElectionTimeoutAsync(ElectionScope scope, CancellationToken cancellationToken)
+    {
+        var election = CreateElection(scope, Three);
+        _ = await election.StepAsync(cancellationToken);
+        scope.Time.Advance(Options.ElectionTimeout);
+        return election;
+    }
 }

@@ -26,7 +26,6 @@ public sealed class ReplicaCommitDisposeTests
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A commit abandoned by dispose that fails after the shutdown budget is reported to the owner instead of only being observed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbandonedFaultIsReported(CancellationToken cancellationToken)
     {
@@ -56,7 +55,6 @@ public sealed class ReplicaCommitDisposeTests
     /// A late majority applied by the background follower observation that is still stuck when dispose gives up is reported as a leak, and
     /// its failure afterwards, even an <see cref="ObjectDisposedException" /> from a resource the host disposed, reaches the owner's fault reporter.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AbandonedObserverFaultIsReported(CancellationToken cancellationToken)
     {
@@ -92,7 +90,6 @@ public sealed class ReplicaCommitDisposeTests
     /// Dispose does not tear the gates and the sequencer down under an apply of committed entries running outside any commit, reports the
     /// leak, and refuses a new apply; the running apply then completes once the memory apply recovers.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeDoesNotTearDownLiveApply(CancellationToken cancellationToken)
     {
@@ -126,7 +123,6 @@ public sealed class ReplicaCommitDisposeTests
     /// Dispose gives up on a commit stuck after its majority within the shutdown budget, leaks the gates and the sequencer loudly instead
     /// of disposing them under the commit, and the commit then completes with its outcome once the apply recovers.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeDoesNotTearDownLiveCommit(CancellationToken cancellationToken)
     {
@@ -160,7 +156,6 @@ public sealed class ReplicaCommitDisposeTests
     /// A commit queued for admission behind a stuck one still ends at its own budget after dispose gave up, instead of waiting forever on
     /// a semaphore disposed under it; the stuck commit then completes once the apply recovers.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeKeepsQueuedCommitCancelable(CancellationToken cancellationToken)
     {
@@ -192,7 +187,6 @@ public sealed class ReplicaCommitDisposeTests
     }
 
     /// <summary>Disposing a coordinator whose commits all finished releases its gates without reporting a leak.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IdleDisposeDoesNotReportLeak(CancellationToken cancellationToken)
     {

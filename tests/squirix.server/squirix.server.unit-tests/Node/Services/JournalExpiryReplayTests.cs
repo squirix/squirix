@@ -39,7 +39,6 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     private JournalReplayKit Kit => new(Dir);
 
     /// <summary>A relative-TTL add replays with its write-time deadline, not one re-anchored to the restart clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddReplaysWriteTimeDeadline(CancellationToken cancellationToken)
     {
@@ -56,7 +55,6 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>Under committed records an expired put record is replayed like a live one: only a committed record removes the key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task CommittedRecordsKeepExpiredPut(CancellationToken cancellationToken)
@@ -82,7 +80,6 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>Under committed records a snapshot load keeps an entry whose deadline passed before the restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedRecordsKeepExpiredSnapshotEntry(CancellationToken cancellationToken)
     {
@@ -96,7 +93,6 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>An expired put record removes the earlier value of the key instead of leaving it live.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task ExpiredPutRemovesEarlierValue(CancellationToken cancellationToken)
@@ -118,7 +114,6 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>A put record whose deadline already passed is skipped on replay instead of failing recovery.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PastDeadlineReplaysAsExpired(CancellationToken cancellationToken)
     {
@@ -137,7 +132,6 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>Replay judges a journaled deadline on the server clock: live before it on that clock, skipped after it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task ReplayJudgesExpiryOnServerClock(CancellationToken cancellationToken)
@@ -156,7 +150,6 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>A relative-TTL set replays with its write-time deadline, not one re-anchored to the restart clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetReplaysWriteTimeDeadline(CancellationToken cancellationToken)
     {
@@ -169,7 +162,6 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>A set without expiry clears a previous TTL, in memory and on replay alike.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetWithoutExpiryClearsTtl(CancellationToken cancellationToken)
     {
@@ -196,7 +188,6 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>A snapshot load judges a captured deadline on the server clock of the restart, not on the wall clock of the host.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SnapshotLoadJudgesExpiryOnServerClock(CancellationToken cancellationToken)
     {
@@ -211,7 +202,6 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>The local sweep drops an expired entry from memory without a journal frame, and the key stays absent after a restart.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the test has run.</returns>
     [Test]
     public async Task SweptEntryStaysAbsentAfterRestart(CancellationToken cancellationToken)
@@ -234,7 +224,6 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>A touch replays with its write-time deadline, not one re-anchored to the restart clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchReplaysWriteTimeDeadline(CancellationToken cancellationToken)
     {
@@ -251,7 +240,6 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>An update of a relative-TTL entry replays with the original write-time deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UpdateReplaysWriteTimeDeadline(CancellationToken cancellationToken)
     {

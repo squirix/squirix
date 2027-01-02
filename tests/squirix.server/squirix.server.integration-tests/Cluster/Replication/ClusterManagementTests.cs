@@ -25,7 +25,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed partial class ClusterManagementTests : NodeIntegrationTestBase
 {
     /// <summary>One unavailable voter remains assigned. Only the active catalog leader can confirm the map.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Timeout(90_000)]
     public async Task ReadsCommittedMapAndLocalReplicas(CancellationToken token)

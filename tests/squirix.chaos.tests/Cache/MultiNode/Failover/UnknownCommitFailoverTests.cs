@@ -38,7 +38,6 @@ public sealed class UnknownCommitFailoverTests
     /// entry of the previous term. The client sends the same TryAdd again through a survivor: it replays the first outcome, a further
     /// send returns the same answer, and the committed log holds it once.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]

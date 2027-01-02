@@ -70,7 +70,6 @@ public sealed class SnapshotTriggerServiceTests : IsolatedStorageTestBase
     }
 
     /// <summary>A snapshot that fails with invalid data leaves the task running, reports the failure and tries again only after the backoff.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InvalidDataFailureBacksOffAndRetries(CancellationToken cancellationToken)
     {
@@ -101,7 +100,6 @@ public sealed class SnapshotTriggerServiceTests : IsolatedStorageTestBase
     }
 
     /// <summary>An I/O failure is retriable too.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task IoFailureKeepsTaskRunning(CancellationToken cancellationToken)
     {
@@ -122,7 +120,6 @@ public sealed class SnapshotTriggerServiceTests : IsolatedStorageTestBase
     }
 
     /// <summary>A failure while the journal pipeline is latched ends the loop with the fatal flag and without faulting the task.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LatchedJournalIsFatalWithoutRethrow(CancellationToken cancellationToken)
     {
@@ -144,7 +141,6 @@ public sealed class SnapshotTriggerServiceTests : IsolatedStorageTestBase
     }
 
     /// <summary>A tick the triggers skip publishes nothing and leaves the failure reported; only a published snapshot clears it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SkippedTickKeepsFailure(CancellationToken cancellationToken)
     {
@@ -176,7 +172,6 @@ public sealed class SnapshotTriggerServiceTests : IsolatedStorageTestBase
     }
 
     /// <summary>A host stop ends the loop waiting for snapshot requests without a fault.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StopEndsTheIdleLoop(CancellationToken cancellationToken)
     {
@@ -192,7 +187,6 @@ public sealed class SnapshotTriggerServiceTests : IsolatedStorageTestBase
     }
 
     /// <summary>A snapshot that succeeds after failures clears the failure and the count.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SuccessClearsFailure(CancellationToken cancellationToken)
     {
@@ -215,7 +209,6 @@ public sealed class SnapshotTriggerServiceTests : IsolatedStorageTestBase
     }
 
     /// <summary>A failure of a type the service does not know ends the loop with the fatal flag and without faulting the task.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnexpectedFailureIsFatalWithoutRethrow(CancellationToken cancellationToken)
     {
@@ -236,7 +229,6 @@ public sealed class SnapshotTriggerServiceTests : IsolatedStorageTestBase
     }
 
     /// <summary>A cancellation the host did not request is a failed attempt, not a stop.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task UnrequestedCancellationKeepsTaskRunning(CancellationToken cancellationToken)
     {

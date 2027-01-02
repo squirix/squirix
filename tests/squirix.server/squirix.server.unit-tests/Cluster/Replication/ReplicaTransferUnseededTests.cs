@@ -27,7 +27,6 @@ public sealed class ReplicaTransferUnseededTests : ServerUnitTestBase
     private const string Transfer = "transfer-unseeded";
 
     /// <summary>A begin without the ceiling flag is refused as unseeded and writes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BeginWithoutCeilingIsRefused(CancellationToken cancellationToken)
     {
@@ -49,7 +48,6 @@ public sealed class ReplicaTransferUnseededTests : ServerUnitTestBase
     /// The whole transfer runs with the copy unseeded in both metadata slots, through the wipe and the journal barrier; the end makes it complete at
     /// the transferred index with the leader's term and a vote for the leader.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CeilingTransferRepairsUnseededCopy(CancellationToken cancellationToken)
     {

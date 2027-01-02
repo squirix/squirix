@@ -19,7 +19,6 @@ namespace Squirix.E2ETests;
 public sealed class TransportOptionsTests
 {
     /// <summary>Verifies <see cref="SquirixClientOptions.BearerTokenProvider" /> supplies JWT authentication for cache RPCs and omitting it is rejected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CacheRequestsRequireBearerToken(CancellationToken cancellationToken)
     {

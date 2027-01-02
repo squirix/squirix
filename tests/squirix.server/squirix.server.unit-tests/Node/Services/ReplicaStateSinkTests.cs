@@ -28,7 +28,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class ReplicaStateSinkTests : ServerUnitTestBase
 {
     /// <summary>A busy journal returns before decoding keys; retry still refuses a foreign entry before writing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BusyWriteDefersEntryValidation(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
     }
 
     /// <summary>The checksum over the written entries equals one computed independently from the documented layout, and counts the entries.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ChecksumMatchesIndependentComputation(CancellationToken cancellationToken)
     {
@@ -79,7 +77,6 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
     }
 
     /// <summary>A group whose apply driver is held is not entered, and leaving releases the driver.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EnterRefusesHeldDriverAndLeaveReleasesIt(CancellationToken cancellationToken)
     {
@@ -99,7 +96,6 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
     }
 
     /// <summary>An entry whose payload does not decode is refused as invalid data, and the applied index can be reseeded without a gap report.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InvalidPayloadIsRefusedAndResetSeeds(CancellationToken cancellationToken)
     {
@@ -121,7 +117,6 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
     }
 
     /// <summary>A removal the journal quota refuses leaves the key in place and pending: the next step removes it and nothing is skipped.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedRemovalIsRetriedFirst(CancellationToken cancellationToken)
     {
@@ -141,7 +136,6 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
     }
 
     /// <summary>A write stops at the first entry the journal quota refuses, reports how many were written, and the rest written later give the checksum of one pass.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedWriteStopsAtEntryAndResumes(CancellationToken cancellationToken)
     {
@@ -163,7 +157,6 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
     }
 
     /// <summary>The seal awaits the journal durability barrier before it reports, and entering again starts the count over.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SealAwaitsBarrier(CancellationToken cancellationToken)
     {
@@ -183,7 +176,6 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
     }
 
     /// <summary>At the high-water mark a wipe step stops with the examined key kept, and the next step removes that key first, so no key of the group is left behind.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WipeAtHighWaterKeepsTheExaminedKey(CancellationToken cancellationToken)
     {
@@ -204,7 +196,6 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
     }
 
     /// <summary>A wipe step examines no more keys than it is allowed, reports whether more may remain, and leaves the keys of other groups alone.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WipeStepRespectsBound(CancellationToken cancellationToken)
     {
@@ -227,7 +218,6 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
     }
 
     /// <summary>At the high-water mark a write writes nothing, and memory and the checksum stay unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task WriteAtHighWaterWritesNothing(CancellationToken cancellationToken)
     {

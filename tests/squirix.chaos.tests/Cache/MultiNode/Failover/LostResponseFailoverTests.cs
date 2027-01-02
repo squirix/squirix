@@ -1,10 +1,7 @@
-extern alias Sdk;
-
 using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Sdk::Squirix;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Testing.ClusterHosting.Fixtures;
@@ -137,7 +134,7 @@ public sealed class LostResponseFailoverTests
         _ = await Assert.That(lost.StatusCode).IsEqualTo(WireStatus.Unavailable).Because($"the entry node must lose the response, got {lost.GetType().Name}: {lost.Message}");
         _ = await Assert.That(executions).IsEqualTo((1, 1));
         _ = await Assert.That(retried).IsEqualTo(replayed).Because(dump);
-        _ = await Assert.That(read).IsEqualTo(new CacheValueResult<string>(true, Second)).Because(dump);
+        _ = await Assert.That(read).IsEqualTo(new(true, Second)).Because(dump);
         _ = await Assert.That(report.ClientEntries).IsEqualTo(2);
         _ = await Assert.That(term).IsGreaterThan(formerTerm);
     }

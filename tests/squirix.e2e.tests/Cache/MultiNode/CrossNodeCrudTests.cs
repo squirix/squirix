@@ -15,7 +15,6 @@ namespace Squirix.E2ETests.Cache.MultiNode;
 public sealed class CrossNodeCrudTests : CrossNodeTestBase
 {
     /// <summary>Verifies TryAddAsync(string, T) observes existing named-cache values across nodes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddLosesToRemoteKey(CancellationToken cancellationToken)
     {
@@ -26,7 +25,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies AddAsync(string, T) observes existing named-cache entries across nodes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddingOnNodeBThrowsForDuplicateFromNodeA(CancellationToken cancellationToken)
     {
@@ -40,7 +38,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies only one concurrent AddAsync succeeds for the same key across nodes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentAddFromBothNodesOneWinner(CancellationToken cancellationToken)
     {
@@ -54,7 +51,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies only one concurrent TryAddAsync returns true for the same key across nodes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentTryAddFromBothNodesOneTrue(CancellationToken cancellationToken)
     {
@@ -68,7 +64,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies concurrent upserts from different nodes converge to one visible value without corrupting reads.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentUpsertsLeaveReadableValue(CancellationToken cancellationToken)
     {
@@ -89,7 +84,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies an external SDK client connected to a non-owner node is routed through the server-side cluster pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExternalClientMutationsOwnedByNodeB(CancellationToken cancellationToken)
     {
@@ -102,7 +96,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies GetEntryAsync sees a named-cache entry written by another node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetEntryOnNodeBReturnsEntryFromNodeA(CancellationToken cancellationToken)
     {
@@ -113,7 +106,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies a stored null value remains distinguishable from a missing key across nodes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task GetRemoteNull(CancellationToken cancellationToken)
     {
@@ -124,7 +116,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies an update through one node is immediately visible when reading through another node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InsertNodeAUpdateNodeBReadsBackOnNodeA(CancellationToken cancellationToken)
     {
@@ -135,7 +126,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies SetAsync(string, T) writes are visible from another node for the same-named cache.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task InsertOnNodeAReadsSameValueOnNodeB(CancellationToken cancellationToken)
     {
@@ -147,7 +137,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies the same key in different named caches remains isolated across cluster nodes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NamedCachesIsolateSameKeyAcrossNodes(CancellationToken cancellationToken)
     {
@@ -159,7 +148,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies RemoveAsync on one node removes a named-cache entry written on another node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveNodeBDeletesEntryInsertedOnNodeA(CancellationToken cancellationToken)
     {
@@ -169,7 +157,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies a remove through one node makes the key missing through another node.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveNodeBThenGetOnNodeAReturnsNull(CancellationToken cancellationToken)
     {
@@ -180,7 +167,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies remote RemoveAsync removes an entry after it was read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveRemoteAfterRead(CancellationToken cancellationToken)
     {
@@ -194,7 +180,6 @@ public sealed class CrossNodeCrudTests : CrossNodeTestBase
     }
 
     /// <summary>Verifies remote RemoveAsync removes a stored null value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveRemoteNull(CancellationToken cancellationToken)
     {

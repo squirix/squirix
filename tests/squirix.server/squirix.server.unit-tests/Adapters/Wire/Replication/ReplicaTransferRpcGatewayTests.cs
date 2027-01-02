@@ -31,7 +31,6 @@ public sealed class ReplicaTransferRpcGatewayTests : ServerUnitTestBase
     private const string Transfer = "transfer-1";
 
     /// <summary>The begin carries the envelope, the transfer id, sequence zero and the baseline with its ceiling flag, and the reply maps back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BeginMapsEnvelopeAndBaseline(CancellationToken cancellationToken)
     {
@@ -103,7 +102,6 @@ public sealed class ReplicaTransferRpcGatewayTests : ServerUnitTestBase
     }
 
     /// <summary>Every message after the begin and the abort carry their step, sequence number and payload, and the more flag of the reply maps back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MessagesAndAbortMapToTheirSteps(CancellationToken cancellationToken)
     {

@@ -73,7 +73,6 @@ public sealed class ProtocolModelSurfaceTests
     }
 
     /// <summary>Verifies the CLI reports the broken-vote counterexample for the small profile.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RunCliBrokenVoteCounterexampleAsync(CancellationToken cancellationToken)
     {
@@ -98,7 +97,6 @@ public sealed class ProtocolModelSurfaceTests
     }
 
     /// <summary>Verifies a run's cleanup removes only the reports this CLI can write, and only the ones this run did not write.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <remarks>
     /// Two requirements meet in one directory. A report this run did not write is obsolete, because its name says a rule was
     /// broken while the summary beside it says <c lang="json">"policyViolation":null</c>. And a file this CLI cannot write is
@@ -139,7 +137,6 @@ public sealed class ProtocolModelSurfaceTests
     }
 
     /// <summary>Verifies the CLI formats commit and read exploration modes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RunCliFormatsCommitAndReadModesAsync(CancellationToken cancellationToken)
     {
@@ -166,7 +163,6 @@ public sealed class ProtocolModelSurfaceTests
     }
 
     /// <summary>Verifies the CLI writes a summary for the small profile.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RunCliWritesSummaryForSmallProfileAsync(CancellationToken cancellationToken)
     {

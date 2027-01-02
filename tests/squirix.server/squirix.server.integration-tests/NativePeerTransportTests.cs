@@ -32,7 +32,6 @@ public sealed class NativePeerTransportTests
     private static readonly TimeSpan DialTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>Both roles exchange binary messages under mTLS and preserve explicit peer operation statuses.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(ClusterTimeoutMilliseconds)]
     public async Task AuthenticatedNodesExchangePeerFrames(CancellationToken cancellationToken)
@@ -70,7 +69,6 @@ public sealed class NativePeerTransportTests
     }
 
     /// <summary>A transfer waiting for its connection and a second queued transfer leave the peer available for control traffic.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(ClusterTimeoutMilliseconds)]
     public async Task ControlCallsBypassQueuedStateTransfers(CancellationToken cancellationToken)
@@ -137,7 +135,6 @@ public sealed class NativePeerTransportTests
     }
 
     /// <summary>The listener echoes each request ID and refuses its reuse on the same TLS session.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Timeout(TestTimeoutMilliseconds)]
     public async Task PipelinedFramesKeepTheirOwnStatus(CancellationToken token)

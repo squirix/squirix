@@ -30,7 +30,6 @@ public sealed class ReplicaCommitterRecoveryOrderTests : IsolatedStorageTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A write canceled while it waits for recovery fails with the cancellation and appends nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledWaitForRecoveryAppendsNothing(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class ReplicaCommitterRecoveryOrderTests : IsolatedStorageTestBase
     }
 
     /// <summary>A write parked on recovery fails closed when the committer is disposed meanwhile, and appends nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommitParkedOnRecoveryFailsAfterDispose(CancellationToken cancellationToken)
     {
@@ -76,7 +74,6 @@ public sealed class ReplicaCommitterRecoveryOrderTests : IsolatedStorageTestBase
     }
 
     /// <summary>A conditional add waits for the startup gate before it reads memory or appends, and commits once the gate opens.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommitWaitsForRecoveryBeforePreparing(CancellationToken cancellationToken)
     {
@@ -101,7 +98,6 @@ public sealed class ReplicaCommitterRecoveryOrderTests : IsolatedStorageTestBase
     }
 
     /// <summary>A commit parked on recovery does not hold the commit gate, so another gate taker still runs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ParkedCommitDoesNotHoldGate(CancellationToken cancellationToken)
     {
@@ -126,7 +122,6 @@ public sealed class ReplicaCommitterRecoveryOrderTests : IsolatedStorageTestBase
     }
 
     /// <summary>A verification parked on recovery fails closed when the committer is disposed meanwhile, and probes no follower.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VerifyParkedOnRecoveryFailsAfterDispose(CancellationToken cancellationToken)
     {
@@ -149,7 +144,6 @@ public sealed class ReplicaCommitterRecoveryOrderTests : IsolatedStorageTestBase
     }
 
     /// <summary>A verification waits for the startup gate before it probes any follower, and probes once the gate opens.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task VerifyWaitsForRecoveryBeforeProbing(CancellationToken cancellationToken)
     {

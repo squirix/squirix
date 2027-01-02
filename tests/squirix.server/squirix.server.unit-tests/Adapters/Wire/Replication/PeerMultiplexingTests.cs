@@ -21,7 +21,6 @@ public sealed class PeerMultiplexingTests
     private static readonly TimeSpan CompletionTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>A broken connection fails every outstanding ballot and a replacement starts with no inherited replies.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Timeout(TestTimeoutMilliseconds)]
     public async Task DisconnectFailsOutstandingBallots(CancellationToken token)
@@ -53,7 +52,6 @@ public sealed class PeerMultiplexingTests
     }
 
     /// <summary>A late positive ballot cannot authorize a different round or disconnect another caller.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Timeout(TestTimeoutMilliseconds)]
     public async Task LateVoteCannotGrantNextRound(CancellationToken token)
@@ -77,7 +75,6 @@ public sealed class PeerMultiplexingTests
     }
 
     /// <summary>Two concurrent ballots share a socket even when the second reply arrives first.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Timeout(TestTimeoutMilliseconds)]
     public async Task RepliesFollowIdsNotArrivalOrder(CancellationToken token)
@@ -104,7 +101,6 @@ public sealed class PeerMultiplexingTests
     }
 
     /// <summary>A pending state transfer leaves the existing election session free for a second ballot.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Timeout(TestTimeoutMilliseconds)]
     public async Task StateTransferNeverOccupiesBallotStream(CancellationToken token)
@@ -134,7 +130,6 @@ public sealed class PeerMultiplexingTests
     }
 
     /// <summary>A reply outside the pending window must never grant a ballot.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     [Timeout(TestTimeoutMilliseconds)]
     public async Task UnknownReplyFailsOutstandingBallots(CancellationToken token)

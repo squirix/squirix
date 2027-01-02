@@ -23,7 +23,6 @@ namespace Squirix.Server.UnitTests.Node.App.Decorators;
 public sealed class TracingCacheDecoratorTests
 {
     /// <summary>With a listener attached, reads, writes and GetOrAdd produce spans with the operation, node and result tags.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OperationsCreateSpansWithListener(CancellationToken cancellationToken)
     {
@@ -75,7 +74,6 @@ public sealed class TracingCacheDecoratorTests
     }
 
     /// <summary>The decorator returns the inner result and lets an unclassified inner fault pass through unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ResultsAndFaultsPassThrough(CancellationToken cancellationToken)
     {

@@ -47,7 +47,6 @@ public sealed class LeaderLogLimitTests : NodeIntegrationTestBase
     /// A follower stopped while the owner writes past the retention limit no longer holds the owner log: the owner compacts without it, and the
     /// follower, back after that, is repaired by a state transfer and holds the last value.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -110,7 +109,6 @@ public sealed class LeaderLogLimitTests : NodeIntegrationTestBase
     /// A follower that is up and ready but stays behind the commit index past the retention limit does not keep the owner log: the owner takes
     /// it out of the write quorum and compacts, and the follower, once it answers again, is repaired and holds the last value.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

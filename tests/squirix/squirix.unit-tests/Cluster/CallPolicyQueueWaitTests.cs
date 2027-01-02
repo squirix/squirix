@@ -14,7 +14,6 @@ namespace Squirix.UnitTests.Cluster;
 public sealed class CallPolicyQueueWaitTests
 {
     /// <summary>A listener attached after a request queues receives its measurement on admission.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LateListenerReceivesQueuedCall(CancellationToken cancellationToken)
     {

@@ -28,7 +28,6 @@ public sealed class SnapshotCaptureBridgeTests : ServerUnitTestBase
     }.ToFrozenDictionary();
 
     /// <summary>Captured entries keep their tags and expired entries stay excluded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CaptureCarriesTagsAndSkipsExpired(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class SnapshotCaptureBridgeTests : ServerUnitTestBase
     }
 
     /// <summary>Under committed records an entry past its deadline is captured: only a committed record removes it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CommittedCaptureKeepsExpired(CancellationToken cancellationToken)
     {

@@ -18,7 +18,6 @@ public sealed class AuthTests : ServerSurfaceTestBase
     private const string InvalidBearerToken = "invalid.jwt.token";
 
     /// <summary>Ensures binary cache calls reject missing and invalid JWT credentials and accept a valid bearer token.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CacheRpcValidatesJwtWhenConfigured(CancellationToken cancellationToken)
     {

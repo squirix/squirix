@@ -33,7 +33,6 @@ public sealed class PackedNodeCacheTests
     }
 
     /// <summary>Returned binary values remain usable across later writes, reclamation and reinsertion.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishedSlicesSurviveReclamation(CancellationToken cancellationToken)
     {
@@ -116,7 +115,6 @@ public sealed class PackedNodeCacheTests
     }
 
     /// <summary>Two namespaces may share a key on the same page through fallback writes, relocation and slot reuse.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SharedKeyKeepsItsNamespaceWhenSlotsMove(CancellationToken cancellationToken)
     {

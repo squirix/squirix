@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class ReplicaCommitBatchFailureTests : IsolatedStorageTestBase
 {
     /// <summary>A caller that gives up after a leader took its write does not stop the write: the commit is bounded by its budget only and the caller learns the outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancelAfterTheWriteIsTakenDoesNotStopIt(CancellationToken cancellationToken)
     {
@@ -40,7 +39,6 @@ public sealed class ReplicaCommitBatchFailureTests : IsolatedStorageTestBase
     }
 
     /// <summary>A caller that gives up while its write is queued leaves the queue: nothing of the write is appended and the other writes commit.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledQueuedWriteIsNeverAppended(CancellationToken cancellationToken)
     {
@@ -68,7 +66,6 @@ public sealed class ReplicaCommitBatchFailureTests : IsolatedStorageTestBase
     /// When the idempotency capacity holds only some writes of the wave, the batch ends where it no longer fits: the writes that fit commit and each of
     /// the others is refused on its own, instead of the whole batch being refused.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CapacityShortfallKeepsTheBatch(CancellationToken cancellationToken)
     {
@@ -104,7 +101,6 @@ public sealed class ReplicaCommitBatchFailureTests : IsolatedStorageTestBase
     }
 
     /// <summary>A leader whose caller gives up while it waits for the commit gate hands the leadership to the next write, which then commits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LeaderCanceledOnTheGateHandsOver(CancellationToken cancellationToken)
     {
@@ -128,7 +124,6 @@ public sealed class ReplicaCommitBatchFailureTests : IsolatedStorageTestBase
     /// When the memory apply of a batch fails part-way, the entries applied before it are decided with their outcome and the others as an unknown outcome,
     /// each from the idempotency record of its own operation, instead of all of them as unknown.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PartialBatchDecidesFromRecords(CancellationToken cancellationToken)
     {
@@ -154,7 +149,6 @@ public sealed class ReplicaCommitBatchFailureTests : IsolatedStorageTestBase
     }
 
     /// <summary>A write whose prepare fails is refused alone and takes no log index: the writes around it commit and the log stays dense.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PrepareFailureRefusesOnlyThatWrite(CancellationToken cancellationToken)
     {
@@ -183,7 +177,6 @@ public sealed class ReplicaCommitBatchFailureTests : IsolatedStorageTestBase
     }
 
     /// <summary>The prepare of a write runs on the commit budget, not on the token of its caller, so a caller that gives up during it cannot leave a batch half prepared.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PrepareRunsOnTheBudgetToken(CancellationToken cancellationToken)
     {

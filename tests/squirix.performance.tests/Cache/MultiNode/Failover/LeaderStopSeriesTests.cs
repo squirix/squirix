@@ -40,7 +40,6 @@ public sealed class LeaderStopSeriesTests
     private const int Stops = 30;
 
     /// <summary>Measures recovery under load with five voting replicas.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(1_200_000)]
     [NotInParallel]
@@ -51,7 +50,6 @@ public sealed class LeaderStopSeriesTests
     /// measured both from the start of the stop and from the moment the stopped node was down; the 95th percentile of the second measure is
     /// held to its limit only on the controlled machine, elsewhere each stop is held to the recovery bound.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(1_200_000)]

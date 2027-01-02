@@ -15,7 +15,6 @@ namespace Squirix.ChaosTests.Cluster.Replication;
 public sealed class LeaderReadAuthorityTests : NodeIntegrationTestBase
 {
     /// <summary>An RF=2 survivor keeps serving local reads after peer loss without promoting a follower.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

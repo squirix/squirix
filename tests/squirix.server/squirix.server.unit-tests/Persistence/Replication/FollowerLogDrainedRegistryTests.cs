@@ -26,7 +26,6 @@ public sealed class FollowerLogDrainedRegistryTests : IsolatedStorageTestBase
     private const int TruncateUnconfirmedEventId = 4078;
 
     /// <summary>An append whose frames the drained ack registry refuses to track is refused as shutdown, leaves the log ready, and writes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendRefusedByDrainedRegistry(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class FollowerLogDrainedRegistryTests : IsolatedStorageTestBase
     }
 
     /// <summary>A disposal raised by the scheduling hook, which runs where the frames are scheduled, stays a plain disposal: only the refusal of the tracking is a shutdown refusal.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HookDisposalBeforeSchedulingStaysPlain(CancellationToken cancellationToken)
     {
@@ -72,7 +70,6 @@ public sealed class FollowerLogDrainedRegistryTests : IsolatedStorageTestBase
     }
 
     /// <summary>A higher term whose metadata write the drained ack registry refuses is refused as shutdown before any frame is scheduled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TermWriteRefusedByDrainedRegistry(CancellationToken cancellationToken)
     {
@@ -103,7 +100,6 @@ public sealed class FollowerLogDrainedRegistryTests : IsolatedStorageTestBase
     }
 
     /// <summary>A conflicting append whose truncate the drained ack registry refuses is refused as shutdown, and the log latches until a restart re-reads the file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TruncateRefusedByDrainedRegistry(CancellationToken cancellationToken)
     {

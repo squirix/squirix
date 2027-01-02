@@ -25,7 +25,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class RangeParticipantGrantTests
 {
     /// <summary>A deleted row absent from a target snapshot cannot survive the physical wipe on a shared voter.</summary>
-    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task EmptyTargetReseedRequiresSourceFence(CancellationToken token)
     {
@@ -67,7 +66,6 @@ public sealed partial class RangeParticipantGrantTests
     }
 
     /// <summary>A range reseed must not erase a later generation or cross an outstanding transfer.</summary>
-    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task InstallChecksPhysicalOwnershipAndCatalog(CancellationToken token)
     {

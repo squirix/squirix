@@ -29,7 +29,6 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     /// <summary>The fan-out serves every entry of the last run, and refuses one of an earlier run.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FanOutServesOnlyTheLastRun(CancellationToken cancellationToken)
     {
@@ -71,7 +70,6 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
     }
 
     /// <summary>A run that is not dense never reaches the log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NonDenseRunIsRefusedBeforeTheLog(CancellationToken cancellationToken)
     {
@@ -88,7 +86,6 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
     }
 
     /// <summary>A sender that refuses an entry of a run fails the rest of the run at once, while the other sender gets every entry and the pipeline moves past the run.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedEntryFailsRestOfRunOnThatSender(CancellationToken cancellationToken)
     {
@@ -141,7 +138,6 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
     }
 
     /// <summary>A rejected run leaves the next index and the lookup of the last run as they were.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RejectedRunLeavesPipelineUnchanged(CancellationToken cancellationToken)
     {
@@ -202,7 +198,6 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
     }
 
     /// <summary>Every entry of a run is queued on every sender with its own predecessor: each follower answers each entry, and its requests chain without a gap.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RunEntriesKeepTheirPredecessor(CancellationToken cancellationToken)
     {
@@ -228,7 +223,6 @@ public sealed class ReplicaGroupCommitRunTests : IsolatedStorageTestBase
     }
 
     /// <summary>A run of entries goes to the owned log as one request that carries all of them in order and names the predecessor of the first.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RunIsOneLogRequestWithEveryEntry(CancellationToken cancellationToken)
     {

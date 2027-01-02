@@ -19,7 +19,6 @@ public sealed class MemoryAccountingWiringTests : NodeIntegrationTestBase
     private const string CacheName = "accounting-wiring";
 
     /// <summary>A write through the host's cache pipeline shows in the accounting, which reports exactly what the physical cache records.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PipelineWriteShowsInAccounting(CancellationToken cancellationToken)
     {

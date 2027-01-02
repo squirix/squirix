@@ -90,7 +90,6 @@ public sealed class ReplicaAppliedPrefixTests : ServerUnitTestBase
     }
 
     /// <summary>A read that has quorum cannot expose even a visible value ahead of the applied watermark.</summary>
-    /// <param name="token">Test cancellation token.</param>
     [Test]
     public async Task ReadWaitsForSuffixDuringSnapshot(CancellationToken token)
     {

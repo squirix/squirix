@@ -22,7 +22,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 public sealed class ReplicatedExpirationTests : ServerUnitTestBase
 {
     /// <summary>A caller that stops waiting leaves the shared expiry running; a later caller of the key joins it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerCancellationLeavesSharedRun(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class ReplicatedExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>Concurrent expiries of one key share a single result; another key is decided on its own.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConcurrentExpiriesShareOneRun(CancellationToken cancellationToken)
     {
@@ -84,7 +82,6 @@ public sealed class ReplicatedExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>Dispose of a coordinator whose expiry never ends completes once the budget elapses and reports the leak once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeBoundsHungExpiry(CancellationToken cancellationToken)
     {
@@ -124,7 +121,6 @@ public sealed class ReplicatedExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>Dispose waits for an expiry in flight that ends within the budget and reports no leak.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DisposeWaitsForRunningExpiry(CancellationToken cancellationToken)
     {
@@ -194,7 +190,6 @@ public sealed class ReplicatedExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>Once an expiry of a key ends, the next expiry of that key runs again instead of reusing the finished one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FinishedExpiryRunsAgain(CancellationToken cancellationToken)
     {
@@ -211,7 +206,6 @@ public sealed class ReplicatedExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>A key that arrives at a full queue fails at once instead of waiting; the keys already queued still run.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FullQueueFailsOverflowKey(CancellationToken cancellationToken)
     {
@@ -234,7 +228,6 @@ public sealed class ReplicatedExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>Keys queued together are cut into batches of the batch limit, because the runner takes none before all are queued.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task KeysQueuedTogetherFormFullBatches(CancellationToken cancellationToken)
     {
@@ -253,7 +246,6 @@ public sealed class ReplicatedExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>A live key of a batch hands its entry to its caller while the tombstone of another key of the same batch fails.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LiveKeyKeepsEntryBesideFailedKey(CancellationToken cancellationToken)
     {
@@ -275,7 +267,6 @@ public sealed class ReplicatedExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>Keys queued but not yet taken fail at once with an object-disposed failure when the coordinator is disposed; the batch in flight finishes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task QueuedExpiriesFailAtDispose(CancellationToken cancellationToken)
     {
@@ -296,7 +287,6 @@ public sealed class ReplicatedExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>Keys of distinct expiries that arrive while a batch runs are taken together by the next batch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ReadsOfDistinctKeysShareBatch(CancellationToken cancellationToken)
     {
@@ -317,7 +307,6 @@ public sealed class ReplicatedExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>A batch refused as a whole fails its keys and the keys queued behind it, and the delegate is not asked again.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusedBatchDoesNotSpin(CancellationToken cancellationToken)
     {
@@ -335,7 +324,6 @@ public sealed class ReplicatedExpirationTests : ServerUnitTestBase
     }
 
     /// <summary>The shared run does not carry the ambient state of the caller that started it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SharedRunDropsCallerContext(CancellationToken cancellationToken)
     {

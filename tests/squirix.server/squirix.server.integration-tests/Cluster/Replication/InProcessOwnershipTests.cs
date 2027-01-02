@@ -24,7 +24,6 @@ public sealed class InProcessOwnershipTests : NodeIntegrationTestBase
     private static readonly TimeSpan VerificationBound = TimeSpan.FromSeconds(30);
 
     /// <summary>A read and a write through the entry pipeline of a single-copy host are refused for a remote key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoteKeyIsRefusedOnSingleCopyHost(CancellationToken cancellationToken)
     {
@@ -55,7 +54,6 @@ public sealed class InProcessOwnershipTests : NodeIntegrationTestBase
     }
 
     /// <summary>A write through the entry pipeline for a key another node owns is refused and leaves the replica group log untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoteKeyWriteLeavesGroupLogUntouched(CancellationToken cancellationToken)
     {

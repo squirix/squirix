@@ -42,7 +42,6 @@ public sealed class WipedNodeTests : NodeIntegrationTestBase
     /// Keys written before the node lost its disk and while it was down are all read back from the repaired node's own local cache, with the values
     /// the cluster holds, for the groups it owns and for those it only follows.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]
@@ -97,7 +96,6 @@ public sealed class WipedNodeTests : NodeIntegrationTestBase
     /// granted again. Its other groups end complete at their unchanged terms, and the copy of its own group holds the values only the elected
     /// leader committed while the node was down.
     /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Property(ChaosSuite.TraitName, ChaosSuite.TraitValue)]

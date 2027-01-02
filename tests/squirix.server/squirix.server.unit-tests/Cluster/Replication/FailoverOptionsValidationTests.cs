@@ -121,7 +121,6 @@ public sealed class FailoverOptionsValidationTests : IsolatedStorageTestBase
     }
 
     /// <summary>A settings file loads both switches from the cluster section.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileLoadsFailoverSwitches(CancellationToken cancellationToken)
     {
@@ -136,7 +135,6 @@ public sealed class FailoverOptionsValidationTests : IsolatedStorageTestBase
     }
 
     /// <summary>A settings file with failover on and quorum reads off fails to load with the validation message.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SettingsFileRefusesHalfPair(CancellationToken cancellationToken)
     {

@@ -24,7 +24,6 @@ public sealed class BinaryTransportSurfaceTests
     private static readonly HttpClient LoopbackClient = new(LoopbackHandler, false);
 
     /// <summary>The SDK reaches the cache via binary TLS while legacy gRPC has no public route.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ManagementDoesNotShareCacheListener(CancellationToken cancellationToken)
     {
@@ -56,7 +55,6 @@ public sealed class BinaryTransportSurfaceTests
     }
 
     /// <summary>A management origin is unavailable to the SDK, which can still bootstrap on the binary listener.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SdkFallsBackFromManagementOrigin(CancellationToken cancellationToken)
     {
@@ -92,7 +90,6 @@ public sealed class BinaryTransportSurfaceTests
     }
 
     /// <summary>Preserves the caller's W3C trace across the entry node and a forwarded call.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SdkTraceReachesEntryAndOwner(CancellationToken cancellationToken)
     {

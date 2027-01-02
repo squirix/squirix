@@ -33,7 +33,6 @@ public sealed class ReplicaVoteRoundTests
 
     /// <summary>Cancellation of the caller throws although the gateway reports it as a transport cancellation.</summary>
     /// <returns>An asynchronous operation.</returns>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerCancelThrowsOnTransportCancel(CancellationToken cancellationToken)
     {
@@ -51,7 +50,6 @@ public sealed class ReplicaVoteRoundTests
 
     /// <summary>Cancellation of the caller ends the round by throwing.</summary>
     /// <returns>An asynchronous operation.</returns>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CallerCancellationPropagates(CancellationToken cancellationToken)
     {
@@ -87,7 +85,6 @@ public sealed class ReplicaVoteRoundTests
 
     /// <summary>An unexpected fault of a call cancels the others and is rethrown.</summary>
     /// <returns>An asynchronous operation.</returns>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FaultedCallCancelsOthersAndRethrows(CancellationToken cancellationToken)
     {

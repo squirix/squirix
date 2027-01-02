@@ -19,7 +19,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class MemoryEvictionServiceTests : ServerUnitTestBase
 {
     /// <summary>A pass preserves hot entries and stops below the high threshold.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MemorySweepRemovesOnlyEnoughColdEntries(CancellationToken cancellationToken)
     {

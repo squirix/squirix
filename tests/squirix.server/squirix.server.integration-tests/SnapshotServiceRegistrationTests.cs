@@ -14,7 +14,6 @@ namespace Squirix.Server.IntegrationTests;
 public sealed class SnapshotServiceRegistrationTests : NodeIntegrationTestBase
 {
     /// <summary>The persistent node resolves one snapshot trigger through each service registration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PersistenceSharesSnapshotService(CancellationToken cancellationToken)
     {

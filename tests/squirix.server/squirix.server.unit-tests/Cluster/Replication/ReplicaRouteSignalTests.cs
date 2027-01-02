@@ -21,7 +21,6 @@ public sealed class ReplicaRouteSignalTests : ServerUnitTestBase
     private static readonly ElectionTimerOptions Options = new() { JitterSeed = 7UL };
 
     /// <summary>A canceled wait reports the canceled result instead of a timeout or an exception.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CanceledWaitReportsCanceled(CancellationToken cancellationToken)
     {
@@ -35,7 +34,6 @@ public sealed class ReplicaRouteSignalTests : ServerUnitTestBase
     }
 
     /// <summary>A delay longer than a timer accepts is clamped instead of throwing, and an infinite one waits for a publication.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LongDelayIsClamped(CancellationToken cancellationToken)
     {
@@ -57,7 +55,6 @@ public sealed class ReplicaRouteSignalTests : ServerUnitTestBase
     }
 
     /// <summary>One publication wakes every waiter, and a wait from an older version ends at once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PublishWakesEveryWaiter(CancellationToken cancellationToken)
     {
@@ -104,7 +101,6 @@ public sealed class ReplicaRouteSignalTests : ServerUnitTestBase
     }
 
     /// <summary>Without a publication the wait ends as a timeout when the delay elapses on the given clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TimeoutReturnsTimedOut(CancellationToken cancellationToken)
     {

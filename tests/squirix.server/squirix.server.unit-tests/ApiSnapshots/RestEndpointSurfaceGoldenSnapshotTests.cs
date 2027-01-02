@@ -15,7 +15,6 @@ namespace Squirix.Server.UnitTests.ApiSnapshots;
 public sealed class RestEndpointSurfaceGoldenSnapshotTests : ServerUnitTestBase
 {
     /// <summary>Ensures the on-disk golden snapshot matches the production REST route surface.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task MatchesProductionRestEndpointSurface(CancellationToken cancellationToken)
     {

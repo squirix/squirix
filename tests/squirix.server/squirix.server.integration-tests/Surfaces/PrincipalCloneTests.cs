@@ -19,7 +19,6 @@ namespace Squirix.Server.IntegrationTests.Surfaces;
 public sealed class PrincipalCloneTests : ServerSurfaceTestBase
 {
     /// <summary>Role and claim overrides survive the handshake snapshot and every real RPC clone.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CustomAuthorizationReachesRpc(CancellationToken cancellationToken)
     {

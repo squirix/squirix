@@ -25,7 +25,6 @@ public sealed class CommittedExpiryCacheTests : ServerUnitTestBase
     private static readonly SlotKey Key = SlotKey.Default("k");
 
     /// <summary>A conditional add finds the expired entry present and leaves it in place.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AddKeepsExpiredEntry(CancellationToken cancellationToken)
     {
@@ -36,7 +35,6 @@ public sealed class CommittedExpiryCacheTests : ServerUnitTestBase
     }
 
     /// <summary>Enumeration for snapshots yields the expired entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EnumerationKeepsExpiredEntry(CancellationToken cancellationToken)
     {
@@ -52,7 +50,6 @@ public sealed class CommittedExpiryCacheTests : ServerUnitTestBase
     }
 
     /// <summary>A read of the expired entry returns it and does not drop it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExpiredEntryStaysReadable(CancellationToken cancellationToken)
     {
@@ -71,7 +68,6 @@ public sealed class CommittedExpiryCacheTests : ServerUnitTestBase
     }
 
     /// <summary>Removing the expired entry reports whether it was removed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RemoveReportsExpiredEntry(CancellationToken cancellationToken)
     {

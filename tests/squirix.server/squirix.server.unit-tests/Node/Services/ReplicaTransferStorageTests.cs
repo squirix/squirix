@@ -21,7 +21,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class ReplicaTransferStorageTests : ServerUnitTestBase
 {
     /// <summary>Cancellation waits for an accepted write; clearing its transport buffer afterward cannot corrupt the stored value or checksum.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationFinishesBorrowedWrite(CancellationToken cancellationToken)
     {

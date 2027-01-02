@@ -25,7 +25,6 @@ public sealed class DefaultModeIntegrationTests : NodeIntegrationTestBase
     private ITestNodeHost Node => Fixture.Cluster["node-a"];
 
     /// <summary>Ensures cache operations work in the default ephemeral mode.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DefaultModeSupportsCacheOperations(CancellationToken cancellationToken)
     {

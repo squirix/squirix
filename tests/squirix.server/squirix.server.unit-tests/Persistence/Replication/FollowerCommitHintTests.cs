@@ -25,7 +25,6 @@ public sealed class FollowerCommitHintTests : ServerUnitTestBase
     private const ulong Term = 1UL;
 
     /// <summary>An append that announces a commit index moves the in-memory hint only: the durable commit index and the metadata file stay as they were.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AppendAnnouncesCommitInMemory(CancellationToken cancellationToken)
     {
@@ -40,7 +39,6 @@ public sealed class FollowerCommitHintTests : ServerUnitTestBase
     }
 
     /// <summary>A compaction of the applied prefix leaves the hint, which says nothing about the entries it removes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CompactionKeepsTheHint(CancellationToken cancellationToken)
     {
@@ -57,7 +55,6 @@ public sealed class FollowerCommitHintTests : ServerUnitTestBase
     }
 
     /// <summary>A conflict above the hint is truncated and replaced as before: only a committed entry is protected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConflictAboveHintIsReplaced(CancellationToken cancellationToken)
     {
@@ -74,7 +71,6 @@ public sealed class FollowerCommitHintTests : ServerUnitTestBase
     }
 
     /// <summary>An entry of a different term at an index the hint covers is a committed conflict: readiness fails and nothing is truncated.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConflictBelowHintFailsReadiness(CancellationToken cancellationToken)
     {
@@ -91,7 +87,6 @@ public sealed class FollowerCommitHintTests : ServerUnitTestBase
     }
 
     /// <summary>The hint never exceeds the last index the append verified against the leader log, whatever commit index the leader announces.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HintIsLimitedToVerifiedIndex(CancellationToken cancellationToken)
     {
@@ -104,7 +99,6 @@ public sealed class FollowerCommitHintTests : ServerUnitTestBase
     }
 
     /// <summary>A later append that announces a lower commit index leaves the hint where it was.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HintNeverMovesBack(CancellationToken cancellationToken)
     {
@@ -118,7 +112,6 @@ public sealed class FollowerCommitHintTests : ServerUnitTestBase
     }
 
     /// <summary>Making the hint durable publishes it once; a restart without that forgets it and learns it again from the leader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OnlyAdvanceMakesTheHintDurable(CancellationToken cancellationToken)
     {
@@ -141,7 +134,6 @@ public sealed class FollowerCommitHintTests : ServerUnitTestBase
     }
 
     /// <summary>A leader whose previous entry disagrees in term at an index the hint covers violates leader completeness: readiness fails.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PreviousTermBelowHintFailsReadiness(CancellationToken cancellationToken)
     {
@@ -156,7 +148,6 @@ public sealed class FollowerCommitHintTests : ServerUnitTestBase
     }
 
     /// <summary>A completed state install leaves the hint at the last index the copy now holds as committed, whatever the log it replaced announced.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StateInstallResetsTheHint(CancellationToken cancellationToken)
     {
@@ -174,7 +165,6 @@ public sealed class FollowerCommitHintTests : ServerUnitTestBase
     }
 
     /// <summary>A state transfer at an index below the hint is refused as not ready, although the durable commit index would allow it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TransferBelowHintIsRefused(CancellationToken cancellationToken)
     {

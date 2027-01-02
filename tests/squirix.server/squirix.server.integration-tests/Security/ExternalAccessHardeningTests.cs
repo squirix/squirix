@@ -19,7 +19,6 @@ public sealed class ExternalAccessHardeningTests : NodeIntegrationTestBase
     private const string NodeId = "node-external-hardening";
 
     /// <summary>Verifies health is served on the management HTTPS listener.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HealthServedOnManagementListener(CancellationToken cancellationToken)
     {
@@ -30,7 +29,6 @@ public sealed class ExternalAccessHardeningTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies non-loopback primary listeners start when JWT authentication is configured.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NonLoopbackListenWithJwtSucceeds(CancellationToken cancellationToken)
     {
@@ -54,7 +52,6 @@ public sealed class ExternalAccessHardeningTests : NodeIntegrationTestBase
     }
 
     /// <summary>Verifies non-loopback primary listeners require authentication.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ProductionUrlRequiresAuthentication(CancellationToken cancellationToken)
     {

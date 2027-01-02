@@ -40,7 +40,6 @@ public sealed class DataDirectoryPermissionsTests : ServerUnitTestBase
     }
 
     /// <summary>Tightening never opens, lists or changes entries the node did not create, and a symbolic link under a node name is not followed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TightenExistingLeavesForeignEntriesAlone(CancellationToken cancellationToken)
     {
@@ -85,7 +84,6 @@ public sealed class DataDirectoryPermissionsTests : ServerUnitTestBase
     }
 
     /// <summary>Tightening restricts the node's own loose entries, counts them, and a second run changes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TightenExistingRestrictsOwnEntries(CancellationToken cancellationToken)
     {

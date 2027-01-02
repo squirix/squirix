@@ -62,7 +62,6 @@ public sealed class RespClientTests
     }
 
     /// <summary>Keeps key-count eviction and DEL results consistent across a crash and journal replay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task RedisDeletionOfEvictedKeySurvivesCrash(CancellationToken cancellationToken)

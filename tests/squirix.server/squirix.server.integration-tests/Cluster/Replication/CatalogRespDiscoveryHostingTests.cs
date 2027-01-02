@@ -34,7 +34,6 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
     private const string Refusal = "ERR Redis Cluster discovery is unavailable for range routing";
 
     /// <summary>Routing metadata remains private both before and after a real TLS connection authenticates.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task AuthenticatedIngressRejectsDiscovery(CancellationToken token)
     {
@@ -76,7 +75,6 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
     }
 
     /// <summary>A warmed TLS Redis client keeps two co-located groups routed independently when only one copy fails.</summary>
-    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task RedisClientDiscoversServingPrimaries(CancellationToken token)
     {

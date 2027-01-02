@@ -28,7 +28,6 @@ public sealed class AdmissionGetOrAddTests : DisposableServerUnitTestBase
     private readonly Meter _meter = new("get-or-add-admission-tests");
 
     /// <summary>A refused fence never returns an unconfirmed stored value.</summary>
-    /// <param name="cancellationToken">Cancellation token.</param>
     [Test]
     public async Task FailedFenceDoesNotReturnStoredValue(CancellationToken cancellationToken)
     {
@@ -45,7 +44,6 @@ public sealed class AdmissionGetOrAddTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A fence may itself apply the retried add, whose newly recorded outcome must then be replayed.</summary>
-    /// <param name="cancellationToken">Cancellation token.</param>
     [Test]
     public async Task FenceRecordedAddReplays(CancellationToken cancellationToken)
     {
@@ -117,7 +115,6 @@ public sealed class AdmissionGetOrAddTests : DisposableServerUnitTestBase
     }
 
     /// <summary>An entry whose expiry is pending is handed to the inner add, which decides the expiration and the new write.</summary>
-    /// <param name="cancellationToken">Cancellation token.</param>
     [Test]
     public async Task PendingExpiryRunsInnerAdd(CancellationToken cancellationToken)
     {
@@ -132,7 +129,6 @@ public sealed class AdmissionGetOrAddTests : DisposableServerUnitTestBase
     }
 
     /// <summary>A recorded successful add takes precedence over the current stored value and does not need a read fence.</summary>
-    /// <param name="cancellationToken">Cancellation token.</param>
     [Test]
     public async Task RecordedAddReplaysBeforeFence(CancellationToken cancellationToken)
     {

@@ -14,7 +14,6 @@ namespace Squirix.E2ETests;
 public sealed class BootstrapConnectTests
 {
     /// <summary>Verifies public client connect succeeds when only one configured bootstrap endpoint is reachable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ConnectsViaAnyReachableBootstrapEndpoint(CancellationToken cancellationToken)
     {

@@ -33,7 +33,6 @@ public sealed class JournalDeadlinePinningReplayTests : IsolatedStorageTestBase
     private JournalReplayKit Kit => new(Dir);
 
     /// <summary>A set with an absolute deadline one tick past a millisecond boundary keeps the exact deadline in memory, journal and replay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task SetPinsAbsoluteDeadlineEverywhere(CancellationToken cancellationToken)
     {
@@ -52,7 +51,6 @@ public sealed class JournalDeadlinePinningReplayTests : IsolatedStorageTestBase
     }
 
     /// <summary>A touch decided one tick past a millisecond boundary keeps the exact deadline in memory, journal and replay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task TouchPinsDeadlineEverywhere(CancellationToken cancellationToken)
     {

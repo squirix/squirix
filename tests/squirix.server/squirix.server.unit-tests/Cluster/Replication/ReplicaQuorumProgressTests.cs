@@ -15,7 +15,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 public sealed class ReplicaQuorumProgressTests
 {
     /// <summary>Admitting a slot at a higher match index signals; admitting at a lower one does not.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task AdmitRaisingMatchSignals(CancellationToken cancellationToken)
     {
@@ -47,7 +46,6 @@ public sealed class ReplicaQuorumProgressTests
     }
 
     /// <summary>Canceling the token ends a pending wait as canceled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task CancellationEndsWait(CancellationToken cancellationToken)
     {
@@ -61,7 +59,6 @@ public sealed class ReplicaQuorumProgressTests
     }
 
     /// <summary>A wait on a version that already moved returns at once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task MovedVersionReturnsAtOnce(CancellationToken cancellationToken)
     {
@@ -76,7 +73,6 @@ public sealed class ReplicaQuorumProgressTests
     }
 
     /// <summary>An acknowledgement buffered behind a missing prefix does not signal, and the one that completes the prefix does.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task OnlyContiguousAckSignals(CancellationToken cancellationToken)
     {

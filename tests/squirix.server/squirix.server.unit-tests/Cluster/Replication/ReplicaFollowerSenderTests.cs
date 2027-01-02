@@ -16,7 +16,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 public sealed class ReplicaFollowerSenderTests : ServerUnitTestBase
 {
     /// <summary>A batch ends at the first entry that does not continue the one before it, so a request never spans a gap.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchCutsAtGap(CancellationToken cancellationToken)
     {
@@ -46,7 +45,6 @@ public sealed class ReplicaFollowerSenderTests : ServerUnitTestBase
     }
 
     /// <summary>A batch ends where the term changes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task BatchCutsAtTermChange(CancellationToken cancellationToken)
     {
@@ -75,7 +73,6 @@ public sealed class ReplicaFollowerSenderTests : ServerUnitTestBase
     }
 
     /// <summary>A request stops before the entry that would take its canonical payload past the byte cap.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ByteCapSplitsBatches(CancellationToken cancellationToken)
     {
@@ -106,7 +103,6 @@ public sealed class ReplicaFollowerSenderTests : ServerUnitTestBase
     }
 
     /// <summary>A request carries at most the configured number of entries; the rest follow in later requests, in order.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EntryCapSplitsBatches(CancellationToken cancellationToken)
     {
@@ -140,37 +136,29 @@ public sealed class ReplicaFollowerSenderTests : ServerUnitTestBase
     }
 
     /// <summary>An entry enqueued while the previous request is unanswered is not sent before it is.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NextAppendWaitsForPrevious(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway();
-        var sender = CreateSender(gateway);
-        try
-        {
-            var first = EnqueueAsync(sender, 1);
-            var second = EnqueueAsync(sender, 2);
+        await using var sender = CreateSender(gateway);
+        using var release = new ParkedCallRelease(gateway);
 
-            _ = await Assert.That(gateway.CallCount).IsEqualTo(1);
-            _ = await Assert.That(second.IsCompleted).IsFalse();
+        var first = EnqueueAsync(sender, 1);
+        var second = EnqueueAsync(sender, 2);
 
-            (await BoundedAsync(gateway.CallAsync(0), cancellationToken)).Accept();
-            var request = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
-            request.Accept();
+        _ = await Assert.That(gateway.CallCount).IsEqualTo(1);
+        _ = await Assert.That(second.IsCompleted).IsFalse();
 
-            _ = await Assert.That((await BoundedAsync(first, cancellationToken)).LogIndex).IsEqualTo(1UL);
-            _ = await Assert.That((await BoundedAsync(second, cancellationToken)).LogIndex).IsEqualTo(2UL);
-            _ = await Assert.That(request.PrevLogIndex).IsEqualTo(1UL);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
+        (await BoundedAsync(gateway.CallAsync(0), cancellationToken)).Accept();
+        var request = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
+        request.Accept();
+
+        _ = await Assert.That((await BoundedAsync(first, cancellationToken)).LogIndex).IsEqualTo(1UL);
+        _ = await Assert.That((await BoundedAsync(second, cancellationToken)).LogIndex).IsEqualTo(2UL);
+        _ = await Assert.That(request.PrevLogIndex).IsEqualTo(1UL);
     }
 
     /// <summary>Entries that pile up behind an unanswered request go out together, naming the entry before them and the commit index of the last one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PendingEntriesGoInOneBatch(CancellationToken cancellationToken)
     {

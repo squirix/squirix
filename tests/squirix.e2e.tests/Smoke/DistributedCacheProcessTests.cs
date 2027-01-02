@@ -22,7 +22,6 @@ public sealed class DistributedCacheProcessTests
     public required DistributedCacheProcessFixture Fixture { get; init; }
 
     /// <summary>A cancelled write leaves an empty stored value distinguishable from a miss.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task CancelledWritePreservesEmptyValue(CancellationToken cancellationToken)
@@ -41,7 +40,6 @@ public sealed class DistributedCacheProcessTests
     }
 
     /// <summary>Verifies that a fresh HybridCache provider uses the previously stored secondary value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task FreshHybridCacheUsesServerL2(CancellationToken cancellationToken)
@@ -107,7 +105,6 @@ public sealed class DistributedCacheProcessTests
     }
 
     /// <summary>A miss invokes the factory again after the hosted L2 entry expires.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task HybridCacheRecreatesExpiredValue(CancellationToken cancellationToken)
@@ -128,7 +125,6 @@ public sealed class DistributedCacheProcessTests
     }
 
     /// <summary>Large values returned by both client transports own their data after the TLS reply completes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task LargeDistributedRepliesOwnTheirPayload(CancellationToken cancellationToken)
@@ -150,7 +146,6 @@ public sealed class DistributedCacheProcessTests
     }
 
     /// <summary>Verifies the blocking adapter operations share state with the asynchronous adapter over TLS.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task SynchronousOperationsShareServerState(CancellationToken cancellationToken)
@@ -172,7 +167,6 @@ public sealed class DistributedCacheProcessTests
     }
 
     /// <summary>A warm write takes ownership of its wire bytes before returning to the caller.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(60_000)]
     public async Task WarmSetOwnsItsPayload(CancellationToken cancellationToken)

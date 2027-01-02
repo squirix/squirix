@@ -23,7 +23,6 @@ public sealed class GroupMemberStateLogTests : ServerUnitTestBase
     private const string GroupId = "member-state-log";
 
     /// <summary>A log opened over a metadata file of an earlier version fails readiness with the earlier-build message and leaves the file unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task EarlierVersionFileFailsReadiness(CancellationToken cancellationToken)
     {
@@ -43,7 +42,6 @@ public sealed class GroupMemberStateLogTests : ServerUnitTestBase
     }
 
     /// <summary>A fresh log opens unseeded and not offered, ready, reports it, and holds it durably.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task FreshLogOpensUnseeded(CancellationToken cancellationToken)
     {
@@ -62,7 +60,6 @@ public sealed class GroupMemberStateLogTests : ServerUnitTestBase
     }
 
     /// <summary>A state transfer marks the copy incomplete durably and its completion marks it complete again, also after a reopen.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StateFollowsStateInstall(CancellationToken cancellationToken)
     {
@@ -99,7 +96,6 @@ public sealed class GroupMemberStateLogTests : ServerUnitTestBase
     }
 
     /// <summary>A term step, a vote, an append, a commit advance and a reopen leave the state and the offer as they were.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StateSurvivesLogOperations(CancellationToken cancellationToken)
     {
