@@ -265,6 +265,8 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
             IWireParser Parser { get; }
 
+            void Cancel();
+
             void Complete(in BinaryClientReply reply);
 
             void MarkBodyReady();
@@ -346,8 +348,15 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
         private static int RemainingMilliseconds(IPendingCall item, DateTime now)
         {
+            if (item.CancellationToken.IsCancellationRequested)
+            {
+                // CancelAsync can leave the callback queued while the peer answers a zero-budget frame.
+                item.Cancel();
+                return 0;
+            }
+
             var remaining = Math.Min((item.Deadline - now).TotalMilliseconds, RpcAttemptTimeout.PerAttempt.TotalMilliseconds);
-            return item.CancellationToken.IsCancellationRequested || BinaryCallAlarm.HasExpired(item.Expires) ? 0 : Convert.ToInt32(Math.Max(0, Math.Ceiling(remaining)));
+            return BinaryCallAlarm.HasExpired(item.Expires) ? 0 : Convert.ToInt32(Math.Max(0, Math.Ceiling(remaining)));
         }
 
         private static SquirixTransportException Unavailable(Exception? error = null) =>
@@ -718,6 +727,13 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
             private ReplySource<T> Result => _result ?? ThrowCompleted();
 
+            public void Cancel()
+            {
+                if (!TryClaimCompletion())
+                    return;
+                CancelClaimed();
+            }
+
             public void Complete(in BinaryClientReply reply)
             {
                 if (!TryClaimCompletion())
@@ -779,13 +795,6 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
             internal virtual void WatchCancellation()
             {
-            }
-
-            protected void Cancel()
-            {
-                if (!TryClaimCompletion())
-                    return;
-                CancelClaimed();
             }
 
             protected virtual void ReleaseRegistration()
