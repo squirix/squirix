@@ -11,6 +11,7 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Core.Enums;
 
 namespace Squirix.Server.IntegrationTests;
 
@@ -57,8 +58,11 @@ public sealed class EntryPayloadLimitIntegrationTests : NodeIntegrationTestBase
     }
 
     /// <summary>A payload exactly at the limit survives the journal and recovery with its expiration envelope.</summary>
+    /// <remarks>Give the isolated RF3 write priority over this 512 MiB recovery to limit disk contention during forwarding.</remarks>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
+    [NotInParallel]
+    [ExecutionPriority(Priority.Low)]
     public async Task RecoversMaximumSingleCopyValue(CancellationToken cancellationToken)
     {
         using var directory = new TempDirectory("maximum-single-copy");

@@ -17,6 +17,7 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 /// Explicit journal stop: it never throws from disposal, is bounded by its budget, is retryable while the journal thread
 /// lives, tears the journal down exactly once, and reports a failed final flush.
 /// </summary>
+/// <remarks>Run retries that include real disk I/O under the 250 ms stop budget in isolation. Releasing a stall only unblocks the writer.</remarks>
 [Immutable]
 public sealed class JournalStopTests : IsolatedStorageTestBase
 {
@@ -52,6 +53,7 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     /// <summary>Disposal over a stalled flush logs the failure and does not throw; a later stop reports it, and finishes once the stall is released.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
+    [NotInParallel]
     public async Task DisposeOverStalledFlushLogsAndDefers(CancellationToken cancellationToken)
     {
         var log = new EventRecordingLogger();
@@ -203,6 +205,7 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     /// <summary>A stop over a stalled flush fails with a timeout and keeps the writer open; a retry after the release finishes the teardown.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
+    [NotInParallel]
     public async Task StalledStopFailsThenRetryCompletes(CancellationToken cancellationToken)
     {
         var log = new EventRecordingLogger();
@@ -225,6 +228,7 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
     /// <summary>Each admitted write owns its shutdown timeout, including a write published after the drain sweep.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
+    [NotInParallel]
     public async Task StopTimeoutIsolatedPerWrite(CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, false, StopBudget, new EventRecordingLogger(), cancellationToken);
