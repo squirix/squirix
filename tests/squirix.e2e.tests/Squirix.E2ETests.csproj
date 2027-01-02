@@ -25,6 +25,7 @@
 
     <Import Project="../shared/ClusterHosting/Client/Squirix.Testing.ClusterHosting.Client.projitems" Label="Shared"/>
     <Import Project="../shared/ClusterHosting/Common/Squirix.Testing.ClusterHosting.Common.projitems" Label="Shared"/>
+    <Import Project="../shared/ClusterHosting/Faults/Squirix.Testing.ClusterHosting.Faults.projitems" Label="Shared"/>
     <Import Project="../shared/ClusterHosting/Timing/Squirix.Testing.ClusterHosting.Timing.projitems" Label="Shared"/>
     <Import Project="../shared/RegisterReplay/Squirix.Testing.RegisterReplay.projitems" Label="Shared"/>
 </Project>

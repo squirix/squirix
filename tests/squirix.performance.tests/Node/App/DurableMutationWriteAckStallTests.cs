@@ -7,6 +7,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
+using Squirix.Testing.Storage;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -65,10 +66,10 @@ public sealed class DurableMutationWriteAckStallTests : IsolatedStorageTestBase
         var writeCount = journal.Writer.WriteCount - writesBefore;
         _ = await Assert.That(writeCount).IsGreaterThan(0);
         _ = await Assert.That(writeCount).IsLessThan(count / 2);
-        _ = await Assert.That(memory.Snapshot).IsEqualTo(StallableJournal.Describe(keys));
+        _ = await Assert.That(memory.Snapshot).IsEqualTo(AppliedKeys.Describe(keys));
         _ = await Assert.That(journal.Journal.NextSequence).IsEqualTo(expectedSequence);
         await journal.Journal.StopAsync(ShutdownBudget);
-        _ = await Assert.That(await journal.RecoverAsync(cancellationToken)).IsEqualTo(StallableJournal.Describe([.. keys, KeyW]));
+        _ = await Assert.That(await journal.RecoverAsync(cancellationToken)).IsEqualTo(AppliedKeys.Describe([.. keys, KeyW]));
     }
 
     /// <summary>Creates a group commit journal with a short shutdown budget whose segment header and a first frame are already written.</summary>

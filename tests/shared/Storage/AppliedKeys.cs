@@ -8,7 +8,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.TestKit;
 
-namespace Squirix.StressTests.Support;
+namespace Squirix.Testing.Storage;
 
 /// <summary>In-memory model of the cache keys a durable mutation applied, with per-key apply signals.</summary>
 [ThreadSafe]
@@ -16,7 +16,7 @@ internal sealed class AppliedKeys
 {
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _applied = new(StringComparer.Ordinal);
 
-    /// <summary>Gets the applied keys in <see cref="StallableJournal.Describe" /> form.</summary>
+    /// <summary>Gets the applied keys in <see cref="Describe" /> form.</summary>
     internal string Snapshot
     {
         get
@@ -28,8 +28,15 @@ internal sealed class AppliedKeys
                     keys.Add(key);
             }
 
-            return StallableJournal.Describe(keys);
+            return Describe(keys);
         }
+    }
+
+    internal static string Describe(IEnumerable<string> keys)
+    {
+        var sorted = new List<string>(keys);
+        sorted.Sort(StringComparer.Ordinal);
+        return string.Join(',', sorted);
     }
 
     /// <summary>Runs one add-if-absent through <paramref name="executor" />: the precondition skips with 0 when the key is already applied, otherwise the put is journaled and applied.</summary>

@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Threading;
 using Squirix.StressTests.Support;
+using Squirix.Testing.Storage;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

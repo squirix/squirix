@@ -4,7 +4,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.Utils;
 
-namespace Squirix.PerformanceTests.Support;
+namespace Squirix.Testing.Storage;
 
 /// <summary>
 /// Base for unit tests that need a fresh temporary storage directory for the test lifetime.

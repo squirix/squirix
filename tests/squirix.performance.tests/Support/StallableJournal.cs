@@ -11,6 +11,7 @@ using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.Threading;
+using Squirix.Testing.Storage;
 
 namespace Squirix.PerformanceTests.Support;
 
@@ -61,13 +62,6 @@ internal sealed class StallableJournal : IAsyncDisposable
         }
     }
 
-    internal static string Describe(IEnumerable<string> keys)
-    {
-        var sorted = new List<string>(keys);
-        sorted.Sort(StringComparer.Ordinal);
-        return string.Join(',', sorted);
-    }
-
     internal async Task<string> RecoverAsync(CancellationToken token)
     {
         var state = await _ledger.ReadCurrentOrDefaultAsync(token);
@@ -80,6 +74,6 @@ internal sealed class StallableJournal : IAsyncDisposable
                 _ = keys.Remove(record.Key.ToString());
         }
 
-        return Describe(keys);
+        return AppliedKeys.Describe(keys);
     }
 }

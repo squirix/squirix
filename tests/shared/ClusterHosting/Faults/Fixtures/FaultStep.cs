@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace Squirix.E2ETests.Fixtures;
+namespace Squirix.Testing.ClusterHosting.Fixtures;
 
 /// <summary>One step of a <see cref="FaultSchedule" />.</summary>
 /// <param name="Kind">What happens.</param>

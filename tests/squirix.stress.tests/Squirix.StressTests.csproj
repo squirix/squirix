@@ -1,8 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <ItemGroup>
-        <ProjectReference Include="../../src/squirix/Squirix.csproj"/>
+        <ProjectReference Include="../../src/squirix/Squirix.csproj" Aliases="global,Sdk"/>
         <ProjectReference Include="../../src/squirix.server/Squirix.Server.csproj"/>
         <ProjectReference Include="../squirix.server/squirix.server.testkit/Squirix.Server.TestKit.csproj"/>
         <ProjectReference Include="../squirix/squirix.register.testkit/Squirix.RegisterTestKit.csproj"/>
     </ItemGroup>
+
+    <ItemGroup>
+        <Compile Include="../shared/ClusterHosting/Common/Fixtures/*.cs" Exclude="../shared/ClusterHosting/Common/Fixtures/TestThrowHelper.cs" Link="ClusterHosting/Fixtures/%(Filename)%(Extension)"/>
+        <Compile Include="../shared/ClusterHosting/Recovery/Fixtures/FailoverFault.cs" Link="ClusterHosting/Fixtures/%(Filename)%(Extension)"/>
+    </ItemGroup>
+
+    <Import Project="../shared/ClusterHosting/Faults/Squirix.Testing.ClusterHosting.Faults.projitems" Label="Shared"/>
+    <Import Project="../shared/Storage/Squirix.Testing.Storage.projitems" Label="Shared"/>
 </Project>

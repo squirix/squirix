@@ -6,6 +6,7 @@ using Squirix.Server.Acorin.Cache;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Utils;
 using Squirix.StressTests.Support;
+using Squirix.Testing.Storage;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

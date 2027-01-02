@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
@@ -52,12 +51,5 @@ internal sealed class StallableJournal : IAsyncDisposable
         {
             _ledger.Dispose();
         }
-    }
-
-    internal static string Describe(IEnumerable<string> keys)
-    {
-        var sorted = new List<string>(keys);
-        sorted.Sort(StringComparer.Ordinal);
-        return string.Join(',', sorted);
     }
 }

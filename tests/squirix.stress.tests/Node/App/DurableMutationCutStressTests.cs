@@ -7,6 +7,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Node.App;
 using Squirix.Server.TestKit.Logging;
 using Squirix.StressTests.Support;
+using Squirix.Testing.Storage;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
