@@ -71,9 +71,13 @@ public sealed class EntryPayloadLimitIntegrationTests : NodeIntegrationTestBase
         await using var cluster = await StartClusterAsync(NodeA, persistence, cancellationToken);
         using var channel = CreateBinaryChannel(cluster[NodeA].Uri);
         var client = new CacheWireClient(channel);
-        var data = new byte[Frames.MaxValueBytes];
-        data[0] = 7;
-        data[^1] = 42;
+        const byte first = 7;
+        const byte last = 42;
+        var prefixBytes = new GetDistributedAsyncResponse { Found = true }.CalculateSize();
+        var buffer = new byte[prefixBytes + Frames.MaxValueBytes];
+        var data = buffer.AsMemory(prefixBytes);
+        data.Span[0] = first;
+        data.Span[^1] = last;
         const string key = "maximum-single-copy";
         _ = await client.SetDistributedAsync(
             new SetDistributedAsyncRequest
@@ -86,12 +90,18 @@ public sealed class EntryPayloadLimitIntegrationTests : NodeIntegrationTestBase
             },
             cancellationToken: cancellationToken);
 
+        // Erase the request before reusing its storage for the complete reply, including the Found flag.
+        buffer.AsSpan().Fill(byte.MaxValue);
         var restarted = await cluster.RestartNodeAsync(NodeA, cancellationToken: cancellationToken);
         using var recoveryChannel = CreateBinaryChannel(restarted.Uri);
         var recoveryClient = new CacheWireClient(recoveryChannel);
-        var result = await recoveryClient.GetDistributedAsync(new GetDistributedAsyncRequest { CacheName = CacheName, Key = key }, cancellationToken: cancellationToken);
+        var result = await recoveryClient.GetDistributedIntoAsync(new GetDistributedAsyncRequest { CacheName = CacheName, Key = key }, buffer, cancellationToken);
         _ = await Assert.That(result.Found).IsTrue();
-        _ = await Assert.That(result.Value.Span.SequenceEqual(data)).IsTrue();
+        _ = await Assert.That(result.Value.Length).IsEqualTo(Frames.MaxValueBytes);
+        _ = await Assert.That(result.Value.Span[0]).IsEqualTo(first);
+        _ = await Assert.That(result.Value.Span[^1]).IsEqualTo(last);
+        _ = await Assert.That(result.Value.Span[1..^1].IndexOfAnyExcept(byte.MinValue)).IsEqualTo(-1);
+        _ = await Assert.That(result.Value.Span == data.Span).IsTrue();
     }
 
     /// <summary>The ingress server answers an oversized header without waiting for the value.</summary>
