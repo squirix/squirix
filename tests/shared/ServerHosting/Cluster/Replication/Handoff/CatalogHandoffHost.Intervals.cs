@@ -62,7 +62,7 @@ internal static partial class CatalogHandoffHost
             var pair = await CreateRace.FindAsync(nodes, groups, null, token);
             await CreateRace.WaitForViewsAsync(pair, view.Revision, token);
             var (compare, large) = await PrepareIntervalsAsync(nodes, pair.Source, parent, keys, token);
-            metadata = await ReservationLeaderAsync(nodes, (metadata, view), (parent, target), keys, election, token);
+            metadata = await ReservationLeaderAsync(nodes, view, (parent, target), keys, election, token);
             catalog = metadata.App.Services.Require<CatalogHostState>();
 
             var (plan, upper, first, middle) = await SealIntervalsAsync(metadata, catalog, pair, (parent, target), keys, token);
@@ -127,18 +127,21 @@ internal static partial class CatalogHandoffHost
 
         private static async Task<Authority> ReservationLeaderAsync(
             (ServerApplication App, Uri Address)[] nodes,
-            (Authority Leader, CatalogCheckpoint View) initial,
+            CatalogCheckpoint initial,
             (RangeRoute Parent, Guid Target) range,
             CursorKeys keys,
             ReplicaNetworkFaults? election,
             CancellationToken token)
         {
             if (election != null)
-                await FullRestart.RangeRestart.ElectSuccessorAsync(nodes, initial.Leader, election, token);
+            {
+                var incumbent = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
+                await FullRestart.RangeRestart.ElectSuccessorAsync(nodes, incumbent, election, token);
+            }
 
             // Data writes do not establish which node still leads the catalog.
             var leader = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
-            await WaitForCatalogAsync(leader, initial.View.Revision, token);
+            await WaitForCatalogAsync(leader, initial.Revision, token);
             var ready = State(leader);
             foreach (var key in new[] { keys.Prefix, keys.NativeTail, keys.RespTail })
             {
@@ -148,7 +151,7 @@ internal static partial class CatalogHandoffHost
 
             foreach (var group in new[] { range.Parent.Owner, range.Target })
             {
-                var configuration = RangeDecisionLedger.Configuration(initial.View, group);
+                var configuration = RangeDecisionLedger.Configuration(initial, group);
                 _ = await Assert.That(configuration).IsGreaterThan(0UL);
                 _ = await Assert.That(RangeDecisionLedger.Configuration(ready, group)).IsEqualTo(configuration);
             }
