@@ -43,7 +43,7 @@ runs:
             - '.editorconfig'
             - '.pvsconfig'
             - 'squirix.slnx'
-            - 'squirix.slnx.DotSettings'
+            - 'squirix.sln.DotSettings'
             # NDepend project/rules edits must not trigger the code CI matrix.
             - '!**/*.ndproj'
             - '!**/*.ndrules'
