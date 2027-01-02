@@ -203,9 +203,28 @@ static void CheckClock(JsonElement clock, int rf)
     var recreated = clock.GetProperty("recreatedUnskewedUtc").GetDateTimeOffset();
     var deadline = clock.GetProperty("originalDeadlineUtc").GetDateTimeOffset();
     var baseline = clock.GetProperty("probeBaselineDeadlineUtc").GetDateTimeOffset();
+    var behind = clock.GetProperty("probeBehindDeadlineUtc").GetDateTimeOffset();
     var stepped = clock.GetProperty("probeSteppedDeadlineUtc").GetDateTimeOffset();
     var restored = clock.GetProperty("probeRestoredDeadlineUtc").GetDateTimeOffset();
-    Require(stepped > refused && Math.Abs((baseline - stepped).TotalSeconds - 240) < 1 && Math.Abs((restored - baseline).TotalSeconds) < 1, "Invalid clock step");
+    var pid = clock.GetProperty("clockBaseline").Number("pid");
+    var previous = DateTimeOffset.MinValue;
+    foreach (var (name, seconds) in new[] { ("clockBaseline", 0), ("clockSlow", -240), ("clockFast", 240) })
+    {
+        var sample = clock.GetProperty(name);
+        var started = sample.GetProperty("startedUtc").GetDateTimeOffset();
+        var reference = sample.GetProperty("sampledUtc").GetDateTimeOffset().AddSeconds(-seconds);
+        var finished = sample.GetProperty("finishedUtc").GetDateTimeOffset();
+        Require(
+            pid > 0 && sample.Number("pid") == pid && previous <= started && started <= reference && reference <= finished &&
+                (finished - started).TotalSeconds < 1 && finished <= refused,
+            "Invalid process clock sample " + name);
+        previous = finished;
+    }
+
+    Require(
+        stepped > refused && Math.Abs((baseline - behind).TotalSeconds) < 1 && Math.Abs((baseline - stepped).TotalSeconds) < 1 &&
+            Math.Abs((restored - baseline).TotalSeconds) < 1,
+        "Changed control deadline");
     Require(
         clock.Number("referenceMarginSeconds") == 1 && clock.Number("stepSeconds") == 240 && refused <= recovered &&
             recovered <= deleted && deleted <= recreated && recreated.AddSeconds(1) < deadline && refused.AddSeconds(239) > deadline &&

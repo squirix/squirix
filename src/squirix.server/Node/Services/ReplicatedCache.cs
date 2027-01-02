@@ -77,8 +77,18 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
 
         var fence = await FenceReadAsync(cacheName, key, cancellationToken, request?.ClusterDirectHint).ConfigureAwait(false);
         var entry = await fence.GetEntryAsync(cancellationToken).ConfigureAwait(false);
-        return fence.IsExpired(entry?.ExpiresUtc, _committers.Clock)
-            ? await ExpireAsync(cacheName, key, request?.ClusterDirectHint, cancellationToken).ConfigureAwait(false)
+        if (!fence.IsEntryExpired(entry, _committers.Clock))
+            return entry;
+
+        entry = await ExpireAsync(cacheName, key, request?.ClusterDirectHint, cancellationToken).ConfigureAwait(false);
+        if (entry?.ExpiresUtc == null || _committers.ForKey(cacheName, key).Registry.EntryPolicy.RangeCluster == null)
+            return entry;
+
+        // A concurrent replacement won the expiry race. Observe its lifetime under a new read fence.
+        fence = await FenceReadAsync(cacheName, key, cancellationToken, request?.ClusterDirectHint).ConfigureAwait(false);
+        entry = await fence.GetEntryAsync(cancellationToken).ConfigureAwait(false);
+        return fence.IsEntryExpired(entry, _committers.Clock)
+            ? throw ServerOpContract.ExpirationPending(new InvalidOperationException("The replacement passed its deadline during the read."))
             : entry;
     }
 
@@ -323,7 +333,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     {
         var fence = await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
         var entry = await fence.GetEntryAsync(cancellationToken).ConfigureAwait(false);
-        return new NodeCacheEntryPeek<StoredValue>(entry, fence.IsExpired(entry?.ExpiresUtc, _committers.Clock));
+        return new NodeCacheEntryPeek<StoredValue>(entry, fence.IsEntryExpired(entry, _committers.Clock));
     }
 
     private async ValueTask<ReplicaReadLookup> ConfirmFenceAsync(string cacheName, string key, ClusterDirectHint? direct, CancellationToken cancellationToken)

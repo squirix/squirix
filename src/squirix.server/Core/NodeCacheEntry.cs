@@ -50,12 +50,12 @@ public sealed class NodeCacheEntry<T>
     }
 
     [SetsRequiredMembers]
-    private NodeCacheEntry(NodeCacheEntry<T> entry, DateTime decision)
+    private NodeCacheEntry(NodeCacheEntry<T> entry, long decision, long observed)
         : this(entry.Value, entry.Version, entry.ExpiresUtc, entry.Expiration)
     {
         _metadata = entry.Details is { } details
-            ? details with { DecisionTicks = decision.Ticks }
-            : new EntryDetails { Origin = entry.ReplicaOrigin, DecisionTicks = decision.Ticks };
+            ? details with { DecisionTicks = decision, ObservedTicks = observed }
+            : new EntryDetails { Origin = entry.ReplicaOrigin, DecisionTicks = decision, ObservedTicks = observed };
     }
 
     /// <summary>
@@ -124,6 +124,10 @@ public sealed class NodeCacheEntry<T>
         init => _metadata = WithOrigin(in value);
     }
 
+    internal bool HasObservation => Details?.ObservedTicks > 0;
+
+    internal long DecisionTicks => Details?.DecisionTicks ?? 0;
+
     private EntryDetails? Details => _metadata as EntryDetails;
 
     /// <summary>Normalizes a value to a form the durable codecs store directly.</summary>
@@ -145,14 +149,16 @@ public sealed class NodeCacheEntry<T>
 
     internal TimeSpan RemainingAt(DateTime now)
     {
-        var observed = Math.Max(now.Ticks, Details?.DecisionTicks ?? 0);
+        var observed = Details?.ObservedTicks is > 0 and var ticks ? ticks : Math.Max(now.Ticks, DecisionTicks);
         return TimeSpan.FromTicks(Math.Max(0, ExpiresUtc.GetValueOrDefault().Ticks - observed));
     }
 
     /// <summary>Bounds reported TTL without changing the deadline used for expiry, replay or replication.</summary>
     /// <param name="decision">The committed write time of this version.</param>
     /// <returns>A read projection with the original absolute deadline.</returns>
-    internal NodeCacheEntry<T> WithDecisionTime(DateTime decision) => new(this, decision);
+    internal NodeCacheEntry<T> WithDecisionTime(DateTime decision) => new(this, decision.Ticks, 0);
+
+    internal NodeCacheEntry<T> WithObservation(DateTime observed) => new(this, DecisionTicks, observed.Ticks);
 
     internal NodeCacheEntry<T> WithReplicaOrigin(in ReplicaEntryOrigin origin) => new(Value, Version, ExpiresUtc, Expiration, Tags) { ReplicaOrigin = origin };
 
@@ -197,6 +203,8 @@ public sealed class NodeCacheEntry<T>
     private sealed record EntryDetails : EntryMetadata
     {
         internal long DecisionTicks { get; init; }
+
+        internal long ObservedTicks { get; init; }
 
         internal ReplicaEntryVersion? Expected { get; init; }
 

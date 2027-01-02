@@ -19,6 +19,10 @@ public sealed class CacheEntry<T>
     /// <see cref="Expiration" /> deadline. On an entry read from the cache it is on the client clock: the time the server reports
     /// the entry has left, added to the client time of the read.
     /// </summary>
+    /// <remarks>
+    /// This estimate can vary with network delay, clock uncertainty and changes to the client clock.
+    /// A read does not renew the stored deadline. Never use the estimate to establish ownership of a resource.
+    /// </remarks>
     public DateTime? ExpiresUtc { get; init; }
 
     /// <summary>Gets the value to store. May be <see langword="null" />.</summary>

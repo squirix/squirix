@@ -27,9 +27,17 @@ internal static class StartupHook
     {
         try
         {
-            while (Console.Read() != -1)
+            var clock = Environment.GetEnvironmentVariable("FAKETIME_TIMESTAMP_FILE");
+            int command;
+            while ((command = Console.Read()) != -1)
             {
-                // Only EOF signals that the test runner has closed its end of the pipe.
+                // Sample the injected clock in the server process, independently of the cache and SDK.
+                if (command == 'C' && !string.IsNullOrEmpty(clock))
+                {
+                    // File timestamps are themselves subject to libfaketime. Publish the observation in the name.
+                    var ticks = TimeProvider.System.GetUtcNow().UtcTicks;
+                    File.Move(clock + ".pending", clock + ".sample." + ticks.ToString(CultureInfo.InvariantCulture));
+                }
             }
         }
         catch (IOException)
