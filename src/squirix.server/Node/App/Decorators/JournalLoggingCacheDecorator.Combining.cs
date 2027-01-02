@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.Errors;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
@@ -169,10 +170,13 @@ internal sealed partial class JournalLoggingCacheDecorator<T>
             if (_reply != null)
                 return;
 
+            // Concurrent awaits on a shared commit error can accumulate other callers' stack frames.
             for (var item = _next; item != null; item = item._next)
             {
                 if (item.Cancelled)
                     item._reply!.SetCanceled(item.Token);
+                else if (error is SquirixException { Code: SquirixErrorCode.CommitOutcomeUnknown } unknown)
+                    item._reply!.SetException(new SquirixException(unknown.Code, unknown.Error, unknown.Detail));
                 else if (error != null)
                     item._reply!.SetException(error);
                 else

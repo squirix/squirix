@@ -71,13 +71,17 @@ internal abstract class PreparedJournalEntryBase : IJournalEntryWriter
 
     internal abstract int WriteTo(Span<byte> destination);
 
-    private static ReadOnlyMemory<byte> GetTail(in StoredValue value) =>
-        value.Kind is StoredValueKind.Binary or StoredValueKind.Json or StoredValueKind.Text ? value.Memory : default;
+    private static ReadOnlyMemory<byte> GetTail(in StoredValue value)
+    {
+        // A page slice may be reused while a published block is still waiting for the writer.
+        var owned = !value.IsPageSlice && value.Kind is StoredValueKind.Binary or StoredValueKind.Json or StoredValueKind.Text;
+        return owned ? value.Memory : default;
+    }
 
-    private static int WritePrefix<T>(NodeCacheEntry<T> entry, in StoredValue value, Span<byte> destination)
+    private static int WritePrefix<T>(NodeCacheEntry<T> entry, StoredValueKind kind, int length, Span<byte> destination)
     {
         var offset = CacheEntryCodec.WriteHeader(entry.ExpiresUtc, null, entry.Version, entry.Tags, destination, entry.ReplicaOrigin, entry.InheritedVersion);
-        return offset + CacheEntryCodec.WriteStoredPrefix(in value, destination[offset..]);
+        return offset + CacheEntryCodec.WriteStoredPrefix(kind, length, destination[offset..]);
     }
 
     private static PreparedJournalEntryBase Prepare<T>(NodeCacheEntry<T> entry, int? encodedLength)
@@ -108,9 +112,11 @@ internal abstract class PreparedJournalEntryBase : IJournalEntryWriter
             _value = value;
         }
 
-        ReadOnlyMemory<byte> ISegmentedJournalEntryWriter.ImmutableTail => GetTail(_value.Stored);
+        ReadOnlyMemory<byte> ISegmentedJournalEntryWriter.ImmutableTail => _value.Json?.Bytes ?? GetTail(_value.Stored);
 
-        int ISegmentedJournalEntryWriter.WritePrefix(Span<byte> destination) => WritePrefix(_entry, _value.Stored, destination);
+        int ISegmentedJournalEntryWriter.WritePrefix(Span<byte> destination) => _value.Json is { } json
+            ? WritePrefix(_entry, StoredValueKind.Json, json.Length, destination)
+            : WritePrefix(_entry, _value.Stored.Kind, _value.Stored.Memory.Length, destination);
 
         internal override int Measure() => EncodedLength;
 
@@ -123,7 +129,7 @@ internal abstract class PreparedJournalEntryBase : IJournalEntryWriter
     }
 
     [Immutable]
-    private sealed class EncodedPayload : PreparedJournalEntryBase
+    private sealed class EncodedPayload : PreparedJournalEntryBase, ISegmentedJournalEntryWriter
     {
         private readonly byte[] _bytes;
 
@@ -132,6 +138,10 @@ internal abstract class PreparedJournalEntryBase : IJournalEntryWriter
         {
             _bytes = bytes;
         }
+
+        ReadOnlyMemory<byte> ISegmentedJournalEntryWriter.ImmutableTail => _bytes;
+
+        int ISegmentedJournalEntryWriter.WritePrefix(Span<byte> destination) => 0;
 
         internal override int Measure() => _bytes.Length;
 
@@ -155,7 +165,7 @@ internal abstract class PreparedJournalEntryBase : IJournalEntryWriter
 
         ReadOnlyMemory<byte> ISegmentedJournalEntryWriter.ImmutableTail => GetTail(_entry.Value);
 
-        int ISegmentedJournalEntryWriter.WritePrefix(Span<byte> destination) => WritePrefix(_entry, _entry.Value, destination);
+        int ISegmentedJournalEntryWriter.WritePrefix(Span<byte> destination) => WritePrefix(_entry, _entry.Value.Kind, _entry.Value.Memory.Length, destination);
 
         internal override int Measure() => CacheEntryCodec.ComputeEncodedLength(_entry);
 

@@ -12,19 +12,20 @@ namespace Squirix.Server.Storage.Journaling;
 internal sealed class PreparedJournalValue : IDisposable
 {
     private readonly byte[]? _buffer;
-    private readonly JsonUtf8Value? _json;
     private int _disposed;
 
     private PreparedJournalValue(byte[]? buffer, in StoredValue stored, int encodedLength, JsonUtf8Value? json = null)
     {
         _buffer = buffer;
         Stored = stored;
-        _json = json;
+        Json = json;
         EncodedLength = encodedLength;
     }
 
     /// <summary>Gets the encoded length of the value.</summary>
     internal int EncodedLength { get; }
+
+    internal JsonUtf8Value? Json { get; }
 
     internal StoredValue Stored { get; }
 
@@ -65,7 +66,7 @@ internal sealed class PreparedJournalValue : IDisposable
     /// <param name="destination">At least <see cref="EncodedLength" /> bytes reserved for the encoded value.</param>
     internal void WriteTo(Span<byte> destination)
     {
-        if (_json is { } json)
+        if (Json is { } json)
             _ = CacheEntryCodec.WriteValue(json, destination);
         else if (_buffer == null)
             _ = CacheEntryCodec.WriteValue(Stored, destination);

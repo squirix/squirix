@@ -20,6 +20,9 @@ internal readonly struct CacheWireClient
     internal Task<GetDistributedAsyncResponse> GetDistributedAsync(GetDistributedAsyncRequest request, DateTime? deadline = null, CancellationToken cancellationToken = default) =>
         _channel.ExchangeAsync(BinaryOperation.GetDistributed, request, GetDistributedAsyncResponse.Parser, deadline, cancellationToken);
 
+    internal Task<GetDistributedAsyncResponse> GetDistributedIntoAsync(GetDistributedAsyncRequest request, byte[] replyBuffer, CancellationToken cancellationToken) =>
+        _channel.ExchangeAsync(BinaryOperation.GetDistributed, request, GetDistributedAsyncResponse.Parser, null, replyBuffer, cancellationToken);
+
     internal Task<GetEntryAsyncResponse> GetEntryAsync(GetEntryAsyncRequest request, DateTime? deadline = null, CancellationToken cancellationToken = default) =>
         _channel.ExchangeAsync(BinaryOperation.GetEntry, request, GetEntryAsyncResponse.Parser, deadline, cancellationToken);
 

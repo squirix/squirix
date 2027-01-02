@@ -49,8 +49,8 @@ internal sealed record PersistenceOptions
     internal TimeSpan JournalStallDegradedThreshold { get; init; } = PersistenceOptionsDefaults.JournalStallDegradedThreshold;
 
     /// <summary>
-    /// Gets the size in bytes of the per-coordinator journal write-coalescing buffer. The buffer is allocated lazily on the first-staged appending.
-    /// Frames larger than this value bypass coalescing and are written directly.
+    /// Gets the maximum coalesced write size in bytes. Each coordinator grows its buffer on demand.
+    /// Larger blocks bypass the buffer and are written directly.
     /// </summary>
     internal int JournalWriteBatch { get; init; } = PersistenceOptionsDefaults.JournalWriteBatch;
 

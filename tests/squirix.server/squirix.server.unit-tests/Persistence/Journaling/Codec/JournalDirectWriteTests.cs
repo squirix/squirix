@@ -85,7 +85,7 @@ public sealed class JournalDirectWriteTests
         record.PutPayload = new JournalPutPayload(assembled ? PreparedJournalEntryBase.WithValue(entry, prepared) : JournalEntryPayload.PrepareEncode(entry));
         var reference = EncodeBody(record);
         var before = GC.GetAllocatedBytesForCurrentThread();
-        var item = PreparedWalBlock.Prepare([record], reference.Length, true, true);
+        var item = PreparedWalBlock.Prepare([record], reference.Length, true);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         try
         {
@@ -96,6 +96,7 @@ public sealed class JournalDirectWriteTests
             item.CopyTo(actual, record.Sequence);
             expected.CopyTo(contiguous, record.Sequence);
             _ = await Assert.That(actual.AsSpan().SequenceEqual(contiguous)).IsTrue();
+            _ = await Assert.That(actual.AsSpan(WalBlockHeader.Size, reference.Length).SequenceEqual(reference)).IsTrue();
             _ = await Assert.That(item.TotalLength).IsEqualTo(reference.Length + WalBlockHeader.Size + WalBlockHeader.TrailerSize);
             var checksum = BinaryPrimitives.ReadUInt32LittleEndian(actual.AsSpan(20));
             _ = await Assert.That(checksum).IsEqualTo(Crc32C.Compute(actual.AsSpan(WalBlockHeader.Size, reference.Length)));

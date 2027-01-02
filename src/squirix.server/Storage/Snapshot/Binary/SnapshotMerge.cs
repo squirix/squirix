@@ -97,8 +97,7 @@ internal sealed class SnapshotMerge : IDisposable
 
     private void MergePartitions(SnapshotGeneration target, SnapshotGeneration? previous, int index, DateTime? expiredAsOf, SnapshotRef? basis, int segment, ulong through)
     {
-        foreach (var record in WalRecovery.ReadPrefix(_directory, basis, segment, through, _token))
-            Apply(record);
+        WalRecovery.ReadPrefix(_directory, basis, segment, through, Apply, _token);
 
         var cutoff = expiredAsOf?.Ticks ?? -1;
         if (_scratch.Count == 0 && _batch.Count > 1)
@@ -182,7 +181,7 @@ internal sealed class SnapshotMerge : IDisposable
         }
     }
 
-    private void Apply(JournalRecord record)
+    private void Apply(JournalRecord record, WalEntryReader? source)
     {
         var key = record.Key;
         if (record.Operation == JournalOperationKind.Remove)
@@ -191,7 +190,7 @@ internal sealed class SnapshotMerge : IDisposable
             return;
         }
 
-        if (record.Operation != JournalOperationKind.Put || record.PutEntryBytes.IsEmpty)
+        if (record.Operation != JournalOperationKind.Put || (source == null && record.PutEntryBytes.IsEmpty))
             throw new InvalidDataException("Unsupported incremental snapshot operation.");
 
         if (record.EvictedKey is { } victim)
@@ -201,7 +200,7 @@ internal sealed class SnapshotMerge : IDisposable
                 return;
         }
 
-        Add(SnapshotRow.Create(key, record.PutEntryBytes.Span));
+        Add(SnapshotRow.Create(key, record.PutEntryBytes.Span, source));
     }
 
     private void Add(SnapshotRow row)
@@ -209,13 +208,15 @@ internal sealed class SnapshotMerge : IDisposable
         if (_batch.TryGetValue(row, out var old))
         {
             _ = _batch.Remove(old);
-            _bytes -= old.Body.Length + 128L;
+            _bytes -= old.Length + 128L;
         }
 
         _ = _batch.Add(row);
-        _bytes += row.Body.Length + 128L;
+        _bytes += row.Length + 128L;
         PeakBatchBytes = Math.Max(PeakBatchBytes, _bytes);
-        if (_bytes < _budget)
+
+        // A streamed row borrows the WAL cursor only until this call returns.
+        if (_bytes < _budget && row.Source == null)
             return;
 
         var run = Spill(_batch);

@@ -95,6 +95,34 @@ internal sealed class SnapshotFileWindow : IDisposable
         return true;
     }
 
+    internal byte[] ReadOwned(int count)
+    {
+        var body = GC.AllocateUninitializedArray<byte>(count);
+        if (count > _window.Length)
+        {
+            if (!TryFillLarge(body))
+                throw new InvalidDataException("Truncated snapshot partition row.");
+        }
+        else
+        {
+            if (!TryRead(count, out var bytes))
+                throw new InvalidDataException("Truncated snapshot partition row.");
+
+            bytes.CopyTo(body);
+        }
+
+        Advance(count);
+        return body;
+    }
+
+    private bool TryFillLarge(Span<byte> destination)
+    {
+        var buffered = _end - _start;
+        _window.AsSpan(_start, buffered).CopyTo(destination);
+        _largeActive = HandleEx.TryReadExact(_handle, destination[buffered..], _readOffset);
+        return _largeActive;
+    }
+
     private bool TryReadLarge(int count, out ReadOnlySpan<byte> bytes)
     {
         if (_large == null || _large.Length < count)
@@ -105,18 +133,9 @@ internal sealed class SnapshotFileWindow : IDisposable
             _large = PayloadBuffer.Rent(count);
         }
 
-        var buffered = _end - _start;
-        Buffer.BlockCopy(_window, _start, _large, 0, buffered);
-        var remaining = _large.AsSpan(buffered, count - buffered);
-        var offset = _readOffset;
-        if (!HandleEx.TryReadExact(_handle, remaining, offset))
-        {
-            bytes = default;
-            return false;
-        }
-
-        _largeActive = true;
-        bytes = _large.AsSpan(0, count);
-        return true;
+        var target = _large.AsSpan(0, count);
+        var success = TryFillLarge(target);
+        bytes = success ? target : default;
+        return success;
     }
 }

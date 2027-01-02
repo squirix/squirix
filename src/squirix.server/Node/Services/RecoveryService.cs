@@ -119,9 +119,9 @@ internal sealed class RecoveryService<T> : INodeService
         {
             case JournalOperationKind.Put:
                 var key = record.Key;
-                var putEntryBytes = record.PutEntryBytes;
-                if (!JournalEntryPayload.TryDecode<T>(putEntryBytes.Span, out var entry, out var bytesRead) ||
-                    entry == null || entry.Expiration != null || bytesRead != putEntryBytes.Length)
+                var bytes = record.PutEntryBytes;
+                var decode = JournalEntryPayload.TryDecode<T>(bytes.Span, out var entry, out var bytesRead, WalRecovery.DedicatedFrame(bytes));
+                if (!decode || entry is not { Expiration: null } || bytesRead != bytes.Length)
                     throw CreateJournalDecodeFailure();
 
                 if (record.EvictedKey is { } evictedKey)

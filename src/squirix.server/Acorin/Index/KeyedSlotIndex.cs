@@ -27,6 +27,7 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
     private readonly Lock _writeLock;
     private long _nextRevision;
     private long _placementVersion;
+    private RecentPayload? _recent;
     private ConcurrentDictionary<(string CacheName, string Key), CacheSlot<T>>? _resident;
     private Queue<Retirement>? _retirements;
     private ITimer? _retryTimer;
@@ -115,7 +116,7 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         }
 
         using var encoded = new EncodedKey(in key, prepared.Bytes.IsEmpty ? stackalloc byte[StackKeySize] : [], prepared.Bytes);
-        var record = _payloads.ReadKeyed(encoded.Bytes, prepared.Hash, prepared.Destination);
+        var record = ReadRecord(encoded.Bytes, in prepared, out var shared);
         if (record.Array == null)
             return CheckMiss(placement);
 
@@ -127,7 +128,7 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         if (!marker.IsReference || marker.ReferenceValue != Revision(header))
             return CacheReadOutcome.Unsure;
 
-        read = read with { Value = SlotPayload<T>.AsGeneric(Decode(record, marker.ReferenceKind)) };
+        read = read with { Value = SlotPayload<T>.AsGeneric(Decode(record, marker.ReferenceKind, shared)) };
         return CacheReadOutcome.Present;
     }
 
@@ -139,10 +140,10 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         var key = node.Key;
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
         using var encoded = new EncodedKey(in lookup, prepared.Bytes.IsEmpty ? stackalloc byte[StackKeySize] : [], prepared.Bytes);
-        var record = _payloads.ReadKeyed(encoded.Bytes, prepared.Hash, prepared.Destination);
+        var record = ReadRecord(encoded.Bytes, in prepared, out var shared);
         return record.Array == null || Revision(record.AsSpan()) != marker.ReferenceValue
             ? Guard.Throw<T?>(new InvalidDataException("Acorin record does not match its metadata."))
-            : SlotPayload<T>.AsGeneric(Decode(record, marker.ReferenceKind));
+            : SlotPayload<T>.AsGeneric(Decode(record, marker.ReferenceKind, shared));
     }
 
     internal void Retire(in CacheSlot<T> node, scoped in PreparedAcorinKey prepared)
@@ -168,8 +169,11 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         return node.Exists;
     }
 
-    private static SlotValue Decode(ArraySegment<byte> record, SlotValueKind kind)
+    private static SlotValue Decode(ArraySegment<byte> record, SlotValueKind kind, ArraySegment<byte> shared)
     {
+        if (shared.Array is { } payload)
+            return SlotValue.FromPayloadSuffix(kind, payload, shared.Offset);
+
         if (kind > SlotValueKind.Double)
         {
             return record.Array is { } bytes
@@ -208,6 +212,38 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
         using var encoded = new EncodedKey(in lookup, stackalloc byte[StackKeySize]);
         RetireRecord(in node, encoded.Bytes, retiredRevision);
+    }
+
+    private ArraySegment<byte> ReadRecord(ReadOnlySpan<byte> key, scoped in PreparedAcorinKey prepared, out ArraySegment<byte> shared)
+    {
+        // The hash only filters candidates. Match the exact key and the full backing header,
+        // then let the caller validate the live slot and revision as for any other read.
+        var recent = Volatile.Read(ref _recent);
+        var candidate = recent != null && recent.Hash == prepared.Hash;
+        if (candidate && recent!.Bytes.TryGetTarget(out var bytes))
+        {
+            Span<byte> header = stackalloc byte[HeaderSize];
+            if (_payloads.TryReadKeyedHeader(key, header, prepared.Hash) && header.SequenceEqual(recent.Header))
+            {
+                shared = new ArraySegment<byte>(bytes, recent.Offset, bytes.Length - recent.Offset);
+                return new ArraySegment<byte>(recent.Header);
+            }
+        }
+
+        shared = default;
+        var record = _payloads.ReadKeyed(key, prepared.Hash, prepared.Destination);
+        if (record.Count > ExtentLog.ExtentBytes + HeaderSize && record.Array is { } owned && record.Offset + record.Count == owned.Length)
+        {
+            // A cold read owns its array. Never replace a newer publication while completing it.
+            var loaded = new RecentPayload(prepared.Hash, record.AsSpan(0, HeaderSize), owned, record.Offset + HeaderSize);
+            _ = Interlocked.CompareExchange(ref _recent, loaded, recent);
+        }
+        else if (candidate)
+        {
+            _ = Interlocked.CompareExchange(ref _recent, null, recent);
+        }
+
+        return record;
     }
 
     private void RemoveResident(SlotKey key)
@@ -293,7 +329,15 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         BinaryPrimitives.WriteInt64LittleEndian(record[sizeof(int)..], node.Identity);
         BinaryPrimitives.WriteInt64LittleEndian(record[(sizeof(int) + sizeof(long))..], revision);
         BinaryPrimitives.WriteInt64LittleEndian(record[(sizeof(int) + (2 * sizeof(long)))..], value.Integer);
-        return _payloads.TryWriteKeyed(key, record, value.Memory.Span, recovering, hash);
+        var memory = value.Memory;
+        var recent = memory.Length > ExtentLog.ExtentBytes && value.IsPayloadSuffix && value.RawBits().Payload is { } bytes
+            ? new RecentPayload(hash, record, bytes, bytes.Length - memory.Length)
+            : null;
+        var written = _payloads.TryWriteKeyed(key, record, memory.Span, recovering, hash);
+        if (written && recent != null)
+            Volatile.Write(ref _recent, recent);
+
+        return written;
     }
 
     internal readonly ref struct EncodedKey
@@ -334,4 +378,24 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
 
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct Retirement(SlotKey Key, long Identity, int Slot, long ExpectedRevision);
+
+    private sealed class RecentPayload
+    {
+        internal RecentPayload(ulong? hash, ReadOnlySpan<byte> header, byte[] bytes, int offset)
+        {
+            Hash = hash;
+            Header = new byte[HeaderSize];
+            header.CopyTo(Header);
+            Bytes = new WeakReference<byte[]>(bytes);
+            Offset = offset;
+        }
+
+        internal WeakReference<byte[]> Bytes { get; }
+
+        internal ulong? Hash { get; }
+
+        internal byte[] Header { get; }
+
+        internal int Offset { get; }
+    }
 }

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
+using Squirix.Server.Storage.Journaling.Read;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Storage.Snapshot.Binary;
@@ -27,12 +28,10 @@ internal static class SnapshotRun
             crc = Crc32C.Append(crc, header);
             var length = BinaryPrimitives.ReadInt32LittleEndian(header);
             window.Advance(4);
-            if (length is < 4 or > SnapshotCodec.MaxRecordBodyLength || length > size - window.Position || !window.TryRead(length, out var bytes))
+            if (length is < 4 or > SnapshotCodec.MaxRecordBodyLength || length > size - window.Position)
                 throw new InvalidDataException("Invalid partition row size.");
 
-            var body = GC.AllocateUninitializedArray<byte>(length);
-            bytes.CopyTo(body);
-            window.Advance(length);
+            var body = window.ReadOwned(length);
             crc = Crc32C.Append(crc, body);
             var row = new SnapshotRow(body);
             if (previous?.CompareTo(row) >= 0)
@@ -70,10 +69,13 @@ internal static class SnapshotRun
                 earliest = Math.Min(earliest, expiry);
             }
 
-            BinaryPrimitives.WriteInt32LittleEndian(header, row.Body.Length);
+            BinaryPrimitives.WriteInt32LittleEndian(header, row.Length);
             writer.Append(header);
-            writer.Append(row.Body);
-            crc = Crc32C.Append(Crc32C.Append(crc, header), row.Body);
+            writer.Append(row.Head);
+            crc = Crc32C.Append(Crc32C.Append(crc, header), row.Head);
+            if (row.Source is { } source)
+                crc = writer.AppendEntry(source, crc, token);
+
             count = checked(count + 1);
         }
 
@@ -141,6 +143,18 @@ internal static class SnapshotRun
 
             bytes.CopyTo(_buffer.AsSpan(_used));
             _used += bytes.Length;
+        }
+
+        internal uint AppendEntry(WalEntryReader source, uint crc, CancellationToken token)
+        {
+            for (var chunk = source.Read(); !chunk.IsEmpty; chunk = source.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                Append(chunk);
+                crc = Crc32C.Append(crc, chunk);
+            }
+
+            return crc;
         }
 
         internal void Flush()

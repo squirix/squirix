@@ -837,6 +837,14 @@ internal sealed class MemoryStore : IDisposable
                 return;
 
             var length = checked(header.Length + value.Length);
+
+            // Avoid a full-size temporary copy for records that already span scratch extents.
+            if (length > ExtentLog.ExtentBytes && owner._disk.Segmented)
+            {
+                ResidentWriter.SetWithBacking(owner, home, hash, key, value, 0, header);
+                return;
+            }
+
             var buffer = ArrayPool<byte>.Shared.Rent(length);
             try
             {
@@ -2174,8 +2182,9 @@ internal sealed class MemoryStore : IDisposable
                 unchecked(((owner._residentIndex.Epochs[home] & ~(Ways - 1L)) + Ways) | uint.CreateTruncating((index + 1) & (Ways - 1))));
         }
 
-        internal static void SetWithBacking(MemoryStore owner, int set, ulong hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long deadline)
+        internal static void SetWithBacking(MemoryStore owner, int set, ulong hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long deadline, ReadOnlySpan<byte> header = default)
         {
+            var length = checked(header.Length + value.Length);
             using var generation = OwnedRecords.ProtectBackingGeneration(owner, set);
             ObjectDisposedException.ThrowIf(owner._closed, owner);
             using (ResidentLookup.Gate(owner, set).Acquire())
@@ -2183,14 +2192,14 @@ internal sealed class MemoryStore : IDisposable
                 var spot = ResidentLookup.Locate(owner, set, hash, key);
                 if (!spot.Found && owner._residentIndex.Entries[spot.Index].Slot.Present)
                 {
-                    var required = long.CreateTruncating(key.Length) + value.Length + (deadline == 0 ? 0 : 8);
+                    var required = long.CreateTruncating(key.Length) + length + (deadline == 0 ? 0 : 8);
                     spot = new Location(ResidentLookup.ChooseWriteVictim(owner, spot.Index, required), false);
                 }
 
                 ref var slot = ref owner._residentIndex.Entries[spot.Index].Slot;
-                if (!CapacityLedger.Fits(owner, set, spot.Index, key.Length, value.Length, deadline))
+                if (!CapacityLedger.Fits(owner, set, spot.Index, key.Length, length, deadline))
                 {
-                    owner._disk.For(hash).Set(hash, key, value, deadline);
+                    owner._disk.For(hash).Set(hash, key, value, deadline, prefix: header);
                     owner._residentIndex.ReadCache?.Forget(set, hash, key);
                     if (spot.Found)
                         Drop(owner, spot.Index);
@@ -2201,7 +2210,7 @@ internal sealed class MemoryStore : IDisposable
 
                 if (!spot.Found)
                     Spill(owner, spot.Index, ref slot);
-                Install(owner, (set, spot.Index, hash, spot.Found), key, value, deadline, true);
+                Install(owner, (set, spot.Index, hash, spot.Found), key, value, deadline, true, header);
             }
         }
 

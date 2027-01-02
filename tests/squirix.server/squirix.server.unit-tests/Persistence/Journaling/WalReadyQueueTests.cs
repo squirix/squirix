@@ -132,16 +132,21 @@ public sealed class WalReadyQueueTests
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
     }
 
-    /// <summary>A large immutable tail stays charged and pinned until the writer finishes.</summary>
+    /// <summary>A large immutable tail stays charged and reaches the writer without a copy.</summary>
+    /// <param name="leased">Whether the producer supplies a separate lifetime lease.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task LargeSegmentedBlock(CancellationToken token)
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task LargeSegmentedBlock(bool leased, CancellationToken token)
     {
         const int bound = PreparedWalBlock.MaxGroupBytes + 512;
         var queue = new WalReadyQueue(1, 1, WalReservation.MemoryBound(bound, 1), bound + 41, bound + 41, TimeProvider.System);
-        var data = new byte[PreparedWalBlock.MaxGroupBytes + 1];
+        var offset = leased ? 0 : DistributedCachePolicy.HeaderLength;
+        var data = new byte[offset + PreparedWalBlock.MaxGroupBytes + 1];
         data[^1] = 42;
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(data), 1);
+        var value = leased ? StoredValue.FromBinary(data) : StoredValue.FromPayloadSuffix(StoredValueKind.Binary, data, offset);
+        var entry = new NodeCacheEntry<StoredValue>(value);
         var record = new JournalRecord
         {
             Operation = JournalOperationKind.Put,
@@ -150,17 +155,91 @@ public sealed class WalReadyQueueTests
         };
         using var pin = new Pin();
         _ = await Assert.That(queue.TryTake(0, bound, 1, token, out var taken)).IsTrue();
-        taken!.Publish([record], tailOwner: pin);
+        if (leased)
+            taken!.Publish([record], tailOwner: pin);
+        else
+            taken!.PublishPut(record.Key, record.PutPayload);
+
         var selected = Select(queue);
         _ = await Assert.That(queue.MemoryBytes).IsGreaterThan(data.Length);
         _ = await Assert.That(queue.MemoryBytes).IsLessThan(bound);
         _ = await Assert.That(pin.Returns).IsEqualTo(0);
-        await using var file = new MemoryStream();
+        await using var file = new TailStream(value.Memory, selected.Block.TotalLength);
         selected.Block.WriteTo(file, 1);
+        _ = await Assert.That(file.SawOriginal).IsTrue();
         _ = await Assert.That(file.GetBuffer()[Convert.ToInt32(file.Length) - 9]).IsEqualTo(byte.CreateChecked(42));
         selected.Complete(1, true);
-        _ = await Assert.That(pin.Returns).IsEqualTo(1);
+        _ = await Assert.That(pin.Returns).IsEqualTo(leased ? 1 : 0);
         _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+    }
+
+    /// <summary>Even the smallest owned values reach the writer directly and produce identical batched bytes.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ImmutableValues(CancellationToken token)
+    {
+        await CheckTailAsync(StoredValue.FromBinary([42]), token);
+        await CheckTailAsync(StoredValue.FromText("hello"), token);
+        await CheckTailAsync(StoredValue.FromOwnedJson([123, 125]), token);
+        var json = JsonUtf8Value.FromOwned(new byte[] { 91, 93 });
+        var entry = new NodeCacheEntry<object?>(json);
+        using var prepared = PreparedJournalValue.Create(json);
+        await CheckTailAsync(PreparedJournalEntryBase.WithValue(entry, prepared), json.Bytes, JournalEntryPayloadKit.Encode(entry), token);
+        var encoded = PreparedJournalEntryBase.From(entry);
+        var payload = new JournalPutPayload(encoded);
+        _ = await Assert.That(payload.Segmented).IsNotNull();
+        await CheckTailAsync(encoded, payload.Segmented!.ImmutableTail, JournalEntryPayloadKit.Encode(entry), token);
+    }
+
+    /// <summary>Neither a reusable page nor an oversized backing array should be retained by a small put.</summary>
+    /// <param name="page">Use a reusable page instead of an owned suffix.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task DetachedValue(bool page, CancellationToken token)
+    {
+        var bytes = new byte[4096];
+        bytes[^1] = 42;
+        var value = page
+            ? StoredValue.FromPage(StoredValueKind.Binary, bytes, 0, bytes.Length)
+            : StoredValue.FromPayloadSuffix(StoredValueKind.Binary, bytes, bytes.Length - 1);
+        var entry = new NodeCacheEntry<StoredValue>(value);
+        var queue = new WalReadyQueue(1, 1, 32768, 16384, 16384, TimeProvider.System);
+        var payload = new JournalPutPayload(PreparedJournalEntryBase.From(entry));
+        _ = await Assert.That(queue.TryTake(0, payload.Length + 512, 1, token, out var item)).IsTrue();
+        item!.PublishPut(CacheKey.Default("k"), in payload);
+        var selected = Select(queue);
+        if (page)
+            bytes.AsSpan().Clear();
+        else
+            _ = await Assert.That(queue.MemoryBytes).IsLessThan(bytes.Length);
+
+        await using var file = new TailStream(value.Memory, selected.Block.TotalLength);
+        selected.Block.WriteTo(file, 1);
+        _ = await Assert.That(file.SawOriginal).IsFalse();
+        _ = await Assert.That(file.GetBuffer()[selected.Block.TotalLength - WalBlockHeader.TrailerSize - 1]).IsEqualTo(byte.CreateChecked(42));
+        selected.Complete(1, true);
+    }
+
+    /// <summary>An encoded buffer may be reused by its caller as soon as publication returns.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ReusedEncodedBuffer(CancellationToken token)
+    {
+        var queue = Create();
+        var bytes = JournalEntryPayloadKit.EncodePut(42);
+        _ = await Assert.That(queue.TryTake(0, 512, 1, token, out var taken)).IsTrue();
+        taken!.PublishPut(CacheKey.Default("k"), bytes);
+        bytes.AsSpan().Clear();
+        var selected = Select(queue);
+        await using var file = new MemoryStream();
+        file.Write(WalBlockHeader.Segment);
+        selected.Block.WriteTo(file, 1);
+        selected.Complete(1, true);
+        var groups = new List<JournalRecord[]>();
+        _ = WalBlockScanner.Scan(file, 1, false, groups.Add);
+        _ = await Assert.That(groups[0][0].PutEntryBytes.Span.SequenceEqual(JournalEntryPayloadKit.EncodePut(42))).IsTrue();
     }
 
     /// <summary>Credits include scratch space, rounded buffers, roll headers and durable bytes.</summary>
@@ -263,6 +342,31 @@ public sealed class WalReadyQueueTests
         _ = await Assert.That(completion.Exception?.InnerException).IsTypeOf<IOException>();
     }
 
+    private static Task CheckTailAsync(StoredValue value, CancellationToken token)
+    {
+        var entry = new NodeCacheEntry<StoredValue>(value);
+        return CheckTailAsync(PreparedJournalEntryBase.From(entry), value.Memory, JournalEntryPayloadKit.Encode(entry), token);
+    }
+
+    private static async Task CheckTailAsync(PreparedJournalEntryBase prepared, ReadOnlyMemory<byte> tail, byte[] expected, CancellationToken token)
+    {
+        var queue = Create();
+        _ = await Assert.That(queue.TryTake(0, 512, 1, token, out var taken)).IsTrue();
+        taken!.PublishPut(CacheKey.Default("k"), new JournalPutPayload(prepared));
+        var selected = Select(queue);
+        var block = selected.Block;
+        await using var file = new TailStream(tail, block.TotalLength);
+        block.WriteTo(file, 1);
+        _ = await Assert.That(file.SawOriginal).IsTrue();
+        var batch = new byte[block.TotalLength];
+        block.CopyTo(batch, 1);
+        _ = await Assert.That(batch.AsSpan().SequenceEqual(file.GetBuffer())).IsTrue();
+        var offset = batch.Length - WalBlockHeader.TrailerSize - expected.Length;
+        _ = await Assert.That(batch.AsSpan(offset, expected.Length).SequenceEqual(expected)).IsTrue();
+        selected.Complete(1, true);
+        _ = await Assert.That(queue.MemoryBytes).IsEqualTo(0L);
+    }
+
     private static WalReadyQueue Create() => new(2, 1, 4096, 4096, 4096, TimeProvider.System);
 
     private static JournalRecord Remove() => new() { Operation = JournalOperationKind.Remove, Key = new CacheKey("n", "k") };
@@ -294,6 +398,25 @@ public sealed class WalReadyQueueTests
             _resume.Wait(_token);
             destination[0] = 1;
             return 1;
+        }
+    }
+
+    private sealed class TailStream : MemoryStream
+    {
+        private readonly ReadOnlyMemory<byte> _original;
+
+        internal TailStream(ReadOnlyMemory<byte> original, int capacity)
+            : base(capacity)
+        {
+            _original = original;
+        }
+
+        internal bool SawOriginal { get; private set; }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            SawOriginal |= buffer == _original.Span;
+            base.Write(buffer);
         }
     }
 

@@ -53,7 +53,16 @@ public sealed class PublicBinaryChannel : IDisposable
                failure.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition;
     }
 
-    internal async Task<T> ExchangeAsync<T>(BinaryOperation operation, WireMessage message, WireParser<T> parser, DateTime? deadline, CancellationToken cancellationToken)
+    internal Task<T> ExchangeAsync<T>(BinaryOperation operation, WireMessage message, WireParser<T> parser, DateTime? deadline, CancellationToken cancellationToken)
+        where T : WireMessage => ExchangeAsync(operation, message, parser, deadline, null, cancellationToken);
+
+    internal async Task<T> ExchangeAsync<T>(
+        BinaryOperation operation,
+        WireMessage message,
+        WireParser<T> parser,
+        DateTime? deadline,
+        byte[]? replyBuffer,
+        CancellationToken cancellationToken)
         where T : WireMessage
     {
         var budget = deadline is { } end ? end - TimeProvider.System.GetUtcNow().UtcDateTime : TimeSpan.FromSeconds(30);
@@ -68,7 +77,7 @@ public sealed class PublicBinaryChannel : IDisposable
             stream = _idle.TryTake(out var pooled) ? pooled : await ConnectAsync(timeout.Token).ConfigureAwait(false);
             var control = (Unsafe.BitCast<BinaryOperation, int>(operation) << 16) | Convert.ToInt32(Math.Floor(Math.Min(budget.TotalMilliseconds, ushort.MaxValue)));
             await WriteRequestAsync(stream, message, control, timeout.Token).ConfigureAwait(false);
-            var (value, failure) = await ReadReplyAsync(stream, parser, timeout.Token).ConfigureAwait(false);
+            var (value, failure) = await ReadReplyAsync(stream, parser, replyBuffer, timeout.Token).ConfigureAwait(false);
             lock (_lifetime)
             {
                 if (Volatile.Read(ref _disposed) != 0)
@@ -107,11 +116,15 @@ public sealed class PublicBinaryChannel : IDisposable
         Frames.WriteExtendedSize(frame.AsSpan(Frames.RequestBytes), valueBytes + 64);
         Frames.WriteExtendedSize(frame.AsSpan(Frames.RequestBytes + sizeof(int)), valueBytes);
         await stream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
-        var (_, failure) = await ReadReplyAsync(stream, SetAsyncResponse.Parser, cancellationToken).ConfigureAwait(false);
+        var (_, failure) = await ReadReplyAsync(stream, SetAsyncResponse.Parser, null, cancellationToken).ConfigureAwait(false);
         return failure;
     }
 
-    private static async Task<(T? Value, ServerCallException? Failure)> ReadReplyAsync<T>(Stream stream, WireParser<T> parser, CancellationToken cancellationToken)
+    private static async Task<(T? Value, ServerCallException? Failure)> ReadReplyAsync<T>(
+        Stream stream,
+        WireParser<T> parser,
+        byte[]? replyBuffer,
+        CancellationToken cancellationToken)
         where T : WireMessage
     {
         var header = GC.AllocateUninitializedArray<byte>(Frames.ReplyBytes);
@@ -126,7 +139,7 @@ public sealed class PublicBinaryChannel : IDisposable
             size = Frames.ReadExtendedSize(header);
         }
 
-        var body = GC.AllocateUninitializedArray<byte>(size);
+        var body = status == 0 && replyBuffer?.Length == size ? replyBuffer : GC.AllocateUninitializedArray<byte>(size);
         await stream.ReadExactlyAsync(body, cancellationToken).ConfigureAwait(false);
         return status == 0 ? (parser.ParseBorrowed(body), null) : (null, new ServerCallException(Unsafe.BitCast<int, FrameStatus>(status), BinaryCallError.Parser.ParseFrom(body)));
     }

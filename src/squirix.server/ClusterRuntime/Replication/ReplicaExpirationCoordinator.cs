@@ -109,7 +109,9 @@ internal sealed class ReplicaExpirationCoordinator<TEntry> : IAsyncDisposable
             disposal = new ValueTask(_disposeTask);
         }
 
-        FailAll(dropped, new ObjectDisposedException(nameof(ReplicaExpirationCoordinator<>)));
+        foreach (var waiter in dropped)
+            _ = waiter.TrySetException(new ObjectDisposedException(nameof(ReplicaExpirationCoordinator<>)));
+
         return disposal;
     }
 
@@ -154,10 +156,10 @@ internal sealed class ReplicaExpirationCoordinator<TEntry> : IAsyncDisposable
         return waits;
     }
 
-    private static void FailAll(TaskCompletionSource<TEntry?>[] waiters, Exception failure)
+    private static void FailAll(TaskCompletionSource<TEntry?>[] waiters, Task<TEntry?> fault)
     {
         foreach (var waiter in waiters)
-            _ = waiter.TrySetException(failure);
+            _ = waiter.TrySetFromTask(fault);
     }
 
     private static void ThrowIfBadKey((string CacheName, string Key) key)
@@ -174,8 +176,32 @@ internal sealed class ReplicaExpirationCoordinator<TEntry> : IAsyncDisposable
                 _ = _waiting.Remove(key);
         }
 
+        // A failed tombstone run can share one exception across nonadjacent keys.
+        // Capture its dispatch state once, before callers start rethrowing it.
+        Dictionary<Exception, Task<TEntry?>>? faults = null;
         for (var i = 0; i < batch.Waiters.Length; i++)
-            _ = results[i].Failure != null ? batch.Waiters[i].TrySetException(results[i].Failure!) : batch.Waiters[i].TrySetResult(results[i].Entry);
+        {
+            var waiter = batch.Waiters[i];
+            if (results[i].Failure is not { } failure)
+            {
+                _ = waiter.TrySetResult(results[i].Entry);
+                continue;
+            }
+
+            if (faults != null && faults.TryGetValue(failure, out var fault))
+            {
+                _ = waiter.TrySetFromTask(fault);
+                continue;
+            }
+
+            if (!waiter.TrySetException(failure))
+                continue;
+
+            if (faults == null)
+                faults = new Dictionary<Exception, Task<TEntry?>>(ReferenceEqualityComparer.Instance) { [failure] = waiter.Task };
+            else
+                faults.Add(failure, waiter.Task);
+        }
     }
 
     private async Task DisposeCoreAsync()
@@ -231,8 +257,9 @@ internal sealed class ReplicaExpirationCoordinator<TEntry> : IAsyncDisposable
                 _ = _waiting.Remove(key);
         }
 
-        FailAll(batch.Waiters, failure);
-        FailAll(queued, failure);
+        var fault = Task.FromException<TEntry?>(failure);
+        FailAll(batch.Waiters, fault);
+        FailAll(queued, fault);
     }
 
     private async Task RunAsync()

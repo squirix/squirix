@@ -190,8 +190,7 @@ internal sealed class WalCoordinator : IJournalCoordinator, IJournalCoordinatorS
         }
         catch (OperationCanceledException error) when (timeout.IsCancellationRequested)
         {
-            var expired = new TimeoutException("WAL drain timed out.", error);
-            await HandleTimeoutAsync(expired).ConfigureAwait(false);
+            await HandleTimeoutAsync(error).ConfigureAwait(false);
         }
 
         if (ReadyQueue.Failure is { } failure)
@@ -201,14 +200,14 @@ internal sealed class WalCoordinator : IJournalCoordinator, IJournalCoordinatorS
         }
     }
 
-    private async Task HandleTimeoutAsync(TimeoutException expired)
+    private async Task HandleTimeoutAsync(OperationCanceledException cause)
     {
         var pending = ReadyQueue.Outstanding;
-        var released = ReadyQueue.ApplyWindow!.ReleaseWaiters(expired);
+        var released = ReadyQueue.ApplyWindow!.ReleaseWaiters(CreateTimeout);
         if (_finished.Task.IsCompleted)
         {
             DiagnosticsLog.JournalInFlightApplyWaitTimedOut(_log);
-            throw expired;
+            throw CreateTimeout();
         }
 
         DiagnosticsLog.JournalThreadJoinTimedOut(_log, released, pending);
@@ -228,7 +227,13 @@ internal sealed class WalCoordinator : IJournalCoordinator, IJournalCoordinatorS
         }
 
         DiagnosticsLog.JournalThreadLeakedOnShutdownTimeout(_log, released, ReadyQueue.Outstanding);
-        throw expired;
+        throw CreateTimeout();
+
+        // Concurrent awaiters rethrow their exception. Sharing one timeout can repeatedly copy its growing stack.
+        TimeoutException CreateTimeout()
+        {
+            return new TimeoutException("WAL drain timed out.", cause);
+        }
     }
 
     private async ValueTask<BarrierLease> EnterBarrierAsync(string holder, CancellationToken token)

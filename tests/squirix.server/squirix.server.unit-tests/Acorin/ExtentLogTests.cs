@@ -75,10 +75,14 @@ public sealed class ExtentLogTests
 
     /// <summary>Physical exhaustion after a write rewinds the unpublished suffix and allows retry.</summary>
     /// <param name="failedWrite">Which chunk writes bytes before receiving the injected exhaustion error.</param>
+    /// <param name="split">Whether to append a prefix and payload together.</param>
     [Test]
-    [Arguments(1)]
-    [Arguments(2)]
-    public async Task DiskFullPreservesTailAndAllowsRetry(int failedWrite)
+    [Arguments(1, false)]
+    [Arguments(2, false)]
+    [Arguments(1, true)]
+    [Arguments(2, true)]
+    [Arguments(3, true)]
+    public async Task DiskFullPreservesTailAndAllowsRetry(int failedWrite, bool split)
     {
         using var folder = new TempDirectory("acorin");
         using var writer = new ExtentLog.Writer();
@@ -93,14 +97,15 @@ public sealed class ExtentLogTests
             throw new IOException("Injected full scratch volume.", space);
         };
 
-        _ = NodeExceptionAssert.For<ScratchCapacityException>().Throws(log, static extentLog => extentLog.Write(6, new byte[ExtentBytes]));
+        _ = NodeExceptionAssert.For<ScratchCapacityException>().Throws((log, split), static state =>
+            state.log.Write(6, new byte[ExtentBytes], state.split ? "prefix"u8 : default));
         _ = await Assert.That(ReadsExpected(log, 0, "before"u8)).IsTrue();
         _ = await Assert.That(Directory.GetFiles(folder).Length).IsEqualTo(1);
         _ = NodeExceptionAssert.For<EndOfStreamException>().Throws(log, static extentLog => extentLog.ReadExactly(6, stackalloc byte[1]));
         log.AfterExtentWrite = null;
-        log.Write(6, "after"u8);
+        log.Write(6, "after"u8, split ? "prefix"u8 : default);
         Sync(log);
-        _ = await Assert.That(ReadsExpected(log, 0, "beforeafter"u8)).IsTrue();
+        _ = await Assert.That(ReadsExpected(log, 0, split ? "beforeprefixafter"u8 : "beforeafter"u8)).IsTrue();
     }
 
     /// <summary>Flush failure reaches sync, subsequent writes and shutdown while files are reclaimed.</summary>

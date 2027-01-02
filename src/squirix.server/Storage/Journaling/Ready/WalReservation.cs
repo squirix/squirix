@@ -182,7 +182,7 @@ internal sealed class WalReservation
             if (records.Length > _recordBound)
                 throw new InvalidDataException("WAL group exceeds reserved count.");
 
-            var block = PreparedWalBlock.Prepare(records, _payloadBound, true, tailOwner != null);
+            var block = PreparedWalBlock.Prepare(records, _payloadBound, true);
             _block = block;
             _owner.ApplyWindow?.Refund(_recordBound - records.Length);
             _recordBound = records.Length;
@@ -226,7 +226,7 @@ internal sealed class WalReservation
             _replica.Synced(0);
         }
 
-        _ = _completion.TrySetException(error);
+        _owner.Failures.FailWrite(_completion, error);
         if (_replica != null)
             _ = _completion.Task.Exception;
     }

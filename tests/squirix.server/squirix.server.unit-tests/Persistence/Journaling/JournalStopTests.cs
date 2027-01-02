@@ -222,6 +222,51 @@ public sealed class JournalStopTests : IsolatedStorageTestBase
         _ = await Assert.That(journal.Recover(string.Empty, 0, cancellationToken)).IsEqualTo(key.ToString());
     }
 
+    /// <summary>Each admitted write owns its shutdown timeout, including a write published after the drain sweep.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StopTimeoutIsolatedPerWrite(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, StopBudget, new EventRecordingLogger(), cancellationToken);
+        var queue = journal.Journal.ReadyQueue;
+        journal.Writer.Write.Arm();
+        var first = await queue.TakeAsync(0, 64, cancellationToken);
+        first.PublishRemove(CacheKey.Default("first"));
+        await journal.Writer.Write.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        var second = await queue.TakeAsync(0, 64, cancellationToken);
+        second.PublishRemove(CacheKey.Default("second"));
+        var late = await queue.TakeAsync(0, 64, cancellationToken);
+        try
+        {
+            var stop = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(journal.StopStalledAsync(), StallTimeout, TimeProvider.System, cancellationToken);
+            late.PublishRemove(CacheKey.Default("late"));
+            var one = await NodeAsyncAssert.ThrowsAsync<TimeoutException, ulong>(first.Completion, StallTimeout, TimeProvider.System, cancellationToken);
+            var two = await NodeAsyncAssert.ThrowsAsync<TimeoutException, ulong>(second.Completion, StallTimeout, TimeProvider.System, cancellationToken);
+            var three = await NodeAsyncAssert.ThrowsAsync<TimeoutException, ulong>(late.Completion, StallTimeout, TimeProvider.System, cancellationToken);
+
+            _ = await Assert.That(stop.InnerException).IsAssignableTo<OperationCanceledException>();
+            foreach (var error in new[] { one, two, three })
+            {
+                _ = await Assert.That(error).IsNotSameReferenceAs(stop);
+                _ = await Assert.That(error.Message).IsEqualTo(stop.Message);
+                _ = await Assert.That(error.InnerException).IsSameReferenceAs(stop.InnerException);
+            }
+
+            _ = await Assert.That(one).IsNotSameReferenceAs(two);
+            _ = await Assert.That(one).IsNotSameReferenceAs(three);
+            _ = await Assert.That(two).IsNotSameReferenceAs(three);
+        }
+        finally
+        {
+            if (late.IsTaken)
+                late.Abort();
+            journal.Writer.Write.Release();
+        }
+
+        await journal.Journal.StopAsync().AsTask().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(queue.Outstanding).IsEqualTo(0);
+    }
+
     /// <summary>A stop after the journal stopped, or was disposed, replays the outcome instead of tearing down again.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
