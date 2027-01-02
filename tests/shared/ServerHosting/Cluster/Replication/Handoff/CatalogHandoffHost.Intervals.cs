@@ -49,7 +49,7 @@ internal static partial class CatalogHandoffHost
 
     private static partial class CursorHandoff
     {
-        internal static async Task IntervalsAsync((ServerApplication App, Uri Address)[] nodes, CursorHosts control, CancellationToken token)
+        internal static async Task IntervalsAsync((ServerApplication App, Uri Address)[] nodes, CursorHosts control, ReplicaNetworkFaults? election, CancellationToken token)
         {
             var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
             var catalog = metadata.App.Services.Require<CatalogHostState>();
@@ -61,7 +61,11 @@ internal static partial class CatalogHandoffHost
             var groups = (Source: parent.Owner.ToString("N"), Target: target.ToString("N"));
             var pair = await CreateRace.FindAsync(nodes, groups, null, token);
             await CreateRace.WaitForViewsAsync(pair, view.Revision, token);
-            var (compare, plan, upper, large, first, middle) = await SealIntervalsAsync(nodes, metadata, catalog, pair, (parent, target), keys, token);
+            var (compare, large) = await PrepareIntervalsAsync(nodes, pair.Source, parent, keys, token);
+            metadata = await ReservationLeaderAsync(nodes, (metadata, view), (parent, target), keys, election, token);
+            catalog = metadata.App.Services.Require<CatalogHostState>();
+
+            var (plan, upper, first, middle) = await SealIntervalsAsync(metadata, catalog, pair, (parent, target), keys, token);
             using var source = CreateBinaryChannel(pair.Source.Address);
             await CatalogSourceAssertions.VerifyRefusedAsync(new CacheWireClient(source), compare.Key, token, compare);
             await CursorWire.VerifyFencedAsync(pair, parent.Epoch, [keys.NativeTail], null, token);
@@ -121,32 +125,71 @@ internal static partial class CatalogHandoffHost
             _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable));
         }
 
-        private static async Task<(UpdateAsyncRequest Compare, Guid Plan, HandoffBoundary Upper, string Large, RangeTransferIdentity First, RangeTransferIdentity Middle)>
-            SealIntervalsAsync(
-                (ServerApplication App, Uri Address)[] nodes,
-                Authority metadata,
-                CatalogHostState catalog,
-                (Authority Source, Authority Target) pair,
-                (RangeRoute Parent, Guid Target) range,
-                CursorKeys keys,
-                CancellationToken token)
+        private static async Task<Authority> ReservationLeaderAsync(
+            (ServerApplication App, Uri Address)[] nodes,
+            (Authority Leader, CatalogCheckpoint View) initial,
+            (RangeRoute Parent, Guid Target) range,
+            CursorKeys keys,
+            ReplicaNetworkFaults? election,
+            CancellationToken token)
         {
-            var (parent, target) = range;
-            var followerIndex = Array.FindIndex(nodes, node => node.App != pair.Source.App);
+            if (election != null)
+                await FullRestart.RangeRestart.ElectSuccessorAsync(nodes, initial.Leader, election, token);
+
+            // Data writes do not establish which node still leads the catalog.
+            var leader = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
+            await WaitForCatalogAsync(leader, initial.View.Revision, token);
+            var ready = State(leader);
+            foreach (var key in new[] { keys.Prefix, keys.NativeTail, keys.RespTail })
+            {
+                _ = await Assert.That(NativeRangeAuthority.TryResolve(ready, CursorWire.Cache, key, out var route)).IsTrue();
+                _ = await Assert.That(route.Parent).IsEqualTo(range.Parent);
+            }
+
+            foreach (var group in new[] { range.Parent.Owner, range.Target })
+            {
+                var configuration = RangeDecisionLedger.Configuration(initial.View, group);
+                _ = await Assert.That(configuration).IsGreaterThan(0UL);
+                _ = await Assert.That(RangeDecisionLedger.Configuration(ready, group)).IsEqualTo(configuration);
+            }
+
+            return leader;
+        }
+
+        private static async Task<(UpdateAsyncRequest Compare, string Large)> PrepareIntervalsAsync(
+            (ServerApplication App, Uri Address)[] nodes,
+            Authority source,
+            RangeRoute parent,
+            CursorKeys keys,
+            CancellationToken token)
+        {
+            var followerIndex = Array.FindIndex(nodes, node => node.App != source.App);
             if (followerIndex < 0)
                 throw new InvalidOperationException("The handoff requires a follower.");
             var follower = nodes[followerIndex];
             var compare = await VerifyDirectAsync(
-                ((pair.Source.App, pair.Source.Address), follower),
-                (keys.NativeTail, parent, CursorWire.DirectHint(pair.Source, "default", keys.NativeTail, parent.Epoch)),
+                ((source.App, source.Address), follower),
+                (keys.NativeTail, parent, CursorWire.DirectHint(source, "default", keys.NativeTail, parent.Epoch)),
                 token);
+            var large = new string('v', (HandoffFields.ImageChunkBytes * 2) + 17);
+            await PutNativeAsync(source, keys.Prefix, "before", token);
+            await PutNativeAsync(source, keys.NativeTail, large, token);
+            await PutNativeAsync(source, keys.RespTail, "untouched", token);
+            return (compare, large);
+        }
+
+        private static async Task<(Guid Plan, HandoffBoundary Upper, RangeTransferIdentity First, RangeTransferIdentity Middle)> SealIntervalsAsync(
+            Authority metadata,
+            CatalogHostState catalog,
+            (Authority Source, Authority Target) pair,
+            (RangeRoute Parent, Guid Target) range,
+            CursorKeys keys,
+            CancellationToken token)
+        {
+            var (parent, target) = range;
             var plan = Guid.NewGuid();
             var lower = HandoffBoundary.FromKey(CursorWire.Cache, Encoding.UTF8.GetBytes(keys.Prefix));
             var upper = HandoffBoundary.FromKey(CursorWire.Cache, Encoding.UTF8.GetBytes(keys.NativeTail));
-            var large = new string('v', (HandoffFields.ImageChunkBytes * 2) + 17);
-            await PutNativeAsync(pair.Source, keys.Prefix, "before", token);
-            await PutNativeAsync(pair.Source, keys.NativeTail, large, token);
-            await PutNativeAsync(pair.Source, keys.RespTail, "untouched", token);
             var first = await ReserveRangeAsync(metadata, parent, target, plan, null, lower, token);
             await AdvanceToAsync(metadata, first, CursorCut.Released, token);
             var middle = await ReserveRangeAsync(metadata, parent, target, plan, lower, upper, token);
@@ -160,7 +203,7 @@ internal static partial class CatalogHandoffHost
             var seal = await RangeHandoffDriver.ReadLocalAsync(pair.Target.Committer, target, middle, token);
             _ = await Assert.That(seal!.Sequence).IsEqualTo(3);
             _ = await Assert.That(seal.Step).IsEqualTo(RangeTransferStep.Seal);
-            return (compare, plan, upper, large, first, middle);
+            return (plan, upper, first, middle);
         }
 
         private static async Task<UpdateAsyncRequest> VerifyDirectAsync(

@@ -28,10 +28,15 @@ internal static partial class CatalogHandoffHost
                 probe: (nodes, _, stopping) => FullRestart.RangeRestart.VerifyElectionBeforeReserveAsync(nodes, network, stopping));
         }
 
-        internal static Task FrozenIntervalAsync(CancellationToken token) => TransferRunner.RunHandoffAsync(
-            new ScenarioOptions(FunctionalTransfer: true),
-            token,
-            probe: CursorHandoff.IntervalsAsync);
+        internal static Task FrozenIntervalAsync(CancellationToken token, bool elect = false)
+        {
+            var network = elect ? new ReplicaNetworkFaults() : null;
+            return TransferRunner.RunHandoffAsync(
+                new ScenarioOptions(FunctionalTransfer: true),
+                token,
+                network,
+                probe: (nodes, control, stopping) => CursorHandoff.IntervalsAsync(nodes, control, network, stopping));
+        }
 
         internal static Task FrozenRangeAsync(CancellationToken token) => TransferRunner.RunHandoffAsync(
             new ScenarioOptions(FunctionalTransfer: true),
