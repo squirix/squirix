@@ -6,42 +6,30 @@ namespace Squirix.Server.Acorin.Staging;
 /// <summary>Rejects unexpected symlinks and junctions in directory path chains.</summary>
 internal static class ScratchDirectorySymlinkGuard
 {
-    /// <summary>Walks from <paramref name="baseFull" /> (or the drive root) toward <paramref name="full" /> and rejects forbidden links.</summary>
+    /// <summary>Walks from the filesystem root toward <paramref name="full" /> and rejects forbidden links.</summary>
     /// <param name="full">Absolute target path.</param>
-    /// <param name="baseFull">Optional absolute base path already validated.</param>
     /// <exception cref="IOException">
     /// Thrown when a non-allowlisted symlink or junction is found in the chain, or when the link status of an existing segment cannot be determined
     /// (fail closed).
     /// </exception>
-    internal static void EnsureNoSymlinksInChain(string full, string? baseFull) => EnsureNoSymlinksInChain(full, baseFull, IsSymlink);
-
-    /// <summary>Same as <see cref="EnsureNoSymlinksInChain(string, string?)" /> with an injectable link-status probe.</summary>
-    /// <param name="full">Absolute target path.</param>
-    /// <param name="baseFull">Optional absolute base path already validated.</param>
-    /// <param name="isSymlink">Probe that reports whether an existing segment is a link and throws <see cref="IOException" /> when undeterminable.</param>
-    /// <exception cref="IOException">Thrown when a forbidden link is found or the probe cannot determine the link status.</exception>
-    internal static void EnsureNoSymlinksInChain(string full, string? baseFull, Func<FileSystemInfo, bool> isSymlink)
+    internal static void EnsureNoSymlinksInChain(string full)
     {
-        if (!TryPrepareChainWalk(full, baseFull, out var cur, out var relative))
+        if (!TryPrepareChainWalk(full, out var cur, out var relative))
             return;
 
         while (ScratchPath.TryReadNextSegment(ref relative, out var segment))
         {
-            if (!TryAdvancePastExistingSegment(segment, ref cur, isSymlink))
+            if (!TryAdvancePastExistingSegment(segment, ref cur))
                 break;
         }
     }
 
-    /// <summary>Throws when <paramref name="full" /> is a symlink/junction and <paramref name="forbidSymlinks" /> is <see langword="true" />.</summary>
+    /// <summary>Throws when the target directory is a symlink or junction.</summary>
     /// <param name="full">Absolute directory path.</param>
     /// <param name="created"><see langword="true" /> when the directory was just created.</param>
-    /// <param name="forbidSymlinks">When <see langword="false" />, the check is skipped.</param>
     /// <exception cref="IOException">Thrown when the target is a symlink or junction, or when its link status cannot be determined (fail closed).</exception>
-    internal static void EnsureRegularDirectory(string full, bool created, bool forbidSymlinks)
+    internal static void EnsureRegularDirectory(string full, bool created)
     {
-        if (!forbidSymlinks)
-            return;
-
         var info = new DirectoryInfo(full);
         if (!IsSymlink(info))
             return;
@@ -83,14 +71,14 @@ internal static class ScratchDirectorySymlinkGuard
         }
     }
 
-    private static bool TryAdvancePastExistingSegment(ReadOnlySpan<char> segment, ref string cur, Func<FileSystemInfo, bool> isSymlink)
+    private static bool TryAdvancePastExistingSegment(ReadOnlySpan<char> segment, ref string cur)
     {
         cur = Path.Join(cur.AsSpan(), segment);
         var di = new DirectoryInfo(cur);
         if (!di.Exists)
             return false;
 
-        if (!isSymlink(di))
+        if (!IsSymlink(di))
             return true;
 
         // macOS ships compatibility symlinks (/var -> /private/var, /tmp -> /private/tmp, /etc -> /private/etc).
@@ -102,9 +90,9 @@ internal static class ScratchDirectorySymlinkGuard
         return true;
     }
 
-    private static bool TryPrepareChainWalk(string full, string? baseFull, out string cur, out ReadOnlySpan<char> relative)
+    private static bool TryPrepareChainWalk(string full, out string cur, out ReadOnlySpan<char> relative)
     {
-        var start = baseFull ?? Path.GetPathRoot(full)!;
+        var start = Path.GetPathRoot(full)!;
         relative = full.AsSpan(start.Length);
         while (relative.Length > 0 && ScratchDirectoryPathHelpers.IsDirectorySeparator(relative[0]))
             relative = relative[1..];

@@ -96,7 +96,7 @@ internal sealed class DiskStore : IDisposable
         _window = new WriteWindow(WriteWindowTuner.MinBytes, ramHeads ? 0 : 8L * buckets);
         _closeWindow = CloseWindow;
         _writeback.NextHint = ChunkBytes;
-        ScratchDirectorySymlinkGuard.EnsureNoSymlinksInChain(Path.GetDirectoryName(_generation.Stem)!, null);
+        ScratchDirectorySymlinkGuard.EnsureNoSymlinksInChain(Path.GetDirectoryName(_generation.Stem)!);
         _ownership = ScratchFile.OpenPrivate(_generation.Stem + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         try
         {
@@ -897,7 +897,7 @@ internal sealed class DiskStore : IDisposable
                 throw new InvalidDataException("Invalid generation identifier");
             RecordReader.ReadExactly(input, bytes, 0);
             var directory = CompactionDirectory(stem);
-            ScratchDirectorySymlinkGuard.EnsureRegularDirectory(directory, false, true);
+            ScratchDirectorySymlinkGuard.EnsureRegularDirectory(directory, false);
             return Path.Join(directory, new Guid(bytes).ToString("N"));
         }
 
@@ -989,7 +989,7 @@ internal sealed class DiskStore : IDisposable
 
         private static SafeFileHandle CreateCompactionIndex(string path, Func<string, FileOptions, SafeFileHandle>? createTemporary)
         {
-            _ = SafeDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
+            SafeDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
             return (createTemporary ?? CreateFile)(path, FileOptions.RandomAccess);
         }
 
@@ -1016,7 +1016,7 @@ internal sealed class DiskStore : IDisposable
             var directory = CompactionDirectory(owner._generation.Stem);
             if (!Directory.Exists(directory))
                 return;
-            ScratchDirectorySymlinkGuard.EnsureRegularDirectory(directory, false, true);
+            ScratchDirectorySymlinkGuard.EnsureRegularDirectory(directory, false);
 
             foreach (var entry in Directory.EnumerateFiles(directory))
             {
