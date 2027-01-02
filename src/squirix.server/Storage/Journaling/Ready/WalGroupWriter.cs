@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,7 +19,7 @@ internal sealed class WalGroupWriter : IDisposable
     private readonly WalSegmentStore? _store;
     private readonly WalFlushWindow _window;
     private readonly List<WalReservation> _batch = [];
-    private readonly byte[] _staging;
+    private byte[] _staging = [];
     private WalReservation? _next;
     private long _used;
     private long _oldest;
@@ -46,7 +47,6 @@ internal sealed class WalGroupWriter : IDisposable
         _window = window;
         _written = recovered;
         _durable = recovered;
-        _staging = GC.AllocateUninitializedArray<byte>(window.MaxBytes);
     }
 
     internal ulong DurableThrough => Volatile.Read(ref _durable);
@@ -187,6 +187,16 @@ internal sealed class WalGroupWriter : IDisposable
 
     private TimeSpan Commit()
     {
+        // Grow before opening a segment. Skip intermediate multi-megabyte allocations on the way to a full window.
+        if (_bytes > _staging.Length && _bytes <= _window.MaxBytes)
+        {
+            const int smallBatchLimit = 256 * 1024;
+            var capacity = _bytes <= smallBatchLimit
+                ? Math.Min(_window.MaxBytes, int.CreateChecked(BitOperations.RoundUpToPowerOf2(uint.CreateChecked(_bytes))))
+                : _window.MaxBytes;
+            _staging = GC.AllocateUninitializedArray<byte>(capacity);
+        }
+
         var first = checked(_written + 1);
         var created = _used == 0 || _batch[0].Block.RequiresRoll(_used, _queue.SegmentSize);
         if (created && !TryOpen(first))
