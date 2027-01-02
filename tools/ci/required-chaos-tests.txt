@@ -24,6 +24,8 @@ OperatorExpandsFounders(5)
 ConditionalAddReportsLostResponse
 ConditionalOpsApplyOnceAcrossFailover
 ContinuesOnAlternateEndpointAfterLoss
+ElectionPreservesDeadline(3)
+ElectionPreservesDeadline(5)
 ExpiredEntryDoesNotReappear
 ExpiredEntryDoesNotReappearAfterFailover(3)
 ExpiredEntryDoesNotReappearAfterFailover(5)
@@ -38,6 +40,8 @@ LeaderStopWithoutFailoverMissesBound
 LostRespReplyPreservesNewerWrite(1)
 LostRespReplyPreservesNewerWrite(3)
 MajorityRecoversAfterLeaderStop
+MinorityRetryPreservesExpiry(3)
+MinorityRetryPreservesExpiry(5)
 NonMemberEntriesReachNewLeader
 OwnerRejectsOversizedRespRead(1)
 OwnerRejectsOversizedRespRead(3)
@@ -78,6 +82,9 @@ AdmittedPreferredVoterTakesFirstTenure
 AuthenticatedIngressRejectsDiscovery
 BootstrapReportsProofBlocker
 DisconnectedClientCannotProveRefusal
+ElectionReceiptSurvivesCompaction
+EvaluationOwnerStopsBeforeSampling
+FrozenIntervalAfterCatalogElection
 FrozenIntervalRefusesLiveTraffic
 FrozenRangeRefusesLiveTraffic
 LateVoterInstallsCatalogAndSuffix

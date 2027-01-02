@@ -44,7 +44,8 @@ runs:
         DOTNET_NOLOGO: "1"
         DOTNET_CLI_TELEMETRY_OPTOUT: "1"
         SUITE: ${{ inputs.suite }}
-      run: dotnet run --file tools/ci/select-test-suite.cs -- "$SUITE" >> "$GITHUB_OUTPUT"
+        FRAMEWORK: ${{ inputs.framework }}
+      run: dotnet run --file tools/ci/select-test-suite.cs -- "$SUITE" "$FRAMEWORK" >> "$GITHUB_OUTPUT"
 
     - name: Prepare register checks
       if: contains(steps.select.outputs.runs, 'e2e-failover') || contains(steps.select.outputs.runs, 'protocol-model') || contains(steps.select.outputs.runs, 'Squirix.ChaosTests')
@@ -139,7 +140,7 @@ runs:
             host="$(dirname "$project")/bin/Release/${{ inputs.framework }}/$(basename "$project" .csproj).dll"
             results="${{ github.workspace }}/TestResults"
             coverage_args=()
-            if [[ "$lane" != all ]]; then
+            if [[ "$lane" != all || "$SUITE" == platform-chaos ]]; then
               results="$results/$name"
               mkdir -p "$results"
             fi
@@ -199,7 +200,7 @@ runs:
           macOS) cpus=$(sysctl -n hw.logicalcpu) ;;
           Windows) cpus=$NUMBER_OF_PROCESSORS ;;
         esac
-        if [[ "$SUITE" != desktop && "$SUITE" != ubuntu && "$SUITE" != arm ]] || (( cpus < 2 )); then
+        if [[ "$SUITE" != desktop && "$SUITE" != ubuntu && "$SUITE" != arm && "$SUITE" != platform-chaos ]] || (( cpus < 2 )); then
           run_suites all
           exit $?
         fi
