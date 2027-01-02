@@ -7,7 +7,7 @@ using Squirix.Server.Utils;
 
 namespace Squirix.Server.Storage.Journaling.Codec;
 
-/// <summary>One indivisible group. The caller retains any immutable entry tail through the write.</summary>
+/// <summary>One indivisible group. The block retains any immutable entry tail through the write.</summary>
 internal sealed class PreparedWalBlock
 {
     internal const int MaxGroupBytes = 8 * 1024 * 1024;
@@ -36,9 +36,9 @@ internal sealed class PreparedWalBlock
     internal int TotalLength => WalBlockHeader.Size + _prefix.Length + _tail.Length + WalBlockHeader.TrailerSize;
 
     internal static PreparedWalBlock Prepare(ReadOnlySpan<JournalRecord> records) =>
-        Prepare(records, JournalSegmentLimits.MaxFramePayloadBytes, false, true);
+        Prepare(records, JournalSegmentLimits.MaxFramePayloadBytes, false);
 
-    internal static PreparedWalBlock Prepare(ReadOnlySpan<JournalRecord> records, int bound, bool pooled, bool borrowTail)
+    internal static PreparedWalBlock Prepare(ReadOnlySpan<JournalRecord> records, int bound, bool pooled)
     {
         if (records.Length is < 1 or > MaxRecords)
             throw new InvalidDataException("Invalid WAL group count.");
@@ -51,7 +51,7 @@ internal sealed class PreparedWalBlock
             if (length > bound)
                 throw new InvalidDataException("WAL block exceeds its reservation.");
 
-            var writer = borrowTail && records.Length == 1 && records[0].Operation == JournalOperationKind.Put
+            var writer = records.Length == 1 && records[0].Operation == JournalOperationKind.Put
                 ? records[0].PutPayload.Segmented
                 : null;
             var tail = RetainTail(writer, out var retainedTail);
@@ -136,17 +136,16 @@ internal sealed class PreparedWalBlock
     private static ReadOnlyMemory<byte> RetainTail(ISegmentedJournalEntryWriter? writer, out int retained)
     {
         var tail = writer?.ImmutableTail ?? default;
-        retained = tail.Length;
-        if (tail.Length <= MaxGroupBytes || !MemoryMarshal.TryGetArray(tail, out var segment) || segment.Array == null)
-            return tail;
+        retained = 0;
+        if (tail.IsEmpty || !MemoryMarshal.TryGetArray(tail, out var segment) || segment.Array == null)
+            return default;
 
         // Charge the entire backing array. Copy if the slice would exceed the twofold reservation.
-        retained = segment.Array.Length;
-        if (retained <= 2L * tail.Length)
-            return tail;
+        if (segment.Array.Length > 2L * tail.Length)
+            return default;
 
-        retained = 0;
-        return default;
+        retained = segment.Array.Length;
+        return tail;
     }
 
     private static void EncodeRecord(JournalRecord record, Span<byte> body, in EncodeContext context, ISegmentedJournalEntryWriter? writer)

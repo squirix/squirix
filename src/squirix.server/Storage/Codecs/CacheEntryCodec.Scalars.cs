@@ -11,11 +11,8 @@ namespace Squirix.Server.Storage.Codecs;
 
 internal static partial class CacheEntryCodec
 {
-    internal static int WriteStoredPrefix(in StoredValue value, Span<byte> destination)
-    {
-        var kind = CacheEntryValueEncoding.PayloadKind(value.Kind);
-        return CacheEntryValueWriteCodec.WritePayloadPrefix(kind, value.Memory.Length, destination);
-    }
+    internal static int WriteStoredPrefix(StoredValueKind kind, int length, Span<byte> destination) =>
+        CacheEntryValueWriteCodec.WritePayloadPrefix(CacheEntryValueEncoding.PayloadKind(kind), length, destination);
 
     /// <summary>Value encoding helpers for <see cref="CacheEntryCodec" />.</summary>
     private static class CacheEntryValueEncoding

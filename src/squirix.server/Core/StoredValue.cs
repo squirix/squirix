@@ -52,6 +52,8 @@ internal readonly record struct StoredValue
 
     internal bool IsPageRecord => IsSlice && (Integer & (1L << 24)) != 0;
 
+    internal bool IsPageSlice => IsSlice && (Integer & PayloadSuffix) == 0;
+
     internal bool IsReference => ReferenceEquals(_payload, ReferenceMarker);
 
     internal bool IsSlice => Integer < 0 && _payload != null && !ReferenceEquals(_payload, IntegerMarker) && !ReferenceEquals(_payload, DoubleMarker) && !IsReference;
