@@ -137,6 +137,52 @@ public sealed class CombinedMutationTests : IsolatedStorageTestBase
         _ = await Assert.That(trace.Failed).IsEqualTo(fail);
     }
 
+    /// <summary>A failed flush faults each active call independently and preserves an early cancellation.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task IsolatedCommitFailures(CancellationToken token)
+    {
+        using var ledger = CreateLedger(Dir);
+        using var device = new StallableJournalSegmentWriter();
+        await using var journal = await OpenAsync(Dir, ledger, device, token);
+        var state = new Fixture(journal, TimeProvider.System);
+        using var cancel = new CancellationTokenSource();
+        var pause = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = state.HoldAsync(pause, token);
+        var first = state.SetAsync("first", token);
+        var cancelled = state.SetAsync("cancelled", cancel.Token);
+        var next = state.SetAsync("next", token);
+        var add = state.AddAsync("dependent", token);
+        await cancel.CancelAsync();
+        device.Flush.Arm();
+        pause.SetResult(true);
+        _ = await held;
+        try
+        {
+            await device.Flush.Entered.WaitAsync(Bound, TimeProvider.System, token);
+            device.Flush.ReleaseWithFailure(new IOException("shared sync failed"));
+        }
+        finally
+        {
+            device.ReleaseAll();
+        }
+
+        var cancellation = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(cancelled, Bound, TimeProvider.System, token);
+        _ = await Assert.That(cancellation.CancellationToken).IsEqualTo(cancel.Token);
+        var failures = new HashSet<SquirixException>(ReferenceEqualityComparer.Instance);
+        foreach (var write in new[] { first, next, add })
+        {
+            var failure = await NodeAsyncAssert.ThrowsAsync<SquirixException>(write, Bound, TimeProvider.System, token);
+            _ = await Assert.That(failures.Add(failure)).IsTrue();
+            _ = await Assert.That(failure.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+            _ = await Assert.That(failure.Error).IsEqualTo("CommitOutcomeUnknown");
+            _ = await Assert.That(failure.Detail).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
+        }
+
+        _ = await Assert.That(state.Read(token)).IsNull();
+        _ = await Assert.That(state.Executor.HeldKeyCount).IsEqualTo(0);
+    }
+
     /// <summary>Remove cancelled submissions before deciding presence, then inherit the exact metadata.</summary>
     /// <param name="cancelFirst">Cancel the leading set as well as the middle set.</param>
     /// <param name="token">Test cancellation.</param>
