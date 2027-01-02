@@ -36,6 +36,8 @@ internal static class GroupLogCodec
     /// <summary>Fixed body byte count: logIndex(8) + term(8) + payloadLength(4).</summary>
     private const int FrameFixedByteCount = sizeof(ulong) + sizeof(ulong) + sizeof(int);
 
+    private const int FrameHeaderSize = FramePreambleByteCount + FrameLengthFieldSize + FrameFixedByteCount;
+
     /// <summary>Byte size of the body-length field opening every frame.</summary>
     private const int FrameLengthFieldSize = sizeof(int);
 
@@ -84,7 +86,7 @@ internal static class GroupLogCodec
         const string message = "Log frame payload exceeds the maximum allowed length and cannot be restored on read.";
         return len > MaxFrameBodyLength - FrameFixedByteCount
             ? throw new InvalidDataException(message)
-            : FramePreambleByteCount + FrameLengthFieldSize + FrameFixedByteCount + len + CrcByteCount;
+            : FrameHeaderSize + len + CrcByteCount;
     }
 
     /// <summary>Computes the encoded length of a metadata payload.</summary>
@@ -105,27 +107,26 @@ internal static class GroupLogCodec
     internal static void EncodeFrame(Span<byte> buffer, in FollowerLogEntry entry)
     {
         var payload = entry.PayloadSpan;
-        if (payload.Length > MaxFrameBodyLength - FrameFixedByteCount)
-            throw new InvalidDataException("Log frame payload exceeds the maximum allowed length and cannot be restored on read.");
+        _ = ComputeFrameEncodedLength(payload.Length);
+        WriteFrameHeader(buffer, in entry);
+        payload.CopyTo(buffer[FrameHeaderSize..]);
+        var end = FrameHeaderSize + payload.Length;
+        BinaryPrimitives.WriteUInt32LittleEndian(buffer[end..], Crc32C.Compute(buffer[sizeof(uint)..end]));
+    }
 
-        var bodyLength = FrameFixedByteCount + payload.Length;
-        var offset = 0;
-        BinaryPrimitives.WriteUInt32LittleEndian(buffer[offset..], FrameMagic);
-        offset += 4;
-        buffer[offset] = FrameVersion;
-        offset++;
-        BinaryPrimitives.WriteInt32LittleEndian(buffer[offset..], bodyLength);
-        offset += 4;
-        BinaryPrimitives.WriteUInt64LittleEndian(buffer[offset..], entry.LogIndex);
-        offset += 8;
-        BinaryPrimitives.WriteUInt64LittleEndian(buffer[offset..], entry.Term);
-        offset += 8;
-        BinaryPrimitives.WriteInt32LittleEndian(buffer[offset..], payload.Length);
-        offset += 4;
-        payload.CopyTo(buffer[offset..]);
-        offset += payload.Length;
+    /// <summary>Frames the immutable log payload without copying it into a contiguous write buffer.</summary>
+    /// <param name="entry">The entry retained by the log.</param>
+    /// <returns>The header, original payload and checksum in file order.</returns>
+    internal static ReadOnlyMemory<byte>[] EncodeFrameParts(in FollowerLogEntry entry)
+    {
+        _ = ComputeFrameEncodedLength(entry.Payload.Length);
+        var framing = GC.AllocateUninitializedArray<byte>(FrameHeaderSize + CrcByteCount);
+        WriteFrameHeader(framing, in entry);
 
-        BinaryPrimitives.WriteUInt32LittleEndian(buffer[offset..], Crc32C.Compute(buffer[4..offset]));
+        // As in the contiguous format, the CRC starts at the version byte, after the magic.
+        var crc = Crc32C.Append(Crc32C.InitialValue, framing.AsSpan(sizeof(uint), FrameHeaderSize - sizeof(uint)));
+        BinaryPrimitives.WriteUInt32LittleEndian(framing.AsSpan(FrameHeaderSize), Crc32C.Finalize(Crc32C.Append(crc, entry.PayloadSpan)));
+        return [framing.AsMemory(0, FrameHeaderSize), entry.Payload, framing.AsMemory(FrameHeaderSize)];
     }
 
     /// <summary>Encodes metadata into a caller-provided buffer of at least <see cref="ComputeMetaEncodedLength" /> bytes.</summary>
@@ -422,6 +423,23 @@ internal static class GroupLogCodec
         offset += 4;
         value.CopyTo(buffer[offset..]);
         offset += value.Length;
+    }
+
+    private static void WriteFrameHeader(Span<byte> buffer, in FollowerLogEntry entry)
+    {
+        var bodyLength = FrameFixedByteCount + entry.Payload.Length;
+        var offset = 0;
+        BinaryPrimitives.WriteUInt32LittleEndian(buffer[offset..], FrameMagic);
+        offset += 4;
+        buffer[offset] = FrameVersion;
+        offset++;
+        BinaryPrimitives.WriteInt32LittleEndian(buffer[offset..], bodyLength);
+        offset += 4;
+        BinaryPrimitives.WriteUInt64LittleEndian(buffer[offset..], entry.LogIndex);
+        offset += 8;
+        BinaryPrimitives.WriteUInt64LittleEndian(buffer[offset..], entry.Term);
+        offset += 8;
+        BinaryPrimitives.WriteInt32LittleEndian(buffer[offset..], entry.Payload.Length);
     }
 
     private static void WriteString(Span<byte> buffer, string value, ref int offset)

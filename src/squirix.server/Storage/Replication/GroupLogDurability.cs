@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
@@ -137,7 +138,7 @@ internal sealed class GroupLogDurability : IDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         Reset();
-        var handle = OpenHandle(path);
+        var handle = FileEx.OpenPrivate(path, FileMode.OpenOrCreate, FileAccess.ReadWrite);
         _ = Swap(handle);
         Resize(handle, length, true);
     }
@@ -168,30 +169,12 @@ internal sealed class GroupLogDurability : IDisposable
     /// <param name="data">The bytes to write.</param>
     /// <param name="fileOffset">The byte offset at which to write.</param>
     /// <exception cref="InvalidOperationException">Thrown when the log handle is not open.</exception>
-    internal void Write(ReadOnlyMemory<byte> data, long fileOffset)
-    {
-        var handle = ThrowHelper.Required(_handle, LogNotOpenMessage);
-        var newEnd = fileOffset + data.Length;
-        var appendsAtKnownEnd = _knownLength == fileOffset;
+    internal void Write(ReadOnlyMemory<byte> data, long fileOffset) => WriteCore(data.Span, null, fileOffset);
 
-        // Any failure below leaves the file length unknown until a later write sizes it again.
-        ForgetKnownLength();
-        RandomAccess.Write(handle, data.Span, fileOffset);
-        Resources.RecordWrite(data.Length);
-
-        // A failed appending can leave valid frames beyond the in-memory logical end; sizing the file to the
-        // intended new end truncates any stale suffix so recovery never accepts it. When the write starts exactly at
-        // the known file end, the file holds nothing beyond it, so the write cannot leave a stale suffix and sizing is skipped.
-        if (!appendsAtKnownEnd)
-        {
-            RandomAccess.SetLength(handle, newEnd);
-            _ = Interlocked.Increment(ref _setLengthCount);
-        }
-
-        _knownLength = newEnd;
-    }
-
-    private static SafeFileHandle OpenHandle(string path) => FileEx.OpenPrivate(path, FileMode.OpenOrCreate, FileAccess.ReadWrite);
+    /// <summary>Appends a header, immutable payload and checksum with one file length update.</summary>
+    /// <param name="parts">The frame segments in file order.</param>
+    /// <param name="fileOffset">The start of the frame.</param>
+    internal void WriteFrame(ReadOnlyMemory<byte>[] parts, long fileOffset) => WriteCore(default, parts, fileOffset);
 
     private static SafeFileHandle OpenStandby(string path, bool flushEntry, FileShare share, CancellationToken cancellationToken)
     {
@@ -256,5 +239,39 @@ internal sealed class GroupLogDurability : IDisposable
         _handle = next;
         ForgetKnownLength();
         return previous;
+    }
+
+    [SuppressMessage("Usage", "MA0045", Justification = "The dedicated durability worker must finish the synchronous write before flushing the same handle.")]
+    private void WriteCore(ReadOnlySpan<byte> data, ReadOnlyMemory<byte>[]? parts, long fileOffset)
+    {
+        var handle = ThrowHelper.Required(_handle, LogNotOpenMessage);
+        var length = data.Length;
+        if (parts != null)
+        {
+            foreach (var part in parts)
+                length = checked(length + part.Length);
+        }
+
+        var newEnd = fileOffset + length;
+        var appendsAtKnownEnd = _knownLength == fileOffset;
+
+        // Any failure below leaves the file length unknown until a later write sizes it again.
+        ForgetKnownLength();
+        if (parts == null)
+            RandomAccess.Write(handle, data, fileOffset);
+        else
+            RandomAccess.Write(handle, parts, fileOffset);
+        Resources.RecordWrite(length);
+
+        // A failed appending can leave valid frames beyond the in-memory logical end; sizing the file to the
+        // intended new end truncates any stale suffix so recovery never accepts it. When the write starts exactly at
+        // the known file end, the file holds nothing beyond it, so the write cannot leave a stale suffix and sizing is skipped.
+        if (!appendsAtKnownEnd)
+        {
+            RandomAccess.SetLength(handle, newEnd);
+            _ = Interlocked.Increment(ref _setLengthCount);
+        }
+
+        _knownLength = newEnd;
     }
 }

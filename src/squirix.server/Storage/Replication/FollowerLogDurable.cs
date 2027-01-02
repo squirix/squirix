@@ -15,6 +15,9 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>Durable write coordination for log frames and metadata.</summary>
 internal static class FollowerLogDurable
 {
+    /// <summary>Keep smaller payloads contiguous to avoid extra I/O for short frames.</summary>
+    private const int SegmentedPayloadThreshold = 8 * 1024 * 1024;
+
     internal static async Task AppendFramesDurableAsync(
         FollowerLogJournal journal,
         IFollowerLogContext owner,
@@ -157,37 +160,6 @@ internal static class FollowerLogDurable
         return released;
     }
 
-    /// <summary>Encodes a batch of entries into one rented buffer and records the on-disk offset of each frame.</summary>
-    /// <param name="toAppend">The entries to encode, in log order.</param>
-    /// <param name="startOffset">The log file offset the first frame is written at.</param>
-    /// <returns>The rented buffer, the encoded length of the batch, and the log index and offset of each frame.</returns>
-    private static (byte[] Buffer, int Length, List<KeyValuePair<ulong, long>> Offsets) EncodeFrames(List<FollowerLogEntry> toAppend, long startOffset)
-    {
-        // The whole batch is encoded into a single contiguous buffer, so the OS
-        // performs one sequential writing instead of many small ones.
-        var totalLength = 0;
-        for (var i = 0; i < toAppend.Count; i++)
-            totalLength += GroupLogCodec.ComputeFrameEncodedLength(toAppend[i].Payload.Length);
-
-        var buffer = ArrayPool<byte>.Shared.Rent(totalLength);
-        var position = 0;
-
-        // Each frame is encoded at its final on-disk offset, and that offset is remembered,
-        // so the in-memory index can serve reads without re-walking the file.
-        var offsets = new List<KeyValuePair<ulong, long>>(toAppend.Count);
-        for (var i = 0; i < toAppend.Count; i++)
-        {
-            var entry = toAppend[i];
-            var encodedLength = GroupLogCodec.ComputeFrameEncodedLength(entry.Payload.Length);
-            var frameOffset = startOffset + position;
-            GroupLogCodec.EncodeFrame(buffer.AsSpan(position, encodedLength), in entry);
-            offsets.Add(new KeyValuePair<ulong, long>(entry.LogIndex, frameOffset));
-            position += encodedLength;
-        }
-
-        return (buffer, totalLength, offsets);
-    }
-
     private static void IndexAppendedFrames(
         FollowerLogJournal journal,
         IFollowerLogContext owner,
@@ -210,10 +182,7 @@ internal static class FollowerLogDurable
     private static ScheduledFrames ScheduleFrames(IFollowerLogContext owner, List<FollowerLogEntry> toAppend)
     {
         var startOffset = owner.LogLength;
-        var (buffer, totalLength, offsets) = EncodeFrames(toAppend, startOffset);
-
-        // Once accepted, the worker owns the buffer through the flush, even if the caller cancels.
-        var work = new AppendDurableWork(owner.Acks, owner.Durability, buffer, startOffset, totalLength, owner.Faults);
+        var work = new AppendDurableWork(owner, toAppend, startOffset);
 
         owner.Faults.OnFramesScheduling();
 
@@ -223,7 +192,7 @@ internal static class FollowerLogDurable
         // race with the dispose, which closes the ack registry.
         try
         {
-            return new ScheduledFrames(work.RunTrackedAsync(), offsets, startOffset + totalLength);
+            return new ScheduledFrames(work.RunTrackedAsync(), work.Offsets, startOffset + work.Length);
         }
         catch (ObjectDisposedException ex)
         {
@@ -293,36 +262,87 @@ internal static class FollowerLogDurable
     [Immutable]
     private sealed class AppendDurableWork : TrackedDurableWorkBase
     {
-        private readonly byte[] _buffer;
+        private readonly byte[]? _buffer;
         private readonly GroupLogDurability _durability;
         private readonly IFollowerLogFaultHooks _faults;
-        private readonly int _length;
+        private readonly ReadOnlyMemory<byte>[]? _parts;
         private readonly long _startOffset;
 
-        internal AppendDurableWork(FollowerLogAckRegistry acks, GroupLogDurability durability, byte[] buffer, long startOffset, int length, IFollowerLogFaultHooks faults)
-            : base(acks)
+        internal AppendDurableWork(IFollowerLogContext owner, List<FollowerLogEntry> entries, long startOffset)
+            : base(owner.Acks)
         {
-            _durability = durability;
-            _buffer = buffer;
+            _durability = owner.Durability;
             _startOffset = startOffset;
-            _length = length;
-            _faults = faults;
+            _faults = owner.Faults;
+            if (entries.Count == 1 && entries[0].Payload.Length >= SegmentedPayloadThreshold)
+            {
+                var entry = entries[0];
+                Length = GroupLogCodec.ComputeFrameEncodedLength(entry.Payload.Length);
+                _parts = GroupLogCodec.EncodeFrameParts(in entry);
+                Offsets = [new KeyValuePair<ulong, long>(entry.LogIndex, startOffset)];
+            }
+            else
+            {
+                (_buffer, Length, Offsets) = EncodeFrames(entries, startOffset);
+            }
         }
+
+        internal int Length { get; }
+
+        internal List<KeyValuePair<ulong, long>> Offsets { get; }
 
         protected override void Run()
         {
-            try
+            if (_parts != null)
             {
-                _durability.Write(_buffer.AsMemory(0, _length), _startOffset);
+                _durability.WriteFrame(_parts, _startOffset);
             }
-            finally
+            else
             {
-                ArrayPool<byte>.Shared.ReturnCleared(_buffer);
+                try
+                {
+                    _durability.Write(_buffer.AsMemory(0, Length), _startOffset);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.ReturnCleared(_buffer!);
+                }
             }
 
             _faults.OnFrameWritten();
             _durability.Flush();
             _faults.OnFlushed();
+        }
+
+        /// <summary>Encodes a batch of entries into one rented buffer and records the on-disk offset of each frame.</summary>
+        /// <param name="toAppend">The entries to encode, in log order.</param>
+        /// <param name="startOffset">The log file offset the first frame is written at.</param>
+        /// <returns>The rented buffer, the encoded length of the batch, and the log index and offset of each frame.</returns>
+        private static (byte[] Buffer, int Length, List<KeyValuePair<ulong, long>> Offsets) EncodeFrames(List<FollowerLogEntry> toAppend, long startOffset)
+        {
+            // The whole batch is encoded into a single contiguous buffer, so the OS
+            // performs one sequential writing instead of many small ones.
+            var totalLength = 0;
+            for (var i = 0; i < toAppend.Count; i++)
+                totalLength = checked(totalLength + GroupLogCodec.ComputeFrameEncodedLength(toAppend[i].Payload.Length));
+
+            var buffer = ArrayPool<byte>.Shared.Rent(totalLength);
+            var position = 0;
+
+            // Each frame is encoded at its final on-disk offset, and that offset is remembered,
+            // so the in-memory index can serve reads without re-walking the file.
+            var offsets = new List<KeyValuePair<ulong, long>>(toAppend.Count);
+            for (var i = 0; i < toAppend.Count; i++)
+            {
+                var entry = toAppend[i];
+                var encodedLength = GroupLogCodec.ComputeFrameEncodedLength(entry.Payload.Length);
+                var frameOffset = startOffset + position;
+                GroupLogCodec.EncodeFrame(buffer.AsSpan(position, encodedLength), in entry);
+                offsets.Add(new KeyValuePair<ulong, long>(entry.LogIndex, frameOffset));
+                position += encodedLength;
+            }
+
+            return (buffer, totalLength, offsets);
         }
     }
 

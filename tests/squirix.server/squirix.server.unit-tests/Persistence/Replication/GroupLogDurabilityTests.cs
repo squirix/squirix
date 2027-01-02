@@ -15,6 +15,39 @@ namespace Squirix.Server.UnitTests.Persistence.Replication;
 /// <summary>Durable file-handle behavior of the replica-group log generation files.</summary>
 public sealed class GroupLogDurabilityTests : ServerUnitTestBase
 {
+    /// <summary>A segmented write retains the exact payload slice and produces the original recoverable frame layout.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SegmentedFramePreservesLayout(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-log-segments");
+        var path = Path.Join(dir, "group.log.0");
+        byte[] source = [99, 1, 2, 3, 4, 5, 6, 88];
+        var entry = new FollowerLogEntry(7, 3, source.AsMemory(1, source.Length - 2));
+        var parts = GroupLogCodec.EncodeFrameParts(in entry);
+        _ = await Assert.That(parts[1].Equals(entry.Payload)).IsTrue();
+        var expected = new byte[GroupLogCodec.ComputeFrameEncodedLength(entry.Payload.Length)];
+        GroupLogCodec.EncodeFrame(expected, in entry);
+        using (var durability = new GroupLogDurability())
+        {
+            durability.Open(path, GroupLogSlots.HeaderSize + (3L * expected.Length));
+            durability.WriteFrame(parts, GroupLogSlots.HeaderSize);
+            durability.Write(expected, GroupLogSlots.HeaderSize + expected.Length);
+            durability.Flush();
+            _ = await Assert.That(durability.SetLengthCount).IsEqualTo(1L);
+            _ = await Assert.That(durability.FlushCount).IsEqualTo(1L);
+        }
+
+        var file = await File.ReadAllBytesAsync(path, cancellationToken);
+        var frame = file.AsMemory(GroupLogSlots.HeaderSize, expected.Length);
+        _ = await Assert.That(frame.Span.SequenceEqual(expected)).IsTrue();
+        _ = await Assert.That(file.AsSpan(GroupLogSlots.HeaderSize + expected.Length).SequenceEqual(expected)).IsTrue();
+        _ = await Assert.That(GroupLogCodec.TryReadFrame(frame.Span, out var decoded)).IsTrue();
+        _ = await Assert.That(decoded.PayloadSpan.SequenceEqual(entry.PayloadSpan)).IsTrue();
+        frame.Span[^1] ^= 1;
+        _ = await Assert.That(GroupLogCodec.TryReadFrame(frame.Span, out _)).IsFalse();
+    }
+
     /// <summary>Adopting a sealed file leaves the length unknown, so the first write at its end sizes the file once.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

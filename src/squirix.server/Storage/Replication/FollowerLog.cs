@@ -747,9 +747,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     {
         ArgumentNullException.ThrowIfNull(request.LeaderNodeId);
 
-        // Payload ownership is materialized lazily: the caller is blocked on this appending, so validation
-        // reads its buffer directly and only entries that will actually hit disk are copied (inside
-        // AppendVerifiedBatchAsync, synchronously after PrepareAppendBatch and before any await).
+        // Entries retain immutable, non-pooled payloads through validation, durable writing and indexing.
         AsyncLockHolder lockGuard;
         try
         {
