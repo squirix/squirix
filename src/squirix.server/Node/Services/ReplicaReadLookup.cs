@@ -40,6 +40,17 @@ internal readonly struct ReplicaReadLookup
     internal ValueTask<NodeCacheValueRead<StoredValue>> GetValueWithDeadlineAsync(CancellationToken token) =>
         _leader == null ? _inner.GetValueWithDeadlineAsync(new CacheKey(_cacheName, _key), token) : GetValueWithDeadlineFencedAsync(token);
 
+    internal bool IsEntryExpired(NodeCacheEntry<StoredValue>? entry, TimeProvider clock)
+    {
+        if (entry?.ExpiresUtc == null)
+            return false;
+
+        var expired = IsExpired(entry.ExpiresUtc, clock);
+        return !expired && _pipeline?.ExpiryQuorum != null && !entry.HasObservation
+            ? throw ServerOpContract.ExpirationPending(new InvalidOperationException("The deadline changed sides during the read."))
+            : expired;
+    }
+
     internal bool IsExpired(DateTime? deadline, TimeProvider clock)
     {
         if (deadline == null)
@@ -70,7 +81,17 @@ internal readonly struct ReplicaReadLookup
         var prefix = BeginLookup();
         var entry = await _inner.GetEntryAsync(new CacheKey(_cacheName, _key), token).ConfigureAwait(false);
         RequireCurrent(prefix);
-        return prefix != null && entry?.ExpiresUtc != null ? prefix.ForDeadlineRead(entry, _leader!.Clock.GetUtcNow().UtcDateTime) : entry;
+        if (prefix == null || entry?.ExpiresUtc is not { } deadline)
+            return entry;
+
+        var clock = _leader!.Clock;
+        var now = clock.GetUtcNow().UtcDateTime;
+        if (deadline <= now || _pipeline?.ExpiryQuorum is not { } quorum)
+            return prefix.ForDeadlineRead(entry, now);
+
+        var observed = await quorum.ObserveReadAsync(entry, clock, token, prefix).ConfigureAwait(false);
+        RequireCurrent(prefix);
+        return observed;
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]

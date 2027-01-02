@@ -203,6 +203,8 @@ internal sealed class ServerProcess : IAsyncDisposable
             : $"{Environment.NewLine}Child stdout tail:{Environment.NewLine}{Tail(stdout)}{Environment.NewLine}Child stderr tail:{Environment.NewLine}{Tail(stderr)}";
     }
 
+    internal Task RequestClockSampleAsync(CancellationToken token) => _process.StandardInput.WriteAsync("C".AsMemory(), token);
+
     /// <summary>Terminates the child process and waits for the port to close.</summary>
     /// <param name="cancellationToken">Cancellation for the exit wait.</param>
     /// <returns>A task that completes after process exit.</returns>

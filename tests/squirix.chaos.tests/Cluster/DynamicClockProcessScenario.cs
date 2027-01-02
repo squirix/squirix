@@ -45,11 +45,7 @@ internal static class DynamicClockProcessScenario
 
         await DynamicDeployment.RequestExpansionAsync(directory, clusterId, nodes, candidate, token);
         var (target, epoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, Key, initialEpoch + 2, token);
-        _ = await Assert.That(epoch).IsEqualTo(initialEpoch + 2);
-        _ = await Assert.That(target).IsNotEqualTo(source);
-        var membership = new HashSet<string>(voters, StringComparer.Ordinal);
-        _ = await Assert.That((membership.Count, voters.Length)).IsEqualTo((nodes.Length, nodes.Length));
-        _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+        var membership = await CheckVotersAsync(voters, nodes.Length, candidate.NodeId, (initialEpoch, epoch), (source, target));
         var leader = await DynamicTopologyProbe.FindLeaderAsync(inspection, Key, epoch, null, token);
         _ = await Assert.That(leader.Endpoint).IsEqualTo(joined.Uri);
 
@@ -59,11 +55,16 @@ internal static class DynamicClockProcessScenario
         var cache = await client.GetCacheAsync<string>("dynamic-clock", token);
         var deadline = await ConfirmValuesAsync(cache, token);
         await cache.SetAsync(ClockKey, "clock-reference", new CacheSdk.CacheEntryOptions { Expiration = TimeSpan.FromMinutes(10) }, token);
-        var baseline = await ProbeDeadlineAsync(cache, token);
-        var refusal = await StepClockAsync(cache, clock, deadline, token);
+        var baseline = await SampleClockAsync(joined, clock, 0, token);
+        var initial = await ProbeDeadlineAsync(cache, token);
+        var slow = await SampleClockAsync(joined, clock, -StepSeconds, token);
+        var behind = await ProbeDeadlineAsync(cache, token);
+        _ = await Assert.That((behind - initial).Duration()).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
+        _ = await Assert.That(await DynamicTopologyProbe.FindLeaderAsync(inspection, Key, epoch, null, token)).IsEqualTo(leader);
+        var fast = await SampleClockAsync(joined, clock, StepSeconds, token);
+        var refusal = await ConfirmRefusalAsync(cache, deadline, token);
         var stepped = await ProbeDeadlineAsync(cache, token);
-        var shift = baseline - stepped;
-        _ = await Assert.That((shift - TimeSpan.FromSeconds(StepSeconds)).Duration()).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
+        _ = await Assert.That((stepped - initial).Duration()).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
         _ = await Assert.That(await DynamicTopologyProbe.FindLeaderAsync(inspection, Key, epoch, null, token)).IsEqualTo(leader);
 
         await joined.StopAsync(token);
@@ -71,12 +72,34 @@ internal static class DynamicClockProcessScenario
         _ = await Assert.That(replacement.Term).IsGreaterThan(leader.Term);
         var recovery = await VerifyRecoveryAsync(cache, deadline, token);
         var restored = await ProbeDeadlineAsync(cache, token);
-        _ = await Assert.That((restored - baseline).Duration()).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
+        _ = await Assert.That((restored - initial).Duration()).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
         var (recoveredGroup, recoveredEpoch, recoveredVoters) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, Key, epoch, token);
         _ = await Assert.That((recoveredGroup, recoveredEpoch)).IsEqualTo((target, epoch));
         _ = await Assert.That(membership.SetEquals(recoveredVoters)).IsTrue();
         _ = await Assert.That(recoveredVoters.Length).IsEqualTo(nodes.Length);
-        await SaveAsync(directory, (voters, target, epoch), (leader, replacement), (deadline, refusal, recovery), (baseline, stepped, restored), token);
+        await SaveAsync(
+            directory,
+            (voters, target, epoch),
+            (leader, replacement),
+            (deadline, refusal, recovery),
+            (initial, behind, stepped, restored),
+            (baseline, slow, fast),
+            token);
+    }
+
+    private static async Task<HashSet<string>> CheckVotersAsync(
+        string[] voters,
+        int count,
+        string candidate,
+        (ulong Before, ulong After) epoch,
+        (string Source, string Target) groups)
+    {
+        _ = await Assert.That(epoch.After).IsEqualTo(epoch.Before + 2);
+        _ = await Assert.That(groups.Target).IsNotEqualTo(groups.Source);
+        var membership = new HashSet<string>(voters, StringComparer.Ordinal);
+        _ = await Assert.That((membership.Count, voters.Length)).IsEqualTo((count, count));
+        _ = await Assert.That(Array.IndexOf(voters, candidate)).IsGreaterThanOrEqualTo(0);
+        return membership;
     }
 
     private static async Task<DateTime> ConfirmValuesAsync(CacheSdk.ICache<string> cache, CancellationToken token)
@@ -94,13 +117,18 @@ internal static class DynamicClockProcessScenario
 
     private static async Task<DateTime> ProbeDeadlineAsync(CacheSdk.ICache<string> cache, CancellationToken token)
     {
-        // The SDK rebases the server's remaining TTL to the client clock, revealing the injected offset.
+        // A step invalidates in-flight votes. Establish a new read round on the same range before sampling TTL.
+        _ = await Assert.That((await cache.GetValueAsync(ControlKey, token)).Value).IsEqualTo("retained-control");
         var start = TimeProvider.System.GetTimestamp();
         var probe = await cache.GetEntryAsync(ClockKey, token);
         _ = await Assert.That(TimeProvider.System.GetElapsedTime(start)).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
         _ = await Assert.That(probe.Found).IsTrue();
         _ = await Assert.That(probe.Entry!.Value).IsEqualTo("clock-reference");
-        return probe.Entry.ExpiresUtc!.Value;
+        var deadline = probe.Entry.ExpiresUtc!.Value;
+        var expiration = await cache.GetExpirationAsync(ClockKey, token);
+        _ = await Assert.That(expiration is { Found: true, HasExpiration: true }).IsTrue();
+        _ = await Assert.That((DateTime.UtcNow + expiration.Expiration!.Value - deadline).Duration()).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
+        return deadline;
     }
 
     private static Task SaveAsync(
@@ -108,7 +136,8 @@ internal static class DynamicClockProcessScenario
         (string[] Voters, string Group, ulong Epoch) placement,
         ((Uri Endpoint, ulong Term) Victim, (Uri Endpoint, ulong Term) Replacement) fault,
         (DateTime Deadline, Refusal Refused, Recovery Recovered) observations,
-        (DateTime Baseline, DateTime Stepped, DateTime Restored) probe,
+        (DateTime Baseline, DateTime Behind, DateTime Stepped, DateTime Restored) probe,
+        (JsonObject Baseline, JsonObject Slow, JsonObject Fast) samples,
         CancellationToken token)
     {
         var results = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? directory;
@@ -125,7 +154,11 @@ internal static class DynamicClockProcessScenario
             ["replicas"] = placement.Voters.Length,
             ["group"] = placement.Group,
             ["voters"] = voters,
+            ["clockBaseline"] = samples.Baseline,
+            ["clockSlow"] = samples.Slow,
+            ["clockFast"] = samples.Fast,
             ["probeBaselineDeadlineUtc"] = probe.Baseline,
+            ["probeBehindDeadlineUtc"] = probe.Behind,
             ["probeSteppedDeadlineUtc"] = probe.Stepped,
             ["probeRestoredDeadlineUtc"] = probe.Restored,
             ["epoch"] = placement.Epoch,
@@ -151,11 +184,40 @@ internal static class DynamicClockProcessScenario
         return File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
     }
 
-    private static async Task<Refusal> StepClockAsync(CacheSdk.ICache<string> cache, string clock, DateTime deadline, CancellationToken token)
+    private static async Task<JsonObject> SampleClockAsync(ServerProcess process, string clock, int seconds, CancellationToken token)
     {
         using var update = File.OpenHandle(clock, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
-        var offset = string.Create(CultureInfo.InvariantCulture, $"+{StepSeconds:000}\n");
+        var offset = string.Create(CultureInfo.InvariantCulture, $"{seconds:+000;-000;+000}\n");
         await RandomAccess.WriteAsync(update, Encoding.ASCII.GetBytes(offset), 0, token);
+        var directory = Path.GetDirectoryName(clock)!;
+        var pattern = Path.GetFileName(clock) + ".sample.*";
+        _ = await Assert.That(Directory.GetFiles(directory, pattern)).IsEmpty();
+        await File.WriteAllTextAsync(clock + ".pending", string.Empty, token);
+        var started = DateTime.UtcNow;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(ReferenceMarginSeconds));
+        await process.RequestClockSampleAsync(limit.Token);
+        var samples = Directory.GetFiles(directory, pattern);
+        while (samples.Length == 0)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(1), TimeProvider.System, limit.Token);
+            samples = Directory.GetFiles(directory, pattern);
+        }
+
+        _ = await Assert.That(samples.Length).IsEqualTo(1);
+        var path = samples[0];
+        var sampled = new DateTime(long.Parse(Path.GetExtension(path).AsSpan(1), CultureInfo.InvariantCulture), DateTimeKind.Utc);
+        var finished = DateTime.UtcNow;
+        File.Delete(path);
+        var reference = sampled.AddSeconds(-seconds);
+        _ = await Assert.That(finished - started).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
+        _ = await Assert.That(reference).IsGreaterThanOrEqualTo(started);
+        _ = await Assert.That(reference).IsLessThanOrEqualTo(finished);
+        return new JsonObject { ["pid"] = process.Id, ["startedUtc"] = started, ["sampledUtc"] = sampled, ["finishedUtc"] = finished };
+    }
+
+    private static async Task<Refusal> ConfirmRefusalAsync(CacheSdk.ICache<string> cache, DateTime deadline, CancellationToken token)
+    {
         var error = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(cache.GetValueAsync(Key, token), TimeSpan.FromSeconds(25), TimeProvider.System, token);
         var refused = DateTime.UtcNow;
         _ = await Assert.That((error.StatusCode, error.Message)).IsEqualTo((CacheTransportStatusCode.Unavailable, "replica_expiration_pending"));

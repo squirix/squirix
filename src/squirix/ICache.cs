@@ -50,6 +50,11 @@ public interface ICache<T>
     /// <param name="key">Cache key.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>An expiration lookup result.</returns>
+    /// <remarks>
+    /// In a dynamic cluster, the remaining duration is estimated at the server read. The leader uses its clock inside
+    /// the interval supported by the voters and the upper bound outside it. A disputed deadline or insufficient
+    /// timing evidence can make the request temporarily unavailable. Delivery time consumes part of the duration.
+    /// </remarks>
     Task<CacheExpirationResult> GetExpirationAsync(string key, CancellationToken cancellationToken = default);
 
     /// <summary>Reads independent keys and returns their results in input order.</summary>
