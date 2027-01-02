@@ -17,11 +17,11 @@ internal sealed class EchoUpstream : IAsyncDisposable
     private readonly Socket _listener;
     private long _received;
 
-    private EchoUpstream(Socket listener)
+    private EchoUpstream(Socket listener, Func<Socket, ValueTask<Socket>> accept)
     {
         _listener = listener;
         EndPoint = KitThrowHelper.Required(listener.LocalEndPoint as IPEndPoint, "The echo listener has no loopback endpoint.");
-        _acceptLoop = AcceptLoopAsync();
+        _acceptLoop = AcceptLoopAsync(accept);
     }
 
     internal IPEndPoint EndPoint { get; }
@@ -43,15 +43,17 @@ internal sealed class EchoUpstream : IAsyncDisposable
         await _acceptLoop;
     }
 
-    internal static EchoUpstream Start()
+    internal static EchoUpstream Start() => Start(static listener => listener.AcceptAsync(CancellationToken.None));
+
+    internal static EchoUpstream Start(Func<Socket, ValueTask<Socket>> accept)
     {
         var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         listener.Listen();
-        return new EchoUpstream(listener);
+        return new EchoUpstream(listener, accept);
     }
 
-    private async Task AcceptLoopAsync()
+    private async Task AcceptLoopAsync(Func<Socket, ValueTask<Socket>> accept)
     {
         var echoes = new List<Task>();
         while (true)
@@ -59,7 +61,12 @@ internal sealed class EchoUpstream : IAsyncDisposable
             Socket client;
             try
             {
-                client = await _listener.AcceptAsync(CancellationToken.None);
+                client = await accept(_listener);
+            }
+            catch (SocketException exception) when (exception.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted)
+            {
+                // A partition can reset a queued connection before the listener accepts it.
+                continue;
             }
             catch (Exception exception) when (exception is SocketException or ObjectDisposedException)
             {

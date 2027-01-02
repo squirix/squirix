@@ -1,5 +1,7 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
+using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -260,8 +262,29 @@ public sealed class TcpPartitionProxyTests
         _ = await Assert.That(proxy.ActiveConnections).IsEqualTo(1);
     }
 
+    /// <summary>A peer lost during accept does not prevent the next client from getting its echo.</summary>
+    /// <param name="error">The socket error reported for the lost peer.</param>
+    /// <param name="token">Cancels the client operations.</param>
+    [Test]
+    [Arguments(SocketError.ConnectionReset)]
+    [Arguments(SocketError.ConnectionAborted)]
+    [Timeout(10_000)]
+    public async Task EchoAcceptsNextClientAfterPeerLoss(SocketError error, CancellationToken token)
+    {
+        var attempts = 0;
+        await using var echo = EchoUpstream.Start(listener => ++attempts == 1
+            ? ValueTask.FromException<Socket>(new SocketException(Convert.ToInt32(error, CultureInfo.InvariantCulture)))
+            : listener.AcceptAsync(CancellationToken.None));
+
+        using var client = await ProxyTestSockets.ConnectAsync(echo.EndPoint, token);
+        _ = await client.SendAsync(Payload, SocketFlags.None, token);
+        var received = await ProxyTestSockets.ReceiveExactlyAsync(client, Payload.Length, token);
+        await SequenceAssert.EqualAsync(Payload, received);
+    }
+
     /// <summary>Only matched live and new connections are reset, while a kept socket can still exchange bytes.</summary>
     [Test]
+    [Timeout(30_000)]
     public async Task SelectivePartitionKeepsOtherClient(CancellationToken token)
     {
         var trace = FailureTrace<Stage>.For(TestContext.GetRequiredCurrent(), static item => item.ToString());
@@ -330,6 +353,6 @@ public sealed class TcpPartitionProxyTests
 
     private readonly record struct Stage(string Name, TimeSpan Elapsed, int Active, long Accepted, long Refused, long Failures)
     {
-        internal (System.Net.IPEndPoint Proxy, System.Net.IPEndPoint Upstream) Endpoints { get; init; }
+        internal (IPEndPoint Proxy, IPEndPoint Upstream) Endpoints { get; init; }
     }
 }
